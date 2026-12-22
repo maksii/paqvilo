@@ -2092,9 +2092,12 @@ export class DataStore {
     // Receives a WRITER_LOCK_RECLAIMED diagnostic whenever the state file's lock, left by a writer that has ended, is
     // reclaimed; each is also kept in lockRecoveries.
     onLockRecovery = null,
+    // Receives a STATE_COMPACTION_FAILED diagnostic when an idle rewrite of the state file fails, once until one succeeds.
+    onCompactionFailure = null,
   } = {}) {
     this.file = file;
     this.onLockRecovery = onLockRecovery;
+    this.onCompactionFailure = onCompactionFailure;
     this.lockRecoveries = [];
     // The record pipeline's time and GUID source (runtime-clock.mjs); createOrganizationRuntime shares it with its API.
     this.clock = clock;
@@ -2184,7 +2187,7 @@ export class DataStore {
   }
   /**
    * `prepare(state)` sees the loaded state before it is validated and answers `{ state, save }`: the state to use, and
-   * whether to write it back at once (pack-rules.mjs brings stored pack rules in line with the loaded packs there). It
+   * whether to write it back (pack-rules.mjs brings stored pack rules in line with the loaded packs there). It
    * must not change the state it is given. `importDiagnostics` are the findings about the current sources: those of an
    * earlier start are not taken from the file.
    */
@@ -2226,13 +2229,23 @@ export class DataStore {
       const changed = restore(loaded);
       this.persistedDigest = this.storage.digest;
       if (this.storage.recordSession) this.recordSession = this.storage.recordSession;
-      if (changed) await this.save();
+      if (changed) await this.#saveRestored();
     } catch (error) {
       // A missing state file is the only "no saved state yet" case; missing record pages are not.
       if (error.code !== 'ENOENT' || fsSync.existsSync(this.file)) throw error;
       this.persistedDigest = null;
       await this.save();
     }
+  }
+  /**
+   * What `prepare` changed is saved at once, but a store that a host still composes leaves it to the stages of the
+   * start: a start that is refused has then changed nothing in the file. A journal is compared with the state that was
+   * loaded; the digest of a plain JSON file is one no state has, so the first stage that saves writes the file.
+   */
+  async #saveRestored() {
+    if (!this.unpublished) return this.save();
+    this.#startupUnsaved = true;
+    if (!this.#startup) this.startupDigest = { file: this.file, digest: this.persistedDigest, value: '' };
   }
   recordContext() {
     return { records: recordSources(() => this.ensureRecordSession()) };
@@ -2522,17 +2535,24 @@ export class DataStore {
       stateDelta(this.#keptState(this.#startup?.view() ?? this.#deltaBaseline()), state, {
         file: this.storage.sections,
       });
+    // An empty callback without options saves what was written to the state outside a transaction: only a checkpoint can.
+    if (!changes.length && !this.#startup && this.pluginRollbackBoundary?.graph) return null;
     this.deltaTables = deltaTables(changes);
     return journalEntries(changes);
   }
   // A committing transaction that did not journal its rows still knows the durable state it began on: its persistence
-  // backup. A replacement of the state (a preset, an import) and a callback that may write anything have none to compare.
+  // backup. A replacement of the state (a preset, an import) has none to compare.
   #deltaBaseline() {
     const boundary = this.pluginRollbackBoundary;
     if (!boundary?.deltaCommit || !boundary.persistenceBackup || transactionFrameOf(this)?.store !== this) return null;
+    if (boundary.graph && boundary.graph !== this.state) return null;
     return backupView(boundary.persistenceBackup);
   }
-  /* NOSONAR */ async #saveState(liveState = this.state, { compaction = null, checkpoint = compaction !== null } = {}) {
+  /* `live` is the graph the store goes on with when `liveState` is a copy of it for the file. */
+  /* NOSONAR */ async #saveState(
+    liveState = this.state,
+    { compaction = null, checkpoint = compaction !== null, live = liveState } = {},
+  ) {
     const selectedState = this.#keptState(liveState);
     if (this.storageAdapter) {
       const started = performance.now();
@@ -2571,7 +2591,7 @@ export class DataStore {
         this.recordSession = migrated.session;
         let published = false;
         try {
-          await this.#saveState(migrated.state, { compaction, checkpoint });
+          await this.#saveState(migrated.state, { compaction, checkpoint, live: liveState });
           published = migrated.publish();
           if (published) {
             this.storage.recordSession = migrated.session;
@@ -2644,14 +2664,15 @@ export class DataStore {
     }
     if (writeFailed) throw writeFailure;
     if (cleanupFailure) throw cleanupFailure;
-    this.#openStartupBaseline();
+    // An isolated transaction saves its working copy, which replaces the committed state only after the save.
+    this.#openStartupBaseline(live);
     this.#scheduleCompaction();
   }
   /**
    * Until the start completes, every stage and save is compared with what the file holds: from here on, `state`. A plain
    * JSON file has no journal to add to; its stages compare digests (transact).
    */
-  #openStartupBaseline(state = this._state) {
+  #openStartupBaseline(state) {
     this.#startup?.close();
     this.#startup =
       this.unpublished && this.storage?.journal
@@ -2695,10 +2716,25 @@ export class DataStore {
       this.compactionError = null;
     } catch (error) {
       // The journal stays valid and complete. A changed or locked file is reported by the next write that meets it.
-      if (!controller.signal.aborted) this.compactionError = error;
-      else this.#scheduleCompaction();
+      if (controller.signal.aborted) this.#scheduleCompaction();
+      else this.#compactionFailed(error);
     } finally {
       this.#compaction = null;
+    }
+  }
+  #compactionFailed(error) {
+    const repeated = Boolean(this.compactionError);
+    this.compactionError = error;
+    if (repeated) return;
+    try {
+      this.onCompactionFailure?.({
+        code: 'STATE_COMPACTION_FAILED',
+        severity: 'warning',
+        file: this.file,
+        message: `The state file ${this.file} could not be rewritten in an idle moment (${error.message}). Its journal is complete and nothing is lost, but the file keeps growing until a rewrite succeeds; it is tried again after the next write.`,
+      });
+    } catch {
+      /* observer only */
     }
   }
   /** Ends idle compaction for good and waits for one in progress; a host awaits it before it closes the store. */
@@ -3403,7 +3439,9 @@ export class DataStore {
             independentCommit: false,
             eventCount: 0,
             // Whether the commit may journal its difference from persistenceBackup (#deltaBaseline).
-            deltaCommit: tracked || incremental || isolated,
+            deltaCommit: tracked || incremental || isolated || !lazyReadSnapshot,
+            // A callback without these options may also replace the state: then the commit writes a checkpoint.
+            graph: tracked || incremental || isolated || lazyReadSnapshot ? null : this._state,
           };
           boundary.persistenceBackup = boundary.backup;
           if (lazyReadSnapshot)
@@ -3662,7 +3700,7 @@ export class DataStore {
       if (!compacted) return this.save({ checkpoint: true });
       let published = false;
       try {
-        await this.#saveState(compacted.state, { checkpoint: true });
+        await this.#saveState(compacted.state, { checkpoint: true, live: this.state });
         // Records changed while the checkpoint was written: keep and persist the live tables.
         if (!compacted.publish()) return await this.#saveState(this.state, { checkpoint: true });
         published = true;

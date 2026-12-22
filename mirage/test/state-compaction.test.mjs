@@ -7,18 +7,19 @@ import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { readStateFile, StateStorage } from '../lib/state-storage.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { startAdminHosts } from './support/admin-hosts.mjs';
 
 const MIB = 1024 * 1024;
 const NEVER = 2 ** 31 - 1;
 
-async function opened(t, { state, compactionIdleMs }) {
+async function opened(t, { state, compactionIdleMs, journalThresholdBytes = 0 }) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'state-compaction-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'state.json');
   const store = await new DataStore({
     file,
     state,
-    persistence: { journalThresholdBytes: 0, compactionIdleMs },
+    persistence: { journalThresholdBytes, compactionIdleMs },
   }).init();
   ownedFixture(t).add(() => store.close());
   return { root, file, store };
@@ -135,6 +136,70 @@ test('without an idle moment the file still stays below twice its checkpoint', a
   }
   assert.equal(modes.filter((mode) => mode === 'checkpoint').length, 2, modes.join(' '));
   assert.deepEqual(await readStateFile(file), store.snapshot());
+});
+
+test('a lowered threshold keeps the same limit, however small the checkpoint is', async (t) => {
+  for (const journalThresholdBytes of [1, MIB]) {
+    const state = itemState([{ itemid: 'a' }, { itemid: 'b', body: 'x'.repeat(2 * journalThresholdBytes) }]);
+    const { file, store } = await opened(t, { state, compactionIdleMs: NEVER, journalThresholdBytes });
+    const modes = new Set();
+    store.onSave = ({ mode }) => modes.add(mode);
+    const change = Math.ceil(store.storage.checkpointBytes / 5);
+    for (let round = 0; round < 40; round++) {
+      await write(store, String(round % 10).repeat(change));
+      assert.ok((await size(file)) < 2 * store.storage.checkpointBytes, `${journalThresholdBytes}, round ${round}`);
+    }
+    assert.deepEqual([...modes].sort(), ['checkpoint', 'journal']);
+    assert.deepEqual(await readStateFile(file), store.snapshot());
+  }
+});
+
+test('both hosts report a rewrite that keeps failing once, and a later write tries it again', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'state-compaction-hosts-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const options = (name) => ({
+    stateFile: path.join(root, `${name}.json`),
+    persistence: { journalThresholdBytes: 0, compactionIdleMs: 0 },
+    initial: itemState(),
+    simulation: undefined,
+  });
+  const runtimes = await startAdminHosts(t, { portal: options('portal'), standalone: options('standalone') });
+  for (const { name, sim, call } of runtimes) {
+    const { store } = sim,
+      { storage } = store,
+      prepare = storage.prepareCheckpoint;
+    let full = true,
+      failures = 0;
+    storage.prepareCheckpoint = function (temp, state, options) {
+      if (!options?.signal || !full) return prepare.call(this, temp, state, options);
+      failures++;
+      throw new Error('the disk is full');
+    };
+    const until = async (condition) => {
+      while (!condition()) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    const reported = async () =>
+      (await call('GET', '/api/diagnostics')).body.diagnostics.filter(({ code }) => code === 'STATE_COMPACTION_FAILED');
+    await write(store, 'a'.repeat(9 * MIB));
+    // A write that arrives during a failing rewrite only postpones it, so wait for the settled failure.
+    await until(() => store.compactionError);
+    const settled = failures;
+    await write(store, 'b');
+    await until(() => failures > settled);
+    const [finding, ...others] = await reported();
+    assert.deepEqual([finding.severity, others.length], ['warning', 0], name);
+    assert.match(finding.message, /the disk is full\)\. Its journal is complete/, name);
+    full = false;
+    await write(store, 'c');
+    await compacted(store);
+    assert.equal((await reported()).length, 1, `${name}: a failure that repeats is reported once`);
+    await sim.close();
+    assert.equal(store.compactionError, null, name);
+    assert.equal(
+      (await readStateFile(path.join(root, `${name === 'standalone' ? name : 'portal'}.json`))).tables.item[0].body,
+      'c',
+    );
+  }
 });
 
 test('a journal of an earlier format takes writes as it is and is rewritten in the current one', async (t) => {

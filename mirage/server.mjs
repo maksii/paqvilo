@@ -392,6 +392,7 @@ import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } f
 import { uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
 import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
+import { requestChunks } from './lib/http-body.mjs';
 // The RadCaptcha challenge resources (lib/platform.mjs captchaChallenge): a placeholder image and
 // half a second of silent 8 kHz audio. No readable challenge is simulated, so CAPTCHA saves fail closed.
 const CAPTCHA_IMAGE = Buffer.from(
@@ -932,7 +933,7 @@ async function rawBody(req, limit = MAX_RAW_BODY) {
   if (req[requestBody]?.length <= limit) return req[requestBody];
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) {
       const limitLabel = limit === MAX_RAW_BODY ? '8 MiB' : limit / 1024 + ' KiB';
@@ -1966,6 +1967,7 @@ async function startSimulator(options) {
       storageAdapter,
       // A reclaimed writer lock is a runtime finding (/_sim/api/diagnostics), reported from startup on.
       onLockRecovery: (entry) => sourceDiagnostic(entry),
+      onCompactionFailure: (entry) => sourceDiagnostic(entry),
       presetLibrary: generatedPresets,
       platform: platformOption,
       state: restoredState !== undefined ? { version: 1 } : applySolutions(seededInitialState()),
@@ -2209,7 +2211,7 @@ async function startSimulator(options) {
       { isolated: true },
     );
   } else {
-    // The organization adds again what this stage resets; its stage saves both.
+    // The organization adds again what this stage resets; the last stage saves both.
     await store.initialize(() => replaceCompiledState(store.state), { deferSave: true });
     await organizationHost.loadCanvas();
   }
@@ -5421,7 +5423,7 @@ async function startSimulator(options) {
   async function largeJsonBody(req, limit = 256 * 1024 * 1024) {
     const chunks = [];
     let size = 0;
-    for await (const chunk of req) {
+    for await (const chunk of requestChunks(req)) {
       size += chunk.length;
       if (size > limit) throw error('State import exceeds 256 MiB.', 413);
       chunks.push(chunk);
@@ -5835,6 +5837,7 @@ async function startSimulator(options) {
   const packStateRoutes = createPackStateRoutes({
     csrf: () => adminToken,
     json,
+    readBody: jsonObjectBody,
     packState,
     edit: (run) =>
       change(async () => {
@@ -11254,13 +11257,17 @@ async function startSimulator(options) {
           returnState: false,
           via: 'startup',
         }),
-      { publishFirstCheckpoint: true },
+      // An existing file changes when the whole start is accepted (the last stage, below).
+      { publishFirstCheckpoint: true, deferSave: stateExisted },
     );
   else if (refreshing.length || datasets.some(({ id }) => !priorSlices.has(id))) {
-    const state = store.snapshot(undefined, { forkTables: true });
-    await packState.refreshOn(state, refreshing);
-    await addDatasets(state);
-    await commitPackData(state);
+    const applyPackData = async () => {
+      const state = store.snapshot(undefined, { forkTables: true });
+      await packState.refreshOn(state, refreshing);
+      await addDatasets(state);
+      await commitPackData(state);
+    };
+    await (sharedOrganization ? applyPackData() : store.initialize(applyPackData, { deferSave: true }));
   }
   if (refreshing.length) startupPreset.refreshedDatasets = refreshing.map(({ id }) => id);
   if (!startupPreset.applied)
@@ -11308,6 +11315,7 @@ async function startSimulator(options) {
       sharedOrganization?.organization ??
       (await organizationHost.createOrganization({
         initializing: true,
+        deferSave: true,
         change,
         settings: liveDataverseSettings,
         schema: () => solutionData?.schema ?? null,
@@ -11338,6 +11346,8 @@ async function startSimulator(options) {
       known: () => (store.state.plugins ?? []).map((rule) => rule.id),
       error,
     });
+    // The stages above left their save to this one: a start that they or the checks refuse keeps the file as it was.
+    if (!sharedOrganization) await store.initialize(() => {});
     organizationRecords = createModelDrivenRecordService({ organization, origin: () => localOrigin });
     // The site's authorization model (portal-authorization.mjs), reported once per start.
     store.setPortalAuthorization(

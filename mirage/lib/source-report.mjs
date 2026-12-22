@@ -151,7 +151,7 @@ export function tableSizeLines(sizes) {
   ];
 }
 
-export function pluginLines(report) {
+function pluginLines(report) {
   const { pluginAssemblies: assemblies, pluginSteps: steps } = report;
   if (!assemblies.length && !steps.length) return [];
   return [
@@ -168,8 +168,6 @@ const PRINTED = new Set([
   'PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE',
   'PLUGIN_ASSEMBLY_BUILD_MISSING',
   'PLUGIN_STEP_HANDLERS_UNRESOLVED',
-  'SOLUTION_ROOT_READ_FAILED',
-  'SOLUTION_ROOT_UNSUPPORTED',
   'SOLUTION_SOURCES_NOT_CONFIGURED',
   'STATE_SIZES_UNAVAILABLE',
 ]);
@@ -177,7 +175,11 @@ const PRINTED = new Set([
 /** The finding counts, then the text of the findings that need an action before a start. */
 export const diagnosticLines = (report) => [
   `Diagnostics: ${pairs(report.summary.diagnostics) || 'none'}`,
-  ...report.diagnostics.filter((item) => PRINTED.has(item.code)).map((item) => item.message),
+  ...report.diagnostics
+    .filter((item) => PRINTED.has(item.code) || item.root)
+    .map((item) =>
+      item.root && !item.message.includes(item.source) ? `${item.source}: ${item.message}` : item.message,
+    ),
 ];
 
 /** The report of a standalone runtime (dataverse-api, model-driven): its Solution sources, plug-ins, data and findings. */

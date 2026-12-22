@@ -838,6 +838,29 @@ test('solution repositories are discovered next to the portal repository without
   );
 });
 
+test('a neighbouring Solution folder that cannot be read is left out of the discovery with its finding', async (t) => {
+  const site = { 'portal-repo/.git/HEAD': 'ref: refs/heads/main', 'portal-repo/site/website.yml': 'adx_name: Site' };
+  const broken = { 'aa-broken/Other/Solution.xml': 'not xml <<<' };
+  const core = { 'zz-core/Other/Solution.xml': solution('Core') };
+  for (const [files, expected] of [
+    [{ ...site, ...broken }, []],
+    [{ ...site, ...broken, ...core }, ['zz-core']],
+    [{ ...site, ...core }, ['zz-core']],
+  ]) {
+    const workspace = await tree(t, files);
+    const diagnostics = [];
+    const roots = await discoverSolutionRoots(path.join(workspace, 'portal-repo', 'site'), { diagnostics });
+    assert.deepEqual(
+      roots.map((root) => path.basename(root)),
+      expected,
+    );
+    assert.deepEqual(
+      diagnostics.map((item) => [item.code, path.basename(item.root)]),
+      files['aa-broken/Other/Solution.xml'] ? [['SOLUTION_XML_INVALID', 'aa-broken']] : [],
+    );
+  }
+});
+
 test('the watch filter matches layers whose root was given in another spelling (8.3 short name, junction)', async (t) => {
   // chokidar reports paths in the spelling a root was given (the Windows 8.3 short form
   // of os.tmpdir(), a junction or symbolic link), while scanned layer directories are real paths.

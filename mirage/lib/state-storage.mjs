@@ -26,8 +26,9 @@ const FORMATS = new Map([1, 2, 3].map((format) => [magicOf(format), format]));
 const FORMAT = 3;
 // A journal header of a later format: v4 and above.
 const NEWER_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v([4-9]|[1-9]\d+)"/;
-// The committed transactions after a checkpoint may take as many bytes as the checkpoint itself, or this many when it is
-// smaller (a lowered threshold). A commit that needs more writes a checkpoint; half of it makes a compaction due.
+// The committed transactions after a checkpoint may take as many bytes as the checkpoint itself. A commit that needs more
+// writes a checkpoint; half of it makes a compaction due. A checkpoint below the threshold (0 journals a state of any
+// size) may be followed by this many: a state smaller than its own changes would write a checkpoint with every commit.
 const MINIMUM_TAIL_BYTES = 16 * 1024 * 1024;
 const overLimit = Symbol('journal limit');
 const STATE_VERSION = 1;
@@ -350,7 +351,9 @@ export class StateStorage {
   }
   /** The bytes the journal may reach before a commit writes a checkpoint instead. */
   get limitBytes() {
-    return this.checkpointBytes + Math.max(this.checkpointBytes, MINIMUM_TAIL_BYTES);
+    const own = this.checkpointBytes;
+    const small = this.threshold === 0 || own < this.threshold;
+    return own + (small ? Math.max(own, MINIMUM_TAIL_BYTES) : own);
   }
   /** Whether rewriting the checkpoint is worth an idle moment: a long journal, or one this release writes to in an earlier
    * format, where every change of a section is written whole. */

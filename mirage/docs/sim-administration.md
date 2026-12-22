@@ -428,8 +428,10 @@ The record, permission, audit and trace routes refuse input they do not know wit
 - A column the table does not have, in a row body, in an OData option (`$filter`, `$select`, `$orderby`, `$expand`,
   `$apply`), in FetchXML or in `sort`: `UnknownColumn`. This applies to platform tables and to tables whose columns are
   declared or imported. Columns of a declared mapping, imported metadata, a relationship or a stored row are known, and
-  `adx_` and `mspp_` columns are always accepted. To use another column, add it to the `fields` of the table mapping. A
-  custom table without column metadata, or one a Solution exports only in part, accepts any column.
+  `adx_` and `mspp_` columns are always accepted. So are the owner columns (`ownerid`, `owningbusinessunit`, `owningteam`,
+  `owninguser`) of a table whose mapping declares no `ownership`. To use another column, add it to the `fields` of the
+  table mapping. This is also the way for a custom table that a Solution exports only in part: a column outside that part
+  is refused. A custom table without any column metadata accepts every column.
 - A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
 
 A record that does not exist answers 404 `NotFound`.

@@ -31,8 +31,11 @@ const describesColumns = (mapping) =>
   Object.keys(mapping.fields ?? {}).length > 0 ||
   Object.keys(mapping.fieldMetadata ?? {}).length > 0 ||
   standardTableDef(mapping.logicalName) != null;
-// An unmanaged or partial Solution table that is no standard table lists only some of its columns.
+// A Solution can export a table of its own only in part: the refusal then says why a column can be missing.
 const partial = (mapping) => mapping.schemaComplete === false && !standardTableDef(mapping.logicalName);
+// The owner columns depend on the table's ownership, which a mapping need not declare: then they cannot be called unknown.
+const OWNER_COLUMN = /^(?:ownerid|owning(?:businessunit|team|user))$/;
+const undeclaredOwnership = (mapping) => !mapping.ownership && !standardTableDef(mapping.logicalName)?.ownershipType;
 
 const EXTENDED = { dialect: 'extended' };
 const filterPaths = (text, options = EXTENDED) => expressionPaths(parseODataExpression(text, options));
@@ -43,6 +46,7 @@ const orderPaths = (text) => parseOrderBy(text, EXTENDED).map((spec) => spec.pat
 export function createRecordChecks(store) {
   const isColumn = (mapping, name) =>
     OWN_COLUMN.test(name) ||
+    (OWNER_COLUMN.test(name) && undeclaredOwnership(mapping)) ||
     store.columnStatus(mapping.logicalName, name) === 'known' ||
     Object.hasOwn(store.relationshipsFor(mapping, ADMIN), name) ||
     Object.hasOwn(mapping.platformFields ?? {}, name) ||
@@ -50,11 +54,11 @@ export function createRecordChecks(store) {
     Object.hasOwn(store.platformFields?.(mapping.logicalName) ?? {}, name) ||
     store.tableRows(mapping.logicalName).some((row) => Object.hasOwn(row, name));
   const column = (mapping, name, parameter) => {
-    if (!describesColumns(mapping) || partial(mapping)) return;
+    if (!describesColumns(mapping)) return;
     const lookup = /^_(.+)_value$/.exec(name)?.[1];
     if (isColumn(mapping, name) || (lookup && isColumn(mapping, lookup))) return;
     throw refuse(
-      `Table ${mapping.logicalName} has no column ${JSON.stringify(name)}. Declare it in the table's metadata or mapping to use it.`,
+      `Table ${mapping.logicalName} has no column ${JSON.stringify(name)}${partial(mapping) ? ' in the part of it that the Solution sources export' : ''}. Declare it in the table's metadata or mapping to use it.`,
       parameter,
       'UnknownColumn',
     );

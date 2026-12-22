@@ -2876,6 +2876,30 @@ function panelBrowserImpl(data) {
         .map(facetHtml)
         .join('')}</div>`;
     };
+    // The groups a startup profile hides, for this browser tab. The choice outlives the reload of a sign-in.
+    const PERSONA_GROUPS_KEY = 'paqvilo:panel-persona-groups';
+    const showsAllPersonaGroups = () => {
+      try {
+        return sessionStorage.getItem(PERSONA_GROUPS_KEY) === 'all';
+      } catch {
+        return S.allPersonaGroups === true;
+      }
+    };
+    const setAllPersonaGroups = (all) => {
+      S.allPersonaGroups = all;
+      try {
+        if (all) sessionStorage.setItem(PERSONA_GROUPS_KEY, 'all');
+        else sessionStorage.removeItem(PERSONA_GROUPS_KEY);
+      } catch {
+        /* kept in memory */
+      }
+    };
+    const personaGroupSwitchHtml = () => {
+      const filter = S.tweaks?.personaCatalog?.groupFilter;
+      if (!filter) return '';
+      const label = filter.showingAll ? 'Show only the profile’s groups' : `Show all groups (${filter.hidden} more)`;
+      return `<button class="pp-skip" data-act="persona-groups">${esc(label)}</button>`;
+    };
     const personaPickerHtml = () => {
       const query = S.personaFilters ?? { q: '', roles: [], tags: [], groups: [], subgroups: [] },
         active = personaFilterCount(query),
@@ -2884,7 +2908,7 @@ function panelBrowserImpl(data) {
           S.tweaks.personas.length > 6
             ? '<button class="pp-skip" data-act="persona-skip">Skip to local settings</button>'
             : '',
-        facetArea = skip + (open ? personaFacetsHtml(query) : '');
+        facetArea = skip + personaGroupSwitchHtml() + (open ? personaFacetsHtml(query) : '');
       const activeNote = active ? ` · ${active} active` : '';
       const clear =
         active || query.q
@@ -3110,7 +3134,8 @@ function panelBrowserImpl(data) {
       const session = t.session?.supported ? t.session : null;
       const noPersonas =
         '<div class="dim">No local personas available.</div><button class="pp-skip" data-act="sim" data-hash="access" aria-description="Opens Mirage admin in a new tab">Manage personas in Mirage admin</button>';
-      const picker = () => (t.personas.some((p) => p.active !== false) ? personaPickerHtml() : noPersonas);
+      const picker = () =>
+        t.personas.some((p) => p.active !== false) ? personaPickerHtml() : noPersonas + personaGroupSwitchHtml();
       if (session) {
         // This browser's own sign-in session (a cookie): not the Mirage default persona. One line says who this browser
         // is; how the portal signs in is its tooltip: the site's identity provider (the local stand-in on loopback), or
@@ -4080,7 +4105,7 @@ function panelBrowserImpl(data) {
         ?.closest('.pp-preset-confirm')
         ?.querySelector('[data-act=confirm-no]')
         ?.focus({ preventScroll: true });
-      void api('tweaks').then((r) => {
+      void api('tweaks', { allPersonaGroups: showsAllPersonaGroups() }).then((r) => {
         if (lifetime.signal.aborted || S.tweaksLoading !== version) return;
         S.tweaksLoading = null;
         S.tweaks = {
@@ -4265,6 +4290,13 @@ function panelBrowserImpl(data) {
         case 'persona-page':
           S.personaPage = Math.max(0, (S.personaPage ?? 0) + Number(t.dataset.direction) * 50);
           refreshPersonaRows();
+          break;
+        case 'persona-groups':
+          // One read at a time: a choice made during a read would be answered with the earlier list.
+          if (S.tweaksLoading) break;
+          setAllPersonaGroups(!S.tweaks?.personaCatalog?.groupFilter?.showingAll);
+          S.personaPage = 0;
+          ensureTweaks(true);
           break;
         case 'persona-clear':
           expandedPersonaFacets.clear();

@@ -27,9 +27,10 @@ Then check the lists below for what your project uses.
 
 #### Sources and data
 
-- A Solution folder that does not exist, or is not a Solution input, stops the start. Correct the path or remove it
-  from `solutionRoots`. `importSolutionData()` rejects with `SOLUTION_ROOT_READ_FAILED` or
-  `SOLUTION_ROOT_UNSUPPORTED`; pass `{ allowUnreadableRoots: true }` to import the other roots.
+- A Solution folder or ZIP that supplies nothing stops the start: it does not exist, cannot be read, is corrupt or is
+  empty. Correct the path or remove it from `solutionRoots`. `importSolutionData()` rejects with
+  [the same code](../mirage/docs/bootstrap-and-sources.md); pass `{ allowUnreadableRoots: true }` to import the other
+  roots.
 - A Secret environment variable with a plain default, value or override now stops the start, also with a state that
   started before. `UpsertEnvironmentVariable` refuses it too. Use a
   [Key Vault secret reference](../mirage/docs/deployment-profiles.md#environment-variable-types-effective-values-and-secrets).
@@ -41,7 +42,7 @@ Then check the lists below for what your project uses.
 - `mirage data generate` with `--site`, `--config`, `--project` or `--source` now imports the selected source. Fix or
   drop a selection that cannot be imported.
 - A state kept with `presetMode: bootstrap` takes over changed pack rules at the next start. To keep your own version
-  of a rule, edit it in `/_sim/`.
+  of a rule, edit it in `/_sim/`. The comparison runs a pack's `createOwned` preset factory once at a restart.
 - A reset now brings back the startup preset and the datasets of the startup profile. A test that expects only the
   imported sources must start without them.
 
@@ -68,7 +69,8 @@ Then check the lists below for what your project uses.
 - `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read
   `/_sim/api/mappings`, `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now
   `capabilityReport`.
-- Through `/_sim/api/records`, declare a column in the table mapping before you write it. Keep `pageSize` at 100 or
+- Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your
+  Solutions export only in part. Owner columns need no declaration, unless the table is organization-owned. Keep `pageSize` at 100 or
   less for records and audit, and send no unknown query parameters.
 - Administration error codes are PascalCase, such as `NotFound`. Send `content-type: application/json` with every
   body.
@@ -169,7 +171,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   runtimes can undo the latest batch after a restart. In dry-run mode, undo before stopping.
   `PATCH /_sim/api/environment/variables` sets and clears several overrides in one reload.
 - `GET /_sim/api/openapi.json` describes every administration route. A known route answers a wrong method with 405,
-  and a missing record with 404. Every diagnostic has a severity.
+  and a missing record with 404. A request body that is too large gets its 413 answer instead of a closed connection.
+  Every diagnostic has a severity.
 - `connectRuntime` can read and change operations and plug-in rules.
 
 #### Data packs, profiles and state
@@ -181,14 +184,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [default modes](../mirage/docs/operations.md#default-modes). `operationGroups` names sets that profiles and companions
   share.
 - A kept state follows the rules of the loaded pack, and a changed dataset is reported.
-  `--refresh-dataset <id>` [replaces one dataset](../mirage/docs/data-packs.md#changed-packs-and-kept-state) and keeps
+  A start that is refused leaves the saved state as it was. `--refresh-dataset <id>` [replaces one dataset](../mirage/docs/data-packs.md#changed-packs-and-kept-state) and keeps
   the rest. `mirage preflight` compares a saved state with the loaded packs.
 - Dataset errors have stable `DATASET_…` codes and name the row. Dataset functions receive the portal, the metadata and
   a `records` writer for [paged record storage](../mirage/docs/state-storage.md#paged-record-storage).
 - `copyState(from, to)` copies a closed state with its files, `createSimulator({ seedState, stateFile })` starts from
   such a copy, and `stateFileHolder(file)` tells which Mirage holds a state file.
 - A pack `flowIdentities` entry can run a flow with the security roles of a local user.
-- `personaGroups` filters only the persona lists. A key, a scenario or a link to a hidden persona works.
+- `personaGroups` filters only the persona lists. A key, a scenario or a link to a hidden persona works, and **Show all
+  groups** in the pickers and in the Lense panel lists the rest. `extends` also finds a profile in the shared defaults.
 - A `pages` entry of a deployment profile can be a module that computes the patches.
 
 #### Companion and local services
@@ -255,8 +259,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `mirage preflight` reports a missing .NET SDK and a stale or missing plug-in build, and accepts a standalone project
   without Solutions. `PLUGIN_STEP_UNSUPPORTED` names only the steps that this configuration cannot run.
 - `analyze` hints at a flow input that starts with an escaped expression, such as `@@item(` (`FLOW-EXPR-003`).
-- `mirage bootstrap-report` accepts API and model-driven projects, lists plug-in assemblies and steps and sizes the
-  local tables.
+- `mirage bootstrap-report` sizes the local tables. It also accepts API and model-driven projects and lists their
+  plug-in assemblies and steps.
 - `mirage render-sweep` takes [expected cases and a baseline of known failures](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline), and
   `--published-only`.
 - `mirage.observed.evidence` accepts one text per setting. An observed value that changes nothing is reported.
@@ -267,8 +271,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Web API and FetchXML reads derive table metadata once.
 - A changed portal file reloads without reading the Solutions again, and pages keep answering during a full source
   reload.
-- Background jobs, restarts and uploads append changed rows to the
-  [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file.
+- Background jobs, restarts, uploads and a plain `transact()` append changed rows to the
+  [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file. A
+  journal that cannot be compacted is reported as `STATE_COMPACTION_FAILED`.
   Reset works on large states, and paged tables accept plug-in steps, flows and rules.
 - [Static analysis](static-analysis.md) follows `extends` and `site` in standalone project files and recognizes
   exported service endpoints. Source inspection bounds file reads; see

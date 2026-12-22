@@ -2,6 +2,7 @@
 // validated, changed datasets and rules are reported while they differ, and a refresh replaces them on request.
 // The administration routes are GET /_sim/api/datasets and /pack-rules, POST /datasets/<id>/refresh and
 // POST /pack-rules/refresh.
+import { sameToken } from './admin-origin.mjs';
 import { STATE_ENTRY_CHECKS } from './data.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
 import { preparePackRules, refreshPackRules } from './pack-rules.mjs';
@@ -158,8 +159,11 @@ const sliceId = (value) => {
   }
 };
 
-/** `edit(run)` calls `run(snapshot)` in the host's change queue, saves the snapshot and resolves to the answer of `run`. */
-export function createPackStateRoutes({ csrf, json, edit, packState }) {
+/**
+ * `edit(run)` calls `run(snapshot)` in the host's change queue, saves the snapshot and resolves to the answer of `run`.
+ * `readBody(req)` is the host's reader of a JSON object: a refresh takes no member, but refuses a body that is none.
+ */
+export function createPackStateRoutes({ csrf, json, edit, packState, readBody }) {
   const refreshed = async (res, id, run) => {
     let result;
     try {
@@ -184,16 +188,16 @@ export function createPackStateRoutes({ csrf, json, edit, packState }) {
       return true;
     }
     if (req.method !== 'POST') return false;
-    const token = csrf();
-    if (!token || req.headers['x-sim-csrf'] !== token) throw fail('Missing simulator CSRF token.', 403);
+    if (!sameToken(req.headers['x-sim-csrf'], csrf())) throw fail('Missing simulator CSRF token.', 403);
     const dataset = /^\/datasets\/([^/]+)\/refresh$/.exec(relative);
     if (dataset) {
       const id = sliceId(dataset[1]);
+      await readBody(req);
       return refreshed(res, id, (snapshot) => packState.refreshApplied(snapshot, id));
     }
-    if (relative === '/pack-rules/refresh')
-      return refreshed(res, undefined, (snapshot) => packState.refreshRulesOn(snapshot));
-    return false;
+    if (relative !== '/pack-rules/refresh') return false;
+    await readBody(req);
+    return refreshed(res, undefined, (snapshot) => packState.refreshRulesOn(snapshot));
   };
 }
 

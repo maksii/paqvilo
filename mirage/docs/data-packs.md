@@ -183,7 +183,8 @@ profiles:
 
 `api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
 `environmentVariables`, `operations`, `pluginRules` and `dataverse` merge by name. A profile extends one profile, which can extend
-another; an unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
+another. The parent may stand in `defaults.mirage`, in the organization, in the site or in `paqvilo.config.local.yml`.
+An unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
 in catalogue and project files. They copy the anchor's settings and merge nothing by name.
 
 Profiles and companion services can share operation modes and rule switches through
@@ -210,7 +211,7 @@ Profiles and companion services can share operation modes and rule switches thro
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
   choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the
-  state. **Show all groups** in the sign-in, identity-provider and administration pickers lists the hidden ones too. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
+  state. **Show all groups** in the sign-in, identity-provider and administration pickers and in the Lense dev panel lists the hidden ones too. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
   `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
   `appliedDatasets` identifies the ones this listener added during startup.
 - `startupTimeout`, `preStart` and `nodeHeapMb` in a profile replace the site's
@@ -467,14 +468,13 @@ The warnings appear in the startup output, `paqvilo mirage status`, `paqvilo mir
 `--profile` and `--state` as the start) and on the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in
 JSON output.
 
-| Code                          | Meaning                                                                                  |
-| ----------------------------- | ---------------------------------------------------------------------------------------- |
-| `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                          |
-| `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.           |
-| `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed.         |
-| `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                                    |
-| `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are.         |
-| `PACK_RULES_UNCHECKED`        | The preset uses `createOwned` and declares no `plugins`, so its rules were not compared. |
+| Code                          | Meaning                                                                          |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                  |
+| `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.   |
+| `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed. |
+| `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                            |
+| `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are. |
 
 Data is not replaced until you ask for it:
 
@@ -487,6 +487,12 @@ A dataset refresh takes back the rows, rules, permissions, memberships and perso
 edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and
 the report names it under `keptRows`. A slice applied by an earlier toolkit has no list of its rows; its refresh
 replaces the rows that the new version names, and reports `incomplete: true`. A refresh that fails changes nothing.
+
+A start that is refused, for example because of an unknown operation in the startup profile, leaves the state file as it
+was: your edits of rules and datasets are still there. Two cases save earlier. With pack DATA files (`simulation`) the
+rules are written when the state is read, and the sites of a shared organization save one after the other, so a second
+site that is refused does not take back what the first one saved.
+
 Restart after editing a pack file: a running Mirage keeps the pack it loaded, so `start` refuses these options while one
 runs.
 
@@ -499,8 +505,9 @@ start with `STATE_RULE_UNLOADABLE`. The error names the state file, the rule, it
 `--preset-mode always` does not check rules that it replaces.
 
 Two declarations keep these checks fast. Put `plugins` beside `load` or `createOwned` in a lazy preset, and Mirage reads
-the rules without generating the preset. They then supply the rules of the preset. Without it,
-Mirage runs `load` again only when the state holds rules, and never runs a `createOwned` factory only to compare rules. Put a `version` on the dataset
+the rules without generating the preset. They then supply the rules of the preset. Without it, each start on a kept
+state that holds rules runs `load` or `createOwned` once more to compare them; rows given to `records.table()` as an
+iterable are not generated for that. Put a `version` on the dataset
 function (`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to
 learn its version.
 

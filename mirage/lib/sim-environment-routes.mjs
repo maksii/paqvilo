@@ -1,6 +1,7 @@
 // /_sim/api/environment administration shared by both hosts: environment variable definitions with their local values
 // and secret reference status, local overrides (PATCH in bulk or PUT/DELETE by schema name) and the deployment profile
 // selection (PUT /environment/profiles). A host passes `environment`; a piece it cannot serve answers { supported: false, reason }.
+import { sameToken } from './admin-origin.mjs';
 import { isSecretDefinition, parseSecretReference, secretReferenceOf } from './secret-resolver.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 
@@ -174,8 +175,7 @@ export function createEnvironmentRoutes({
     const relative = match[1],
       method = req.method;
     if (!['GET', 'HEAD'].includes(method)) {
-      const token = csrf();
-      if (!token || req.headers['x-sim-csrf'] !== token) throw fail('Missing simulator CSRF token.', 403);
+      if (!sameToken(req.headers['x-sim-csrf'], csrf())) throw fail('Missing simulator CSRF token.', 403);
     }
     if (relative === '/environment' && method === 'GET') {
       json(res, 200, {

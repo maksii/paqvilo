@@ -253,6 +253,13 @@ test('the report and the runtime status size the local state; a paged table is c
   };
   const before = await report({ project: portalProject, state: path.join(root, 'absent.json') });
   assert.equal(before.tableSizes.source, 'bootstrap');
+  // Assemblies and steps belong to the report of a standalone runtime; a portal report keeps its earlier sections.
+  for (const part of [before, before.summary])
+    assert.deepEqual(
+      Object.keys(part).filter((key) => key.startsWith('plugin')),
+      [],
+    );
+  assert.doesNotMatch(formatReport(before), /^Plug-ins:/m);
 
   const sim = await createSimulator({
     sourceDir: portal,

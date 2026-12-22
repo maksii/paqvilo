@@ -387,6 +387,8 @@ export function buildSourceGraph({
         reason: item.code,
         // The loader's own text (the same diagnostic the report lists), so a printed row says what failed.
         message: item.message ?? null,
+        // The selected root this failure leaves without content: no runtime starts with it.
+        ...(item.root ? { root: item.root } : {}),
       }));
       for (const node of nodes.values()) {
         // A host-surface gap row names its surface (capability-report.mjs scopes it with a scenario naming the surface).

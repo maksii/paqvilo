@@ -12,6 +12,15 @@ import { loadCatalogue, loadConfig } from '../lense/config.mjs';
 import { standaloneCatalogueConfiguration } from '../lense/standalone-mirage.mjs';
 import { fixtureStatusURL, workspace } from './mirage-stop-workspace.mjs';
 
+// A selected root has to hold a Solution: a runtime refuses one that supplies nothing.
+async function writeSolution(root) {
+  await fs.mkdir(path.join(root, 'Other'), { recursive: true });
+  await fs.writeFile(
+    path.join(root, 'Other', 'Solution.xml'),
+    `<ImportExportXml><SolutionManifest><UniqueName>invented_${path.basename(root)}</UniqueName></SolutionManifest></ImportExportXml>`,
+  );
+}
+
 test('a profile follows the selected environment into a real Mirage child and can stop after its root disappears', async (t) => {
   const work = await workspace(t);
   const repo = path.join(work.defaults, 'portal');
@@ -84,7 +93,7 @@ async function directProfile(t) {
   const { directory, defaults } = await workspace(t);
   const config = path.join(directory, 'direct.json');
   const roots = ['one', 'two'].map((name) => path.join(directory, name));
-  for (const root of roots) await fs.mkdir(root);
+  for (const root of roots) await writeSolution(root);
   const site = {
     source: '.',
     environments: { dev: 'https://one.invalid' },
@@ -196,7 +205,7 @@ test('standalone Mirage keeps the ordered Solution checkout separate from the po
   execFileSync('git', ['worktree', 'add', '-q', '-b', 'solution-stage', stage], { cwd: repo, windowsHide: true });
   const layers = ['upper', 'lower'];
   const selected = layers.map((name) => path.join(stage, name));
-  for (const root of selected) await fs.mkdir(root);
+  for (const root of selected) await writeSolution(root);
   const site = {
     source: 'portal',
     defaultEnv: 'prod',

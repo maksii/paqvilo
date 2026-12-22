@@ -33,7 +33,7 @@ import {
   browserUserDataDir,
 } from './config-schema.mjs';
 import { resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
-import { inheritProfile } from '../mirage/lib/startup-profiles.mjs';
+import { checkProfileParents, inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
 
@@ -301,8 +301,8 @@ function sitesFromEnv(values, declared) {
   return sites;
 }
 
-function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir) {
-  if (!isPlainObject(raw)) return null;
+/** A site over `defaults` and the settings of its organization. */
+function mergedCatalogueSite(name, raw, root, configDir = '') {
   const defaults = deepMerge(SITE_DEFAULTS, root.defaults ?? {});
   for (const [id, definition] of Object.entries(root.organizations ?? {})) {
     const { portals, stateFile, ...settings } = definition;
@@ -310,7 +310,12 @@ function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir)
     defaults.organization = { id, portals, ...(stateFile ? { stateFile: path.resolve(configDir, stateFile) } : {}) };
     defaults.mirage = deepMerge(defaults.mirage ?? {}, settings);
   }
-  const site = deepMerge(defaults, raw);
+  return deepMerge(defaults, raw);
+}
+
+function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir) {
+  if (!isPlainObject(raw)) return null;
+  const site = mergedCatalogueSite(name, raw, root, configDir);
   site.environments = Object.fromEntries(
     Object.entries(site.environments ?? {})
       // "example-site: https://..." is short for "example-site: { url: https://... }"
@@ -478,6 +483,9 @@ export function catalogueRoot(base, local = {}, settings = {}) {
   );
   root = deepMerge(root, { sites: sitesFromEnv(settings, Object.keys(root.sites ?? {})) });
   validateCatalogue(root);
+  for (const [name, raw] of Object.entries(root.sites ?? {}))
+    if (isPlainObject(raw))
+      checkProfileParents(mergedCatalogueSite(name, raw, root).mirage?.profiles, `sites.${name}.mirage.profiles`);
   return root;
 }
 

@@ -4,7 +4,11 @@ import { readFileSync } from 'node:fs';
 import { recordSourceOf, materializeRecordSource } from './record-sources.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { solutionContentFingerprint, solutionSideFileHashes } from './solution-content-fingerprint.mjs';
+import {
+  solutionContentFingerprint,
+  solutionLayerFiles,
+  solutionSideFileHashes,
+} from './solution-content-fingerprint.mjs';
 import {
   inflateSolutionZipMember,
   SCAN_ARCHIVE_BYTES,
@@ -332,7 +336,14 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
     let text;
     try {
       text = await fs.readFile(path.join(folder, name), 'utf8');
-    } catch {
+    } catch (error) {
+      if (error.code !== 'ENOENT')
+        diagnostics.push({
+          code: 'SOLUTION_YAML_INVALID',
+          severity: 'error',
+          source: path.join(folder, name),
+          message: error.message,
+        });
       return null;
     }
     try {
@@ -1477,17 +1488,8 @@ function xmlZipEntry(bytes, member, classified) {
     if (manifest) layer.solution = manifest;
     else if (layer.format === 'yaml') layer.solution = await yamlSolutionFacts(layer.yamlSolutions[0], diagnostics);
     layer.name = layer.solution?.uniqueName ?? path.basename(layer.dir);
-    // A directory without a Solution manifest that yields no document (nothing classified, or only a ZIP that holds no
-    // Solution part) would load an empty organization: it blocks strict preflight.
-    if (layer.loose && !layer.documents.length)
-      diagnostics.push({
-        code: 'SOLUTION_ROOT_EMPTY',
-        severity: 'error',
-        source: layer.input,
-        message:
-          'The directory holds no Solution: no Other/Solution.xml, solutions/*/solution.yml, metadata XML or Solution ZIP.',
-      });
   }
+  markUnreadRoots(inputs, layers, diagnostics);
   const ordered = orderSolutionLayers(layers, { order, diagnostics });
   ordered.forEach((layer, index) => (layer.index = index));
   const effectiveInventory = mergeCanvasLayers(ordered.flatMap((layer) => layerInventory(layer, diagnostics)));
@@ -1554,20 +1556,60 @@ export function withoutSolutions(scan, names = []) {
 /** Unique names (lower case) of the managed Solution sources that were uninstalled; their files stay, unread. */
 export const uninstalledSources = (state) => state.dataverse?.uninstalledSources ?? [];
 
-// A selected Solution root that supplied nothing: its path does not exist, cannot be opened or is no Solution input.
-const UNREADABLE_ROOT_CODES = new Set(['SOLUTION_ROOT_READ_FAILED', 'SOLUTION_ROOT_UNSUPPORTED']);
-export const isUnreadableRootCode = (code) => UNREADABLE_ROOT_CODES.has(code);
+const samePathOrBelow = (file, folder) => file === folder || String(file).startsWith(folder + path.sep);
+
+/** Whether a layer brought anything: metadata, a readable manifest, or files the runtime reads outside the scan. */
+function layerSupplies(layer, diagnostics) {
+  if (layer.documents.length) return true;
+  // A YAML Solution without components is one when its solution.yml was read.
+  if (layer.format === 'yaml' && !diagnostics.some((d) => d.severity === 'error' && d.source === layer.manifestFile))
+    return true;
+  try {
+    return solutionLayerFiles(layer).length > 0;
+  } catch {
+    // An archive that cannot be opened supplies nothing; its finding says why.
+    return false;
+  }
+}
 
 /**
- * Refuses a scan with an unreadable root, naming each path: the runtime would otherwise start without its tables.
+ * Every selected root has to supply something. The finding that explains why one did not carries the path of that `root`:
+ * the error met below it (an absent path, a folder without read permission, a corrupt ZIP, a malformed manifest), or
+ * SOLUTION_ROOT_EMPTY when it was read and holds no Solution.
+ */
+function markUnreadRoots(inputs, layers, diagnostics) {
+  inputs.forEach(({ input, type }, inputIndex) => {
+    if (layers.some((layer) => layer.inputIndex === inputIndex && layerSupplies(layer, diagnostics))) return;
+    const [cause] = diagnostics
+      .filter((d) => d.severity === 'error' && !d.inventory && !d.root && samePathOrBelow(d.source, input))
+      .sort((a, b) => compare(a.source, b.source));
+    if (cause) cause.root = input;
+    else
+      diagnostics.push({
+        code: 'SOLUTION_ROOT_EMPTY',
+        severity: 'error',
+        source: input,
+        root: input,
+        message:
+          type === 'directory'
+            ? 'The directory holds no Solution: no Other/Solution.xml, solutions/*/solution.yml or metadata XML (name a Solution ZIP by its own path).'
+            : 'The file holds no Solution part.',
+      });
+  });
+}
+
+/**
+ * Refuses a scan with a root that supplied nothing, naming each path: the runtime would otherwise start without its tables.
  * Hosts call it for their first scan; a later scan is judged by assertReloadableScan. Reports skip it and list the finding.
  */
 export function assertReadableRoots(scan) {
-  const failed = scan.diagnostics.filter((d) => isUnreadableRootCode(d.code));
+  const failed = scan.diagnostics.filter((d) => d.root);
   if (!failed.length) return;
-  const reasons = failed.map((d) => (d.message.includes(d.source) ? d.message : `${d.source}: ${d.message}`));
+  const reasons = failed.map((d) =>
+    (d.message.includes(d.source) ? d.message : `${d.source}: ${d.message}`).replace(/\.$/, ''),
+  );
   throw new DataError(
-    `Solution root cannot be read: ${reasons.join('; ').replace(/\.$/, '')}. Correct the configured Solution folders.`,
+    `Solution root cannot be read: ${reasons.join('; ')}. Correct the configured Solution folders.`,
     400,
     failed[0].code,
     { diagnostics: failed.map(({ code, source, message }) => ({ code, source, message })) },
@@ -1577,11 +1619,12 @@ export function assertReadableRoots(scan) {
 /**
  * The reload guard both hosts call before any state changes: a scan with an error-severity diagnostic the last accepted
  * scan did not have (a root renamed or unreadable mid-checkout, malformed XML) is rejected, so registrations, portal and
- * metadata stay as they were. Startup accepts other findings (malformed XML), which do not block later reloads.
+ * metadata stay as they were. Startup accepts other findings (malformed XML), which do not block later reloads, unless such
+ * a finding is now all that is left of a root.
  */
 export function assertReloadableScan(previous, next) {
   if (!previous || !next) return;
-  const key = (d) => `${d.code}|${d.source ?? ''}|${d.layer ?? ''}|${d.name ?? ''}`;
+  const key = (d) => `${d.code}|${d.source ?? ''}|${d.layer ?? ''}|${d.name ?? ''}|${d.root ?? ''}`;
   const known = new Set(previous.diagnostics.filter((d) => d.severity === 'error').map(key));
   const added = next.diagnostics.filter((d) => d.severity === 'error' && !known.has(key(d)));
   if (added.length)

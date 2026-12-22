@@ -11,6 +11,7 @@
 // Mounted by the host: `const flowRoutes = createFlowRoutes({ api, csrf, resumeRun })`, then
 // `if (await flowRoutes(req, res, url)) return;` before the generic runtime admin router.
 import { answerCode } from './admin-api.mjs';
+import { sameToken } from './admin-origin.mjs';
 import { redactSecrets } from './sim-messaging-routes.mjs';
 import { inspectFlowTrigger, runTrackedFlow, triggerPrincipal, validateTriggerInput } from './flow-runtime.mjs';
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
@@ -18,6 +19,7 @@ import { runOwned } from './dataverse-transaction-context.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { setTraceHeaders } from './trace-hosts.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const MAX_BODY = 64 * 1024;
 const PREFIX = /^\/(?:_sim|__sim)\/api(?=\/|$)/;
@@ -67,7 +69,7 @@ function send(res, status, value, headers = {}) {
 async function body(req) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
     if (size > MAX_BODY) throw failure(413, 'PayloadTooLarge', 'The request body is too large.');
@@ -269,8 +271,7 @@ function flowRoot(traces, req, url, { origin, route, signed }) {
           else reply(202, { runId, status: result?.status ?? null });
           return true;
         }
-        const token = csrf();
-        if (req.method !== 'GET' && (!token || req.headers['x-sim-csrf'] !== token))
+        if (req.method !== 'GET' && !sameToken(req.headers['x-sim-csrf'], csrf()))
           throw failure(403, 'Forbidden', 'Missing simulator CSRF token.');
         // OAuth authorization code sign-in of a project connection (connector-runtime.mjs oauth): the answer names the
         // authorization URL to open; the loopback redirect completes the sign-in. No token is ever answered.

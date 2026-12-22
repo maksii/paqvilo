@@ -121,6 +121,7 @@ import {
   portalVerdict,
   sameToken,
 } from './admin-origin.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const fail = (message, status = 400, code = 'RuntimeRequestInvalid') =>
   Object.assign(new Error(message), { status, code });
@@ -141,7 +142,7 @@ async function readBody(req) {
   if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw fail('Send application/json.', 415);
   let size = 0;
   const chunks = [];
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > 8 * 1024 * 1024) throw fail('Request exceeds 8 MiB.', 413);
     chunks.push(chunk);
@@ -366,6 +367,7 @@ function profileDefaultLocation({ setup, project }) {
     storageAdapter,
     // A reclaimed writer lock is a runtime finding (/_sim/api/diagnostics), reported from startup on.
     onLockRecovery: (entry) => sourceDiagnostic(entry),
+    onCompactionFailure: (entry) => sourceDiagnostic(entry),
     persistence: options.persistence,
     platform: options.platform,
     ...(clock ? { clock } : {}),
@@ -1142,6 +1144,7 @@ function profileDefaultLocation({ setup, project }) {
     const packStateRoutes = createPackStateRoutes({
       csrf: () => adminToken,
       json,
+      readBody: readAdminBody,
       packState,
       edit: (run) => change(() => store.transact(() => run(store.state))),
     });

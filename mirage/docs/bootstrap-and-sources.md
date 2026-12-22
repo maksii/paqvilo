@@ -15,11 +15,24 @@ variables and permission relationships. Roots are a set layered in dependency or
 doctor reports disagreement. Source caches are keyed by physical file properties and implementation fingerprints; local
 state and source provenance remain distinct.
 
-Every selected root must be readable. `createSimulator()`, `mirage serve` and `mirage start` refuse a root that does not
-exist or is no Solution input and name its path; `importSolutionData()` rejects with the same code
-(`SOLUTION_ROOT_READ_FAILED` or `SOLUTION_ROOT_UNSUPPORTED`). `importSolutionData(roots, { allowUnreadableRoots: true })`
-imports the other roots and lists the finding in `diagnostics`, as `bootstrap-report`, `webapi-inventory` and
-[preflight](capabilities-and-preflight.md), where it blocks, do.
+Every selected root must supply something: Solution metadata, or files in a folder such as `Workflows` or
+`WebResources`. `createSimulator()`, `mirage serve` and `mirage start` refuse any other root and name its path;
+`importSolutionData()` rejects with the same code:
+
+| Root                                                                                   | Code                          |
+| -------------------------------------------------------------------------------------- | ----------------------------- |
+| does not exist                                                                         | `SOLUTION_ROOT_READ_FAILED`   |
+| is a file that is no XML or ZIP                                                        | `SOLUTION_ROOT_UNSUPPORTED`   |
+| is a folder without read permission                                                    | `SOLUTION_FOLDER_READ_FAILED` |
+| is a corrupt ZIP, or holds only a malformed `Other/Solution.xml` or other metadata XML | `SOLUTION_XML_INVALID`        |
+| holds only a malformed `solution.yml`                                                  | `SOLUTION_YAML_INVALID`       |
+| is an empty folder, or a folder or ZIP without a Solution part                         | `SOLUTION_ROOT_EMPTY`         |
+
+The finding carries the path in `root`. A malformed file beside metadata that can be read is a finding without `root` and
+does not stop the start. `importSolutionData(roots, { allowUnreadableRoots: true })` imports the other roots and lists
+the finding in `diagnostics`, as `bootstrap-report`, `webapi-inventory` and [preflight](capabilities-and-preflight.md),
+where it blocks, do. Roots that Mirage discovers next to the portal repository were not selected: one that supplies
+nothing is left out.
 
 `importSolutionData()` (also its `schema`) and `importSolutionMetadata()` expose `contentFingerprint`, a SHA-256 of
 selected layer order, exported logical Solution name/version, normalized relative filenames and file byte hashes,
@@ -64,7 +77,8 @@ metadata and packs supply project behaviour. State writes follow the
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
   checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED` (`SourceReloadRejected` in the API answer): portal, metadata, environment
   variables and registrations stay as they were, the watcher records `RELOAD_FAILED`, and the rejected scan never
-  becomes the baseline. An error already present at startup (invalid XML, for example) does not block later reloads.
+  becomes the baseline. An error already present at startup (invalid XML, for example) does not block later reloads,
+  unless a root now supplies nothing else.
 - A change reported while a reload reads the sources gets a reload of its own, also when the first one failed (a
   checkout that was still writing).
 - The portal source is whatever is on disk, so a reload that loses records is accepted. When a whole kind of portal
@@ -85,7 +99,8 @@ a catalogue site. A `dataverse-api` or `model-driven` project or site gets the s
 Solution layers, tables, relationships, environment variables, plug-in assemblies and steps,
 [table sizes](runtime-performance.md#table-sizes-and-heap) and findings.
 
-- `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
+- `pluginAssemblies` and `pluginSteps` are part of the report of a standalone project or site; a portal report keeps to
+  its findings. `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
   it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers, web
   hooks and the default modes of the `operations` setting and the packs into account. `--profile ID` adds those of a
   catalogue startup profile. A mode chosen in `/_sim/` belongs to a running state and shows only there. So

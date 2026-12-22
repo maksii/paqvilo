@@ -78,6 +78,7 @@ import {
 import { statusFromHttp } from './trace-store.mjs';
 import { decimalCell, xlsxWorkbook } from './xlsx-writer.mjs';
 import { applyPcfGridFilter, pcfGridUpdate } from './pcf-grid-query.mjs';
+import { requestChunks } from './http-body.mjs';
 
 /*
  * Local equivalents of the native Power Pages grid, lookup, subgrid, notes and
@@ -2539,7 +2540,7 @@ const bodyTokenAccepted = (token, context) =>
   if (!type || type === 'application/json') return { body: await readJson(req, 64 * 1024 * 1024), native: false };
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > 64 * 1024 * 1024) fail('Request body is too large', 413, 'RequestTooLarge');
     chunks.push(chunk);
@@ -2597,7 +2598,7 @@ function sendEmpty(res, status) {
 async function readJson(req, limit = 4 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) fail('Request body is too large', 413, 'RequestTooLarge');
     chunks.push(chunk);

@@ -18,10 +18,16 @@ const operationId = (method, path) =>
 const answer = (description, type = JSON_TYPE) => ({ description, content: { [type]: { schema: {} } } });
 const refusal = (name) => ({ $ref: `#/components/responses/${name}` });
 
+function successAnswer(status, operation) {
+  if (status === '204') return { description: 'Done; no body.' };
+  return status >= '400' ? errorAnswer(operation.summary + '.') : answer('The answer.', operation.type);
+}
+
 function responses(route, method, operation) {
   const status = String(operation.status ?? 200);
   return {
-    [status]: status === '204' ? { description: 'Done; no body.' } : answer('The answer.', operation.type),
+    // A route that exists only to refuse (501) documents its refusal, with the body every refusal has.
+    [status]: successAnswer(status, operation),
     400: refusal('InvalidRequest'),
     ...(needsToken(method, operation) ? { 403: refusal('Forbidden') } : {}),
     ...(route.parameters.length ? { 404: refusal('NotFound') } : {}),
@@ -49,7 +55,8 @@ function describeOperation(route, method, operation) {
       ? { requestBody: { required: true, content: { [JSON_TYPE]: { schema: { type: 'object' } } } } }
       : {}),
     responses: responses(route, method, operation),
-    ...(needsToken(method, operation) ? { security: [{ administrationToken: [] }] } : {}),
+    // An empty list says that the operation needs no token; a missing one leaves the reader guessing.
+    security: needsToken(method, operation) ? [{ administrationToken: [] }] : [],
   };
 }
 
@@ -76,6 +83,7 @@ export function openApiDocument(routes, { version, host }) {
     info: {
       title: 'Paqvilo Mirage administration API',
       version,
+      license: { name: 'AGPL-3.0-only', identifier: 'AGPL-3.0-only' },
       description: `Local administration of a running Mirage (${host} host). GET routes also answer HEAD.`,
     },
     servers: [{ url: '/' }],

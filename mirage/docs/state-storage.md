@@ -99,23 +99,28 @@ grants no permission to read or write a reference environment.
 | A trusted handler or CLR step that actually executes, also while it waits for a service                         | journaled difference                               |
 | What a failed transaction keeps (elastic rows, independent PreValidation writes, plug-in traces)                | journaled difference                               |
 | A start                                                                                                         | journaled difference; nothing when nothing changed |
-| Full state replacement, presets, `transact` callbacks without these options                                     | full checkpoint                                    |
+| Any other `transact` callback                                                                                   | journaled difference, found by a whole copy        |
+| Full state replacement, presets                                                                                 | full checkpoint                                    |
 
 A journaled difference compares the tables and sections the transaction took with the durable state, and writes the rows
 that differ. Its size does not depend on unrelated rows. The transaction copies a table or mapping when it first takes
-it, never the whole state.
+it, never the whole state. Only a `transact` callback without one of these options still copies the whole state first,
+because it may change anything: prefer `tracked` for frequent writes. Rows written to `store.state` outside a
+transaction are not part of a difference. `store.save()` writes them, and so does `transact` with an empty callback: both
+write a checkpoint.
 
 A change in a large section (`mappings`, `dataverse`, ...) writes the members that changed. A section or member below
 4 KiB is written whole, and so is one whose members were reordered.
 
 ### How the journal stays small
 
-The transactions after a checkpoint may take as many bytes as the checkpoint (at least 16 MiB, which matters only with a
-lowered threshold). At half of that the runtime rewrites the checkpoint once no write has been requested for
+The transactions after a checkpoint may take as many bytes as the checkpoint, also with a lowered threshold. Only
+`journalThresholdBytes: 0`, which journals a state of any size, allows at least 16 MiB. At half of that the runtime rewrites the checkpoint once no write has been requested for
 `compactionIdleMs`. A write requested meanwhile ends the rewrite and runs at once; the rewrite is tried again later. A
 commit that would pass the limit writes a checkpoint instead, so the file stays below twice its checkpoint size.
-`store.lastCompaction` holds the duration of the last idle rewrite and `store.compactionError` the error of one that
-failed; the journal is complete either way. An embedded host awaits `store.stopCompaction()` before `store.close()`.
+A rewrite that fails is reported once as a `STATE_COMPACTION_FAILED` warning in `/_sim/api/diagnostics` and is tried
+again after the next write; the journal is complete either way. `store.lastCompaction` holds the duration of the last
+idle rewrite and `store.compactionError` the error of the last one that failed. An embedded host awaits `store.stopCompaction()` before `store.close()`.
 
 `compact()` queues an atomic checkpoint without cloning rows, whatever the size of the journal. Journaling does
 not index every query and does not remove the memory cost of a complete state export. The HTTP audit ledger records

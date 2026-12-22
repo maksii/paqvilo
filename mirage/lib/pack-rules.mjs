@@ -158,27 +158,14 @@ const unavailableFinding = (source, reason) => ({
   message: `The rules of ${title(source)} could not be read (${reason}). The kept state uses its stored rules.`,
 });
 
-const uncheckedFinding = (source) => ({
-  code: 'PACK_RULES_UNCHECKED',
-  severity: 'warning',
-  ...source,
-  message:
-    `The rules of ${title(source)} were not compared with the kept state, because that needs a run of its createOwned() generator. ` +
-    `The stored rules stay in use. Declare plugins beside createOwned in the pack, or start with ${REFRESH_RULES} to run it once.`,
-});
-
-// The rules of the loaded preset (undefined when it has none), or null when they are only known by running its loader.
-// A restart does not generate a preset again, so the loader runs only when that is worth it: for a requested refresh,
-// when a stored rule does not load any more, and for a plain load() when the state may hold rules of the preset.
-function loadedRules(state, libraries, id, { refreshRules, checks }) {
+// The rules of the loaded preset (undefined when it has none). Without declared `plugins` they are only known by running
+// load() or createOwned(), which happens when the state holds rules they could have installed, or for a requested refresh;
+// null says that there was no need to run it.
+function loadedRules(state, libraries, id, { refreshRules }) {
   const body = presetBody(state, libraries, id, { declaredOnly: true });
   if (!body.generator) return body.plugins;
-  const mayHold = Boolean(state.provenance?.presetRules ?? state.plugins.length);
-  const needed =
-    refreshRules ||
-    (mayHold && body.generator === 'load') ||
-    state.plugins.some((rule) => failureOf(checks.plugins, rule));
-  return needed ? presetBody(state, libraries, id).plugins : null;
+  const mayHold = Boolean(state.provenance?.presetRules) || state.plugins.length > 0;
+  return refreshRules || mayHold ? presetBody(state, libraries, id).plugins : null;
 }
 
 // A state from an earlier toolkit has no receipt. Equal rules are adopted. Different ones may be local edits, so they
@@ -200,7 +187,7 @@ function replaceRules(stored, receipt, loaded) {
 }
 
 // The rules a kept state should hold: `{ source, plugins, rules, findings }`, or only findings when it keeps its own.
-function rulePlan(state, { libraries, configured, refreshRules = false, checks }) {
+function rulePlan(state, { libraries, configured, refreshRules = false }) {
   const receipt = state.provenance?.presetRules;
   const id = receipt?.preset ?? configured;
   if (!id || ownPreset(state, id)) return { findings: [] };
@@ -211,11 +198,11 @@ function rulePlan(state, { libraries, configured, refreshRules = false, checks }
   }
   let loaded;
   try {
-    loaded = loadedRules(state, libraries, id, { refreshRules, checks });
+    loaded = loadedRules(state, libraries, id, { refreshRules });
   } catch (error) {
     return { findings: [unavailableFinding(source, error.message)] };
   }
-  if (loaded === null) return { findings: receipt?.rules.length ? [uncheckedFinding(source)] : [] };
+  if (loaded === null) return { findings: [] };
   return comparedPlan(state, source, receipt, loaded, refreshRules);
 }
 
@@ -385,7 +372,7 @@ export function preparePackRules(stored, options) {
 
 /** Replace the rules of the state's preset by the loaded ones, on a snapshot the caller saves. */
 export function refreshPackRules(state, { libraries, configured, checks }) {
-  const plan = rulePlan(state, { libraries, configured, refreshRules: true, checks });
+  const plan = rulePlan(state, { libraries, configured, refreshRules: true });
   if (!plan.rules) {
     const reason = plan.findings[0]?.message ?? 'The state has no rules of a data pack preset.';
     throw new DataError(reason, 409, 'PACK_RULES_UNAVAILABLE');

@@ -759,6 +759,12 @@ test('Mirage tweaks read personas lazily and write through the CSRF-protected ad
   assert.deepEqual(tweaks.personas, [
     { contactId: 'alex', name: 'Alex Local', roles: ['Member'], active: true, group: '__other' },
   ]);
+  await call('tweaks', { allPersonaGroups: true });
+  assert.deepEqual(
+    calls.filter(([, url]) => url.includes('/personas')).map(([, url]) => new URL(url).search),
+    ['', '?personaGroups=all'],
+    'the list of the startup profile, then the one of every group',
+  );
   assert.equal(tweaks.personas[0].accountId, undefined, 'unstructured legacy internals stay out of the picker payload');
   assert.deepEqual(
     tweaks.presets.map((preset) => preset.id),

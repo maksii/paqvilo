@@ -99,7 +99,8 @@ active deployment profile.
 options (including `connections`, `secrets`, `canvas`, `dataverse`, `projectRoot` and `packs`; already loaded packs go
 in `loadedPacks`) plus `scenario`, `strict`, `env` and `preset`, and needs `sourceDir` or a non-empty `solutionRoots`.
 Without either it throws `TypeError`: `preflight(options) requires sourceDir (the exported portal directory) or
-solutionRoots; got <the keys passed>.` The command accepts a standalone runtime without Solutions, as `start` does, and
+solutionRoots; got <the keys passed>.` For a standalone `runtime.kind` the message names `solutions:` and
+`--solution-root` instead of the portal directory. The command accepts a standalone runtime without Solutions, as `start` does, and
 warns with `SOLUTION_SOURCES_NOT_CONFIGURED`.
 
 A running simulator answers the same report at `GET /_sim/api/preflight` and through
@@ -245,8 +246,9 @@ that need it:
 | `toolchain:dotnet-sdk`       | `CLR_TOOLCHAIN_MISSING`: an operation runs in the CLR host and its toolchain is not installed. Install the .NET SDK, or set `uploadedAssemblies: placeholder`                                                                                                                                                    |
 | `plugin-build:<dll or path>` | `PLUGIN_ASSEMBLY_BUILD_STALE` (a source is newer than the build), `PLUGIN_ASSEMBLY_BUILD_INVALID`, `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` or `PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE` (the `pluginAssemblyBuilds` folder does not exist); `diagnostics` has the finding with its `file`, `sourceFile` or `sourceRoot` |
 
-A Solution root that cannot be read (`SOLUTION_ROOT_READ_FAILED`, `SOLUTION_ROOT_UNSUPPORTED`) is `blocking` in every
-mode, because a runtime refuses to start with it.
+A [Solution root that supplies nothing](bootstrap-and-sources.md) is `blocking` in every mode, because a runtime refuses
+to start with it. Its row names the path in `root`, and its `reason` says why: an absent path, a folder without read
+permission, a corrupt ZIP, a malformed manifest or an empty folder.
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
 So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
 and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
