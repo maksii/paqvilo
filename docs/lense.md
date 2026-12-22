@@ -179,6 +179,8 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   Lense only and source diagnostics stay warnings; each site line names all three states. Duplicate exported YAML keys
   fail Sources. `--lint-profiles` also scans every exported `deployment-profiles` directory for JSON/YAML syntax errors
   (`profileDiagnostics`: file, parser code, line, column, bound flag); these are warnings.
+- `doctor`, `audit` and `list` take `--summary`, and `doctor` takes `--min-severity`
+  ([findings](cli.md#findings)).
 - `dev --no-overrides` shows the environment as served, for reference captures. `--scope changed` overlays only files
   that differ from the baseline.
 - `map --check` and `status` request every mapped web file anonymously, without the dev profile's sign-in (even when
@@ -261,7 +263,8 @@ and `check_failed`; strict inventory failures use `strict_failed` with blocked/g
 reports its result after cleanup. `mirage init` names its project file, writes `--solution-root` as its Solution roots
 and carries `--state`, `--port`, `--preset` and `--preset-mode` into the `dev` command it prints; `start` names state,
 discovery, ownership and startup log files; `stop` names the updated ownership file and reports removed discoveries
-separately. `lense mirage inspect` is offline and writes nothing.
+separately. `lense mirage inspect` and `mirage inspect` are one command: both accept the same options and print the same
+report. It is offline and writes nothing; `errors` lists the findings of unreadable sources, which make it exit 1.
 
 ## Source mapping and comparison scope
 

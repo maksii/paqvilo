@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { helpText, reportResult } from '../cli-contract.mjs';
 import { parseSetupOptions } from '../cli-options.mjs';
 import { startSetupServer } from '../setup/server.mjs';
 
@@ -32,7 +33,7 @@ Ctrl+C stops only this setup server. Saves apply on the next preview start.
 export async function runSetup(args) {
   const { values } = parseSetupOptions(args);
   if (values.help) {
-    console.log(SETUP_HELP);
+    console.log(helpText(SETUP_HELP, values.json));
     return 0;
   }
   if (values.config && values.project)
@@ -55,13 +56,14 @@ export async function runSetup(args) {
   try {
     console.log(
       values.json
-        ? JSON.stringify({
-            schemaVersion: 1,
-            url: server.url,
-            // config names the project file too, as before; project names it accurately.
-            config: values.config ?? values.project ?? './paqvilo.config.yml',
-            ...(values.project ? { project: values.project } : {}),
-          })
+        ? JSON.stringify(
+            reportResult({
+              url: server.url,
+              // config names the project file too, as before; project names it accurately.
+              config: values.config ?? values.project ?? './paqvilo.config.yml',
+              ...(values.project ? { project: values.project } : {}),
+            }),
+          )
         : `setup       ${server.url}\nLocal project configuration. Ctrl+C to stop.`,
     );
     if (values.open) openSetupUrl(server.url);

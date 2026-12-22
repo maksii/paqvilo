@@ -1,3 +1,4 @@
+import { printableText } from '../lense/printable.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import { csdlAttributes } from './lib/csdl-attributes.mjs';
 import fs from 'node:fs/promises';
@@ -1107,6 +1108,6 @@ function operatorMessage(error) {
 }
 if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    console.error(operatorMessage(error));
+    console.error(printableText(operatorMessage(error)));
     process.exitCode = 1;
   });

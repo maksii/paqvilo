@@ -1,3 +1,4 @@
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -373,8 +374,9 @@ export async function runCaptureShellCommand(args, { stdout = process.stdout, st
         : {}),
     });
     if (!values.json) stderr.write(`${captureSummary(report)}\n`);
-    stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return captureExitCode(report, values);
+    const exitCode = captureExitCode(report, values);
+    stdout.write(`${JSON.stringify(reportResult(report, exitCode === 0), null, 2)}\n`);
+    return exitCode;
   } catch (error) {
     reportCliError(captureFailure(error), { args, stdout, stderr });
     return 1;

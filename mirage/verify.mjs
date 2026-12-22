@@ -1,3 +1,5 @@
+import { printableText } from '../lense/printable.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
@@ -687,10 +689,10 @@ if (startedAsProgram(import.meta.url)) {
       path: values.path,
       outputDir: values.output,
     });
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(reportResult(report, report.passed === true), null, 2));
     process.exitCode = report.passed ? 0 : 1;
   } catch (error) {
-    console.error(failureLine(plainMessage(error.message)));
+    console.error(printableText(failureLine(plainMessage(error.message))));
     process.exitCode = 1;
   }
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 /**
  * Render sweep: request every exported page of a portal from an isolated, local-only Mirage
@@ -66,6 +67,7 @@ import { unknownPortal } from './lib/close-matches.mjs';
 import { inventoryPortal } from './liquid-inventory.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
+import { printableText } from '../lense/printable.mjs';
 
 /** Diagnostics that mean Power Pages would also print an error into the page. */
 const LIQUID_ERROR_CODES = new Set(['liquid-syntax-error', 'liquid-error', 'liquid-runtime-error']);
@@ -811,14 +813,19 @@ async function main(argv = process.argv.slice(2)) {
     await fs.writeFile(path.join(options.out, 'render-sweep.txt'), `${summary}\n`);
     await fs.writeFile(path.join(options.out, 'summary.json'), JSON.stringify(ciLines(report), null, 2));
   }
-  if (options.json) console.log(JSON.stringify(report, null, 2));
+  const exitCode = sweepExitCode(report, options);
+  if (options.json) console.log(JSON.stringify(reportResult(report, exitCode === 0), null, 2));
   else if (options.ci) for (const line of ciLines(report)) console.log(JSON.stringify(line));
-  else console.log(summary);
-  const pageRuns = report.runs.filter((run) => !run.unmetExpectations);
-  if (options.strict && pageRuns.reduce((sum, run) => sum + run.pages, 0) === 0) {
+  else console.log(printableText(summary));
+  if (exitCode === 2)
     console.error('render-sweep --strict selected no page: check --path, --limit and the site or source.');
-    return 2;
-  }
+  return exitCode;
+}
+
+/** 2 when --strict selected no page, 1 when the sweep failed, else 0. */
+function sweepExitCode(report, options) {
+  const pageRuns = report.runs.filter((run) => !run.unmetExpectations);
+  if (options.strict && pageRuns.reduce((sum, run) => sum + run.pages, 0) === 0) return 2;
   return sweepFailed(report, options) ? 1 : 0;
 }
 

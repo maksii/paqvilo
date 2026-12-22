@@ -8,13 +8,13 @@ npx --no-install paqvilo setup --open     # or `npm run configure` in a generate
 works before exports exist and with missing or invalid configuration, and never falls back to the toolkit's bundled
 catalogue. `paqvilo lense setup` and `paqvilo mirage setup` are aliases.
 
-| Option             | Effect                                                        |
-| ------------------ | ------------------------------------------------------------- |
-| `--config <file>`  | Shared catalogue to edit (default `./paqvilo.config.yml`)     |
-| `--project <file>` | Standalone Mirage project file instead of a catalogue         |
-| `--port <n>`       | Loopback port; a free port is chosen when omitted             |
-| `--open`           | Open the workspace in the browser                             |
-| `--json`           | Print `url` and `config` as JSON (`project` with `--project`) |
+| Option             | Effect                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `--config <file>`  | Shared catalogue to edit (default `./paqvilo.config.yml`)                            |
+| `--project <file>` | Standalone Mirage project file instead of a catalogue                                |
+| `--port <n>`       | Loopback port; a free port is chosen when omitted                                    |
+| `--open`           | Open the workspace in the browser                                                    |
+| `--json`           | Print `schemaVersion`, `ok`, `url` and `config` as JSON (`project` with `--project`) |
 
 `--config` and `--project` are alternatives: giving both fails and names them. Commands the page shows are built for the
 folder it serves: an npm script only when the project's `package.json` defines that same command, otherwise

@@ -301,7 +301,14 @@ function readOptions() {
   } catch (error) {
     if (process.argv.includes('--json'))
       console.log(
-        JSON.stringify({ schemaVersion: 1, command: 'setup', offline: true, ready: false, error: error.message }),
+        JSON.stringify({
+          schemaVersion: 1,
+          command: 'setup',
+          offline: true,
+          ok: false,
+          ready: false,
+          error: error.message,
+        }),
       );
     else console.error(`paqvilo: ${error.message}; use --check for an offline readiness check.`);
     return { error };
@@ -464,6 +471,7 @@ async function main() {
     schemaVersion: 1,
     command: 'setup',
     offline: Boolean(options.check),
+    ok: result.ready && prerequisites.ready,
     ready: result.ready && prerequisites.ready,
     dependencies: result,
     prerequisites,

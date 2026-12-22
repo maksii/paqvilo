@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
@@ -30,6 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPortalRenderer } from './lib/liquid.mjs';
 import { LiquidHash } from './lib/liquid-engine.mjs';
+import { printableText } from '../lense/printable.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_RULES = path.join(HERE, 'lib', 'liquid-conformance-rules.json');
@@ -320,9 +322,9 @@ async function main(argv = toolArguments('liquid-conformance')) {
   await assertDistinctOutput(options.out, [options.suite, options.rules ?? DEFAULT_RULES]);
   const report = await conformance(options);
   let body;
-  if (options.format === 'json') body = JSON.stringify(report, null, 2) + '\n';
+  if (options.format === 'json') body = JSON.stringify(reportResult(report), null, 2) + '\n';
   else if (options.format === 'markdown') body = markdown(report);
-  else body = text(report);
+  else body = printableText(text(report));
   if (options.out) {
     await fs.mkdir(path.dirname(path.resolve(options.out)), { recursive: true });
     await fs.writeFile(options.out, body);
@@ -332,7 +334,7 @@ async function main(argv = toolArguments('liquid-conformance')) {
 
 if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    if (error.usage) console.error(error.message);
+    if (error.usage) console.error(printableText(error.message));
     else reportCliError(error);
     process.exitCode = 2;
   });

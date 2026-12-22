@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import { printable } from '../printable.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { failedResult, jsonRequested, unknownNameError } from '../cli-contract.mjs';
+import { failedResult, helpText, jsonRequested, reportResult, unknownNameError } from '../cli-contract.mjs';
 import { parseOptions, DATAVERSE_OPTIONS, DATAVERSE_COMMAND_OPTIONS } from '../cli-options.mjs';
 import { dataverseCommandHelp } from '../cli-help.mjs';
 import { endOnLostReader } from '../signal-forwarding.mjs';
@@ -79,7 +80,7 @@ const HELP = `paqvilo dataverse — provision schema through Dataverse, then exp
 
 Run paqvilo dataverse <command> --help for what one command does, whether it changes
 the live environment, and exactly the options it accepts; any other option is refused (exit 1).
-All commands accept --json for machine-readable errors. Plans and data reports
+All commands accept --json for machine-readable errors and help. Plans and data reports
 print the full result alongside --out when --json is set.
 Credentials use Windows DPAPI or the macOS Keychain, or an environment-secret reference in
 a connection file. PAC output/tokens are never printed. Registration is not retried
@@ -216,6 +217,7 @@ async function executeDataCommandBody(command, values, connection, client, outpu
           savedTo: path.resolve(values.out),
         }
       : result,
+    result.passed !== false,
   );
   if (result.passed === false) process.exitCode = 2;
 }
@@ -280,7 +282,7 @@ async function executeManifestCommand(command, values, connection, client, outpu
 function publishOrCheckKeys(command, manifest, client, output) {
   if (command === 'publish') return publishManifest(manifest, client).then(output);
   return checkKeys(manifest, client).then((result) => {
-    output(result);
+    output(result, Boolean(result.ready));
     if (!result.ready) process.exitCode = 2;
   });
 }
@@ -311,8 +313,11 @@ async function executeSolutionScoping(manifest, values, client, output) {
 const [command, ...args] = process.argv.slice(2);
 async function main() {
   if (command === undefined || ['--help', '-h'].includes(command)) {
-    parseOptions({ args, options: { help: DATAVERSE_OPTIONS.help, json: DATAVERSE_OPTIONS.json } });
-    console.log(HELP);
+    const { values } = parseOptions({
+      args,
+      options: { help: DATAVERSE_OPTIONS.help, json: DATAVERSE_OPTIONS.json },
+    });
+    console.log(helpText(HELP, values.json));
     return;
   }
   const options = Object.hasOwn(DATAVERSE_COMMAND_OPTIONS, command) ? DATAVERSE_COMMAND_OPTIONS[command] : null;
@@ -331,13 +336,13 @@ async function main() {
   const { values } = parseOptions({ args, options: DATAVERSE_OPTIONS }, { accepted: () => contract.allowed });
   await refuseUnsupportedOptions(command, contract, values);
   if (values.help) {
-    console.log(dataverseCommandHelp(command));
+    console.log(helpText(dataverseCommandHelp(command), values.json));
     return;
   }
   await loadOperations();
   validateCommandValues(command, contract, values);
   await validateFileSelections(command, values);
-  const output = (value) => console.log(JSON.stringify(value, null, 2));
+  const output = (value, ok) => console.log(JSON.stringify(reportResult(value, ok), null, 2));
   const earlyCommand = executeEarlyCommand(command, values, output);
   /* NOSONAR: optional pending promise, awaited only when set */ if (earlyCommand) {
     await earlyCommand;
@@ -379,6 +384,6 @@ async function main() {
       : (fileFailureMessage(error, args) ?? error.message.replace(/[\r\n]+/g, ' '));
   if (jsonRequested(args))
     console.log(JSON.stringify(failedResult(error, error.code ?? 'DATAVERSE_COMMAND_FAILED', message)));
-  else console.error(`paqvilo dataverse: ${message}`);
+  else console.error(printable(`paqvilo dataverse: ${message}`));
   process.exitCode = 1;
 });

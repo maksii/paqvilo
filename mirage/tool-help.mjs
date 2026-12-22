@@ -37,9 +37,11 @@ export const TOOL_HELP = {
       'data-model': 'Data model of a YAML source (default: enhanced for a .powerpages-site export).',
       lcid: 'Language of the column labels (default: 1033).',
       json: 'Print the full report as JSON.',
-      output: 'Also write the JSON report to this file.',
+      summary: 'Print only the counts and the errors; with --json as JSON.',
+      output: 'Also write the full JSON report to this file, with --summary too.',
       'no-cache': 'Do not read or write the parse cache under .paqvilo.',
       'all-fields': 'List the columns of every table, not only of those the portal uses.',
+      timings: 'Also report generatedAt, the duration of each step and the use of the parse cache (summary.timings).',
     },
     exit: '0 reported; 1 failure.',
   },
@@ -74,8 +76,9 @@ export const TOOL_HELP = {
     options: {
       ...catalogueHelp,
       portal: 'Exported portal source directory (instead of --site).',
-      out: 'Also write the JSON report to this file.',
+      out: 'Also write the full JSON report to this file, with --summary too.',
       json: 'Print the report as JSON.',
+      summary: 'Print only the counts and the errors; with --json as JSON.',
       'include-inactive': 'Also scan inactive records.',
       sources: 'Add a list of the sources with the tag and output counts of each.',
       strict: 'Exit 1 when an unsupported construct is found.',
@@ -340,6 +343,21 @@ export const TOOL_HELP = {
     },
     exit: '0 success; 1 failure; 2 a refused filter or setting.',
   },
+  operations: {
+    purpose: 'List the backend operations of a running local runtime with their effective modes, or change modes.',
+    syntax: 'list|set [KEY --mode MODE] [--uploaded-assemblies clr|placeholder|default] [options]',
+    options: {
+      ...catalogueHelp,
+      origin: 'Address of the runtime, such as http://127.0.0.1:8787 (instead of a site or --project).',
+      project: 'Project file whose running runtime is used (instead of a site).',
+      kind: 'list: only operations of this kind; set: refuse an operation of another kind.',
+      mode: 'set KEY: placeholder, mock, exported, handler, disabled or clr; default removes the choice.',
+      'uploaded-assemblies':
+        'set: mode of every plug-in step that runs an uploaded assembly; default removes the choices.',
+      json: 'Print { schemaVersion, ok, command, origin } with operations (list) or applied and skipped (set).',
+    },
+    exit: '0 success; 1 failure.',
+  },
 };
 
 function optionLine(name, key, { type, label, multiple, default: fallback }) {
@@ -354,6 +372,9 @@ function optionLine(name, key, { type, label, multiple, default: fallback }) {
   return `  ${flag}  ${text.replace(/\.$/, () => ending)}`;
 }
 
+/** The option line of a command that prints no JSON result: beside --help, --json is accepted everywhere. */
+export const HELP_JSON_LINE = '  --json  print this help as JSON (with --help)';
+
 /** One tool's help: usage, purpose, every option its parser accepts and its exit status. */
 export function toolHelp(name) {
   const { purpose, syntax, exit } = TOOL_HELP[name];
@@ -366,6 +387,7 @@ export function toolHelp(name) {
     ...Object.entries(TOOL_SCHEMAS[name])
       .filter(([key]) => key !== 'help')
       .map(([key, option]) => optionLine(name, key, option)),
+    ...(TOOL_SCHEMAS[name].json ? [] : [HELP_JSON_LINE]),
     '  -h, --help  Show this help.',
     '',
     `Exit status: ${exit}`,

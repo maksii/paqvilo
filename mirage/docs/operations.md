@@ -118,6 +118,29 @@ every other override. The administration token applies as for the other writes.
 
 The answer is `{ ok, applied: [{ key, mode }], skipped: [{ key, reason }] }`, where `mode` is the mode after the change.
 
+### From the command line
+
+`paqvilo mirage operations` lists and changes the operations of a running runtime, on both hosts. Select the runtime
+with the catalogue site (`--config`, `--site`), with `--project FILE` or with `--origin http://127.0.0.1:PORT`.
+
+```sh
+npx --no-install paqvilo mirage operations list --site portal --kind plugin-step --json
+npx --no-install paqvilo mirage operations set cloud-flow:11111111-1111-4111-8111-111111111111 --mode placeholder
+npx --no-install paqvilo mirage operations set --uploaded-assemblies placeholder
+```
+
+- `list` shows each operation's effective `mode` and what chose it. In JSON `modeSource` is `state` (a choice in `/_sim/`,
+  its API or this command, or a running companion service), `profile`, `site` (the `operations` setting), `pack`,
+  `uploadedAssemblies` (that setting) or `default`. `--kind` is `cloud-flow`, `plugin-step` or `server-logic`.
+- `set KEY --mode MODE` changes one operation and keeps its mock answer, action choices and activation. `default`
+  removes the choice, so the next source in [the order above](#default-modes) applies again.
+- `set --uploaded-assemblies clr|placeholder|default` changes only the steps that run an uploaded assembly. Steps that
+  cannot take the mode are listed in `skipped` with the reason.
+- An unknown key, kind or mode is refused and names the closest one. A mode the operation cannot run is refused with the
+  runtime's reason. Nothing is changed then.
+
+The command changes the runtime's state only, never the sources or a live environment.
+
 ## Execution boundary
 
 Imported routes keep their exported web-role checks, and local data access applies the current identity and table

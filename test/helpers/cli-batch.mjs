@@ -76,8 +76,7 @@ for (const route of routes) {
   const refusal = await probe([...words, '--invented-bogus']);
   const json = await probe([...words, '--invented-bogus', '--json']);
   const beside = await probe([...words, '--invented-bogus', '--help']);
-  const jsonHelp =
-    words[0] === 'lense' && words[1] !== 'setup' ? await probe([...words, '--help', '--json']) : undefined;
+  const jsonHelp = await probe([...words, '--help', '--json']);
   const missing = words[0] === 'dataverse' ? await probe([...words, '--json']) : undefined;
   console.log(JSON.stringify({ route, help, refusal, json, beside, jsonHelp, missing }));
 }

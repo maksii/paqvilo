@@ -1,6 +1,7 @@
 import { failedResult, jsonRequested } from '../lense/cli-contract.mjs';
 import { fileFailureMessage } from '../lense/file-failure.mjs';
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import { printableText } from '../lense/printable.mjs';
 import { endOnLostReader } from '../lense/signal-forwarding.mjs';
 
 /** Whether the tool at `moduleUrl` runs as its own program. One that does ends quietly when its output has no reader. */
@@ -46,5 +47,5 @@ export function reportCliError(
 ) {
   const failure = failedMirageCommand(error, args);
   if (jsonRequested(args)) stdout.write(`${JSON.stringify(failure)}\n`);
-  else stderr.write(`${failure.error.message}\n`);
+  else stderr.write(`${printableText(failure.error.message)}\n`);
 }

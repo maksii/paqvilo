@@ -203,3 +203,23 @@ test('mirage preflight exits 2 on an invocation error', commandBatch(3), async (
   assert.equal(serve.status, 1, serve.stdout + serve.stderr);
   assert.deepEqual(await fs.readdir(stateDir), []);
 });
+
+// serve runs every portal of a project and gives each its own folder below that of --state (docs/cli.md).
+test('preflight reads the state file that serve uses for --state', commandBatch(3), async (t) => {
+  const { root, portal, run } = await fixture(t);
+  const project = path.join(root, 'project.json');
+  const portals = ['side', 'main'].map((id) => ({ id, path: portal }));
+  await write(root, {
+    'project.json': JSON.stringify({ version: 2, defaultPortal: 'main', portals }),
+    'given/main/state.json': '{broken',
+  });
+  const state = path.join(root, 'given', 'state.json');
+  const [every, side, main] = await Promise.all([
+    run('--project', project, '--state', state),
+    run('--project', project, '--state', state, '--portal', 'side'),
+    run('--project', project, '--state', state, '--portal', 'main'),
+  ]);
+  assert.equal(every.status, 2, every.stdout + every.stderr);
+  assert.ok(every.stderr.includes(path.join('given', 'main', 'state.json')), every.stderr);
+  assert.deepEqual([side.status, main.status], [0, 0], 'a selected portal uses the file as given');
+});

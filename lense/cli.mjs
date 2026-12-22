@@ -11,6 +11,7 @@ import {
 import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
 import { errorDetails, jsonRequested, unknownNameError } from './cli-contract.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
+import { printableText } from './printable.mjs';
 
 endOnLostReader();
 
@@ -92,9 +93,12 @@ Other
                     audit: check every configured environment of each site offline
   --mirage          doctor: also gate Sources diagnostics and Mirage configuration
   --lint-profiles   doctor: lint all exported deployment-profiles as warnings
+  --timings         doctor: also report how long the check of each site took (elapsedMs)
   --fail-on <none|error|warning|hint> doctor/analyze: static analysis threshold
   --analysis-limit <ceiling>=<n> doctor/analyze: raise or lower one static analysis ceiling (repeatable)
                     doctor defaults to none (advisory); analyze defaults to error
+  --summary         list/doctor/analyze/audit: only the verdict, the number of findings and the errors
+  --min-severity <error|warning|hint> doctor/analyze: leave out the findings below this severity
   --json            list/map/status/doctor/analyze/audit/resources/verify/agent: machine readable output;
                     mirage (except dev) and model-driven inspect too
   --event-cursor <token> model-driven inspect: continue its source event registration report
@@ -147,6 +151,10 @@ Mirage and model-driven projects
                     deep also allows schema changes
   --solution-root <dir> mirage: add a solution source root (repeatable; default:
                     mirage.solutionRoots, else unpacked solutions next to the portal repository)
+  --solution-order <derived|explicit> mirage inspect: derive the layer order (default) or keep the listed one
+  --data-model <standard|enhanced> mirage inspect: data model of a YAML source
+                    (a .powerpages-site export defaults to enhanced)
+  --deployment-profile <name> mirage inspect: exported Pages deployment profile to apply
   --resource-map <file> model-driven: JSON version 1 resources [{path,resource}] binding
                     observed native PCF paths to declared Solution component resources
   --local-simulation  model-driven: loopback-only panel workflow; no remote targets
@@ -200,7 +208,7 @@ try {
         error: errorDetails(err, code),
       }),
     );
-  else console.error(`paqvilo: ${err.message}`);
+  else console.error(printableText(`paqvilo: ${err.message}`));
   process.exit(1);
 }
 
@@ -208,7 +216,13 @@ const command = positionals[0];
 if (values.json || command === 'agent') {
   const print = console.log.bind(console);
   console.log = (value) => print(jsonEnvelope(value, { command, positionals }));
-}
+} else
+  // Names, messages and paths of a source are untrusted text for a terminal, in every text report and failure.
+  for (const stream of ['log', 'error']) {
+    const print = console[stream].bind(console);
+    console[stream] = (...values) =>
+      print(...values.map((value) => (typeof value === 'string' ? printableText(value) : value)));
+  }
 if (command === undefined) {
   const suppliedOptions = Object.keys(values).filter((option) => !['json', 'help'].includes(option));
   if (suppliedOptions.length && !values.help) {

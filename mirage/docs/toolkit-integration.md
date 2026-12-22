@@ -117,6 +117,30 @@ For the in-process API, pass `additionalPortals: [{ sourceDir: readerSource, por
 Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent. Inspect
 `simulator.additionalPortals` for the other listeners and call `close()` on any handle to close the whole group.
 
+## What status shows
+
+Under each runtime, `status` prints what it runs, and the same facts are in `sessions[].running` of `status --json`:
+
+```text
+profile billing · persona manager · plug-ins clr (steps: 4 clr, 1 placeholder) · companions ready (worker) · up 5m 12s · paqvilo 1.0.0
+configuration changed since start (uploadedAssemblies): restart needed
+```
+
+- `profile` is the [startup profile](data-packs.md#startup-profiles), or `none`.
+- `persona` is the profile's default persona, else the configured visitor, else `anonymous`. A standalone runtime has no
+  portal visitor and prints none.
+- `plug-ins` is the `uploadedAssemblies` setting and how the registered steps run now, with the choices made in `/_sim/`.
+- `companions` lists the [companion services](data-packs.md#companion-services) and whether they are `starting`, `ready`
+  or `stopped`.
+- The second line appears when the catalogue, `paqvilo.config.local.yml` or the project file no longer give the settings
+  the runtime was started with (`running.configuration.settings` names them, never their values). Files that can no
+  longer be loaded are reported as well. Stop the runtime and start it again. Data packs and Solution files are not part
+  of this check: the runtime reloads them or reports their drift itself.
+
+`start`, `dev` and [`whoami`](runtime-identity.md#what-it-runs) print the same facts; `whoami` adds the state file. A
+runtime that does not answer is listed with what its discovery record said when it started, without the configuration
+check. A stopped runtime is not listed.
+
 ## Which runtimes status and stop select
 
 With `--project F`, `status` and `stop` select the runtimes started for F. Otherwise they select the catalogue site
@@ -129,6 +153,15 @@ A `--runtime model-driven` or `--runtime dataverse-api` start for a catalogue si
 `status --site` and `stop --site` find it. A `--runtime` start with none of `--config`, `--site` and `--project` belongs
 to the folder it was started in: `status` and `stop` without selectors select it there, so a bare `stop` stops it.
 `status` labels each runtime with the site it was started for (`[a]`), also when two sites share a source folder.
+
+`stop` with `--port` also selects the runtime recorded for that site or project on that port when its runtime kind,
+source or project was changed in the files since the start. A site that was renamed or removed since the start
+is still selected by its old name.
+
+`stop` ends a runtime only when its record confirms every selector you give: `--config`, `--site`, `--project`,
+`--portal`, `--repo` (or `PAQVILO_REPO`), `--env`, `--source-profile`, `--source`, `--runtime`, `--state`,
+`--solution-root` and `--port`. For a member of a shared organization, `--port` is that member's own port. A runtime
+started by an earlier version has no environment in its record, so stop it without `--env`.
 
 `stop` acts only on selected background runtimes whose ownership it can verify on this host. Both commands report
 other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.

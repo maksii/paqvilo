@@ -606,6 +606,7 @@ import {
   sameToken,
 } from './lib/admin-origin.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './lib/runtime-identity.mjs';
+import { RUNNING, runningSummary } from './lib/running-summary.mjs';
 
 // Organization.BlockedAttachments default ("Block files by extension":
 // https://learn.microsoft.com/power-apps/developer/data-platform/files-images-overview).
@@ -1284,6 +1285,8 @@ async function startSimulator(options) {
   deploymentProfiles,
   onShutdown,
   onStartup,
+  // Whether the configuration files changed since the start (lib/configuration-watch.mjs); the CLI passes it.
+  configurationCheck = null,
   richTextCompatibility: richTextCompatibilityOverride,
   // Per-site observed configuration ({ loginPath, evidence }; lib/project-config.mjs).
   observed: observedOption = null,
@@ -5381,6 +5384,31 @@ async function startSimulator(options) {
       ...packState.drift(),
       ...diagnostics.list(),
     ].map(withSeverity);
+  // The startup profile's persona (found once, at startup), else the configured visitor; all null when anonymous.
+  let startupPersona = null;
+  const defaultPersona = () => {
+    if (startupPersona) return startupPersona;
+    const { contactId, id } = config().identity ?? {};
+    const contact = contactId ?? id ?? null;
+    return { key: null, contactId: contact, name: contact ? (contactRow(contact)?.fullname ?? null) : null };
+  };
+  const running = () =>
+    runningSummary({
+      instance: { ...runtimeIdentity.instance(), uptimeSeconds: runtimeIdentity.uptimeSeconds() },
+      stateFile,
+      startupPreset,
+      persona: defaultPersona(),
+      uploadedAssemblies: settingOptionsRest.uploadedAssemblies,
+      operations: organizationHost.operations(),
+      services: startupProfile?.companionServices,
+    });
+  // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
+  const statusAnswer = async ({ summary } = {}) => {
+    const payload = statusPayload();
+    if (summary) return payload;
+    const now = running();
+    return { ...payload, running: { ...now, configuration: (await configurationCheck?.()) ?? null } };
+  };
   /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
   const statusPayload = () => {
     const state = store.snapshot({ sections: ['settings', 'simulator'] });
@@ -6059,7 +6087,7 @@ async function startSimulator(options) {
     jsonObjectBody,
     change,
     csrf: () => adminToken,
-    status: statusPayload,
+    status: statusAnswer,
     statusChunks: (value) => statusResponseChunks(value, recordCapabilitiesSummary),
     dataverseAdmin,
     staffSession,
@@ -11368,7 +11396,10 @@ async function startSimulator(options) {
     startupPreset.datasets = datasets.map(({ id }) => id);
     startupPreset.appliedDatasets = addedDatasets;
   }
-  if (startupProfile?.defaultPersona) findPersona(startupProfile.defaultPersona);
+  if (startupProfile?.defaultPersona) {
+    const { key, contactId = null, name = null } = findPersona(startupProfile.defaultPersona);
+    startupPersona = { key, contactId, name };
+  }
   bootstrapTimings.presetMs = Math.round(performance.now() - bootstrapStageAt);
   if (personaInstance) {
     const state = store.snapshot(undefined, { forkTables: true });
@@ -12053,6 +12084,7 @@ async function startSimulator(options) {
     // This runtime's instance (id, name, start, host, container) and its identity document (GET /.well-known/paqvilo).
     instance: runtimeIdentity.instance(),
     identity: () => identityDocument('portal'),
+    [RUNNING]: running,
     ...(settingOptionsRest.selectedPluginRoot
       ? { selectedPluginBuilds: () => structuredClone(solutionMetadata.plugins.selectedBuilds) }
       : {}),
@@ -12119,7 +12151,7 @@ async function startSimulator(options) {
     close,
   };
   if (portalGroup)
-    for (const method of ['state', 'applyPreset', 'preflight', 'signIn', 'reload', 'close'])
+    for (const method of ['state', 'applyPreset', 'preflight', 'signIn', 'reload', 'close', RUNNING])
       simulator[method] = portalGroup.bind(simulator[method]);
   // The sites of a shared organization resume its saved work together, once every site is ready (createPortalGroup).
   else organizationHost.resume();

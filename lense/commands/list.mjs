@@ -12,7 +12,7 @@ import {
   sourceEnvironment,
 } from '../config.mjs';
 import { hasSourceProfiles, sourceSelectionText, selectedPluginBuilds } from '../source-reports.mjs';
-import { printable } from '../mirage-identity.mjs';
+import { printable } from '../printable.mjs';
 import { detectFormat } from '../portal-model.mjs';
 import { browserProfileInfo, validateBrowserProfile } from '../browser-profile.mjs';
 import { catalogueReport } from '../resolved-catalogue.mjs';
@@ -21,6 +21,7 @@ import { inventoryCounts } from '../model-driven.mjs';
 import { miragePaths } from './mirage.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { findingSummary, fittingEntries, plural, summaryLines } from '../findings.mjs';
 
 const chooseLazily = (condition, yes, no) => {
   if (condition()) return yes();
@@ -347,6 +348,94 @@ function printListJson({
   );
 }
 
+/** What is wrong with the selection, the sources of every site and the browser profile, each message once. */
+function listFindings({ usable, problem, problemCode, sites, profileInfo }) {
+  const selection = usable ? null : (problem ?? 'No usable site and environment');
+  const found = [
+    [problemCode, selection],
+    ...sites.flatMap((site) => [
+      ['source_unavailable', site.sourceError],
+      ...site.environments.map((env) => ['source_unavailable', env.sourceError]),
+      ['inventory_failed', site.inventory?.error],
+    ]),
+    ['browser_profile', profileInfo?.problem],
+  ].filter(([, message]) => message);
+  const seen = new Map(found.toReversed().map(([code, message]) => [message, code]));
+  return [...seen].toReversed().map(([message, code]) => ({ severity: 'error', code, message: printable(message) }));
+}
+
+const summarizedSite = ({ name, source, format, defaultEnv, environments, mirageOnly, inventory }) => ({
+  name,
+  source,
+  format,
+  defaultEnv,
+  environments: environments.map((env) => ({
+    name: env.name,
+    url: env.url,
+    ...(env.caution ? { caution: true } : {}),
+  })),
+  mirageOnly,
+  ...(inventory?.components ? { components: inventory.components } : {}),
+});
+
+/** The sites a summary has room for, the one in effect first. */
+const fittingSites = (sites, inEffect) =>
+  fittingEntries(sites.map(summarizedSite), ({ name }) => name === inEffect?.siteName);
+
+/** `list --summary --json`: the choices and the selection, without the resolved settings of every site. */
+function printListSummaryJson({
+  usable,
+  problemCode,
+  problem,
+  writesFiles,
+  catalogue,
+  sites,
+  inEffect,
+  coverage,
+  findings,
+}) {
+  const listed = fittingSites(sites, inEffect);
+  const report = {
+    schemaVersion: 1,
+    command: 'list',
+    ok: usable,
+    errors: usable ? [] : [{ code: problemCode, message: problem ?? 'No usable site and environment' }],
+    offline: true,
+    writesFiles: [...writesFiles],
+    sourceRoot: catalogue.sourceRoot,
+    sites: listed,
+    omittedSites: sites.length - listed.length,
+    inEffect: inEffect && {
+      site: inEffect.siteName,
+      env: inEffect.envName,
+      url: inEffect.origin,
+      source: inEffect.sourceDir,
+      scope: inEffect.site.scope,
+      baseline: inEffect.site.markup.baseline,
+    },
+    coverage: { mode: coverage.mode, ready: coverage.ready, configuredTargetCount: coverage.configuredTargetCount },
+    problem,
+    findingSummary: findingSummary(findings),
+  };
+  console.log(JSON.stringify(report, null, 2));
+}
+
+function printListSummaryText({ sites, inEffect, usable, problem, rel, findings }) {
+  const listed = new Set(fittingSites(sites, inEffect).map(({ name }) => name));
+  for (const site of sites.filter(({ name }) => listed.has(name))) {
+    const mark = inEffect?.siteName === site.name ? '*' : ' ';
+    const environments = site.environments.map((env) => env.name).join(', ') || 'no environments';
+    console.log(
+      `${mark} ${site.name}  ${site.source ? rel(site.source) : ''}   [${siteDisplayState(site)}]  ${environments}`,
+    );
+  }
+  const omitted = sites.length - listed.size;
+  if (omitted) console.log(`  ${plural(omitted, 'site')} not listed: run without --summary`);
+  if (inEffect) console.log(`in effect:  ${inEffect.siteName} @ ${inEffect.envName}  ${inEffect.origin}`);
+  else console.log(`in effect:  ${usable ? 'no Lense target' : 'nothing usable'} - ${problem}`);
+  for (const line of summaryLines(findingSummary(findings))) console.log(line);
+}
+
 function siteDisplayState(site) {
   if (site.sourceError) return 'source selection unavailable';
   return chooseLazily(
@@ -592,6 +681,12 @@ export default async function list(_cfg, args) {
   const profileInfo = inEffect ? listedProfileInfo(inEffect) : null;
   const settings = safeSettings(catalogue);
 
+  if (args.summary) {
+    const findings = listFindings({ usable, problem, problemCode, sites, profileInfo });
+    const summary = { usable, problemCode, problem, writesFiles, catalogue, sites, inEffect, coverage, findings, rel };
+    (args.json ? printListSummaryJson : printListSummaryText)(summary);
+    return usable ? 0 : 1;
+  }
   if (args.json) {
     let resolved;
     try {

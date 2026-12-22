@@ -16,6 +16,7 @@ import { checkMirageSyntax, parseMirageOptions, MIRAGE_COMMAND_OPTIONS } from '.
 import { MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, MIRAGE_TOOLS } from '../../mirage/tool-registry.mjs';
 import { TOOL_ACTIONS, parseToolCommand, parseToolHelp } from '../../mirage/tool-options.mjs';
 import { checkTraceSyntax } from '../../mirage/trace-options.mjs';
+import { checkOperationsSyntax } from '../../mirage/operations-options.mjs';
 
 const optionsOf = (options) => (args) => parseOptions({ args, options });
 const roots = {
@@ -81,8 +82,10 @@ function parseTool(command, args) {
   if (positional && !parsed.values.help && !TOOL_ACTIONS[command].includes(action))
     throw new Error('Expected an action of mirage ' + command);
   if (command === 'trace' && !parsed.values.help) checkTraceSyntax(action, rest, parsed.values);
+  if (command === 'operations' && !parsed.values.help) checkOperationsSyntax(parsed.positionals, parsed.values);
   const route = ['mirage', command, action].filter(Boolean).join(' ');
-  return checked(route, { ...parsed, positionals: rest }, null, command === 'trace' && action === 'show' ? 1 : 0);
+  const values = ['mirage trace show', 'mirage operations set'].includes(route) ? 1 : 0;
+  return checked(route, { ...parsed, positionals: rest }, null, values);
 }
 
 function parseMirage(argv) {
@@ -120,7 +123,7 @@ export function parseInvocation(argv) {
   const root = Object.hasOwn(roots, group) ? group : group + ' ' + command;
   if (Object.hasOwn(roots, root))
     return checked(root, roots[root](argv.slice(root.split(' ').length)), null, root === 'init' ? 1 : 0);
-  if (['mirage', 'lense'].includes(group) && ['--version', '-v'].includes(command) && !args.length)
+  if (['mirage', 'lense', 'dataverse'].includes(group) && ['--version', '-v'].includes(command) && !args.length)
     return { route: group };
   if (group === 'lense') return parseLense(argv);
   if (group === 'mirage') return parseMirage(argv);
@@ -132,5 +135,6 @@ export function parseInvocation(argv) {
     return checked(group, parseOptions({ args, options: { ...options, json: DATAVERSE_OPTIONS.json } }));
   }
   options.version = { type: 'boolean', short: 'v' };
+  if (argv.includes('--help')) options.json = LENSE_OPTIONS.json;
   return checked('paqvilo', parseOptions({ args: argv, options }));
 }

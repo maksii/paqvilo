@@ -31,9 +31,11 @@ export const TOOL_SCHEMAS = {
     'data-model': string('standard|enhanced'),
     lcid: string('N'),
     json: flag(),
+    summary: flag(),
     output: string('FILE'),
     'no-cache': flag(),
     'all-fields': flag(),
+    timings: flag(),
     help: flag(),
   },
   'parity-suite': {
@@ -162,6 +164,7 @@ export const TOOL_SCHEMAS = {
     portal: string('DIR'),
     out: string('FILE'),
     json: flag(),
+    summary: flag(),
     'include-inactive': flag(),
     sources: flag(),
     strict: flag(),
@@ -267,6 +270,16 @@ export const TOOL_SCHEMAS = {
     json: flag(),
     help: { ...flag(), short: 'h' },
   },
+  operations: {
+    ...catalogue,
+    origin: string('LOOPBACK_ORIGIN'),
+    project: string('FILE'),
+    kind: string('cloud-flow|plugin-step|server-logic'),
+    mode: string('MODE'),
+    'uploaded-assemblies': string('clr|placeholder|default'),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
 };
 
 // Kept here with node:fs and node:url only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
@@ -360,6 +373,7 @@ const TOOL_PATHS = {
   },
   'portal-matrix': { ...catalogueInputs, project: 'file', samples: 'dir' },
   trace: { config: 'file', project: 'file' },
+  operations: { ...catalogueInputs, project: 'file' },
 };
 
 /** Refuses a tool's missing input file or directory in one line naming the option and the path. */
@@ -450,7 +464,11 @@ export const TOOL_ACTIONS = {
   data: ['generate', 'scaffold'],
   'baseline-suite': ['capture', 'compare'],
   trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
+  operations: ['list', 'set'],
 };
+
+/** How many values follow an action; every action not named here takes none. */
+const actionValues = (name, action) => ({ 'trace show': 1, 'operations set': 1 })[`${name} ${action}`] ?? 0;
 
 /** Syntax only: required operational inputs may be omitted, and no input is resolved. */
 export function parseToolHelp(name, args) {
@@ -460,7 +478,7 @@ export function parseToolHelp(name, args) {
     const [action, ...rest] = parsed.positionals;
     const actions = TOOL_ACTIONS[name];
     const known = actions.includes(action);
-    if (!known || rest.length > (name === 'trace' && action === 'show' ? 1 : 0))
+    if (!known || rest.length > actionValues(name, action))
       throw unknownNameError(
         `Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}. Choose ${actions.join(', ')}.`,
         { kind: 'action', name: action, names: known ? [] : actions },

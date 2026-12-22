@@ -5,12 +5,14 @@
  * browser (signed-in identity) or a cookie-free request/owned headless browser
  * (anonymous). Every saved value passes through normalisation and redaction.
  */
+import { printableText } from '../lense/printable.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
 import { observeDocumentCommits } from './lib/document-commits.mjs';
 import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
@@ -5475,12 +5477,12 @@ async function reclassifyMainReport(values, sourceOptions) {
   await fs.writeFile(path.join(path.dirname(values.reclassify), 'summary.md'), summaryMarkdown(report));
   console.log(
     JSON.stringify(
-      {
+      reportResult({
         report: path.resolve(values.reclassify),
         totals: report.totals,
         deltaClasses: report.deltaClasses,
         owners: report.owners,
-      },
+      }),
       null,
       2,
     ),
@@ -5770,20 +5772,15 @@ async function finishMainReport(report, owned, values, site, catalogue, ids) {
   if (catalogue) report.runtime.catalogue = catalogue;
   report.idsSupplied = ids ? Object.keys(ids).sort(/* NOSONAR: preserve default string coercion */) : [];
   await fs.writeFile(report.report, JSON.stringify(report, null, 2));
-  console.log(
-    JSON.stringify(
-      {
-        report: report.report,
-        totals: report.totals,
-        deltaClasses: report.deltaClasses,
-        owners: report.owners,
-        localDataUnchanged: report.localDataUnchanged,
-      },
-      null,
-      2,
-    ),
-  );
   process.exitCode = report.scenarios.some((scenario) => scenario.verdict === 'error') ? 2 : 0;
+  const written = {
+    report: report.report,
+    totals: report.totals,
+    deltaClasses: report.deltaClasses,
+    owners: report.owners,
+    localDataUnchanged: report.localDataUnchanged,
+  };
+  console.log(JSON.stringify(reportResult(written, process.exitCode === 0), null, 2));
 }
 
 async function cleanupMainResources(identity, live, anonymousCdp, browser, owned) {
@@ -5797,7 +5794,7 @@ async function cleanupMainResources(identity, live, anonymousCdp, browser, owned
 
 if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    console.error(cliMessage(error));
+    console.error(printableText(cliMessage(error)));
     process.exitCode = error.exitCode ?? 1;
   });
 }

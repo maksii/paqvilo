@@ -1065,6 +1065,11 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
 - `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `codeApps`, `powerPages`, `dataverseApi` and
   `dataverseAuthority` addresses, each `null` when the runtime does not serve it.
 - `modelDrivenApps`: the imported model-driven apps as `{ id, uniqueName, name }`.
+- `running`: `version`, `startedAt`, `uptimeSeconds`, `profile`, `persona` (`key`, `contactId`, `name`; `null` on the
+  standalone host), `plugins` (`uploadedAssemblies`, and `steps` counted by mode), `companions` (`state`, `services`, or
+  `null`), `stateFile` and `configuration` (`changed`, the changed `settings` names, `loadable: false` when the files
+  cannot be loaded; `null` when the runtime was not started by the command line from a configuration file). `?summary=1`
+  leaves it out.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.

@@ -1,5 +1,7 @@
+import { printable, printableText } from '../printable.mjs';
 import { isEntryPoint } from '../entry-point.mjs';
 import path from 'node:path';
+import { failedResult, helpText } from '../cli-contract.mjs';
 import { parseInitOptions } from '../cli-options.mjs';
 import { choose } from '../prompt.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
@@ -85,13 +87,16 @@ function readyCheckCommand(report, config) {
   return paqviloCommand(['init', '--check'], { extra: [report.directory, ...(config ? ['--config', catalogue] : [])] });
 }
 
+/** Prints a text report; file names and messages of the project are untrusted text for a terminal. */
+const print = (text) => console.log(printableText(text));
+
 function printReadyReport(report, config) {
   const fallback = `Complete this item; run ${readyCheckCommand(report, config)} for file:line guidance.`;
   for (const group of ['completion', 'adoption', 'paths'])
     for (const item of report[group].diagnostics)
-      console.log(`${item.file ?? '.'}${item.line ? ':' + item.line : ''}: [${item.code}] ${item.action ?? fallback}`);
+      print(`${item.file ?? '.'}${item.line ? ':' + item.line : ''}: [${item.code}] ${item.action ?? fallback}`);
   for (const site of report.doctor.sites)
-    console.log(
+    print(
       `${site.ready ? 'READY' : 'ERROR'} ${site.site}: offline Lense/Sources/Mirage checks; ${site.profiles.filter((profile) => !profile.valid).length} invalid profile(s).`,
     );
   if (!report.doctor.ok) {
@@ -102,9 +107,9 @@ function printReadyReport(report, config) {
       extra: ['--all', '--mirage'],
       config: catalogue,
     });
-    console.log(`Offline doctor gate failed; run ${doctor} for detailed local diagnostics.`);
+    print(`Offline doctor gate failed; run ${doctor} for detailed local diagnostics.`);
   }
-  console.log(
+  print(
     report.ok
       ? 'Configured project is ready for local preview and acceptance checks.'
       : 'Configured project is not ready.',
@@ -113,28 +118,26 @@ function printReadyReport(report, config) {
 
 function printCheckReport(report) {
   for (const item of report.todo)
-    console.log(
-      `${item.file}${item.line ? ':' + item.line : ''}: ${item.severity ?? 'error'} [${item.kind}] ${item.text}`,
-    );
-  console.log(report.ok ? 'Project scaffold is complete.' : `${report.todo.length} unfinished scaffold item(s).`);
+    print(`${item.file}${item.line ? ':' + item.line : ''}: ${item.severity ?? 'error'} [${item.kind}] ${item.text}`);
+  print(report.ok ? 'Project scaffold is complete.' : `${report.todo.length} unfinished scaffold item(s).`);
 }
 
 function printGeneratedReport(report) {
-  console.log(
+  print(
     `Project: ${report.directory}\nCreated ${report.created.length}, updated ${report.updated?.length ?? 0}, skipped ${report.skipped.length} file(s).`,
   );
-  for (const file of report.skipped) console.log(`Kept existing: ${file}`);
-  for (const item of report.conflicts ?? []) console.log(`Kept edited ${item.file}; review ${item.generated}.`);
+  for (const file of report.skipped) print(`Kept existing: ${file}`);
+  for (const item of report.conflicts ?? []) print(`Kept edited ${item.file}; review ${item.generated}.`);
   for (const change of report.scriptChanges ?? []) {
-    console.log(
+    print(
       `Script ${change.action}: ${change.name}${change.requiresReview ? ' (preserve custom command; manual review)' : ''}. ${change.reason}`,
     );
-    if (change.proposed) console.log(`  Proposed: ${change.proposed}`);
+    if (change.proposed) print(`  Proposed: ${change.proposed}`);
   }
   for (const warning of report.pathWarnings ?? [])
-    console.log(`${warning.file}: [${warning.code}] ${warning.field}: ${warning.action}`);
-  if (typeof report.adoption === 'string') console.log(report.adoption);
-  if (report.next) console.log(`Next: ${report.next.join(' → ')}`);
+    print(`${warning.file}: [${warning.code}] ${warning.field}: ${warning.action}`);
+  if (typeof report.adoption === 'string') print(report.adoption);
+  if (report.next) print(`Next: ${report.next.join(' → ')}`);
 }
 
 async function generateInitProject(directory, values) {
@@ -170,7 +173,7 @@ async function generateInitProject(directory, values) {
 export async function runInit(args = process.argv.slice(2)) {
   const { values, positionals } = parseInitOptions(args);
   if (values.help) {
-    console.log(INIT_HELP);
+    console.log(helpText(INIT_HELP, values.json));
     return 0;
   }
   validateInitPositionals(positionals);
@@ -202,14 +205,8 @@ if (isEntryPoint(import.meta.url)) {
     })
     .catch((error) => /* NOSONAR: module-level promise chain must not block evaluation */ {
       if (process.argv.includes('--json'))
-        console.log(
-          JSON.stringify({
-            schemaVersion: 1,
-            ok: false,
-            error: { code: error.code ?? 'INIT_FAILED', message: error.message },
-          }),
-        );
-      else console.error(`paqvilo init: ${error.message.replace(/[\r\n]+/g, ' ')}`);
+        console.log(JSON.stringify(failedResult(error, error.code ?? 'INIT_FAILED')));
+      else console.error(printable(`paqvilo init: ${error.message.replace(/[\r\n]+/g, ' ')}`));
       process.exitCode = 1;
     });
 }

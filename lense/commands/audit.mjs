@@ -2,8 +2,7 @@ import { loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
 import { PortalModel } from '../portal-model.mjs';
 import { auditResources } from '../resource-audit.mjs';
 import { auditCodeComponents } from '../pcf-audit.mjs';
-
-const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+import { plural, sortFindings, summarizedErrors, summarizeSites, summaryLines, totalLines } from '../findings.mjs';
 
 // One code component finding as an audit warning: "<file>: <code> (<name>): <reason>".
 function codeComponentWarning(finding) {
@@ -56,7 +55,40 @@ async function auditSite(args, catalogue, site, env = args.env) {
   }
 }
 
-function printReports(reports) {
+/** The findings of one site: what could not be read, then the resources without a mapping, then the warnings. */
+function auditFindings(item) {
+  const unmapped = item.resources.filter(({ status }) => status === 'gap' || status === 'blocked');
+  return sortFindings([
+    ...item.errors.map((error) => ({
+      severity: 'error',
+      code: error.code ?? 'AUDIT_ERROR',
+      file: error.relativePath,
+      message: error.reason,
+      shown: `ERROR: ${error.relativePath ?? ''}: ${error.reason}`,
+    })),
+    ...unmapped.map(({ status, id, reason }) => ({
+      severity: 'warning',
+      code: status,
+      message: `${id}: ${reason}`,
+      shown: `${status.toUpperCase()}: ${id}: ${reason}`,
+    })),
+    ...(item.diagnostics ?? []).map(({ code, relativePath, reason }) => ({
+      severity: 'warning',
+      code,
+      message: `${relativePath}: ${reason}`,
+      shown: `WARNING: ${relativePath}: ${reason}`,
+    })),
+    ...(item.warnings ?? []).map((warning) => ({
+      severity: 'warning',
+      code: 'AUDIT_WARNING',
+      message: warning,
+      shown: `WARNING: ${warning}`,
+    })),
+  ]);
+}
+
+/** Prints the sites. With --summary they are the entries of summarizeSites, and `totals` counts all of them. */
+function printReports(reports, totals) {
   console.log('Independent offline resource inventory (mapping does not prove browser coverage)');
   for (const item of reports) {
     if (item.skipped) {
@@ -68,13 +100,24 @@ function printReports(reports) {
       summary = `${item.totals.mapped}/${item.totals.resources} mapped, ${item.totals.blocked} blocked, ${plural(item.totals.gaps, 'gap')}, ${item.totals.inactive} inactive, ${item.totals.deployment} deployment metadata, ${item.totals.disabled} disabled`;
     const label = item.environment ? `${item.site} (${item.environment})` : item.site;
     console.log(`\n${label}: ${summary}`);
-    for (const resource of item.resources.filter((entry) => entry.status === 'gap' || entry.status === 'blocked'))
-      console.log(`  ${resource.status.toUpperCase()}: ${resource.id}: ${resource.reason}`);
-    for (const error of item.errors) console.log(`  ERROR: ${error.relativePath ?? ''}: ${error.reason}`);
-    for (const diagnostic of item.diagnostics ?? [])
-      console.log(`  WARNING: ${diagnostic.relativePath}: ${diagnostic.reason}`);
-    for (const warning of item.warnings ?? []) console.log(`  WARNING: ${warning}`);
+    const lines = totals ? summaryLines(item.findingSummary) : auditFindings(item).map(({ shown }) => shown);
+    for (const line of lines) console.log(`  ${line}`);
   }
+  if (totals) for (const line of totalLines(totals)) console.log(line);
+}
+
+/** What --summary keeps of one site: its totals and coverage, and its findings as counts and errors. */
+function summarizedReport(item, findingSummary) {
+  if (item.skipped) return item;
+  const { site, environment, totals, coverage } = item;
+  return {
+    site,
+    ...(environment ? { environment } : {}),
+    totals,
+    coverage,
+    errors: summarizedErrors(item.errors),
+    findingSummary,
+  };
 }
 
 async function auditTargets(args, catalogue) {
@@ -99,7 +142,11 @@ export default async function audit(_cfg, args) {
   const complete = audited.length > 0 && audited.every((report) => report.coverage.complete);
   const ok =
     audited.length > 0 && audited.every((report) => report.coverage.inventoryComplete) && (!args.strict || complete);
-  const errors = reports.flatMap((report) => report.errors ?? []);
+  const found = reports.flatMap((report) => report.errors ?? []);
+  const errors = args.summary ? summarizedErrors(found) : found;
+  const { reports: shown, totals } = args.summary
+    ? summarizeSites(reports, (item) => (item.skipped ? [] : auditFindings(item)), summarizedReport)
+    : { reports };
   if (args.strict && !complete) {
     const total = (key) => reports.reduce((sum, report) => sum + (report.totals?.[key] ?? 0), 0);
     const diagnostics = reports.reduce(
@@ -115,8 +162,18 @@ export default async function audit(_cfg, args) {
       diagnostics,
     });
   }
-  const report = { schemaVersion: 1, command: 'audit', ok, offline: true, writesFiles: [], errors, complete, reports };
+  const report = {
+    schemaVersion: 1,
+    command: 'audit',
+    ok,
+    offline: true,
+    writesFiles: [],
+    errors,
+    complete,
+    reports: shown,
+    ...(totals ? { totals } : {}),
+  };
   if (args.json) console.log(JSON.stringify(report, null, 2));
-  else printReports(reports);
+  else printReports(shown, totals);
   return ok ? 0 : 1;
 }

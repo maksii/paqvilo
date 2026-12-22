@@ -14,6 +14,7 @@ import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
 import { guardShutdownSignals, onShutdownSignals } from './signal-forwarding.mjs';
 import { companionLogLines } from './mirage-identity.mjs';
+import { runningLines } from './running-report.mjs';
 import { logBrowserProfile } from './commands/dev.mjs';
 
 const standaloneBase = Object.freeze({ sourceDir: null, envName: 'local', portals: 'selected', origin: null });
@@ -100,6 +101,7 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
   return {
     ...standaloneBase,
     ...(selected.sourceProfiles ? { site, envName } : {}),
+    selectedEnv: envName,
     ...(sourceSelection ? { sourceSelection } : {}),
     catalogueScope: { configFile: catalogue.configFile, siteName: name },
     configDir: catalogue.configDir,
@@ -156,6 +158,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
     if (!destination.startsWith('/') || destination.startsWith('//') || destination.includes('\\'))
       throw new Error('The starting path must be local to this runtime.');
     if (session.adminUrl) console.log(`admin       ${session.adminUrl}`);
+    for (const line of runningLines(session.runtime?.running)) console.log(`running     ${line}`);
     for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`service     ${line}`);
     console.log(`Opening ${session.url}${destination}. Close the dedicated browser or press Ctrl+C to stop.`);
     const loaded = await waitForStartupPage(

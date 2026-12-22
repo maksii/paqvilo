@@ -236,7 +236,7 @@ test('offline metadata plan reports ordered creates without contacting PAC', asy
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   const plan = JSON.parse(result.stdout);
-  assert.deepEqual(plan, JSON.parse(await fs.readFile(report, 'utf8')));
+  assert.deepEqual(plan, { ok: true, ...JSON.parse(await fs.readFile(report, 'utf8')) });
   assert.equal(plan.mode, 'offline');
   assert.equal(plan.environmentUrl, null);
   assert.equal(plan.summary.create, 2);
@@ -272,7 +272,7 @@ test('offline data plan writes its complete report and --json prints that report
   const result = run('data-plan', '--catalogue', catalogue, '--out', report, '--json');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
-  assert.deepEqual(JSON.parse(result.stdout), JSON.parse(await fs.readFile(report, 'utf8')));
+  assert.deepEqual(JSON.parse(result.stdout), { ok: true, ...JSON.parse(await fs.readFile(report, 'utf8')) });
   const summary = run('data-plan', '--catalogue', catalogue, '--out', report);
   assert.equal(summary.status, 0, summary.stderr);
   assert.equal(JSON.parse(summary.stdout).savedTo, report);

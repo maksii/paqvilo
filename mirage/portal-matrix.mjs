@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportResult } from '../lense/cli-contract.mjs';
 import { ownedChildOptions } from '../lense/launcher-link.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { unknownPortal } from './lib/close-matches.mjs';
@@ -63,6 +64,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { printable, printableText } from '../lense/printable.mjs';
 
 const MIRAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const STAGES = ['import', 'bootstrap', 'liquid', 'webapi', 'sweep', 'scaffold', 'runtime', 'serve'];
@@ -2732,18 +2734,19 @@ async function main(argv = process.argv.slice(2)) {
   );
   assertProjectOutput(options.out);
   const matrix = await portalMatrix(options);
+  const exitCode = options.strict && matrix.problems.length ? 1 : 0;
   console.log(
     options.json
-      ? JSON.stringify(matrix, null, 2)
-      : `${formatMatrix(matrix)}\nWritten: ${path.join(path.resolve(options.out), 'matrix.md')}`,
+      ? JSON.stringify(reportResult(matrix, exitCode === 0), null, 2)
+      : printableText(`${formatMatrix(matrix)}\nWritten: ${path.join(path.resolve(options.out), 'matrix.md')}`),
   );
   if (matrix.problems.length)
     console.error(
       `[portal-matrix] ${matrix.problems.length} problem(s), listed under Findings and in problems` +
         `${options.strict ? '' : ' (--strict exits 1 on them)'}:\n` +
-        matrix.problems.map((item) => `  ${item.portal} ${item.stage}: ${item.problem}`).join('\n'),
+        matrix.problems.map((item) => printable(`  ${item.portal} ${item.stage}: ${item.problem}`)).join('\n'),
     );
-  return options.strict && matrix.problems.length ? 1 : 0;
+  return exitCode;
 }
 
 if (startedAsProgram(import.meta.url))

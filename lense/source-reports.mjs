@@ -1,4 +1,4 @@
-import { printable } from './mirage-identity.mjs';
+import { printable } from './printable.mjs';
 
 // A dangling environment reference also needs a diagnostic, even if the profile map is absent.
 export function hasSourceProfiles(site) {

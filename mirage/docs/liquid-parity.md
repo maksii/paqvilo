@@ -20,7 +20,8 @@ paqvilo mirage inspect --source <export> --json
 
 - `liquid-inventory` lists Liquid constructs and diagnostics in the export (static coverage). `--include-inactive`
   also scans inactive records; `--sources` adds a per-source list (`sourceList`) with each source's tag and output
-  counts.
+  counts. The text lists syntax errors, unknown tags and unsupported constructs first; `--summary` prints only the counts
+  and those errors ([findings](../../docs/cli.md#findings)).
 - `render-sweep` renders the local pages for each persona (local rendering coverage). It works on a [copy of the state](state-storage.md#copy-a-state) and may run beside the Mirage that holds it; a state that keeps changing for several seconds ends the sweep with `StateFileInUse`, which names that Mirage. With `--site`, only an HTTPS
   environment URL is passed to the runtime as the site's live origin; a loopback `http` environment URL is not.
 - `inspect` (or `--project`) reports `liquidSyntax`: syntax diagnostics for active templates, page HTML, JavaScript and

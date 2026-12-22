@@ -14,6 +14,9 @@ import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { StateStorage } from './state-storage.mjs';
 import { tableSizes } from './table-sizes.mjs';
+import { withSeverity } from './runtime-diagnostics.mjs';
+import { findingSummary, sortFindings, summaryLines } from '../../lense/findings.mjs';
+import { printable } from '../../lense/printable.mjs';
 
 const TEXT_SIZES = 10;
 const TEXT_TABLES = 40;
@@ -65,7 +68,10 @@ const contentKey = (value) =>
     item && typeof item === 'object' && !Array.isArray(item) ? sortObject(item) : item,
   );
 
-/** Findings of the origins in order, each with its `origin`; a later origin repeating a finding word for word adds none. */
+/**
+ * Findings of the origins, each with its `origin` and severity, in the order every report uses; a later origin repeating a
+ * finding word for word adds none.
+ */
 export function originDiagnostics(origins) {
   const seen = new Set();
   const result = [];
@@ -73,10 +79,10 @@ export function originDiagnostics(origins) {
     const own = diagnostics.map((item) => [contentKey(item), item]).filter(([key]) => !seen.has(key));
     for (const [key, item] of own) {
       seen.add(key);
-      result.push({ ...item, origin });
+      result.push(withSeverity({ ...item, origin }));
     }
   }
-  return result;
+  return sortFindings(result);
 }
 
 /** The registered assemblies and steps, with the step verdicts a runtime of this configuration reaches. */
@@ -175,11 +181,33 @@ const PRINTED = new Set([
   'STATE_SIZES_UNAVAILABLE',
 ]);
 
-/** The finding counts, then the text of the findings that need an action before a start. */
+/** The finding counts, then the errors and the other findings that need an action before a start. */
 export const diagnosticLines = (report) => [
   `Diagnostics: ${pairs(report.summary.diagnostics) || 'none'}`,
-  ...report.diagnostics.filter((item) => PRINTED.has(item.code)).map((item) => item.message),
+  ...report.diagnostics
+    .filter((item) => item.severity === 'error' || PRINTED.has(item.code))
+    .map((item) => printable(`  ${item.severity} ${item.code}${item.message ? ' - ' + item.message : ''}`)),
 ];
+
+/** What --summary keeps of a bootstrap report: its inputs, its counts and its findings as counts and errors. */
+export function summarizedReport({ generatedAt, inputs, summary, diagnostics }) {
+  const { label, runtime, sourceDir, configFile, dataModel, layers } = inputs;
+  return {
+    generatedAt,
+    inputs: { label, runtime, sourceDir, configFile, dataModel, layers: layers.length },
+    summary,
+    findingSummary: findingSummary(diagnostics),
+  };
+}
+
+/** The text of --summary: the source and what was found in it. */
+export const formatSummary = ({ inputs, summary, findingSummary: found }) =>
+  [
+    `Bootstrap report: ${inputs.label}`,
+    `Solution layers: ${inputs.layers}; tables: ${summary.tables} (complete ${summary.completeTables}); relationships: ${summary.relationships}`,
+    `Plug-ins: ${summary.pluginAssemblies} assemblies, steps ${pairs(summary.pluginSteps) || 'none'}`,
+    ...summaryLines(found),
+  ].join('\n');
 
 /** The report of a standalone runtime (dataverse-api, model-driven): its Solution sources, plug-ins, data and findings. */
 export async function standaloneReport(inputs, { allFields = false } = {}) {
@@ -271,6 +299,9 @@ export function formatStandaloneReport(report) {
     ...pluginLines(report),
     ...tableSizeLines(report.tableSizes),
     ...diagnosticLines(report),
-    `Timings: solutions ${summary.timings.solutionsMs} ms, model ${summary.timings.modelMs} ms`,
+    // bootstrap-report prints how long it took only with --timings.
+    ...(summary.timings
+      ? [`Timings: solutions ${summary.timings.solutionsMs} ms, model ${summary.timings.modelMs} ms`]
+      : []),
   ].join('\n');
 }

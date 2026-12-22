@@ -68,9 +68,9 @@ const commands = {
       init: 'write the Mirage project file for a catalogue site',
       start: 'start a local Mirage runtime in the background and print its address',
       dev: 'start a local Mirage runtime and open it with the paqvilo panel; it stops when the browser closes',
-      status: 'list the local Mirage runtimes and whether they are ready',
+      status: 'list the local Mirage runtimes, whether they are ready and what they run',
       whoami:
-        "ask a loopback address which Mirage serves it: version, instance, site, sources and container (--url, else the site's Mirage port or --env)",
+        "ask a loopback address which Mirage serves it: version, instance, site, sources, container and what it runs (--url, else the site's Mirage port or --env)",
       inspect: 'inspect the sources a Mirage runtime would load, offline',
       stop: 'stop the Mirage runtimes this toolkit started',
     },
@@ -149,6 +149,14 @@ const sharedOptionHelp = {
   'fail-on': {
     doctor: '  --fail-on <none|error|warning|hint> static analysis threshold (default: none, advisory)',
     analyze: '  --fail-on <none|error|warning|hint> static analysis threshold (default: error)',
+  },
+  summary: {
+    list: '  --summary         only the sites, the selection and the errors, without the resolved settings',
+    audit: '  --summary         only the totals, the number of findings and the errors',
+    '*': '  --summary         only the verdict, the number of findings and the errors',
+  },
+  'min-severity': {
+    '*': '  --min-severity <error|warning|hint> leave out the findings below this severity (default: hint)',
   },
   strict: {
     verify: '  --strict          fail on new diagnostics',

@@ -114,6 +114,7 @@ import { writeJsonChunks } from './json-response.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
+import { RUNNING, runningSummary } from './running-summary.mjs';
 import {
   STANDALONE_ROUTES,
   adminServes,
@@ -576,6 +577,22 @@ function profileDefaultLocation({ setup, project }) {
   const recordCapabilities = createRecordCapabilitiesSummary(store);
   // Measured once when the runtime is ready (table-sizes.mjs).
   let startupTableSizes = null;
+  const running = () =>
+    runningSummary({
+      instance: { ...runtimeIdentity.instance(), uptimeSeconds: runtimeIdentity.uptimeSeconds() },
+      stateFile,
+      startupPreset,
+      uploadedAssemblies: options.uploadedAssemblies,
+      operations: organizationHost.operations(),
+      services: options.companionServices,
+    });
+  // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
+  const statusAnswer = async ({ summary } = {}) => {
+    const payload = status({ reuseCapabilities: true });
+    if (summary) return payload;
+    const now = running();
+    return { ...payload, running: { ...now, configuration: (await options.configurationCheck?.()) ?? null } };
+  };
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
     runtime,
@@ -1001,7 +1018,7 @@ function profileDefaultLocation({ setup, project }) {
       jsonObjectBody: readAdminBody,
       change,
       csrf: () => adminToken,
-      status: () => status({ reuseCapabilities: true }),
+      status: statusAnswer,
       statusChunks: (value) => statusResponseChunks(value, recordCapabilities),
       state: exposed,
       configuration: config,
@@ -1612,6 +1629,7 @@ function profileDefaultLocation({ setup, project }) {
       // This runtime's instance and its identity document (GET /.well-known/paqvilo).
       instance: runtimeIdentity.instance(),
       identity: () => identityDocument('apps'),
+      [RUNNING]: running,
       ...(options.selectedPluginRoot
         ? { selectedPluginBuilds: () => structuredClone(sources.metadata.plugins.selectedBuilds) }
         : {}),

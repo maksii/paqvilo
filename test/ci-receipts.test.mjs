@@ -27,8 +27,10 @@ function ciFixture(t) {
     '.github/scripts/change-scope.mjs',
     // The lane stop and signal helpers that scripts/ci.mjs imports.
     'lense/child-groups.mjs',
+    'lense/process-tree.mjs',
     'lense/code-app-dev-stop.mjs',
     'lense/signal-forwarding.mjs',
+    'lense/cli-contract.mjs',
     'lense/cli-options.mjs',
     'lense/entry-point.mjs',
   ])
