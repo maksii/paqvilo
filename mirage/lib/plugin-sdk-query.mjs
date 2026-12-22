@@ -101,7 +101,10 @@ function sdkCondition(c) {
   // CRM_FUNCTIONS.Contains), as a FetchXML or Web API query does.
   if (['Contains', 'DoesNotContain'].includes(c.operatorName)) {
     const { status, code, innerCode, message } = CRM_FUNCTIONS.Contains.rejection;
-    throw new DataError(message.replace('Contains', c.operatorName), status, code, { innerCode });
+    // DoesNotContain with a value answers without the reason (live 2026-12-22, a plug-in QueryExpression).
+    const text =
+      c.operatorName === 'DoesNotContain' && c.values?.length ? 'Unknown Condition Operator: DoesNotContain' : null;
+    throw new DataError(text ?? message.replace('Contains', c.operatorName), status, code, { innerCode });
   }
   const ops = sdkConditionOperators();
   const op = ops[c.operatorName];

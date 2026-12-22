@@ -6154,6 +6154,62 @@ export class DataStore {
     }
     return navigates;
   }
+  /** The query the portal sends to Dataverse for a collection read of $select, $filter and $orderby. */
+  portalODataQuery(mapping, params, identity, options, compile = {}) {
+    const scalarParams = { ...params };
+    delete scalarParams.$count;
+    const resolveAttribute = (table, attribute) => {
+      const lookup = /^_(.+)_value$/.exec(attribute);
+      return lookup && fieldKind(this.fieldDefinition(table, attribute, options.metadata)) === 'lookup'
+        ? lookup[1]
+        : attribute;
+    };
+    // The scalar writer checks parsed paths. A slash in a quoted literal is part of its value.
+    return compileODataPermissionQuery(
+      authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute }),
+      {
+        permissions: this.portalPermissions ?? this.state.permissions,
+        identity,
+        mappings: this.state.mappings,
+        rules: this.rules.bind(this),
+        bypass: this.state.settings.permissionMode === 'permissive',
+        grantOrder: this.observed?.odataPermissionGrantOrder,
+        sameTableParentAnchor: this.observed?.odataSameTableParentAnchor,
+        globalGrantParentPaths: this.observed?.odataGlobalGrantParentPaths,
+        resolveAttribute,
+        columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
+        ...compile,
+      },
+    );
+  }
+  /** Whether a plug-in step sees the query of this portal collection read. */
+  observesPortalCollection(mapping, options) {
+    return (
+      this.state.settings.permissionMode !== 'permissive' &&
+      options.id == null &&
+      !options.skipPluginRead &&
+      Boolean(this.pluginPipeline) &&
+      this.pluginPipelineActive({
+        entity: mapping.logicalName,
+        operation: 'retrievemultiple',
+        bypassCustomPlugins: options.bypassCustomPlugins === true,
+        bypassStepIds: options.bypassStepIds,
+      })
+    );
+  }
+  /**
+   * The same query for a plug-in step of the default pipeline (recorded 2026-12-22, two runs: distinct="false" and the
+   * permission as a nested filter link of type "any"). Null for a read or a permission path without a recorded
+   * conversion: its steps get the query of the modeled pipeline.
+   */
+  observedODataQuery(mapping, params, identity, options) {
+    try {
+      return this.portalODataQuery(mapping, params, identity, options, { anyGrantOrder: true });
+    } catch (error) {
+      if (error instanceof DataError) return null;
+      throw error;
+    }
+  }
   queryRecords(entity, params = {}, identity = {}, paging, options = {}) {
     return drivePluginIo(this.queryRecordsSteps(entity, params, identity, paging, options));
   }
@@ -6183,13 +6239,15 @@ export class DataStore {
         : null;
     if (answered?.single === (options.id != null))
       return this.providerAnsweredQuery(entity, p, identity, paging, options, answered);
-    if (
+    const nativeOData = this.observed?.odataPermissionQueryPipeline === 'native-classic';
+    const scalarOData =
       options.portalRequest === true &&
       !identity.admin &&
-      this.observed?.odataPermissionQueryPipeline === 'native-classic' &&
       nativeScalarODataRead(p, paging, options) &&
-      !this.modeledODataNavigation(mapping, p)
-    ) {
+      (nativeOData || this.observesPortalCollection(mapping, options)) &&
+      !this.modeledODataNavigation(mapping, p);
+    const observedQuery = scalarOData && !nativeOData ? this.observedODataQuery(mapping, p, identity, options) : null;
+    if (scalarOData && (nativeOData || observedQuery)) {
       // The keyed route has already run Retrieve. Its scalar projection uses the local indexed row reader
       // without dispatching a second RetrieveMultiple or manufacturing a native collection query.
       if (
@@ -6202,30 +6260,7 @@ export class DataStore {
         Object.hasOwn(p, '$select')
       )
         return this.queryCore(entity, params, identity, paging, options);
-      const scalarParams = { ...p };
-      delete scalarParams.$count;
-      const resolveAttribute = (table, attribute) => {
-        const lookup = /^_(.+)_value$/.exec(attribute);
-        return lookup && fieldKind(this.fieldDefinition(table, attribute, options.metadata)) === 'lookup'
-          ? lookup[1]
-          : attribute;
-      };
-      // The scalar writer checks parsed paths. A slash in a quoted literal is part of its value.
-      const permissionQuery = compileODataPermissionQuery(
-        authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute }),
-        {
-          permissions: this.portalPermissions ?? this.state.permissions,
-          identity,
-          mappings: this.state.mappings,
-          rules: this.rules.bind(this),
-          bypass: this.state.settings.permissionMode === 'permissive',
-          grantOrder: this.observed.odataPermissionGrantOrder,
-          sameTableParentAnchor: this.observed.odataSameTableParentAnchor,
-          globalGrantParentPaths: this.observed.odataGlobalGrantParentPaths,
-          resolveAttribute,
-          columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
-        },
-      );
+      const permissionQuery = observedQuery ?? this.portalODataQuery(mapping, p, identity, options);
       const answer = yield* awaitPluginIo(
         this.executePermissionFetchXml(
           permissionQuery.xml,
@@ -6297,7 +6332,11 @@ export class DataStore {
     )
       return this.queryCore(entity, params, identity, paging, options);
     if (options.skipPluginRead) return this.queryCore(entity, params, identity, paging, options);
-    const original = options.sdkQuery ?? odataToSdkQuery(mapping.logicalName, params, this);
+    const original =
+      options.sdkQuery ??
+      odataToSdkQuery(mapping.logicalName, params, this, {
+        nullsMatch: options.nativeQuery === true,
+      });
     // A Web API collection GET shows its steps the query as FetchXML (recorded native reads); an edited one is read back.
     const shown =
       (!options.sdkQuery &&
@@ -6930,8 +6969,12 @@ export class DataStore {
         // writes.r9-attachment-create-with-body binds objectid_activitypointer to /activitypointers(<email>), read back as an email).
         const activity = target.logicalName === ACTIVITY_VIEW ? this.activityOf(reference.id) : null;
         if (activity) target = activity.mapping;
-        if (relationship && relationship.entity !== target.logicalName && !activity)
-          throw new DataError(`Lookup binding target does not match navigation ${navigation}`, 400, 'InvalidLookup');
+        if (relationship && relationship.entity !== target.logicalName && !activity) {
+          // The navigation decides the table. The set of the link only has to exist (dataverse-records.mjs bindOne).
+          const expected = this.resolveMapping(relationship.entity);
+          reportBindSet(this, mapping, navigation, target, expected);
+          target = expected;
+        }
         const hit =
           isElastic(target) && !reference.id.includes('=')
             ? this.get(
@@ -9134,8 +9177,10 @@ export class DataStore {
       rules: this.rules.bind(this),
       bypass: this.state.settings.permissionMode === 'permissive',
       grantOrder: this.observed?.tablePermissionGrantOrder,
-      forceScopedDistinct: native,
+      defaultGlobalDistinct: options.liquidTag !== true,
+      forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native,
+      liquidTag: options.liquidTag === true,
       ...this.liquidFetchPermissionOptions(options),
     });
     preview.authoredXml = authoredXml;
@@ -9246,9 +9291,9 @@ export class DataStore {
               table: name,
             });
     }
-    // Scoped portal paths default to unique projected tuples in both lanes.
-    // Global Web API reads retain authored multiplicity; the qualified native
-    // profile additionally forces scoped DISTINCT when explicitly disabled.
+    // The portal runs every scoped read with distinct="true", also when the author wrote false: a subgrid, Liquid and the
+    // Web API returned a row once that two permission paths reach (recorded 2026-10-16 and 2026-12-22).
+    // A Web API read and the Liquid tag keep the authored value under a Global grant (recorded 2026-10-16, 2026-12-22).
     const permissionQuery = compilePermissionFetchXml(xml, {
       permissions: this.portalPermissions ?? this.state.permissions,
       identity,
@@ -9258,12 +9303,15 @@ export class DataStore {
       linkedPermissionOrdinals,
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultDistinct: true,
-      defaultGlobalDistinct: options.profile !== 'webapi',
-      forceScopedDistinct: nativeAdmission,
+      defaultGlobalDistinct: options.profile !== 'webapi' && options.liquidTag !== true,
+      forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission,
+      liquidTag: options.liquidTag === true,
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
+    const forced = permissionQuery.diagnostics.find((entry) => entry.code === 'PERMISSION_QUERY_DISTINCT_FORCED');
+    if (forced) options.diagnostic?.({ ...forced, severity: 'info', table: entity });
     let result;
     try {
       result = yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
@@ -9291,29 +9339,6 @@ export class DataStore {
         options.diagnostic?.(diagnostic);
       }
       throw error;
-    }
-    if (
-      options.portalRequest &&
-      ['false', '0'].includes(parseFetchXml(permissionQuery.xml).attrs.distinct?.toLowerCase()) &&
-      permissionQuery.multiplicativePaths.length &&
-      !result.columns?.aggregate
-    ) {
-      const mapping = this.resolveMapping(entity);
-      const returnedRows = result.entities.length,
-        uniqueRootRows = new Set(result.entities.map((row) => row[mapping.idColumn])).size;
-      const diagnostic = {
-        code: 'PERMISSION_QUERY_ROW_MULTIPLICATION',
-        severity: 'info',
-        table: entity,
-        returnedRows,
-        uniqueRootRows,
-        additionalRows: returnedRows - uniqueRootRows,
-        generatedLinks: permissionQuery.permissionLinkCount,
-        grantPaths: permissionQuery.multiplicativePaths,
-        message: `Permission joins with distinct=false returned ${returnedRows} rows for ${uniqueRootRows} unique ${entity} roots.`,
-      };
-      permissionQuery.diagnostics.push(diagnostic);
-      options.diagnostic?.(diagnostic);
     }
     return options.portalRequest === true && options.profile !== 'webapi'
       ? Object.assign(result, {
@@ -9539,6 +9564,8 @@ export class DataStore {
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
+    // The column security of the caller, which a Dataverse Web API or SDK read passes.
+    const callerMask = options.portalRequest === true ? null : (options.backendRowsMask ?? null);
     // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
     // table reference): in authored portal FetchXML, through the visitor's column security, and in every query that is not a
@@ -9575,8 +9602,16 @@ export class DataStore {
       // A null that a computed column or Dataverse field security produced is not a stored null (fetchxml-engine.mjs ne).
       canMatchStoredNull: (mapping, row, attribute) =>
         !this.computedColumns(mapping.logicalName)?.has(attribute) &&
-        this.portalAuthorization?.canReadRawColumn(identity, mapping.logicalName, attribute, row[mapping.idColumn]) !==
-          false,
+        (callerMask !== null ||
+          this.portalAuthorization?.canReadRawColumn(
+            identity,
+            mapping.logicalName,
+            attribute,
+            row[mapping.idColumn],
+          ) !== false),
+      // Dataverse Web API and SDK queries. A portal query with a hidden column is not recorded: it keeps reading the column
+      // as empty, and only `null` and `not-in` match it.
+      hiddenColumn: (mapping, attribute) => callerMask?.(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null,
       permissionLink: (node) => permissionLinkNodes.has(node),
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:
@@ -9677,6 +9712,22 @@ function project(row, select) {
     }
   }
   return Object.fromEntries(out);
+}
+
+/** Reports a lookup bind whose link names the entity set of another table; Dataverse accepts it without a trace. */
+export function reportBindSet(store, mapping, navigation, named, expected) {
+  if (named.logicalName === expected.logicalName) return;
+  store.onFinding?.({
+    code: 'BIND_ENTITY_SET_UNEXPECTED',
+    severity: 'warning',
+    table: mapping.logicalName,
+    navigation,
+    entitySet: named.entitySet,
+    expectedEntitySet: expected.entitySet,
+    message:
+      `${navigation}@odata.bind on ${mapping.logicalName} names the entity set ${named.entitySet}, but the lookup points to ` +
+      `${expected.entitySet}. Dataverse reads the ID in ${expected.entitySet} and ignores the name.`,
+  });
 }
 
 /**

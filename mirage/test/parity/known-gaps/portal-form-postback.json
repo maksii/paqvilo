@@ -1,1 +1,35 @@
-{}
+{
+  "upstream-required-fields#basic:both": {
+    "/validation": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#basic:lookup": {
+    "/message": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs).",
+    "/validation": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs).",
+    "/rows": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#steps:both": {
+    "/validation": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#steps:lookup": {
+    "/status": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs).",
+    "/redirect": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs).",
+    "/validation": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs).",
+    "/rows": "An empty required lookup is checked by the page only: the server does not refuse it and saves the row with a null lookup; Mirage refuses it on the server (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#types:ctso_choice": {
+    "/validation": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#types:ctso_flag": {
+    "/message": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs).",
+    "/validation": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs).",
+    "/rows": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#types:ctso_number": {
+    "/validation": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs)."
+  },
+  "upstream-required-fields#types:none": {
+    "/message": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs).",
+    "/validation": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs).",
+    "/rows": "The server accepts a posted DateOnly value that ends in Z (2026-12-22T00:00:00.0000000Z) and saves its date; Mirage refuses it as an invalid date format, so its answer and rows differ (recorded 2026-12-22, two runs)."
+  }
+}

@@ -2800,7 +2800,10 @@ function fetchTotalRequested(xml) {
 // A FetchXML text that does not parse, or a condition naming an alias the query does not have, is the portal's own
 // failure: 500 9004010A (dec17-portal spare-more fetchxml-malformed and fetchxml-unknown-alias, runs a and b).
 function unreadableFetch(cause) {
-  const malformed = cause?.code === 'InvalidRequest' && /^(?:Malformed|Unterminated) FetchXML/.test(cause.message);
+  // `<` in an attribute value: live 2026-12-22.
+  const malformed =
+    cause?.code === 'InvalidRequest' &&
+    (cause.details?.malformedXml === true || /^(?:Malformed|Unterminated) FetchXML/.test(cause.message));
   const alias = cause?.code === 'InvalidFetchXml' && cause.details?.innerCode === '0x8004110a';
   // A column the table does not have, as an attribute or in a condition (dec17-portal r6-spare-fetch-a-1797654827444 and
   // r6-spare-fetch-b-1797654899301 fetchxml-portal-unknown-column).
@@ -3203,7 +3206,7 @@ function invalidJsonPayload(error) {
 
 /** @odata.bind and @odata.id references must stay on this portal (or its live origin). */
 const PORTAL_RELATIVE_REFERENCE = /^\/(?!_api\/)[A-Za-z_]\w*\((?![{'])[^()]+\)$/;
-function checkReferenceOrigin(t, value, name) {
+function checkReferenceOrigin(t, value, name, lookupTable = null) {
   const observed = t.deps.portal?.observed?.webApiReferenceErrors === 'unexpected';
   const failure = (message) =>
     new DataError(message, observed ? 500 : 400, observed ? 'WebApiInvalidReference' : 'InvalidLookup', {
@@ -3241,26 +3244,52 @@ function checkReferenceOrigin(t, value, name) {
     throw failure(`Entity references in ${name} must use this portal origin.`);
   }
   if (observed) {
-    const target = t.store.resolveMapping(reference.set);
+    const target = t.store.resolveMapping(lookupTable ?? reference.set);
     if (!t.store.findByKey(target, reference.id))
       throw new DataError(`The referenced record does not exist.`, 404, 'InvalidLookup', { hideInner: true });
   }
   return reference;
 }
-function assertBindOrigins(t, body) {
-  for (const [key, value] of Object.entries(body ?? {})) assertBindEntry(t, key, value);
+// The set a bind names only has to exist: its key is read in the lookup's own table (dataverse-records.mjs bindOne). An
+// unknown set answered 500 9004010A and wrote nothing (recorded live 2026-12-22, two runs, create and update).
+function assertBindSet(t, value, name) {
+  const { set } = parseEntityReference(value) ?? {};
+  if (set === undefined) return;
+  try {
+    resolveSet(t.store, set);
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    throw new DataError(`${name} names the unknown entity set ${set}.`, 500, 'WebApiInvalidReference', {
+      hideInner: true,
+    });
+  }
+}
+function assertBindOrigins(t, body, mapping = t.mapping) {
+  for (const [key, value] of Object.entries(body ?? {})) assertBindEntry(t, key, value, mapping);
 }
 
-/* NOSONAR: single-pass routine, splitting it would change shared state */ function assertBindEntry(t, key, value) {
+/* NOSONAR: single-pass routine, splitting it would change shared state */ function assertBindEntry(
+  t,
+  key,
+  value,
+  mapping,
+) {
   if (key.endsWith('@odata.bind')) {
-    for (const item of Array.isArray(value) ? value : [value])
+    const navigation = mapping?.relationships?.[key.slice(0, -'@odata.bind'.length)];
+    const lookupTable = navigation?.many === false ? navigation.entity : null;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item != null) assertBindSet(t, item, key);
       if (item != null || t.deps.portal?.observed?.webApiReferenceErrors === 'unexpected')
-        checkReferenceOrigin(t, item, key);
+        checkReferenceOrigin(t, item, key, lookupTable);
+    }
     return;
   }
   if (value && typeof value === 'object')
     for (const item of Array.isArray(value) ? value : [value])
-      if (item && typeof item === 'object' && !Array.isArray(item)) assertBindOrigins(t, item);
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const nested = mapping?.relationships?.[key]?.entity;
+        assertBindOrigins(t, item, nested ? t.store.resolveMapping(nested) : null);
+      }
 }
 // Some portal gateways do not forward record preconditions or the return preference.
 // This is an explicit site observation. It does not affect file transfers or the direct Dataverse API.
@@ -3438,7 +3467,7 @@ async function createInNavigation(t) {
   const childMapping = store.resolveMapping(rel.entity);
   const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName);
   const body = await readBody(t);
-  assertBindOrigins(t, body);
+  assertBindOrigins(t, body, childMapping);
   const prepared = childPolicy.prepareWrite(body, 'create');
   await writeAndRepresent(t, childMapping, null, async () => {
     const created = await portalCreate(t, childMapping, prepared);

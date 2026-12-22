@@ -227,6 +227,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     columnType,
     sameTableParentAnchor,
     globalGrantParentPaths,
+    anyGrantOrder = false,
   } = {},
 ) {
   const authored = parseXmlDocument(authoredXml, { root: 'fetch' });
@@ -264,7 +265,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
         'PermissionGrantOrderUnqualified',
       );
     grants = [...grants].sort((left, right) => ranks.get(key(left.id)) - ranks.get(key(right.id)));
-  } else if (!global && grants.length > 1)
+  } else if (!global && grants.length > 1 && !anyGrantOrder)
     throw new DataError(
       'Multiple OData grants require their own observed source order.',
       501,

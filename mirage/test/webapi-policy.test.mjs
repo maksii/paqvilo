@@ -437,6 +437,7 @@ test('exported column permission profiles restrict read/create/update by exact m
   assert.equal(webApiPolicy(portal, store, 'contact').project({ companyid: 'company' }).companyid, 'company');
 });
 
+// @test-kind security+observation: recorded live 2026-12-22, two runs: a column of a joined table that is not enabled answers 403 90040101 naming both; a join on a column no relationship uses was not recorded and is refused the same way
 test('FetchXML may traverse source-mapped internal intersections without publishing an intersect Web API', () => {
   const state = fixture();
   state.mappings.contact.relationships.tags = {
@@ -480,7 +481,9 @@ test('FetchXML may traverse source-mapped internal intersections without publish
         xml.replace('<link-entity name="account"', '<attribute name="accountid"/><link-entity name="account"'),
         'contact',
       ),
-    (error) => error.code === 'WebApiTableNotEnabled',
+    (error) =>
+      error.status === 403 &&
+      error.message === 'Attribute accountid in table contact_account is not enabled for Web Api.',
   );
   assert.throws(
     () =>
@@ -490,20 +493,20 @@ test('FetchXML may traverse source-mapped internal intersections without publish
         xml.replace('name="contact_account" from="contactid"', 'name="contact_account" from="secret"'),
         'contact',
       ),
-    (error) => error.code === 'WebApiTableNotEnabled',
+    (error) =>
+      error.status === 403 && error.message === 'Attribute secret in table contact_account is not enabled for Web Api.',
   );
-  assert.throws(
-    () =>
-      webApiFetchPolicy(
-        portal,
-        store,
-        xml.replace(
-          'name="contact_account" from="contactid" to="contactid"',
-          'name="contact_account" from="accountid" to="companyid"',
-        ),
-        'contact',
+  // Another pair of keys is an ordinary link, which needs no enabled table either while it uses no column.
+  assert.doesNotThrow(() =>
+    webApiFetchPolicy(
+      portal,
+      store,
+      xml.replace(
+        'name="contact_account" from="contactid" to="contactid"',
+        'name="contact_account" from="accountid" to="companyid"',
       ),
-    (error) => error.code === 'WebApiTableNotEnabled',
+      'contact',
+    ),
   );
 });
 

@@ -2305,7 +2305,7 @@ test('savedQuery and userQuery answer 501 when no query hook answers them, on co
   assert.equal(nav.status, 501);
 });
 
-// @test-kind observation: live 2026-12-17 (open10 repeat.link): two targets named by one @odata.id answer 0x80060890.
+// @test-kind observation: live 2026-12-22, four runs: the first of two names is written; live 2026-12-17 (open10 repeat.link): two targets named by one @odata.id answer 0x80060890.
 test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses rows named by @odata.id', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'orig' });

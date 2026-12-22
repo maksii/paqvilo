@@ -46,6 +46,12 @@ e-mail drafts, business process flow instances, `GenerateSocialProfile`) use the
 
 ## Navigation binding
 
+The navigation of a single-table lookup decides which table an `@odata.bind` ID is read in. The entity set in the link only
+has to exist: `"x_region@odata.bind": "/accounts(<region id>)"` links the region. This was recorded on the Dataverse Web
+API (create, update, update in a change set) and the portal Web API (create, update). Mirage reports such a link as
+`BIND_ENTITY_SET_UNEXPECTED` in the diagnostics list, because it is usually a mistake. An entity set that does not exist
+answers 400 `0x80060888` on the Dataverse Web API and 500 `9004010A` on the portal, and nothing is written.
+
 An `@odata.bind` names a navigation property, case-sensitively. A name no relationship declares (a column name, another
 casing) answers 400 `0x80048d19` "An undeclared property … which only has property annotations in the payload …" on
 every surface and stores nothing; the portal `/_api` answers it in its generic 400 `9004010A` envelope. The system
@@ -159,15 +165,37 @@ resultant query exposed by Liquid.
 
 ### Default query shape
 
-Liquid query serialization supplies `mapping="logical"` and a default of `distinct="true"`, including aggregate queries,
-placing order elements before filters and permission filters before links. Generated XML uses CRLF and two-space
-indentation.
+Liquid query serialization supplies `mapping="logical"` and places order elements before filters and permission filters
+before links. Generated XML uses CRLF and two-space indentation. A query of the `fetchxml` tag that a permission grants
+gets three more changes, which `q.xml` shows:
 
-A scoped read (any grant other than Global) supplies DISTINCT when the query omits it, in Liquid and the Web API, so
-overlapping permission paths add no duplicate rows and no identifier repeats across Web API pages. An explicit
-`distinct="false"` is kept and reports `PERMISSION_QUERY_DISTINCT_FALSE_UNQUALIFIED`. A Web API read under a Global
+- `count="5000"` and `page="1"` when the query has no `count`, `page` or `top`.
+- `distinct="true"` when no Global permission applies. Under a Global permission the query keeps what it says, and omission
+  means false: a join then returns the root row once per joined row. Add `distinct="true"` where a page needs each row once.
+- The operator `neq` becomes `ne`, which means the same.
+
+A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
+portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
+duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
+`PERMISSION_QUERY_DISTINCT_FORCED`. Aggregates still count one row per permission path. A Web API read under a Global
 grant keeps the authored value, and omission there means false, so an authored join can return the root row once per
-joined row. A distinct query returns the primary key only when it selects it explicitly; select it when the caller needs
+joined row.
+
+| Case                                                                             | Basis                         |
+| -------------------------------------------------------------------------------- | ----------------------------- |
+| Parent scope through a many-to-many relationship, with a contact scope above it  | Recorded 2026-12-22, two runs |
+| Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API | Recorded 2026-10-16           |
+| `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
+| `count` and `page` in an aggregate Liquid query                                  | Inferred from other queries   |
+| Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
+
+A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
+`FetchExpression` with the page, the view's columns and then `statecode` and `statuscode`. A portal OData read arrives
+as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter. One
+detail of the recorded queries is not reproduced: a live subgrid restricts to its parent row through a `link-entity` to the
+parent table, where Mirage uses a condition on the lookup.
+
+A distinct query returns the primary key only when it selects it explicitly; select it when the caller needs
 the identity. Unqualified compiler callers retain explicit DISTINCT. For distinct nonaggregate queries, compiler-owned
 principal paths can be pruned during local evaluation to avoid Cartesian intermediate rows; the recorded XML and
 Dataverse join budget stay unchanged. Observer changes to principal predicates or additional conditions on generated
@@ -180,6 +208,13 @@ intermediate row limit applies to the remaining join work.
 The portal Web API validates enabled fields, column permissions and authored linked-table access before executing
 FetchXML. Generated permission links inspect relationship rows without exposing their columns. Default execution retains
 authored-table row checks. An inactive exported parent permission disables its child chain.
+
+A `link-entity` to a table that is not enabled for the Web API is accepted at any depth while the query uses none of its
+columns. Such a link only connects two tables. A selected column of that table, or a condition on one, answers 403
+`90040101` "Attribute `<column>` in table `<table>` is not enabled for Web Api."; a column missing from the fields setting
+of an enabled table answers the same text. Table permissions still apply to the table in the middle. An order, an
+aggregate, `<all-attributes/>` and a join on a column no relationship uses were not recorded for such a table; Mirage
+refuses them the same way.
 
 ### Join budgets
 
@@ -255,6 +290,22 @@ returned nulls for decimal, floating-point and money columns. Mirage applies thi
 `number` field type. A sparse mapping can identify a primary name or a many-to-one lookup without a separate
 field declaration. Portal OData retains its own null comparison behavior.
 
+`not-like`, `not-begin-with`, `not-end-with` and `not-in` match a row without a value as `ne` does. This was recorded for a
+text column in Liquid `fetchxml`, the portal Web API, the Dataverse Web API and plug-in queries (`FetchExpression` and
+`QueryExpression`). Add a `not-null` condition to leave these rows out. `DoesNotContain` in a `QueryExpression` fails with
+`0x80041120`.
+
+A FetchXML query that is not well-formed XML fails in every lane. Examples are a `<` in an attribute value (write `&lt;`), a
+quote that ends the value early, and an `&` that starts no entity:
+
+| Lane                           | Answer                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------- |
+| Liquid                         | `Liquid error:` with the text of the XML reader, its line and its position |
+| Portal Web API                 | 500 `9004010A`                                                             |
+| Dataverse Web API and plug-ins | 400 `0x80040201` "Invalid XML."                                            |
+
+All three texts were recorded for Liquid. The other lanes were recorded with the `<` only.
+
 #### Native-classic profile
 
 In the `tablePermissionQueryPipeline: "native-classic"` profile, Web API reads check authored table grants and expanded
@@ -278,9 +329,9 @@ The profile compiles scoped Liquid and Web API FetchXML with `distinct="true"`, 
 `false`. This removes repeated projected tuples from overlapping permission paths; selected linked columns remain part
 of the tuple. Aggregate input rows still include permission-join multiplicity: a root collection and `count` need not
 have the same cardinality. Permission paths and their link-budget cost remain intact. A Global root grant retains
-authored DISTINCT, with omission meaning false for Web API queries. SDK/backend reads retain their separate authored
-query contract. The default profile already supplies DISTINCT when it is omitted, so selecting native-classic is not
-necessary merely for that; it changes additional authorization and admission behaviour.
+authored DISTINCT, with omission meaning false for Web API and Liquid tag queries. SDK/backend reads retain their separate authored
+query contract. The default profile does the same ([default query shape](#default-query-shape)), so native-classic is not
+needed for that; it changes additional authorization and admission behaviour.
 
 The profile reserves explicitly aliased authored occurrences of each table when allocating generated permission aliases,
 including an authored link with a different alias. An unaliased authored link does not advance that permission-alias
@@ -436,7 +487,10 @@ Dataverse Web API gives a read without unmasked data. This applies to the portal
 `$apply`, `$expand` options and `fetchXml`), Liquid `fetchxml`, lists and search. The portal Web API answers it as 400
 `9004010D` with the Dataverse code in `innererror` when `Webapi/error/innererror` is on. A column security profile's
 Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A secured column
-the principal cannot read is evaluated as empty and is not refused. Notes and attachment listings read their annotation
+the principal cannot read is evaluated as empty and is not refused, so `null` and `not-in` conditions match it. This portal
+case was not recorded. In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression`
+condition on such a column matches no row, also with `null` and `not-null`; another branch of an `or` filter can still match
+(recorded). Notes and attachment listings read their annotation
 rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.
 

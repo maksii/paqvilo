@@ -121,6 +121,7 @@ export function compilePermissionFetchXml(
     defaultGlobalDistinct = defaultDistinct,
     forceScopedDistinct = false,
     seedAliasesFromAuthoredLinks = false,
+    liquidTag = false,
   } = {},
 ) {
   const tree = parseXmlDocument(xml, { root: 'fetch' });
@@ -141,6 +142,7 @@ export function compilePermissionFetchXml(
     defaultGlobalDistinct,
     forceScopedDistinct,
     seedAliasesFromAuthoredLinks,
+    liquidTag,
     maxPathDepth,
     authoredLinkCount: [...walk(tree)].filter((element) => element.name === 'link-entity').length,
     authoredLinks: [...walk(tree)].filter((element) => element.name === 'link-entity'),
@@ -192,9 +194,31 @@ export function compilePermissionFetchXml(
   return compileScopedPermissionPaths(context, grants, rank);
 }
 
+/**
+ * The portal sends a granted query of the Liquid fetchxml tag with its page written out and neq as ne. A query that has a
+ * count, a page or a top keeps what it says (recorded 2026-12-22, two runs).
+ */
+function writeLiquidQueryDefaults(tree) {
+  if (['count', 'page', 'top'].every((name) => tree.attrs[name] == null))
+    Object.assign(tree.attrs, { count: '5000', page: '1' });
+  for (const element of walk(tree))
+    if (element.name === 'condition' && element.attrs.operator === 'neq') element.attrs.operator = 'ne';
+}
+/** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */
+function writeDistinct({ tree, diagnostics, forceScopedDistinct, defaultDistinct, defaultGlobalDistinct }, grantIds) {
+  const global = grantIds.some((grant) => (grant.scope ?? 'global') === 'global');
+  if (forceScopedDistinct && !global) {
+    if (/^(?:false|0)$/i.test(String(tree.attrs.distinct ?? '')))
+      diagnostics.push({
+        code: 'PERMISSION_QUERY_DISTINCT_FORCED',
+        message:
+          'The query says distinct="false", but the portal sends distinct="true" under a permission that is not Global.',
+      });
+    tree.attrs.distinct = 'true';
+  } else if (defaultDistinct && (defaultGlobalDistinct || !global)) tree.attrs.distinct ??= 'true';
+}
 function finishPermissionQuery(context, permissionGranted, grantIds = []) {
-  const { tree, root, forceScopedDistinct, operation, unscopedCreate, defaultDistinct, defaultGlobalDistinct } =
-    context;
+  const { tree, root, forceScopedDistinct, operation, unscopedCreate } = context;
   if (
     context.normalizeQuery &&
     permissionGranted &&
@@ -210,18 +234,8 @@ function finishPermissionQuery(context, permissionGranted, grantIds = []) {
   const finalLinks = [...walk(tree)].filter((element) => element.name === 'link-entity');
   const permissionLinkCount = context.generatedNodes.size;
   if (context.normalizeQuery && permissionGranted && !(unscopedCreate && operation === 'create')) {
-    if (forceScopedDistinct && !grantIds.some((grant) => (grant.scope ?? 'global') === 'global')) {
-      if (tree.attrs.distinct !== 'true')
-        context.diagnostics.push({
-          code: 'PERMISSION_QUERY_DISTINCT_FORCED',
-          message: 'The qualified scoped portal permission compiler selects DISTINCT for the secured query.',
-        });
-      tree.attrs.distinct = 'true';
-    } else if (
-      defaultDistinct &&
-      (defaultGlobalDistinct || !grantIds.some((grant) => (grant.scope ?? 'global') === 'global'))
-    )
-      tree.attrs.distinct ??= 'true';
+    writeDistinct(context, grantIds);
+    if (context.liquidTag) writeLiquidQueryDefaults(tree);
   }
   return {
     xml: context.normalizeQuery ? serializePermissionFetchXml(tree) : context.xml,

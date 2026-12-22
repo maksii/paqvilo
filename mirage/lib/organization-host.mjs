@@ -1308,6 +1308,8 @@ function assembleOrganizationHost(c, options) {
   const startupPolicy = pluginOutboundSettings(c.config.pluginOutbound ?? {});
   applyPluginOutbound(c, startupPolicy);
   options.store.traces = c.traces;
+  // Findings of a write or a read that succeeds, for the diagnostics list (DataStore onFinding).
+  options.store.onFinding = c.diagnostic;
   hostCatalogues(c);
   installPluginStepExecutes(c, options.store);
   c.registry = hostRegistry(c);

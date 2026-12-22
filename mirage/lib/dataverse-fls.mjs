@@ -595,7 +595,8 @@ function createFieldSecurity({
      * Query-context row mask for a table (store.queryContext backendRowsMask): null when the table has no secured column, else
      * a function returning a copy of a row with each secured column this user cannot read nulled. Readable columns keep their
      * stored value (masking applies to what the caller receives, not to evaluation). Lookups are join keys and are never
-     * nulled: lookup columns cannot be secured.
+     * nulled: lookup columns cannot be secured. Its `hiddenColumn(column)` tells a hidden column from a stored null: null for
+     * a column that is not secured, else (row) => whether this user cannot read it.
      */
     rowMask(user, logical) {
       const mapping = mappingOf(logical);
@@ -610,16 +611,22 @@ function createFieldSecurity({
       const columns = new Map(
         names.map((name) => [name, [name, ...companionsOf(mappingField(mapping, name, source), name)]]),
       );
-      return (row) => {
+      const readable = (name, row) => !hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read;
+      const mask = (row) => {
         let copy = row;
         for (const [name, forms] of columns) {
           const stored = forms.filter((form) => row[form] != null);
-          if (!stored.length || (!hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read)) continue;
+          if (!stored.length || readable(name, row)) continue;
           if (copy === row) copy = { ...row };
           for (const form of stored) copy[form] = null;
         }
         return copy;
       };
+      mask.hiddenColumn = (column) => {
+        const name = names.find((candidate) => columns.get(candidate).includes(column));
+        return name === undefined ? null : (row) => !readable(name, row);
+      };
+      return mask;
     },
 
     /** Write hook: a write naming a secured column (plain or @odata.bind) needs the matching permission. */
