@@ -946,6 +946,39 @@ test(
   },
 );
 
+// @test-kind contract: a descendant that holds no output stream is still part of the tree the stop has to end.
+test(
+  'stop ends a grandchild that ignores SIGTERM and has no stream (skipped on win32: POSIX process groups)',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const stubborn = "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000);";
+    const leader = `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}],
+      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    child.once('message', () => { child.disconnect(); process.stdout.write(child.pid + '\\n'); });
+    process.on('SIGTERM', () => process.exit(0));`;
+    const child = spawn(process.execPath, ['-e', leader], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    ownedFixture(t).add(() => {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        /* the stop has ended the group */
+      }
+    });
+    const closed = once(child, 'close');
+    const [line] = await once(child.stdout, 'data');
+    const grandchild = Number(line);
+    const timers = graceTimers();
+    const stopping = stopCodeAppDevServer(child, closed, { schedule: timers.schedule });
+    // The leader closes its stream in the first grace period; the second one waits for its group.
+    await timers.armed(2);
+    assert.equal(process.kill(grandchild, 0), true, 'the grandchild outlived the SIGTERM');
+    timers.fire(); // the first grace period, already over
+    timers.fire();
+    await stopping;
+    assert.throws(() => process.kill(grandchild, 0), { code: 'ESRCH' });
+  },
+);
+
 test('a dev server that exits during startup is reported with its exit status, not as an abort', async (t) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'code-app-startup-exit-')));
   ownedFixture(t).remove(() => removeFixtureDirectory(root));
