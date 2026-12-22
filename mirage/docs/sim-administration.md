@@ -428,8 +428,10 @@ The record, permission, audit and trace routes refuse input they do not know wit
 - A column the table does not have, in a row body, in an OData option (`$filter`, `$select`, `$orderby`, `$expand`,
   `$apply`), in FetchXML or in `sort`: `UnknownColumn`. This applies to platform tables and to tables whose columns are
   declared or imported. Columns of a declared mapping, imported metadata, a relationship or a stored row are known, and
-  `adx_` and `mspp_` columns are always accepted. To use another column, add it to the `fields` of the table mapping. A
-  custom table without column metadata, or one a Solution exports only in part, accepts any column.
+  `adx_` and `mspp_` columns are always accepted. So are the owner columns (`ownerid`, `owningbusinessunit`, `owningteam`,
+  `owninguser`) of a table whose mapping declares no `ownership`. To use another column, add it to the `fields` of the
+  table mapping. This is also the way for a custom table that a Solution exports only in part: a column outside that part
+  is refused. A custom table without any column metadata accepts every column.
 - A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
 
 A record that does not exist answers 404 `NotFound`.
@@ -460,7 +462,8 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | `/personas`, `/persona-catalog`, `/persona-runtimes`, `/scenarios`              | Power Pages | [Persona catalogues](persona-catalog.md#api-and-testing) and scenarios                                               |
 | `/presets`, `/experiments`                                                      | Power Pages | [Data presets](#data-presets) and [configuration presets](configuration-experiments.md#automation)                   |
 | `/portal-settings`, `/portal-snippets`, `/portal-roles`, `/portal-access-rules` | Power Pages | Portal configuration and overrides                                                                                   |
-| `/mappings`, `/plugins`, `/permissions`, `/endpoints`                           | Power Pages | Entity mappings, declarative plug-in rules, permissions, pack endpoints                                              |
+| `/mappings`, `/plugins`                                                         | both        | Entity mappings and declarative plug-in rules; a standalone runtime lists both and switches rules, and edits neither |
+| `/permissions`, `/endpoints`                                                    | Power Pages | Permissions and pack endpoints                                                                                       |
 | `/page-resources`, `/page-provenance`, `/verification-witness`                  | Power Pages | Source inspection and the [verification witness](#verification-witness)                                              |
 | `/audit`, `/logs`, `/render-sources`                                            | Power Pages | [Activity reads](#activity-and-trace-routes)                                                                         |
 | `/reference`, `/assets`, `/live`                                                | Power Pages | Reference enrichment, asset capture, live connection (`/live/connect`, `/live/disconnect`)                           |
@@ -1068,8 +1071,8 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
 - `running`: `version`, `startedAt`, `uptimeSeconds`, `profile`, `persona` (`key`, `contactId`, `name`; `null` on the
   standalone host), `plugins` (`uploadedAssemblies`, and `steps` counted by mode), `companions` (`state`, `services`, or
   `null`), `stateFile` and `configuration` (`changed`, the changed `settings` names, `loadable: false` when the files
-  cannot be loaded; `null` when the runtime was not started by the command line from a configuration file). `?summary=1`
-  leaves it out.
+  cannot be loaded; `null` when the runtime was not started by the command line from a configuration file). It lists
+  `emptySolutionRoots` when a selected Solution root holds no Solution. `?summary=1` leaves `running` out.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.

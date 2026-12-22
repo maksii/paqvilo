@@ -5,6 +5,7 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { authorizeStorage } from './azure-storage-auth.mjs';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';
+import { requestChunks } from './http-body.mjs';
 
 export const xmlText = (value) =>
   String(value).replace(
@@ -53,7 +54,7 @@ export const metadataHeaders = (metadata = {}) =>
 export async function bodyOf(req, limit) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) throw new AzureStorageError('RequestBodyTooLarge');
     chunks.push(chunk);

@@ -1,5 +1,6 @@
 // Administration and temporary companion rule flags share the same validation and inverse.
 import { randomUUID } from 'node:crypto';
+import { sameToken } from './admin-origin.mjs';
 import { stateDigest } from './state-stream.mjs';
 import { chooseRules, ruleChosen } from './rule-switches.mjs';
 
@@ -93,8 +94,7 @@ export function createPluginRuleRoutes({ store, csrf, json, jsonObjectBody, chan
       return true;
     }
     if (req.method !== 'PATCH' || route[1] !== undefined) return false;
-    const token = csrf();
-    if (!token || req.headers['x-sim-csrf'] !== token) throw refusal('Missing simulator CSRF token.', 403);
+    if (!sameToken(req.headers['x-sim-csrf'], csrf())) throw refusal('Missing simulator CSRF token.', 403);
     const patch = await jsonObjectBody(req);
     json(res, 200, await change(() => applyRuleBatch(store, patch, refusal)));
     return true;

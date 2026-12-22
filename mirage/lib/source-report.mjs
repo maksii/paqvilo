@@ -157,7 +157,7 @@ export function tableSizeLines(sizes) {
   ];
 }
 
-export function pluginLines(report) {
+function pluginLines(report) {
   const { pluginAssemblies: assemblies, pluginSteps: steps } = report;
   if (!assemblies.length && !steps.length) return [];
   return [
@@ -175,8 +175,6 @@ const PRINTED = new Set([
   'PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE',
   'PLUGIN_ASSEMBLY_BUILD_MISSING',
   'PLUGIN_STEP_HANDLERS_UNRESOLVED',
-  'SOLUTION_ROOT_READ_FAILED',
-  'SOLUTION_ROOT_UNSUPPORTED',
   'SOLUTION_SOURCES_NOT_CONFIGURED',
   'STATE_SIZES_UNAVAILABLE',
 ]);
@@ -185,8 +183,12 @@ const PRINTED = new Set([
 export const diagnosticLines = (report) => [
   `Diagnostics: ${pairs(report.summary.diagnostics) || 'none'}`,
   ...report.diagnostics
-    .filter((item) => item.severity === 'error' || PRINTED.has(item.code))
-    .map((item) => printable(`  ${item.severity} ${item.code}${item.message ? ' - ' + item.message : ''}`)),
+    .filter((item) => item.severity === 'error' || PRINTED.has(item.code) || item.root)
+    .map((item) => {
+      const message =
+        item.root && !item.message.includes(item.source) ? `${item.source}: ${item.message}` : item.message;
+      return printable(`  ${item.severity} ${item.code}${message ? ' - ' + message : ''}`);
+    }),
 ];
 
 /** What --summary keeps of a bootstrap report: its inputs, its counts and its findings as counts and errors. */
@@ -205,7 +207,9 @@ export const formatSummary = ({ inputs, summary, findingSummary: found }) =>
   [
     `Bootstrap report: ${inputs.label}`,
     `Solution layers: ${inputs.layers}; tables: ${summary.tables} (complete ${summary.completeTables}); relationships: ${summary.relationships}`,
-    `Plug-ins: ${summary.pluginAssemblies} assemblies, steps ${pairs(summary.pluginSteps) || 'none'}`,
+    ...(summary.pluginSteps
+      ? [`Plug-ins: ${summary.pluginAssemblies} assemblies, steps ${pairs(summary.pluginSteps) || 'none'}`]
+      : []),
     ...summaryLines(found),
   ].join('\n');
 

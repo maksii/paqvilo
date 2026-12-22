@@ -373,7 +373,8 @@ favorite, listed first under **Favorites** in this browser. The persona this bro
 **signed in**, and **Activity** logs each sign-in and sign-out when it starts and when it finished or failed. **/**
 focuses the persona search and **Esc** clears it. The filter button beside the persona search opens web role, tag,
 account and group chips, each facet with the same **any** chip (personas with any value of it); the next button opens
-the full picker in Mirage admin.
+the full picker in Mirage admin. Under a startup profile with `personaGroups`, **Show all groups** also lists the
+personas the profile hides, in this browser tab until you switch back.
 
 **Switch local data in Tweaks.** In a local Mirage Power Pages preview, open **Tweaks → Data presets**. Search by
 task, description, ID or pack. Compare the source and ID when names match. An unavailable entry explains what to

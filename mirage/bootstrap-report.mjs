@@ -42,7 +42,6 @@ import {
   formatSummary,
   originDiagnostics,
   pairs,
-  pluginLines,
   reportPlugins,
   reportTables,
   reportTableSizes,
@@ -592,8 +591,6 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
       environmentVariables: data.environmentVariables.length,
       environmentVariablesWithValues: data.environmentVariables.filter((v) => v.value !== undefined).length,
       webApiTables: webApiTables.length,
-      pluginAssemblies: plugins.pluginAssemblies.length,
-      pluginSteps: sortObject(countBy(plugins.pluginSteps, 'status')),
       diagnostics: sortObject(countBy(diagnostics, 'code')),
       timings,
     },
@@ -622,8 +619,6 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     environmentVariables: data.environmentVariables,
     webApiSettings,
     siteSettings,
-    pluginAssemblies: plugins.pluginAssemblies,
-    pluginSteps: plugins.pluginSteps,
     tableSizes: sizes.tableSizes,
     diagnostics,
   };
@@ -688,7 +683,7 @@ export function formatReport(report) {
   add(
     `Web API tables enabled: ${s.webApiTables}; with complete column metadata: ${report.webApiSettings.filter((w) => w.schemaComplete).length}`,
   );
-  lines.push(...pluginLines(report), ...tableSizeLines(report.tableSizes), ...diagnosticLines(report));
+  lines.push(...tableSizeLines(report.tableSizes), ...diagnosticLines(report));
   if (s.timings)
     add(
       `Timings: portal ${s.timings.portalMs} ms, solutions ${s.timings.solutionsMs} ms (cache hits ${s.timings.cache.hits}, misses ${s.timings.cache.misses}), model ${s.timings.modelMs} ms`,

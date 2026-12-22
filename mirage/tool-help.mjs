@@ -22,7 +22,7 @@ const referenceHelp = {
 export const TOOL_HELP = {
   'bootstrap-report': {
     purpose:
-      'Report what a runtime would derive from the portal export and its Solutions, the plug-in steps it can run and the size of its local data. Reads local files only.',
+      'Report what a runtime would derive from the portal export and its Solutions and the size of its local data; for a standalone project also the plug-in steps it can run. Reads local files only.',
     syntax: '(--site ID | --source DIR | --project FILE) [options]',
     options: {
       ...catalogueHelp,

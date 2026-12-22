@@ -1,5 +1,6 @@
 // Validate configuration before it can become a browser URL, path, or routing rule.
 import { catalogueKeys, parseSetting } from '../mirage/lib/config-keys.mjs';
+import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
 import { parseAnalysisLimits } from './analysis/limits.mjs';
 const BLOCK_KINDS = ['page-js', 'page-css', 'basic-form-js', 'advanced-form-step-js', 'list-js'];
 const MARKUP_KINDS = ['web-template', 'content-snippet', 'page-copy', 'page-summary', 'metadata-markup'];
@@ -123,12 +124,16 @@ function array(value, name, allowed) {
  * resolves `project` and `dataPacks` modules from the catalogue folder and `solutionRoots` from the
  * portal checkout root. `null` clears an inherited project, port or preset in a personal override.
  * Each key is validated by its row in mirage/lib/config-keys.mjs; observed values are validated in full
- * by the Mirage's observedConfig (mirage/lib/project-config.mjs).
+ * by the Mirage's observedConfig (mirage/lib/project-config.mjs). What a profile `extends` is looked up once the parts of
+ * the catalogue are merged (catalogueRoot in config.mjs).
  */
 export function mirageSettings(value, name) {
   keys(value, MIRAGE_KEYS, name);
-  for (const key of MIRAGE_KEYS)
-    if (value[key] !== undefined) parseSetting(key, value[key], { label: `${name}.${key}` });
+  for (const key of MIRAGE_KEYS) {
+    if (value[key] === undefined) continue;
+    const label = `${name}.${key}`;
+    parseSetting(key, key === 'profiles' ? ownProfiles(value.profiles, label) : value[key], { label });
+  }
 }
 
 function siteSettings(site, name) {

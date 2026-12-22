@@ -37,6 +37,7 @@ export function runningSummary({
   uploadedAssemblies,
   operations,
   services,
+  emptySolutionRoots = [],
 }) {
   return {
     version: toolkitVersion(),
@@ -47,5 +48,6 @@ export function runningSummary({
     plugins: pluginSummary(uploadedAssemblies, operations),
     companions: companionSummary(services, startupPreset),
     stateFile,
+    ...(emptySolutionRoots.length ? { emptySolutionRoots } : {}),
   };
 }

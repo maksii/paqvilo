@@ -101,6 +101,8 @@ const MAX_DIFF_BYTES = 3 * 1024 * 1024;
 const MAX_API_BYTES = 32 * 1024;
 // Hang guard for one read of the local Mirage: it ends a request that never answers. It is not an expected answer time.
 const MIRAGE_READ_GUARD_MS = 60_000;
+// Every persona and scenario, also the ones a startup profile's personaGroups leave out of the lists.
+const ALL_PERSONAS = '/personas?personaGroups=all';
 // Hang guard for opening a launched scenario runtime's first document; matches the launch write's 120 s.
 const SCENARIO_NAVIGATION_GUARD_MS = 120_000;
 // Hang guard for removing the panel from one tab: it ends the wait on a tab whose debugger is paused, which never
@@ -2417,9 +2419,11 @@ export function enablePanel(context, session, opts = {}) {
     },
     tweaks: async (body, page) => {
       if (!cfg.mirage) return { ok: false, error: 'Tweaks change the local Mirage runtime only.' };
+      // The panel's "Show all groups": without it a startup profile's personaGroups shorten the list.
+      const personasRoute = body?.allPersonaGroups === true ? ALL_PERSONAS : '/personas';
       const [status, personasResponse, session, preview] = await Promise.all([
         readMirageStatus(),
-        mirageGet('/personas', MIRAGE_READ_GUARD_MS),
+        mirageGet(personasRoute, MIRAGE_READ_GUARD_MS),
         readSession(page),
         readPreview(page),
       ]).catch(() => []);
@@ -2473,6 +2477,7 @@ export function enablePanel(context, session, opts = {}) {
         personaCatalog: {
           scope: personas?.scope,
           groups: report.groups,
+          ...(personas?.groupFilter?.hidden ? { groupFilter: personas.groupFilter } : {}),
           contexts: (personas?.contexts ?? []).map(({ id, label }) => ({ id, label })),
           transliterations: PERSONA_TRANSLITERATIONS,
         },
@@ -2556,7 +2561,7 @@ export function enablePanel(context, session, opts = {}) {
       if (!cfg.mirage) return { ok: false, error: 'Scenarios change the local Mirage runtime only.' };
       if (typeof body.id !== 'string' || !/^[\w.-]+$/.test(body.id)) return { ok: false, error: 'choose a scenario' };
       if (body.catalogue === true) {
-        const response = await mirageGet('/personas', MIRAGE_READ_GUARD_MS),
+        const response = await mirageGet(ALL_PERSONAS, MIRAGE_READ_GUARD_MS),
           report = response.ok() ? await response.json() : null;
         const selected = report?.scenarios?.find((item) => item.id === body.id);
         if (!selected) return { ok: false, error: 'Catalogue scenario not found.' };

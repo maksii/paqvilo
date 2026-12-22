@@ -3,10 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { answerCode } from '../lib/admin-api.mjs';
-import { allowedMethods, hostRoutes, matchRoute } from '../lib/admin-routes.mjs';
+import { allowedMethods, hostRoutes, matchRoute, needsToken } from '../lib/admin-routes.mjs';
 import { withRouteTable } from '../../scripts/admin-route-docs.mjs';
 import { startAdminHosts } from './support/admin-hosts.mjs';
 
+const { license: packageLicense } = JSON.parse(
+  await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+);
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const PASCAL = /^[A-Z][A-Za-z\d]*$/;
 // A path of the route whose parameters name nothing.
@@ -60,6 +63,23 @@ test('a read-only route refuses other methods with 405 and Allow on both hosts',
   }
 });
 
+// @test-kind security: every write needs the administration token; one that differs in its last character is no token.
+test('every write refuses a wrong administration token of the right length', async (t) => {
+  for (const { name, sim, call } of await startAdminHosts(t)) {
+    const wrong = sim.csrf.slice(0, -1) + (sim.csrf.endsWith('0') ? '1' : '0');
+    for (const route of hostRoutes(name))
+      for (const [method, operation] of Object.entries(route.methods)) {
+        if (method === '*' || !needsToken(method, operation)) continue;
+        const refused = await call(method, '/api' + example(route), {
+          token: false,
+          headers: { 'x-sim-csrf': wrong },
+          ...(operation.body ? { body: {} } : {}),
+        });
+        assert.equal(refused.status, 403, `${name} ${method} ${route.path}`);
+      }
+  }
+});
+
 test('every known route answers a method it does not have with 405 and its own Allow header', async (t) => {
   for (const { name, call } of await startAdminHosts(t))
     for (const route of hostRoutes(name)) {
@@ -106,11 +126,23 @@ test('both hosts take JSON bodies only, and read an empty one as an empty object
   }
 });
 
-// The rules of the OpenAPI 3.1 specification this document can break; no validator package is a dependency.
+// The rules of the OpenAPI 3.1 specification this document can break, and the lint rules an independent linter applied
+// to it; no validator package is a dependency.
 function assertOpenApi(document) {
   assert.match(document.openapi, /^3\.\d+\.\d+$/);
   assert.equal(typeof document.info.title, 'string');
   assert.equal(typeof document.info.version, 'string');
+  assert.equal(document.info.license.identifier, packageLicense);
+  assert.ok(document.servers.length > 0);
+  const text = JSON.stringify(document);
+  for (const [section, entries] of Object.entries(document.components))
+    for (const name of Object.keys(entries))
+      assert.ok(
+        section === 'securitySchemes' || text.includes(`"#/components/${section}/${name}"`),
+        `unused ${section} ${name}`,
+      );
+  const shapes = Object.keys(document.paths).map((path) => path.replaceAll(/\{\w+\}/g, '{}'));
+  assert.equal(new Set(shapes).size, shapes.length, 'two paths differ only in the name of a parameter');
   const ids = new Set();
   const resolve = (reference) =>
     reference
@@ -129,6 +161,8 @@ function assertOpenApi(document) {
     assert.equal(path.replaceAll(/\{\w+\}/g, '').search(/[{}]/), -1, path);
     for (const [method, operation] of Object.entries(item)) {
       assert.ok(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'].includes(method), method);
+      assert.match(operation.operationId, /^[A-Za-z0-9]+$/);
+      assert.ok(operation.summary, `${method} ${path} has no summary`);
       assert.ok(!ids.has(operation.operationId), `duplicate operationId ${operation.operationId}`);
       ids.add(operation.operationId);
       const parameters = operation.parameters ?? [];
@@ -138,12 +172,22 @@ function assertOpenApi(document) {
       assert.deepEqual(inPath.map(({ name }) => name).sort(), templated, path);
       assert.ok(inPath.every((parameter) => parameter.required === true));
       assert.ok(parameters.every((parameter) => parameter.schema));
-      assert.ok(Object.keys(operation.responses).length > 0);
+      const statuses = Object.keys(operation.responses);
+      // A route that exists only to refuse documents its 501 instead of a success.
+      assert.ok(
+        statuses.some((status) => /^2|^501$/.test(status)),
+        `${method} ${path} has no 2xx answer`,
+      );
+      assert.ok(
+        statuses.some((status) => status.startsWith('4')),
+        `${method} ${path} has no 4xx answer`,
+      );
+      assert.ok(operation.security, `${method} ${path} does not say whether it needs the token`);
       for (const [status, response] of Object.entries(operation.responses)) {
         assert.match(status, /^(?:[1-5]\d\d|default)$/);
         assert.ok(response.$ref || typeof response.description === 'string');
       }
-      for (const requirement of operation.security ?? [])
+      for (const requirement of operation.security)
         for (const scheme of Object.keys(requirement)) assert.ok(document.components.securitySchemes[scheme], scheme);
     }
   }

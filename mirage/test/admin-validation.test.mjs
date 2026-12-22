@@ -7,6 +7,13 @@ const ALEX = '11111111-1111-4111-8111-111111111111';
 const MISSING = '99999999-9999-4999-8999-999999999999';
 const ORDER = '22222222-2222-4222-8222-222222222222';
 
+const described = (table, declared) => ({
+  entitySet: `${table}s`,
+  idColumn: `${table}id`,
+  nameColumn: 'x_name',
+  fields: { x_name: { type: 'string' } },
+  ...declared,
+});
 const hosts = async (t) => {
   const state = {
     version: 1,
@@ -20,12 +27,19 @@ const hosts = async (t) => {
         fields: { x_name: { type: 'string' }, x_total: { type: 'integer' }, x_buyer: { type: 'lookup' } },
         relationships: { x_Buyer: { from: 'x_buyer', to: 'contactid', entity: 'contact', many: false } },
       },
+      x_team: described('x_team', { ownership: 'OrganizationOwned' }),
+      x_case: described('x_case', { ownership: 'UserOwned' }),
+      // A Solution that exports only a part of the table.
+      x_part: described('x_part', { ownership: 'UserOwned', schemaComplete: false }),
       // Undescribed: nothing says which columns it has.
       x_note: { entitySet: 'x_notes', idColumn: 'x_noteid' },
     },
     tables: {
       contact: [{ contactid: ALEX, fullname: 'Alex', firstname: 'Alex', statecode: 0 }],
       x_order: [{ x_orderid: ORDER, x_name: 'First', x_total: 5, x_buyer: ALEX, x_legacy: 'kept' }],
+      x_team: [],
+      x_case: [],
+      x_part: [],
       x_note: [],
     },
   };
@@ -71,6 +85,28 @@ test('columns the runtime knows from any source stay writable', async (t) => {
     // A stored row already has x_legacy; x_note describes no columns at all.
     await accept('PATCH', `/api/records/x_order/${ORDER}`, { x_legacy: 'changed' });
     await accept('POST', '/api/records/x_note', { x_anything: 1 });
+  }
+});
+
+test('owner columns are known unless the metadata says that no user owns the rows', async (t) => {
+  for (const { name, call } of await hosts(t))
+    for (const column of ['ownerid', '_ownerid_value', 'owningbusinessunit', '_owningbusinessunit_value']) {
+      const select = (table) => call('GET', `/api/records/${table}${query({ $select: column })}`);
+      // The mapping of x_order declares no ownership.
+      for (const table of ['x_order', 'x_case', 'contact'])
+        assert.equal((await select(table)).status, 200, `${name} ${table} ${column}`);
+      refused(`${name} ${column}`, await select('x_team'), '$select');
+    }
+});
+
+test('a table that a Solution exports in part refuses the other columns and says why', async (t) => {
+  for (const { name, call } of await hosts(t)) {
+    const typo = await call('POST', '/api/records/x_part', { body: { x_nmae: 'Typo' } });
+    refused(name, typo, 'x_nmae');
+    assert.match(typo.body.error.message, /in the part of it that the Solution sources export\. Declare it/);
+    refused(name, await call('GET', `/api/records/x_part${query({ $filter: 'x_nmae eq 1' })}`), '$filter');
+    const body = { x_name: 'Known', statecode: 0 };
+    assert.equal((await call('POST', '/api/records/x_part', { body })).status, 201, name);
   }
 });
 
@@ -174,4 +210,20 @@ test('a table permission must name a table of the runtime', async (t) => {
       entity,
     );
   refused('PATCH', await call('PATCH', '/api/permissions/p7', { body: { entity: 'x_missing' } }), 'entity');
+});
+
+test('the refresh routes take the token and refuse a body that is no JSON object before they refresh', async (t) => {
+  for (const { name, call } of await hosts(t))
+    for (const route of ['/api/pack-rules/refresh', '/api/datasets/items/refresh']) {
+      for (const body of ['{bad', '[]', '"text"']) {
+        const answer = await call('POST', route, { body });
+        assert.deepEqual([answer.status, answer.body.error.code], [400, 'InvalidRequest'], `${name} ${route} ${body}`);
+      }
+      for (const headers of [{}, { 'x-sim-csrf': 'wrong' }])
+        assert.equal(
+          (await call('POST', route, { token: false, headers, body: '{bad' })).status,
+          403,
+          `${name} ${route}`,
+        );
+    }
 });

@@ -318,13 +318,34 @@ export function expandOperationGroups(settings, label) {
 const MERGED_SETTINGS = ['environmentVariables', 'operations', 'pluginRules', 'dataverse'];
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** One declared profile with the settings of the profiles it `extends`. */
-export function inheritProfile(profiles, name, label, chain = [name]) {
+/** A declared profile as `{ parent, own }`: the profile it names in `extends`, and its other settings. */
+function declaredProfile(profiles, name, label) {
   const at = label + '.' + name;
   map(profiles[name], at);
   const { extends: parent, ...own } = profiles[name];
+  if (parent !== undefined && !id(parent)) throw new Error(at + '.extends must be the ID of another profile.');
+  return { parent, own };
+}
+
+/**
+ * The profiles of one part of a catalogue without their parents, to check that part alone. A parent may stand in another
+ * part (`defaults.mirage`, an organization, the site), so it is looked up in the merged settings (checkProfileParents).
+ */
+export function ownProfiles(profiles, label) {
+  map(profiles, label);
+  return Object.fromEntries(Object.keys(profiles).map((name) => [name, declaredProfile(profiles, name, label).own]));
+}
+
+/** Refuses an unknown parent and a cycle in the profiles of merged settings. */
+export function checkProfileParents(profiles, label) {
+  for (const name of Object.keys(profiles ?? {})) inheritProfile(profiles, name, label);
+}
+
+/** One declared profile with the settings of the profiles it `extends`. */
+export function inheritProfile(profiles, name, label, chain = [name]) {
+  const at = label + '.' + name;
+  const { parent, own } = declaredProfile(profiles, name, label);
   if (parent === undefined) return own;
-  if (!id(parent)) throw new Error(at + '.extends must be the ID of another profile.');
   if (!Object.hasOwn(profiles, parent))
     throw new Error(
       `${at}.extends names the unknown profile '${parent}'. Profiles: ${Object.keys(profiles).join(', ')}.`,

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createSimulator } from '../api.mjs';
-import { contoso, mappings, packStateFixture, rule } from './fixtures/pack-state.mjs';
+import { contactId, contoso, mappings, packStateFixture, rule } from './fixtures/pack-state.mjs';
 
 const stamp = { op: 'contosoStamp' };
 const operators = { expressionOperators: { contosoStamp: () => 'from pack 1' } };
@@ -197,28 +197,47 @@ test('rules declared beside a loader are compared without running it', async (t)
   assert.equal(loads, before);
 });
 
-test('a createOwned factory runs for a comparison only when a stored rule no longer loads or a refresh asks', async (t) => {
+test('a createOwned factory runs once for the comparison when the state holds rules, without generating its paged rows', async (t) => {
   const { start } = await packStateFixture(t);
-  let runs = 0;
+  let runs = 0,
+    rows = 0;
+  function* contacts() {
+    rows++;
+    yield { contactid: contactId(1), fullname: 'Generated' };
+  }
   const owned = (rules, exports) => ({
     ...contoso(exports),
     presets: () => ({
       base: {
         name: 'Base',
         description: 'Generated',
-        createOwned: () => {
+        createOwned: ({ records }) => {
           runs++;
-          return { mappings: structuredClone(mappings), tables: { contact: [] }, plugins: structuredClone(rules) };
+          return {
+            mappings: structuredClone(mappings),
+            tables: { contact: records.table(contacts(), { primaryKey: 'contactid' }) },
+            ...(rules ? { plugins: structuredClone(rules) } : {}),
+          };
         },
       },
     }),
   });
   await startAndStop(start, owned([rule('title', 'one')]));
-  runs = 0;
-  const kept = await start(owned([rule('title', 'two')]));
-  assert.equal(runs, 0);
-  assert.equal(kept.store.state.plugins[0].set.jobtitle, 'one');
-  assert.equal(kept.state().status.startupPreset.drift[0].code, 'PACK_RULES_UNCHECKED');
+  runs = rows = 0;
+  const same = await start(owned([rule('title', 'one')]));
+  assert.deepEqual([runs, rows, same.state().status.startupPreset.drift], [1, 0, undefined]);
+  await same.close();
+  // The rule changed under the same ID: the kept state follows the pack.
+  const followed = await start(owned([rule('title', 'two')]));
+  assert.equal(followed.store.state.plugins[0].set.jobtitle, 'two');
+  assert.equal(followed.store.tableRows('contact').length, 1);
+  await followed.store.transact(() => {
+    followed.store.state.plugins[0].set.jobtitle = 'edited';
+  });
+  await followed.close();
+  const kept = await start(owned([rule('title', 'three')]));
+  assert.equal(kept.store.state.plugins[0].set.jobtitle, 'edited');
+  assert.equal(kept.state().status.startupPreset.drift[0].code, 'PACK_RULES_DRIFT');
   await kept.close();
   const refreshed = await start(owned([rule('title', stamp)], operators), { refreshRules: true });
   assert.deepEqual(refreshed.store.state.plugins[0].set.jobtitle, stamp);
@@ -226,6 +245,9 @@ test('a createOwned factory runs for a comparison only when a stored rule no lon
   await refreshed.close();
   const repaired = await start(owned([rule('title', 'three')]));
   assert.equal(repaired.store.state.plugins[0].set.jobtitle, 'three');
+  await repaired.close();
+  const without = await start(owned());
+  assert.deepEqual(ids(without), []);
 });
 
 test('a state still starts when its pack is gone', async (t) => {

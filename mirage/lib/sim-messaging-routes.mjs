@@ -6,6 +6,7 @@ import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, localMessageBusDescriptor } fr
 import { messagingOf } from './dataverse-webhooks.mjs';
 import { auditText } from './audit-log.mjs';
 import { answerCode } from './admin-api.mjs';
+import { sameToken } from './admin-origin.mjs';
 
 const PREFIX = /^\/(?:_sim|__sim)\/api\/(messages|outbox)(?:\/(.*))?$/;
 /** The /_sim/api prefixes this router answers (status `routes`). */
@@ -188,8 +189,7 @@ function localQueueNames(api) {
 }
 
 function prepareMessageDeletion(req, res, rest, messaging, csrf) {
-  const token = csrf();
-  if (!token || req.headers['x-sim-csrf'] !== token)
+  if (!sameToken(req.headers['x-sim-csrf'], csrf()))
     return { response: fail(res, 403, 'Forbidden', 'Missing simulator CSRF token.') };
   if (!messaging) return { response: fail(res, 404, 'NotFound', 'No messaging provider is configured.') };
   const segments = rest.split('/').map(decode);

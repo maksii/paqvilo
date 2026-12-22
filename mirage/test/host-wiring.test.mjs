@@ -199,7 +199,6 @@ const PORTAL_ONLY = [
   '/live',
   '/reset',
   '/reload',
-  '/plugins',
   '/permissions',
   '/endpoints',
 ];
@@ -218,6 +217,8 @@ const SHARED = [
   '/dataverse',
   '/operations',
   '/mappings',
+  // A standalone runtime lists the rules and switches several; the administration page that edits one needs /page-resources.
+  '/plugins',
 ];
 
 const docPaths = (docs) => Object.fromEntries(Object.entries(docs).map(([key, link]) => [key, link.path]));

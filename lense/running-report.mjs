@@ -46,5 +46,9 @@ function restartText(configuration) {
 export function runningLines(running) {
   if (!running) return [];
   const shown = printable(running);
-  return [setupLine(shown), restartText(shown.configuration)].filter(Boolean);
+  return [
+    setupLine(shown),
+    restartText(shown.configuration),
+    ...(shown.emptySolutionRoots ?? []).map((root) => `warning: no Solution in ${root}`),
+  ].filter(Boolean);
 }

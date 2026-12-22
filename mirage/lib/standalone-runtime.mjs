@@ -21,7 +21,13 @@ import { discoverPacks } from './preset-registry.mjs';
 import { listRuntimePresets } from './presets.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { assertReadableRoots, assertReloadableScan, uninstalledSources } from './solution-schema.mjs';
+import {
+  assertReadableRoots,
+  assertReloadableScan,
+  emptyRoots,
+  loaderFindings,
+  uninstalledSources,
+} from './solution-schema.mjs';
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
@@ -124,6 +130,7 @@ import {
   portalVerdict,
   sameToken,
 } from './admin-origin.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const fail = (message, status = 400, code = 'RuntimeRequestInvalid') =>
   Object.assign(new Error(message), { status, code });
@@ -144,7 +151,7 @@ async function readBody(req) {
   if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw fail('Send application/json.', 415);
   let size = 0;
   const chunks = [];
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > 8 * 1024 * 1024) throw fail('Request exceeds 8 MiB.', 413);
     chunks.push(chunk);
@@ -369,6 +376,7 @@ function profileDefaultLocation({ setup, project }) {
     storageAdapter,
     // A reclaimed writer lock is a runtime finding (/_sim/api/diagnostics), reported from startup on.
     onLockRecovery: (entry) => sourceDiagnostic(entry),
+    onCompactionFailure: (entry) => sourceDiagnostic(entry),
     persistence: options.persistence,
     platform: options.platform,
     ...(clock ? { clock } : {}),
@@ -388,9 +396,10 @@ function profileDefaultLocation({ setup, project }) {
   });
   // What this runtime noted, without the findings about its steps.
   const notedDiagnostics = () => [...packState.drift(), ...diagnostics.list()].map(withSeverity);
-  // The steps this runtime cannot run, then its notes.
+  // The steps this runtime cannot run and what its sources failed to load, then its notes.
   const allDiagnostics = () => [
     ...stepVerdicts(organizationHost.operations()).map(withSeverity),
+    ...loaderFindings(sources.scan).map(withSeverity),
     ...notedDiagnostics(),
   ];
   const startupPresetStatus = () => {
@@ -585,6 +594,7 @@ function profileDefaultLocation({ setup, project }) {
       uploadedAssemblies: options.uploadedAssemblies,
       operations: organizationHost.operations(),
       services: options.companionServices,
+      emptySolutionRoots: emptyRoots(sources.scan),
     });
   // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
   const statusAnswer = async ({ summary } = {}) => {
@@ -678,7 +688,7 @@ function profileDefaultLocation({ setup, project }) {
         : { mappings: listedMappings() }),
       diagnostics: [
         ...withStepVerdicts(sources.metadata.diagnostics, organizationHost.operations()),
-        ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
+        ...loaderFindings(sources.scan),
         ...notedDiagnostics(),
       ].map(withSeverity),
       presets,
@@ -1166,6 +1176,7 @@ function profileDefaultLocation({ setup, project }) {
     const packStateRoutes = createPackStateRoutes({
       csrf: () => adminToken,
       json,
+      readBody: readAdminBody,
       packState,
       edit: (run) => change(() => store.transact(() => run(store.state))),
     });

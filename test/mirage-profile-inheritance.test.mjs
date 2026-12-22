@@ -122,6 +122,86 @@ test('a cycle, an unknown parent and a malformed parent fail and name the profil
   await refused('a: { extends: base }\nbase: { bogus: 1 }', /Unknown setting .*bogus/);
 });
 
+// A catalogue with the given profiles in each part that can declare some.
+async function layered(t, { defaults, organization, profiles, local }) {
+  const { directory, config } = await workspace(t, 'none: {}');
+  const catalogue = {
+    ...(defaults && { defaults: { mirage: { profiles: defaults } } }),
+    ...(organization && { organizations: { team: { portals: ['contoso'], profiles: organization } } }),
+    sites: {
+      contoso: {
+        source: 'portal',
+        environments: { local: 'http://127.0.0.1:8787' },
+        ...(profiles && { mirage: { profiles } }),
+      },
+    },
+  };
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  if (local)
+    await fs.writeFile(
+      path.join(directory, 'paqvilo.config.local.yml'),
+      JSON.stringify({ sites: { contoso: { mirage: { profiles: local } } } }),
+    );
+  return config;
+}
+const layeredProfiles = async (t, parts) => {
+  const catalogue = loadCatalogue({ config: await layered(t, parts) }, {});
+  return resolveMirageConfig(catalogue.sites.contoso.mirage, { configDir: catalogue.configDir }).profiles;
+};
+
+test('a profile extends one that another part of the catalogue declares', async (t) => {
+  const base = { startPath: '/a/', environmentVariables: { x_A: 'one' } };
+  const api = { extends: 'base', environmentVariables: { x_B: 'two' } };
+  for (const parts of [
+    { defaults: { base }, profiles: { api } },
+    { organization: { base }, profiles: { api } },
+    { profiles: { base }, local: { api } },
+    { defaults: { api }, profiles: { base } },
+  ]) {
+    const profiles = await layeredProfiles(t, parts);
+    assert.deepEqual([profiles.api.startPath, profiles.api.environmentVariables], ['/a/', { x_A: 'one', x_B: 'two' }]);
+  }
+  const config = await layered(t, { defaults: { base }, profiles: { api } });
+  const loaded = await loadConfig({ config, site: 'contoso', profile: 'api', mirageLaunch: true }, {});
+  assert.equal(loaded.site.startPath, '/a/');
+  // A shared default changes for one site only.
+  const own = await layeredProfiles(t, { defaults: { base }, profiles: { base: { startPath: '/b/' }, api } });
+  assert.deepEqual([own.api.startPath, own.api.environmentVariables.x_A], ['/b/', 'one']);
+});
+
+test('an unknown parent and a cycle are found in the merged profiles when the catalogue is read', async (t) => {
+  const refused = async (parts, message) => {
+    const config = await layered(t, parts);
+    assert.throws(() => loadCatalogue({ config }, {}), message);
+  };
+  await refused(
+    { defaults: { base: {} }, profiles: { api: { extends: 'bsae' } } },
+    /sites\.contoso\.mirage\.profiles\.api\.extends names the unknown profile 'bsae'\. Profiles: base, api\./,
+  );
+  await refused(
+    { defaults: { base: { extends: 'api' } }, profiles: { api: { extends: 'base' } } },
+    /profiles\.api\.extends forms a cycle: base -> api -> base\./,
+  );
+  await refused(
+    { defaults: { base: { extends: ['api'] } } },
+    /defaults\.mirage\.profiles\.base\.extends must be the ID of another profile\./,
+  );
+});
+
+test('Setup refuses to save a parent that no part of the catalogue declares', async (t) => {
+  const config = await layered(t, { defaults: { base: { startPath: '/a/' } }, profiles: { api: { extends: 'base' } } });
+  const store = new SetupStore({ directory: path.dirname(config), processEnv: {} });
+  const before = await fs.readFile(config, 'utf8');
+  const save = async (value) =>
+    store.save({
+      layer: 'shared',
+      revision: (await store.snapshot()).revision,
+      operations: [{ op: 'set', path: ['sites', 'contoso', 'mirage', 'profiles', 'api', 'extends'], value }],
+    });
+  await assert.rejects(save('gone'), /unknown profile 'gone'/);
+  assert.equal(await fs.readFile(config, 'utf8'), before);
+});
+
 const MERGED = 'base: &base { startPath: /a/, preset: core }\napi:\n  <<: *base\n  preset: other';
 
 test('YAML merge keys work in a catalogue and a project file', async (t) => {

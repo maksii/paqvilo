@@ -36,6 +36,7 @@ import { guardProvider } from './storage-provider.mjs';
 import { clockFunction, storeScheduler, systemClock } from './runtime-clock.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const ROUTE = 'sharepointDocuments';
 const SITE = 'sharepointsite';
@@ -848,7 +849,7 @@ function challenge(req, res, url, origin) {
 async function readBody(req, limit) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) throw new DataError('The request is too large.', 413, 'SharePointFileTooLarge');
     chunks.push(chunk);

@@ -268,6 +268,10 @@ test('project serve CLI starts isolated loopback servers for every portal', asyn
     );
     assert.equal(new Set(result.portals.map((portal) => path.dirname(portal.stateFile))).size, 2);
     for (const portal of result.portals) {
+      assert.deepEqual(portal.emptySolutionRoots, [
+        path.join(root, 'solutions', 'base'),
+        path.join(root, 'solutions', 'site'),
+      ]);
       const response = await fetch(portal.adminUrl, { signal: t.signal });
       assert.equal(response.status, 200);
       assert.equal(await fs.stat(portal.stateFile).then((stat) => stat.isFile()), true);
@@ -438,6 +442,11 @@ test('project serve exposes the resolved project and falls back to the default r
     const result = await server.started;
     assertStartupStreams(server);
     assert.equal(result.stateFile, path.join(root, '.state', 'catalog', 'state.json'));
+    assert.deepEqual(
+      result.emptySolutionRoots,
+      [path.join(root, 'solutions', 'base')],
+      'the start names an empty root',
+    );
     const state = await (await fetch(new URL('/__sim/api/state?summary=1', result.url), { signal: t.signal })).json();
     assert.equal(state.status.project.configFile, configPath);
     assert.equal(state.status.project.portal, 'catalog');

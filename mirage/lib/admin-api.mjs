@@ -4,6 +4,7 @@ import { sameToken } from './admin-origin.mjs';
 import { allowedMethods, hostRoutes, matchRoute, needsToken, queryParameters } from './admin-routes.mjs';
 import { parseExactJson } from './exact-numeric.mjs';
 import { adminEndpointNotFound, mirrorHead, queryFlag } from './runtime-admin.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const API = /^\/(?:_sim|__sim)\/api(?=\/|$)/;
 const OPENAPI = /^\/(?:_sim|__sim)\/(?:api\/)?openapi\.json$/;
@@ -83,7 +84,7 @@ const MAX_BODY = 8 * 1024 * 1024;
 export async function readAdminBody(req) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > MAX_BODY) throw refuse(413, 'Request body exceeds 8 MiB.');
     chunks.push(chunk);

@@ -274,7 +274,7 @@ test('createSimulator() and preflight() refuse options that select no sources an
   await assert.rejects(preflight({ runtime: { kind: 'dataverse-api' }, solutionRoots: [] }), {
     name: 'TypeError',
     message:
-      'preflight(options) requires sourceDir (the exported portal directory) or solutionRoots; got runtime, solutionRoots.',
+      'preflight(options) requires solutionRoots for the dataverse-api runtime (the Solution folders under solutions: in a project file, or --solution-root DIR); got runtime, solutionRoots.',
   });
 });
 

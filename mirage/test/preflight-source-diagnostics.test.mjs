@@ -59,18 +59,28 @@ test('an empty directory and a directory holding only a ZIP that is not a Soluti
       input,
     );
     assert.ok(
-      report.diagnostics.some((item) => item.code === 'SOLUTION_ROOT_EMPTY' && item.severity === 'error'),
+      report.diagnostics.some((item) => item.code === 'SOLUTION_ROOT_EMPTY' && item.severity === 'warning'),
       input,
     );
     assert.equal(preflightExitCode(report), 1, input);
   }
 });
 
-test('without strict or a scenario a loader failure is reported but does not block', async (t) => {
+test('without strict or a scenario a missing root blocks; malformed XML beside readable metadata is reported only', async (t) => {
   const root = await tempDir(t);
-  await fs.writeFile(path.join(root, 'fx_broken.zip'), 'PK invented');
-  const report = await preflight({ solutionRoots: [path.join(root, 'fx_broken.zip')], packs: [], env: {} });
-  assert.equal(report.requirements.find((row) => row.kind === 'solution-source').blocking, false);
+  const absent = await preflight({ solutionRoots: [path.join(root, 'absent')], packs: [], env: {} });
+  assert.equal(absent.requirements.find((row) => row.kind === 'solution-source').blocking, true);
+  assert.equal(preflightExitCode(absent), 1);
+
+  await fs.mkdir(path.join(root, 'solution', 'Other'), { recursive: true });
+  await fs.writeFile(
+    path.join(root, 'solution', 'Other', 'Solution.xml'),
+    '<ImportExportXml><SolutionManifest><UniqueName>Invented</UniqueName></SolutionManifest></ImportExportXml>',
+  );
+  await fs.writeFile(path.join(root, 'solution', 'Other', 'Customizations.xml'), 'not xml <<<');
+  const report = await preflight({ solutionRoots: [path.join(root, 'solution')], packs: [], env: {} });
+  const row = report.requirements.find((item) => item.kind === 'solution-source');
+  assert.deepEqual([row.reason, row.blocking], ['SOLUTION_XML_INVALID', false]);
   assert.equal(preflightExitCode(report), 0);
 });
 

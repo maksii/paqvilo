@@ -166,6 +166,47 @@ for (const [name, run] of Object.entries({ job, promoted, isolated, waiting }))
     assert.deepEqual(reopened.snapshot(), live);
   });
 
+test('a transaction without options is journaled too, unless it replaces the state', async (t) => {
+  const written = [];
+  for (const unrelated of [200, 400]) {
+    const { store, file, open, modes } = await journaledStore(t, widgetState({ unrelated }));
+    for (let round = 0; round < 3; round++) {
+      const before = (await fs.stat(file)).size;
+      await store.transact(() => {
+        const { widget, job: jobs } = store.state.tables;
+        widget[1].name = `Plain ${round}`;
+        widget.push({ widgetid: `n${round}` });
+        jobs[0].status = `round ${round}`;
+        store.state.settings.round = round;
+      });
+      written.push((await fs.stat(file)).size - before);
+      assert.deepEqual(await readStateFile(file), store.snapshot(), `round ${round}`);
+    }
+    await assert.rejects(
+      store.transact(() => {
+        store.state.tables.widget.length = 0;
+        throw new Error('rolled back');
+      }),
+      /rolled back/,
+    );
+    await store.transact(() => (store.state.settings.round = 'last'));
+    assert.deepEqual([...new Set(modes)], ['journal']);
+    assert.deepEqual((await open()).snapshot(), store.snapshot());
+
+    // An empty callback is a way to save rows that were written outside a transaction.
+    store.state.tables.widget.push({ widgetid: 'outside' });
+    await store.transact(() => {});
+    assert.equal(modes.pop(), 'checkpoint');
+    assert.deepEqual(await readStateFile(file), store.snapshot());
+    await store.transact(() => {
+      store.state = { ...store.state, tables: { ...store.state.tables, unrelated: [] } };
+    });
+    assert.equal(modes.at(-1), 'checkpoint');
+    assert.deepEqual(await readStateFile(file), store.snapshot());
+  }
+  assert.deepEqual(written.slice(0, 3), written.slice(3), 'the bytes do not depend on unrelated rows');
+});
+
 test('a job journals what the file keeps of a projected section, never the launch-only value', async (t) => {
   const state = widgetState();
   state.settings = { ...state.settings, launchOnly: 'durable', note: 'first' };

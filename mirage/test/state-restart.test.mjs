@@ -56,6 +56,42 @@ test('a restart copies no row of a table the start does not write', async (t) =>
   assert.equal((await fs.stat(app.stateFile)).size, bytes);
 });
 
+test('a save of an isolated transaction or a replaced state during a start is what the next stage is compared with', async (t) => {
+  const { root } = await packStateFixture(t);
+  const add = (store, id) => store.state.tables.a.push({ aid: id });
+  const second = {
+    plain: (store) => store.transact(() => add(store, '2')),
+    isolated: (store) => store.transact(() => add(store, '2'), { isolated: true }),
+    replaced: (store) =>
+      store.initialize(() => {
+        const { state } = store;
+        store.state = { ...state, tables: { ...state.tables, a: [...state.tables.a, { aid: '2' }] } };
+      }),
+  };
+  for (const [name, write] of Object.entries(second)) {
+    const file = path.join(root, `${name}.json`);
+    const open = async (unpublished) => {
+      const store = new DataStore({ state: { tables: { a: [] } }, file, unpublished, persistence });
+      t.after(() => store.close());
+      return store.init();
+    };
+    const first = await open(true);
+    await first.initialize(() => add(first, '0'));
+    first.completeInitialization();
+    await first.stopCompaction();
+
+    const restarted = await open(true);
+    await restarted.initialize(() => add(restarted, '1'));
+    await write(restarted);
+    await restarted.initialize(() => add(restarted, '3'));
+    restarted.completeInitialization();
+    await restarted.stopCompaction();
+    const rows = (state) => state.tables.a.map((row) => row.aid);
+    assert.deepEqual(rows(restarted.state), ['0', '1', '2', '3'], name);
+    assert.deepEqual(rows((await open(false)).state), ['0', '1', '2', '3'], `${name}: the file holds the live rows`);
+  }
+});
+
 test('findings about the sources are reported at every start and are not part of the state file', async (t) => {
   const app = await generatedProject(t);
   await fs.writeFile(

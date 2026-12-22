@@ -57,6 +57,11 @@ async function fixture(t, { assembly = true, dataPacks = [], uploadedAssemblies 
 const unsupportedSteps = (diagnostics) =>
   diagnostics.filter((item) => item.code === UNSUPPORTED).map((item) => item.stepId);
 const report = async (project) => bootstrapReport(await resolveReportInputs({ project }), { noCache: true });
+/** The verdict preflight gives one step: the only plug-in statement about a portal, whose report has no plug-in sections. */
+async function stepRequirement(options, id) {
+  const { requirements } = await preflight(options);
+  return requirements.find((row) => row.id === `plugin-step:${id}`);
+}
 async function inspect(cwd, ...selection) {
   let stdout = '';
   const status = await runMirageCommand(['inspect', ...selection], {
@@ -73,8 +78,14 @@ test('an image step an uploaded assembly runs has no finding; an unknown stage i
   for (const file of [project, standalone]) {
     const result = await report(file);
     assert.deepEqual(unsupportedSteps(result.diagnostics), [UNKNOWN_STAGE_STEP], file);
-    const step = result.pluginSteps.find((item) => item.id === IMAGE_STEP);
-    assert.deepEqual([step.status, step.mode, step.message], ['satisfied', 'clr', null]);
+    if (file === project) {
+      assert.equal(result.pluginSteps, undefined, 'a portal report has no plug-in sections');
+      const row = await stepRequirement({ sourceDir: portal, solutionRoots: [solution] }, IMAGE_STEP);
+      assert.deepEqual([row.status, row.resolution.mode, row.message], ['satisfied', 'clr', null]);
+    } else {
+      const step = result.pluginSteps.find((item) => item.id === IMAGE_STEP);
+      assert.deepEqual([step.status, step.mode, step.message], ['satisfied', 'clr', null]);
+    }
     const inspected = await inspect(dir, '--project', file);
     const findings = [...inspected.diagnostics, ...inspected.portals.flatMap((item) => item.diagnostics)];
     assert.deepEqual(unsupportedSteps(findings), [UNKNOWN_STAGE_STEP], `inspect ${file}`);
@@ -107,19 +118,17 @@ test('an image step an uploaded assembly runs has no finding; an unknown stage i
 });
 
 test('with uploadedAssemblies: placeholder the report and preflight both name the image step that does not run', async (t) => {
-  const { project, solution, portal } = await fixture(t, { uploadedAssemblies: 'placeholder' });
-  const result = await report(project);
+  const { project, standalone, solution, portal } = await fixture(t, { uploadedAssemblies: 'placeholder' });
+  assert.deepEqual(unsupportedSteps((await report(project)).diagnostics), [UNKNOWN_STAGE_STEP]);
+  const result = await report(standalone);
   assert.deepEqual(unsupportedSteps(result.diagnostics), [UNKNOWN_STAGE_STEP]);
-  const { requirements } = await preflight({
-    sourceDir: portal,
-    solutionRoots: [solution],
-    uploadedAssemblies: 'placeholder',
-  });
   for (const id of [IMAGE_STEP, UNKNOWN_STAGE_STEP]) {
     const step = result.pluginSteps.find((item) => item.id === id);
-    const row = requirements.find((item) => item.id === `plugin-step:${id}`);
-    assert.deepEqual([step.status, step.message], [row.status, row.message]);
-    assert.notEqual(row.status, 'satisfied');
+    for (const host of [{ sourceDir: portal }, { runtime: { kind: 'dataverse-api' } }]) {
+      const row = await stepRequirement({ ...host, solutionRoots: [solution], uploadedAssemblies: 'placeholder' }, id);
+      assert.deepEqual([step.status, step.message], [row.status, row.message]);
+      assert.notEqual(row.status, 'satisfied');
+    }
     assert.ok(formatReport(result).includes(`  ${step.status} ${step.name} - ${step.message}`));
   }
 });
@@ -164,8 +173,9 @@ test('the default modes of a pack, the operations setting and a startup profile 
     `export default { id: 'invented-modes', name: 'Invented modes', description: 'Invented', matches: () => true, presets: () => ({}), operationDefaults: { '${key}': { mode: 'placeholder' } } };`,
   );
   const config = path.join(dir, 'paqvilo.config.json');
+  const api = { kind: 'dataverse-api' };
   const site = (mirage) => ({
-    source: 'portal',
+    ...(mirage.runtime ? {} : { source: 'portal' }),
     environments: { dev: 'https://contoso.example.invalid' },
     mirage: { solutionRoots: ['./solution'], dataPacks: [{ id: 'invented-modes', module: './modes.mjs' }], ...mirage },
   });
@@ -175,6 +185,8 @@ test('the default modes of a pack, the operations setting and a startup profile 
       sites: {
         pack: site({ profiles: { quiet: { operations: { [key]: { mode: 'disabled' } } } } }),
         setting: site({ operations: { [key]: { mode: 'clr' } } }),
+        packApi: site({ runtime: api }),
+        settingApi: site({ runtime: api, operations: { [key]: { mode: 'clr' } } }),
       },
     }),
   );
@@ -188,12 +200,21 @@ test('the default modes of a pack, the operations setting and a startup profile 
       ['disabled', 'disabled'],
     ],
   ]) {
-    const result = await bootstrapReport(await resolveReportInputs({ config, ...selection }), { noCache: true });
-    const step = result.pluginSteps.find((item) => item.id === IMAGE_STEP);
-    assert.deepEqual([step.mode, step.status], expected, JSON.stringify(selection));
-    const { requirements } = await preflight({ sourceDir: portal, solutionRoots: [solution], ...options });
-    const row = requirements.find((item) => item.id === key);
-    assert.deepEqual([row.resolution.mode, row.status, row.message], [step.mode, step.status, step.message]);
+    const inputs = await resolveReportInputs({ config, ...selection });
+    const portalReport = await bootstrapReport(inputs, { noCache: true });
+    assert.equal(portalReport.pluginSteps, undefined, 'a portal report has no plug-in sections');
+    // The settings the portal selection resolved to, then the standalone site with the same ones (it takes no profile).
+    const reports = [{ ...inputs, runtime: api }];
+    if (!selection.profile) reports.push(await resolveReportInputs({ config, site: `${selection.site}Api` }));
+    for (const item of reports) {
+      const { pluginSteps } = await bootstrapReport(item, { noCache: true });
+      const step = pluginSteps.find(({ id }) => id === IMAGE_STEP);
+      assert.deepEqual([step.mode, step.status], expected, item.label);
+      for (const host of [{ sourceDir: portal }, { runtime: api }]) {
+        const row = await stepRequirement({ ...host, solutionRoots: [solution], ...options }, IMAGE_STEP);
+        assert.deepEqual([row.resolution.mode, row.status, row.message], [step.mode, step.status, step.message]);
+      }
+    }
   }
   await assert.rejects(
     resolveReportInputs({ config, site: 'pack', profile: 'absent' }),

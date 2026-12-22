@@ -5,6 +5,19 @@ import { discoverSolutionTrees, scanSolutionSources } from './solution-schema.mj
 import { INVENTORY_TREE_DIRS } from './solution-inventory.mjs';
 import { requiredArgument } from './required-argument.mjs';
 
+/** The nearest folder at or above `directory` that is a Git repository, or null. */
+async function repositoryRoot(directory) {
+  for (let current = directory; ; current = path.dirname(current)) {
+    try {
+      await fs.stat(path.join(current, '.git'));
+      return current;
+    } catch {
+      /* This ancestor is not a readable repository root; continue upward. */
+    }
+    if (path.dirname(current) === current) return null;
+  }
+}
+
 /**
  * Discover unpacked Dataverse solution repositories next to a portal source.
  *
@@ -13,25 +26,16 @@ import { requiredArgument } from './required-argument.mjs';
  * level below) is a candidate root. Nothing depends on repository names. The roots
  * are returned in the derived layer order: a root that exports the full definition
  * of a table (primary key and standard system columns) precedes roots that export
- * only columns of that table; independent roots keep name order. An explicit order
+ * only columns of that table; independent roots keep name order. A candidate whose
+ * Solution cannot be read is left out. An explicit order
  * (CLI --solution-root or project configuration) always replaces this discovery.
  */
 export async function discoverSolutionRoots(
   sourceDir = requiredArgument('discoverSolutionRoots(sourceDir)', 'a portal source directory'),
   { cacheFile, diagnostics } = {},
 ) {
-  let current = path.resolve(sourceDir);
-  while (true) {
-    try {
-      await fs.stat(path.join(current, '.git'));
-      break;
-    } catch {
-      /* This ancestor is not a readable repository root; continue upward. */
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return [];
-    current = parent;
-  }
+  const current = await repositoryRoot(path.resolve(sourceDir));
+  if (!current) return [];
   const container = path.dirname(current);
   // The portal's own repository is skipped even when it is reached through another
   // spelling (junction, symbolic link or Windows 8.3 short name).
@@ -56,14 +60,18 @@ export async function discoverSolutionRoots(
     if (candidate === current || (await canonical(candidate)) === own) continue;
     if ((await discoverSolutionTrees(candidate)).length) roots.push(candidate);
   }
-  if (roots.length < 2) return roots;
+  if (!roots.length) return roots;
   // Programmatic discovery without an explicit project cache stays read-only.
   const scan = await scanSolutionSources(roots, { cacheFile, order: 'derived' });
   await scan.cache.save({ prune: false });
   diagnostics?.push(...scan.diagnostics.filter((d) => d.code === 'SOLUTION_ORDER_CYCLE'));
-  const ordered = [];
-  for (const layer of scan.layers) if (!ordered.includes(layer.input)) ordered.push(layer.input);
-  return ordered;
+  // Nobody selected a neighbouring folder: one that supplies nothing is left out instead of refusing the start.
+  const unread = scan.diagnostics.filter((d) => d.root);
+  diagnostics?.push(...unread);
+  if (roots.length === 1) return unread.length ? [] : roots;
+  const ordered = new Set(scan.layers.map((layer) => layer.input));
+  for (const { root } of unread) ordered.delete(root);
+  return [...ordered];
 }
 
 // Direct inspection and standalone runtimes can skip Solution discovery entirely.

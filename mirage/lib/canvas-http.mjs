@@ -17,6 +17,7 @@ import { appsShellPage } from './apps-shell.mjs';
 import { escapeHtml } from '../admin/ui-kit.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { sameToken } from './admin-origin.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const PREFIX = '/_apps/canvas/';
 const API_PREFIX = '/_apps/api/canvas/';
@@ -127,7 +128,7 @@ function parseJsonAction(text, size, req) {
 async function readForm(req) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > IMAGE_BODY_LIMIT) throw failure(413, 'PayloadTooLarge', 'The request body is too large.');
     chunks.push(chunk);

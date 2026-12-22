@@ -5,6 +5,7 @@ import { canvasRenderingGaps } from './canvas-rendering.mjs';
 import { createHash } from 'node:crypto';
 import { COMPONENT_BY_TYPE } from './solution-inventory.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
+import { loaderFindings } from './solution-schema.mjs';
 import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
 import { portalPcfRefusals } from './code-components.mjs';
 import { customPageResolution, dashboardPage } from './model-driven/solution.mjs';
@@ -357,7 +358,7 @@ export function buildSourceGraph({
   };
   // Loader failures (unreadable root or folder, unsupported input, corrupt archive or XML, YAML not imported or empty): one
   // row each, so strict preflight never passes an empty or partial inventory. Inventory notes are not failures.
-  const failures = (scan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory);
+  const failures = loaderFindings(scan);
   const graph = {
     nodes,
     resolve,
@@ -387,6 +388,8 @@ export function buildSourceGraph({
         reason: item.code,
         // The loader's own text (the same diagnostic the report lists), so a printed row says what failed.
         message: item.message ?? null,
+        // The selected root this failure leaves without content: no runtime starts with it. An empty one starts.
+        ...(item.root && item.severity === 'error' ? { root: item.root } : {}),
       }));
       for (const node of nodes.values()) {
         // A host-surface gap row names its surface (capability-report.mjs scopes it with a scenario naming the surface).

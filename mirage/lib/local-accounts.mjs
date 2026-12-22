@@ -4,6 +4,7 @@ import { sameToken } from './admin-origin.mjs';
 import { authenticationSettings, timeSpanMs } from './external-login.mjs';
 import { hashPassword, hashPasswordV2, identityVersion, verifyHashedPassword } from './identity-password-hash.mjs';
 import { loginPath, servicePages, siteSetting } from './redirects.mjs';
+import { requestChunks } from './http-body.mjs';
 
 // The platform's local account pages (hosted session F4 AUTH-04g). POST /SignIn (the site's sign-in path) is the local
 // sign-in when it carries PasswordValue; the sign-in page's other posts go back to the host.
@@ -208,7 +209,7 @@ async function readForm(req) {
   const chunks = [];
   let size = 0;
   // Credential request bodies deliberately never enter the host's request capture.
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > 8192) throw Object.assign(new Error('The local account form is too large.'), { status: 413 });
     chunks.push(chunk);

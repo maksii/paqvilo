@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
 import { createSolutionMetadataOverlay } from '../lib/dataverse-solution-metadata.mjs';
 
+// Whether two values are the same heap object; the flag is needed only while the function is compiled.
+function v8Identity() {
+  v8.setFlagsFromString('--allow-natives-syntax');
+  try {
+    const same = new Function('a', 'b', 'return %IsSameHeapObject(a, b)');
+    same('', '');
+    return same;
+  } finally {
+    v8.setFlagsFromString('--no-allow-natives-syntax');
+  }
+}
+
+// @test-kind contract: an unchanged Solution snapshot is compared without serializing its text components again.
 test('large component XML is not serialized again for unchanged record-field lookups', (t) => {
   const formId = 'ce2c038d-6679-4a77-8e49-9f9de6e539bf';
   const xml = `<form><tabs>${'<!-- invented form payload -->'.repeat(40_000)}</tabs></form>`;
@@ -56,4 +70,35 @@ test('large component XML is not serialized again for unchanged record-field loo
   assert.deepEqual(overlay(base, state).forms, [], 'Source tombstones still remove effective components.');
   assert.equal(base.forms[0].name, 'Original');
   assert.equal(base.forms[0].xml, xml, 'Source metadata remains immutable.');
+});
+
+// @test-kind tooling: string identity is not observable in JavaScript, so this asks V8 which copies the catalogue compares.
+test('a cloned row is compared by its text once; the next comparison finds the same string', (t) => {
+  const sameCopy = v8Identity();
+  const id = 'ce2c038d-6679-4a77-8e49-9f9de6e539bf';
+  const xml = `<form>${'<!-- invented -->'.repeat(100)}</form>`;
+  const base = {
+    forms: [{ id, entity: 'new_item', name: 'Original', xml }],
+    views: [],
+    entities: {},
+    modelDrivenApps: [],
+  };
+  // Every call is a state of its own whose strings are equal to the others, as a transaction clones them.
+  const state = () => ({
+    tables: { systemform: [{ formid: id, name: 'Original', formxml: Buffer.from(xml).toString(), versionnumber: 1 }] },
+    dataverse: { sourceSolutionComponents: { baseline: { [`systemform/${id}`]: {} } } },
+  });
+  const overlay = createSolutionMetadataOverlay();
+  const first = overlay(base, state());
+  const compared = [];
+  const is = Object.is;
+  const mock = t.mock.method(Object, 'is', (left, right) => {
+    if (left === xml && right === xml) compared.push(sameCopy(left, right));
+    return is(left, right);
+  });
+  const clone = state();
+  const answers = [overlay(base, clone), overlay(base, clone)];
+  mock.mock.restore();
+  assert.deepEqual(compared, [false, true]);
+  assert.ok(answers.every((answer) => answer === first));
 });

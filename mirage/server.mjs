@@ -322,6 +322,8 @@ import {
   buildSolutionSchema,
   assertReloadableScan,
   assertReadableRoots,
+  emptyRoots,
+  loaderFindings,
   uninstalledSources,
   withoutSolutions,
 } from './lib/solution-schema.mjs';
@@ -405,6 +407,7 @@ import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } f
 import { uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
 import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
+import { requestChunks } from './lib/http-body.mjs';
 // The RadCaptcha challenge resources (lib/platform.mjs captchaChallenge): a placeholder image and
 // half a second of silent 8 kHz audio. No readable challenge is simulated, so CAPTCHA saves fail closed.
 const CAPTCHA_IMAGE = Buffer.from(
@@ -946,7 +949,7 @@ async function rawBody(req, limit = MAX_RAW_BODY) {
   if (req[requestBody]?.length <= limit) return req[requestBody];
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) {
       const limitLabel = limit === MAX_RAW_BODY ? '8 MiB' : limit / 1024 + ' KiB';
@@ -2015,6 +2018,7 @@ async function startSimulator(options) {
       storageAdapter,
       // A reclaimed writer lock is a runtime finding (/_sim/api/diagnostics), reported from startup on.
       onLockRecovery: (entry) => sourceDiagnostic(entry),
+      onCompactionFailure: (entry) => sourceDiagnostic(entry),
       presetLibrary: generatedPresets,
       platform: platformOption,
       state: restoredState !== undefined ? { version: 1 } : applySolutions(seededInitialState()),
@@ -2258,7 +2262,7 @@ async function startSimulator(options) {
       { isolated: true },
     );
   } else {
-    // The organization adds again what this stage resets; its stage saves both.
+    // The organization adds again what this stage resets; the last stage saves both.
     await store.initialize(() => replaceCompiledState(store.state), { deferSave: true });
     await organizationHost.loadCanvas();
   }
@@ -5357,6 +5361,9 @@ async function startSimulator(options) {
       ),
     };
   };
+  // The import keeps its findings in the state: a loader finding that is among them is listed once.
+  const isImported = (cfg, { code, source, message }) =>
+    (cfg.importDiagnostics ?? []).some((d) => d.code === code && d.source === source && d.message === message);
   const allDiagnostics = (cfg = config()) =>
     [
       ...packConfigurations.diagnostics,
@@ -5380,39 +5387,41 @@ async function startSimulator(options) {
       ...(appliedPermissionModel?.diagnostics ?? []),
       ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
       // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
-      ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
+      ...loaderFindings(solutionScan).filter((item) => !isImported(cfg, item)),
       ...packState.drift(),
       ...diagnostics.list(),
     ].map(withSeverity);
   // The startup profile's persona (found once, at startup), else the configured visitor; all null when anonymous.
   let startupPersona = null;
-  const defaultPersona = () => {
+  const defaultPersona = (cfg) => {
     if (startupPersona) return startupPersona;
-    const { contactId, id } = config().identity ?? {};
+    const { contactId, id } = cfg.identity ?? {};
     const contact = contactId ?? id ?? null;
     return { key: null, contactId: contact, name: contact ? (contactRow(contact)?.fullname ?? null) : null };
   };
-  const running = () =>
+  const running = (cfg = config()) =>
     runningSummary({
       instance: { ...runtimeIdentity.instance(), uptimeSeconds: runtimeIdentity.uptimeSeconds() },
       stateFile,
       startupPreset,
-      persona: defaultPersona(),
+      persona: defaultPersona(cfg),
       uploadedAssemblies: settingOptionsRest.uploadedAssemblies,
       operations: organizationHost.operations(),
       services: startupProfile?.companionServices,
+      emptySolutionRoots: emptyRoots(solutionScan),
     });
+  const statusSnapshot = () => store.snapshot({ sections: ['settings', 'simulator'] });
   // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
   const statusAnswer = async ({ summary } = {}) => {
-    const payload = statusPayload();
+    const state = statusSnapshot();
+    const cfg = config(state.simulator);
+    const payload = statusPayload(state, cfg);
     if (summary) return payload;
-    const now = running();
+    const now = running(cfg);
     return { ...payload, running: { ...now, configuration: (await configurationCheck?.()) ?? null } };
   };
   /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
-  const statusPayload = () => {
-    const state = store.snapshot({ sections: ['settings', 'simulator'] });
-    const cfg = config(state.simulator);
+  const statusPayload = (state = statusSnapshot(), cfg = config(state.simulator)) => {
     const all = allDiagnostics(cfg);
     return {
       csrf: adminToken,
@@ -5580,7 +5589,7 @@ async function startSimulator(options) {
   async function largeJsonBody(req, limit = 256 * 1024 * 1024) {
     const chunks = [];
     let size = 0;
-    for await (const chunk of req) {
+    for await (const chunk of requestChunks(req)) {
       size += chunk.length;
       if (size > limit) throw error('State import exceeds 256 MiB.', 413);
       chunks.push(chunk);
@@ -5994,6 +6003,7 @@ async function startSimulator(options) {
   const packStateRoutes = createPackStateRoutes({
     csrf: () => adminToken,
     json,
+    readBody: jsonObjectBody,
     packState,
     edit: (run) =>
       change(async () => {
@@ -11378,13 +11388,17 @@ async function startSimulator(options) {
           returnState: false,
           via: 'startup',
         }),
-      { publishFirstCheckpoint: true },
+      // An existing file changes when the whole start is accepted (the last stage, below).
+      { publishFirstCheckpoint: true, deferSave: stateExisted },
     );
   else if (refreshing.length || datasets.some(({ id }) => !priorSlices.has(id))) {
-    const state = store.snapshot(undefined, { forkTables: true });
-    await packState.refreshOn(state, refreshing);
-    await addOwnDatasets(state);
-    await commitPackData(state);
+    const applyPackData = async () => {
+      const state = store.snapshot(undefined, { forkTables: true });
+      await packState.refreshOn(state, refreshing);
+      await addOwnDatasets(state);
+      await commitPackData(state);
+    };
+    await (sharedOrganization ? applyPackData() : store.initialize(applyPackData, { deferSave: true }));
   }
   if (refreshing.length) startupPreset.refreshedDatasets = refreshing.map(({ id }) => id);
   if (!startupPreset.applied)
@@ -11435,6 +11449,7 @@ async function startSimulator(options) {
       sharedOrganization?.organization ??
       (await organizationHost.createOrganization({
         initializing: true,
+        deferSave: true,
         change,
         settings: liveDataverseSettings,
         schema: () => solutionData?.schema ?? null,
@@ -11465,6 +11480,8 @@ async function startSimulator(options) {
       known: () => (store.state.plugins ?? []).map((rule) => rule.id),
       error,
     });
+    // The stages above left their save to this one: a start that they or the checks refuse keeps the file as it was.
+    if (!sharedOrganization) await store.initialize(() => {});
     organizationRecords = createModelDrivenRecordService({ organization, origin: () => localOrigin });
     // The site's authorization model (portal-authorization.mjs), reported once per start.
     store.setPortalAuthorization(

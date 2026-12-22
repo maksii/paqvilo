@@ -388,6 +388,12 @@ function startedSources(cfg, roots, simulator) {
   };
 }
 
+/** The selected Solution roots a started runtime found empty, for its start report. */
+function emptyRootsReport(simulator) {
+  const { emptySolutionRoots } = simulator[RUNNING]?.() ?? {};
+  return emptySolutionRoots ? { emptySolutionRoots } : {};
+}
+
 async function inspectedSources(cfg, roots, order) {
   const report = sourceReport(cfg, roots);
   const settings = cfg?.mirageConfig;
@@ -478,7 +484,6 @@ const LISTED_CODES = new Set([
   'PACK_RULES_DRIFT',
   'PACK_RULES_FOLLOWED',
   'PACK_RULES_UNAVAILABLE',
-  'PACK_RULES_UNCHECKED',
   'OBSERVED_VALUE_REDUNDANT',
 ]);
 
@@ -1073,6 +1078,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               adminUrl: adminEntryOf(simulator),
               appsUrl: simulator.appsUrl,
               dataverse: started.dataverse,
+              ...emptyRootsReport(simulator),
               discovery,
             });
             reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
@@ -1289,6 +1295,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               liveWrites: simulator.live.status().liveWrites,
               // The organization API (origin, authority, tenant) the standalone report also prints; `enabled: false` when off.
               dataverse: startedDataverse,
+              ...emptyRootsReport(simulator),
             };
           }),
           discovery,
@@ -1635,6 +1642,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
                 liveWrites: simulator.live.status().liveWrites,
                 // The organization API (origin, authority, tenant) the standalone report also prints; `enabled: false` when off.
                 dataverse: startedDataverse,
+                ...emptyRootsReport(simulator),
               });
               reportStartup({ phase: 'ready', elapsedMs: Math.round(performance.now()) });
             }
