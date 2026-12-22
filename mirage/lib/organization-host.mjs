@@ -848,6 +848,13 @@ const DATAVERSE_LOG_FIELDS = {
   clientId: 'clientId',
   grant: 'grant',
   hint: 'hint',
+  // A query that passed the local join limit (fetchxml-engine.mjs refuseJoin).
+  link: 'link',
+  table: 'table',
+  joinRows: 'joinRows',
+  linkRows: 'linkRows',
+  limit: 'limit',
+  setting: 'setting',
 };
 function dataverseLogDetail(detail) {
   if (detail instanceof Error) return { reason: detail.message };

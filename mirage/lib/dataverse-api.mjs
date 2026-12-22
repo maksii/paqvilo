@@ -3502,6 +3502,7 @@ export function createDataverseHandler(deps) {
       if (error?.details?.routing || result.unmetered)
         result.headers = { ...result.headers, 'x-ms-service-request-id': randomUUID() };
       log('dataverse request failed', {
+        ...error?.details?.permissionDiagnostic,
         requestId,
         path: c.url?.pathname,
         status: result.status,
