@@ -677,6 +677,12 @@ async function verifySdkGates() {
       env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
     },
   );
+  // Overrides references App's build output, so the gate builds both after this restore.
+  for (const project of ['App', 'Overrides'])
+    execute('dotnet', ['restore', `mirage/test-sdk/functions-worker/${project}/${project}.csproj`, '--locked-mode']);
+  execute(process.execPath, ['--test', '--test-timeout=600000', 'mirage/test-sdk/functions-worker/gate.test.mjs'], {
+    env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
+  });
   // The shipped verify-storage check: 600,000 rows past the engine string limit, about 1 GiB of temporary disk.
   execute(process.execPath, ['--expose-gc', '--max-old-space-size=4096', 'mirage/test-volume/state-storage.mjs']);
 }

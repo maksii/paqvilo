@@ -73,6 +73,7 @@ updates:
   - package-ecosystem: nuget
     directories:
       - /mirage/test-sdk/cert-auth/Gate
+      - /mirage/test-sdk/functions-worker/App
       - /mirage/test-sdk/serviceclient/Gate
       - /mirage/test-sdk/webapi-samples/Gate
       - /examples/project/components/DataversePlugins

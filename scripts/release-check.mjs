@@ -8,8 +8,9 @@ import { spawnSync } from 'node:child_process';
 import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
 import { baseVersion } from './release-version.mjs';
 
-// The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
-const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
+// The C# sources compiled at run time: the plug-in host, the compatible .NET Framework assemblies and the startup hook of
+// a local Functions worker.
+const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|functions-startup-hook|clr-compat-[a-z0-9-]+)\.cs$/;
 
 const DOCUMENTATION_ASSETS = new Set([
   'docs/assets/overview.svg',
@@ -300,6 +301,9 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/cli.mjs',
   'mirage/server.mjs',
   'mirage/lib/importer.mjs',
+  'mirage/functions-host.mjs',
+  'mirage/lib/functions-host.mjs',
+  'mirage/lib/functions-startup-hook.cs',
   'mirage/lib/project-config.mjs',
   'mirage/admin/index.html',
   'lense/source-inspection.mjs',

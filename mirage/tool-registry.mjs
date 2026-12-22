@@ -1,5 +1,5 @@
 /** Public CLI tools, their programs and their argument contracts. */
-import { assertToolPaths, toolOptionsHelp } from './tool-options.mjs';
+import { assertToolPaths, toolOptionLines, toolOptionsHelp } from './tool-options.mjs';
 export const MIRAGE_TOOLS = Object.freeze({
   'bootstrap-report':
     '(--site ID [--config FILE --env ID --repo DIR --source-profile NAME] | --source DIR | --project FILE [--portal ID]) [--solution-root DIR ...] [--solution-order derived|explicit] [--deployment-profile NAME] [--data-model standard|enhanced] [--lcid N] [--json] [--output FILE] [--no-cache] [--all-fields]',
@@ -18,6 +18,8 @@ export const MIRAGE_TOOLS = Object.freeze({
   'reference-parity':
     '--local LOOPBACK_ORIGIN --origin HTTPS_ORIGIN --cdp LOOPBACK_URL --plan FILE --output DIRECTORY [--local-contact ID | --local-configured-persona] [--local-role NAME ...]',
   'query-inventory': '--portal DIRECTORY [--json]',
+  'functions-host':
+    '--app DIR [--port PORT] [--timer NAME=INTERVAL]... [--to TOPIC/SUBSCRIPTION=VALUE]... [--max-delivery-count N] [--services FILE] [--broker FILE]',
   verify: '--local LOOPBACK_ORIGIN --origin HTTPS_ORIGIN --cdp LOOPBACK_URL [--path /] --output DIRECTORY',
   'verify-storage': '[--json] (disposable 600,000-row storage/performance check; about 2 GiB free memory)',
   'capture-shell':
@@ -36,7 +38,7 @@ export const MIRAGE_DATA_USAGE = `paqvilo mirage data generate --pack PACK_ID [-
     [--count NAME=N ...] [--pack-module PATH] [--materialize-persona-memberships]
   paqvilo mirage data scaffold [--profile smoke|dev] --state FILE [--rows N] [--seed S] [--out FILE]
     portal for scaffold or membership materialization: [--site SITE --env ENV --repo PATH] | --project FILE [--portal ID] | --source PORTAL_DIR [--solution-root DIR ...]`;
-export const mirageToolHelp = (name) => `Usage: paqvilo mirage ${name} ${MIRAGE_TOOLS[name]}\n`;
+export const mirageToolHelp = (name) => `Usage: paqvilo mirage ${name} ${MIRAGE_TOOLS[name]}\n${toolOptionLines(name)}`;
 /**
  * The arguments of a tool started as its own script (node mirage/<name>.mjs); --help prints its usage and ends it, except
  * after a `--`, which ends the options.

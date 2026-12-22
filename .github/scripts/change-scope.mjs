@@ -9,7 +9,7 @@ import { baseVersion } from '../../scripts/release-version.mjs';
 const toolkitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const releaseMetadataFiles = ['package.json', 'package-lock.json', 'paqvilo-lock.json'];
 const sdkFixture =
-  /^mirage\/test-sdk\/(?:cert-auth|dynamics-web-api|python-dataverse|serviceclient|tds|webapi-samples)\//;
+  /^mirage\/test-sdk\/(?:cert-auth|dynamics-web-api|functions-worker|python-dataverse|serviceclient|tds|webapi-samples)\//;
 const dependencyFile =
   /(?:^|\/)(?:package(?:-lock)?\.json|(?:npm-shrinkwrap|paqvilo-lock)\.json|packages\.lock\.json|requirements\.lock\.txt|[^/]+\.(?:cs|fs|vb|pcf|cds)proj)$/;
 const documentationPaths = /^(?:docs\/|mirage\/docs\/|examples\/)/;

@@ -54,6 +54,7 @@ const examples = {
     '--local-configured-persona',
   ],
   'query-inventory': ['--portal', 'missing'],
+  'functions-host': ['--app', 'missing', '--timer', 'one=1s', '--timer', 'two=1s', '--to', 'orders/billing=billing'],
   verify: ['--local', 'http://127.0.0.1:1', '--origin', 'https://example.test', '--output', 'missing'],
   'verify-storage': ['--json'],
   'capture-shell': ['--config', 'missing.yml', '--no-rich-text', '--strict'],

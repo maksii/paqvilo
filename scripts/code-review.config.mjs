@@ -80,6 +80,7 @@ export const runtimeEntries = [
   'mirage/enrich-reference.mjs',
   'mirage/reference-parity.mjs',
   'mirage/query-inventory.mjs',
+  'mirage/functions-host.mjs',
   'mirage/verify.mjs',
   'mirage/verify-storage.mjs',
   'mirage/capture-shell.mjs',

@@ -64,6 +64,8 @@ separate project, with evidence under ignored `.paqvilo/`.
 - [Dataverse contract modules](dataverse-contract-modules.md): calculated, rollup and formula columns, business rules,
   hierarchy, transitions, cascades, virtual providers, business process flows.
 - [Operations](operations.md): exported server logic, cloud flow triggers and actions, connectors and local mocks.
+- [Azure Functions](azure-functions.md): run a built .NET isolated-worker project with its HTTP, timer and Service Bus
+  triggers.
 - [Messaging and outbox](messaging-and-outbox.md): local queues, dead-letter, email and Teams outbox.
 - [Service fixtures](service-fixtures.md): disabled-by-default services (Power BI, AI Builder, Copilot, Dynamics).
 - [Model-driven apps](model-driven-apps.md), [client API](model-driven-client-api.md),

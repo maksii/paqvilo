@@ -32,6 +32,12 @@ for (const [name, path, pattern, missing] of [
     'MSAL.NET WithCertificate',
     'PAQ_TEST_MISSING_DOTNET',
   ],
+  [
+    'Azure Functions worker SDK',
+    'mirage/test-sdk/functions-worker/gate.test.mjs',
+    'Azure Functions worker gate',
+    'PAQ_TEST_MISSING_DOTNET',
+  ],
 ]) {
   for (const required of [false, true]) {
     test(`${name} ${required ? 'fails required verification' : 'reports an explicit optional skip'} without its client tooling`, () => {

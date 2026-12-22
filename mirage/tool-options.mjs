@@ -128,6 +128,29 @@ const TOOL_SCHEMAS = {
     'local-configured-persona': { type: 'boolean' },
   },
   'query-inventory': { portal: { type: 'string' }, json: { type: 'boolean' } },
+  'functions-host': {
+    app: string('DIR', {
+      about: 'Build output folder of a .NET isolated-worker project, such as bin/Release/net10.0.',
+    }),
+    port: string('PORT', {
+      about: 'Loopback port of the HTTP triggers (default: the PORT variable, else 7071; 0 chooses one).',
+    }),
+    timer: string('NAME=INTERVAL', {
+      multiple: true,
+      about: 'Run a timer function at an interval such as 30s (100ms to 24h); the others run on request.',
+    }),
+    to: string('TOPIC/SUBSCRIPTION=VALUE', {
+      multiple: true,
+      about: 'Deliver to a subscription only the messages whose To property is VALUE.',
+    }),
+    'max-delivery-count': string('N', { about: 'Deliveries before a message is dead-lettered (default: 10).' }),
+    services: string('FILE', {
+      about: 'Assembly with a public static ConfigureLocalServices(IServiceCollection) method.',
+    }),
+    broker: string('FILE', {
+      about: 'Module that exports createDispatcher, used in place of the in-process Service Bus.',
+    }),
+  },
   verify: Object.fromEntries(['local', 'origin', 'cdp', 'path', 'output'].map((name) => [name, { type: 'string' }])),
   'verify-storage': { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
   'capture-shell': {
@@ -329,6 +352,7 @@ const TOOL_PATHS = {
   'enrich-reference': { state: 'file', plan: 'file' },
   'reference-parity': { plan: 'file' },
   'query-inventory': { portal: 'dir' },
+  'functions-host': { app: 'dir', services: 'file', broker: 'file' },
   'capture-shell': { config: 'file' },
   'liquid-inventory': { ...catalogueInputs, portal: 'dir' },
   'webapi-inventory': { ...catalogueInputs, portal: 'dir', 'solution-root': 'dir' },
@@ -378,7 +402,7 @@ export function assertSourceProfileFlags(args) {
 /** The parsed { values, positionals } of a tool that takes positional arguments (allowPositionals). */
 export function parseToolCommand(name, args, { allowPositionals = false, help = false } = {}) {
   const options = Object.fromEntries(
-    Object.entries(TOOL_SCHEMAS[name]).map(([key, { label, ...definition }]) => [key, definition]),
+    Object.entries(TOOL_SCHEMAS[name]).map(([key, { label, about, ...definition }]) => [key, definition]),
   );
   if (help) Object.assign(options, { help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' } });
   args = joinNegativeValues(args, options);
@@ -444,6 +468,14 @@ export function toolOptionsHelp(name) {
     .filter(([key]) => key !== 'help')
     .map(([key, option]) => `[--${key}${option.label ? ' ' + option.label : ''}]${option.multiple ? '...' : ''}`)
     .join(' ');
+}
+
+/** One line per described option of a tool: its value, `...` when it repeats, and what it does. */
+export function toolOptionLines(name) {
+  const described = Object.entries(TOOL_SCHEMAS[name] ?? {}).filter(([, option]) => option.about);
+  const usage = ([key, option]) => `  --${key} ${option.label}${option.multiple ? ' ...' : ''}`;
+  const width = Math.max(0, ...described.map((entry) => usage(entry).length));
+  return described.map((entry) => `${usage(entry).padEnd(width)}  ${entry[1].about}\n`).join('');
 }
 
 /** Resolve inventory sources from an explicit export or the same catalogue as lifecycle commands. */
