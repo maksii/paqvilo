@@ -373,7 +373,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
   stateFile: {
     scopes: ['project'],
     option: null,
-    doc: 'State file of the project, relative to the project file. With several portals DIR/FILE becomes DIR/<portal>/FILE. It wins over stateDirectory.',
+    doc: 'State file of the project, relative to the project file. Give it a folder of its own under .paqvilo/, because file bytes, caches and keys lie beside it. With several portals DIR/FILE becomes DIR/<portal>/FILE. It wins over stateDirectory.',
     parse(value, label, base) {
       if (value == null) return null;
       text(value, label);

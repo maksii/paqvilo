@@ -3,7 +3,7 @@ import { CATALOGUE_OPTIONS, loadCatalogue, resolveConfig, mirageOnlySite } from 
 import { assertKnownOptions } from '../mirage/lib/known-options.mjs';
 import { catalogueStateFile } from '../mirage/lib/source-state.mjs';
 import { resolveSolutionRoots } from '../mirage/lib/solution-roots.mjs';
-import { loadProjectConfig, projectStateFile } from '../mirage/lib/project-config.mjs';
+import { loadProjectConfig, projectPort, projectStateFile } from '../mirage/lib/project-config.mjs';
 import { DEFAULT_PORT, miragePaths } from './commands/mirage.mjs';
 
 /** JSON-safe resolved paths and provenance; no browser discovery or credentials. */
@@ -36,6 +36,10 @@ export async function catalogueReport(catalogue, options, checked = new Map()) {
   };
 }
 
+/** Whether the port in effect (projectPort) is the project's own or one that it inherits. */
+const portFromProject = (project, sitePort) =>
+  project?.port != null || (sitePort == null && project?.inheritedPort != null);
+
 async function resolvedSite(catalogue, name, cfg, args) {
   const mirage = cfg.mirageConfig;
   const selection = cfg.sourceSelection;
@@ -54,10 +58,10 @@ async function resolvedSite(catalogue, name, cfg, args) {
     sourceDir: portal?.sourceDir ?? cfg.sourceDir,
     solutionRoots: roots,
     mirage: {
-      port: project?.port ?? mirage.port ?? DEFAULT_PORT,
+      port: projectPort(project, mirage.port) ?? DEFAULT_PORT,
       ...(selection?.plugins && { pluginAssemblyBuilds: mirage.pluginAssemblyBuilds }),
       stateFile: project
-        ? projectStateFile(project, portal?.id, path.join(stateRoot, 'projects'))
+        ? projectStateFile(project, portal?.id ?? 'organization', path.join(stateRoot, 'projects'))
         : catalogueStateFile(stateRoot, cfg, roots),
     },
     provenance: {
@@ -67,7 +71,7 @@ async function resolvedSite(catalogue, name, cfg, args) {
       ...(selection?.solutions && { solutionRoots: 'source profile' }),
       ...(selection && { stateFile: 'source profile' }),
       ...(project ? { sourceDir: 'Mirage project', solutionRoots: 'Mirage project', stateFile: 'Mirage project' } : {}),
-      ...(project?.port == null ? {} : { port: 'Mirage project' }),
+      ...(portFromProject(project, mirage.port) && { port: 'Mirage project' }),
     },
   };
 }

@@ -114,7 +114,7 @@ import {
 } from './lib/source-publication.mjs';
 import { giveTurn } from './lib/cooperative.mjs';
 import { packChangeNotice, watchPackFiles } from './lib/pack-change-notice.mjs';
-import { deferredStateClaim, STATE_CLAIM } from './lib/state-file-claim.mjs';
+import { deferredStateClaim, OWN_STATE_FOLDER, STATE_CLAIM } from './lib/state-file-claim.mjs';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1135,7 +1135,7 @@ function claimOrganizationState(options, level) {
     seedStateFile(seedState, stateFile, {
       storageRoots: localStorageRoots(options.providers, path.dirname(path.resolve(stateFile))),
     });
-  return deferredStateClaim(stateFile, { prepare: seedState && seed });
+  return deferredStateClaim(stateFile, { prepare: seedState && seed, ownFolder: options[OWN_STATE_FOLDER] });
 }
 
 async function createPortalGroup(options, runtime) {

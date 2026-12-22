@@ -573,6 +573,9 @@ export function validateReleaseFiles(files) {
     /^mirage\/docs\/baseline\/catalog\/[a-z0-9-]+\.json$/,
   ];
   const paths = new Set(files.map((file) => file.path));
+  // Personal settings files (<name>.local.yml) can lie beside any packed file, and package.json "files" packs them.
+  for (const name of paths)
+    if (/\.local\.[^/]+$/i.test(name)) throw new Error(`Personal settings file in the release: ${name}`);
   // Allow only named product illustrations, never arbitrary screenshots or evidence.
   // npm masks GUIDs as *** in pack's JSON output; the archive retains the real filenames.
   for (const name of paths)

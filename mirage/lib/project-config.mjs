@@ -23,6 +23,7 @@ import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
 import { deepMerge } from './merge-settings.mjs';
+import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
 import './provider-modules.mjs';
@@ -50,6 +51,9 @@ const PROJECT_ONLY_KEYS = [
   'state_directory',
 ];
 const KNOWN_KEYS = new Set([...PROJECT_ONLY_KEYS, ...projectKeys()]);
+// Version 1 files keep loading unchanged: these settings came with version 2, so version 1 still ignores them.
+const VERSION_2_KEYS = new Set(['port', 'stateFile', 'browser']);
+const unknownKey = (key, version) => !KNOWN_KEYS.has(key) || (version < 2 && VERSION_2_KEYS.has(key));
 // Setting rows resolved by dedicated code below (per portal, async or path-bearing); the loop parses the others.
 const RESOLVED_SEPARATELY = new Set([
   'runtime',
@@ -1058,6 +1062,7 @@ function mergeProjectLocal(raw, local) {
   for (const names of SAME_SETTING)
     if (names.some((key) => Object.hasOwn(local, key)))
       for (const key of names) if (!Object.hasOwn(local, key)) delete shared[key];
+  if (shared.browser) shared.browser = withoutReplacedBrowser(shared.browser, local.browser);
   return deepMerge(shared, local);
 }
 
@@ -1089,7 +1094,7 @@ export async function loadProjectConfig(
 /** Setup validates structure separately from source readiness, without importing packs. */
 function checkProjectConfigKeys(raw, diagnostics) {
   for (const key of Object.keys(raw)) {
-    if (KNOWN_KEYS.has(key)) continue;
+    if (!unknownKey(key, raw.version)) continue;
     if (raw.version >= 2) throw new Error(`Unknown project configuration key '${key}'`);
     diagnostics.push({
       code: 'PROJECT_CONFIG_KEY_UNKNOWN',
@@ -1199,7 +1204,7 @@ function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
   const settings = {};
   const dataverse = raw.dataverse ?? (runtime.kind === 'dataverse-api' ? { enabled: true } : undefined);
   for (const key of projectKeys()) {
-    if (RESOLVED_SEPARATELY.has(key)) continue;
+    if (RESOLVED_SEPARATELY.has(key) || unknownKey(key, raw.version)) continue;
     if (raw[key] === undefined && inherited[key] !== undefined) {
       settings[key] = inherited[key];
       continue;
@@ -1287,12 +1292,14 @@ async function inheritedProjectSettings(raw, base) {
   const site = catalogue.sites[name];
   if ((raw.runtime?.kind ?? site.mirage?.runtime?.kind ?? 'power-pages') === 'power-pages')
     throw new Error('Project catalogue inheritance requires a standalone runtime (dataverse-api or model-driven)');
-  return resolveMirageConfig(site.mirage, {
+  const { port, ...settings } = resolveMirageConfig(site.mirage, {
     configDir: catalogue.configDir,
     sourceRoot: catalogue.sourceRoot,
     sourceDir: site.sourceDir ?? catalogue.sourceRoot,
     analysis: site.analysis,
   });
+  // Kept apart, so that the site that links the project still sets its own port (projectPort).
+  return { ...settings, portSetting: port == null || unknownKey('port', raw.version) ? {} : { inheritedPort: port } };
 }
 
 /**
@@ -1398,6 +1405,7 @@ async function resolveProject(raw, absoluteConfig, { checkSources = true, allowM
     version: raw.version,
     runtime,
     ...settings,
+    ...inherited.portSetting,
     defaultPortal,
     lcid,
     watch: raw.watch ?? null,
@@ -1413,6 +1421,12 @@ async function resolveProject(raw, absoluteConfig, { checkSources = true, allowM
     diagnostics,
   };
 }
+
+/**
+ * The port of a project beside `sitePort`, the port of the catalogue site that links it: the project's own port, else
+ * that site's, else the one of the site the project inherits its settings from.
+ */
+export const projectPort = (project, sitePort) => project?.port ?? sitePort ?? project?.inheritedPort;
 
 /** Live origin for a portal: its own origin, else its selected or the default reference. */
 export function projectOrigin(project, portal) {

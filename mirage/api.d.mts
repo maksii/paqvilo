@@ -650,6 +650,8 @@ export interface ProjectConfig extends JsonObject {
   port?: number | null;
   stateFile?: string | null;
   browser?: JsonObject | null;
+  /** The port that `catalogue` or `extends` supplies; the port of the site that links the project comes first. */
+  inheritedPort?: number;
   /** The personal settings file beside the project file, when there is one. */
   localFile?: string;
 }

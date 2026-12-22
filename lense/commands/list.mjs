@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  applyProjectPort,
   loadCatalogue,
   resolveConfig,
   resolveDevTargets,
@@ -646,6 +647,12 @@ async function describeSources(catalogue, sites, inEffect, targets, args) {
   return { checked, sourceError: sites.find((site) => site.name === selected)?.sourceError };
 }
 
+/** The selection with the port of its project file. A project file that does not load leaves the site's port. */
+async function withPortInEffect(inEffect) {
+  if (!inEffect) return inEffect;
+  return applyProjectPort({ ...inEffect, mirageConfig: { ...inEffect.mirageConfig } }).catch(() => inEffect);
+}
+
 export default async function list(_cfg, args) {
   const catalogue = { ...loadCatalogue(catalogueOptions(args)), worktrees: new Map() };
   let inEffect = null;
@@ -681,6 +688,7 @@ export default async function list(_cfg, args) {
   const coverage = listCoverage(inEffect, targets, sites, args, catalogue, problem);
   const profileInfo = inEffect ? listedProfileInfo(inEffect) : null;
   const settings = safeSettings(catalogue);
+  inEffect = await withPortInEffect(inEffect);
 
   if (args.summary) {
     const findings = listFindings({ usable, problem, problemCode, sites, profileInfo });

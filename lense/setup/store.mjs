@@ -24,6 +24,7 @@ import {
   readProjectLocal,
   resolveProjectConfig,
   projectOrigin,
+  projectPort,
 } from '../../mirage/lib/project-config.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
@@ -755,7 +756,7 @@ export class SetupStore {
         solutionOrder: project.solutionOrder,
         dataPacks: project.dataPacks,
         environmentVariables: project.environmentVariables,
-        port: project.port,
+        port: projectPort(project),
       };
     } else {
       const catalogue = loadCatalogue({ config: this.file, repo: runtime?.explicitRepo }, this.processEnv);
@@ -1035,7 +1036,8 @@ export class SetupStore {
             linked,
           );
           const row = result.sites.find((item) => item.id === site);
-          if (row && project.port != null) row.projectPort = project.port;
+          const port = projectPort(project, row?.mirage?.port);
+          if (row && port != null) row.projectPort = port;
           const solutions = await Promise.all(project.solutions.map((solution) => inspectSource(solution.root)));
           addSiteResourceFindings({ solutions }, add);
           for (const pack of project.dataPacks)

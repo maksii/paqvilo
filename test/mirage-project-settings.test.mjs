@@ -6,7 +6,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { chromium } from 'playwright-core';
 import YAML from 'yaml';
+import list from '../lense/commands/list.mjs';
 import { mirageCommandConfiguration, whoamiAddress } from '../lense/commands/mirage.mjs';
 import { applyProjectPort, loadDevTargets } from '../lense/config.mjs';
 import { inspectProjectPaths } from '../lense/project-check.mjs';
@@ -15,7 +17,7 @@ import { SetupStore } from '../lense/setup/store.mjs';
 import { captureShell } from '../mirage/capture-shell.mjs';
 import { runMirageCommand } from '../mirage/cli-command.mjs';
 import { watchConfiguration } from '../mirage/lib/configuration-watch.mjs';
-import { loadProjectConfig, projectStateFile, projectSummary } from '../mirage/lib/project-config.mjs';
+import { loadProjectConfig, projectPort, projectStateFile, projectSummary } from '../mirage/lib/project-config.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { connectRuntime } from '../mirage/testing/runtime.mjs';
 import { hintCommands, runMirage, runtimeHost } from './helpers/mirage-in-process.mjs';
@@ -265,7 +267,7 @@ test('a linked project file wins over the port and browser of its catalogue site
 
 test('a standalone project opens its own browser profile, and the local file overrides it', async (t) => {
   const { file, write } = await folder(t, { ...API, browser: { profile: 'api', headless: true } });
-  assert.equal((await configurationOf({ project: file }, 'start')).browser.profile, 'api');
+  assert.equal((await configurationOf({ project: file })).browser.profile, 'api');
   await write('api.local.yml', { browser: { profile: 'mine' } });
   const { browser } = await configurationOf({ project: file });
   assert.equal(browser.profile, 'mine');
@@ -424,4 +426,269 @@ test('init --check reports a local file that Git does not ignore', async (t) => 
   assert.ok((await codes()).includes('PROJECT_LOCAL_FILE_NOT_IGNORED'));
   await write('.gitignore', '*.local.yml\n');
   assert.ok(!(await codes()).includes('PROJECT_LOCAL_FILE_NOT_IGNORED'));
+});
+
+test('the port of a site that links a project wins over the one the project inherits', async (t) => {
+  const host = runtimeHost(t);
+  const port = await host.reservePair();
+  const { directory, file, write } = await folder(t, { version: 2, catalogue: './paqvilo.config.yml', site: 'base' });
+  const standalone = (more) => ({ mirage: { runtime: { kind: 'dataverse-api' }, ...more } });
+  const config = await write('paqvilo.config.yml', {
+    defaultSite: 'base',
+    sites: {
+      base: standalone({ port }),
+      variant: standalone({ project: 'api.yml', port: port + 1 }),
+      open: standalone({ project: 'api.yml' }),
+    },
+  });
+  const run = async (...args) => {
+    const result = await runMirage(['mirage', ...args, '--json'], { cwd: directory, host });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+  await run('start', '--config', config, '--site', 'variant');
+  assert.equal(host.launches[0].values.port, String(port + 1));
+  await run('stop', '--config', config, '--site', 'variant');
+
+  const address = async (values) => whoamiAddress(await configurationOf({ config, ...values }, 'whoami'), {});
+  assert.equal(await address({ site: 'variant' }), `http://127.0.0.1:${port + 1}`);
+  assert.equal(await address({ site: 'open' }), `http://127.0.0.1:${port}`, 'the inherited port is the last choice');
+  const { sites } = await resolveCatalogue({ config });
+  assert.deepEqual(
+    sites.map(({ name, mirage, provenance }) => [name, mirage.port, provenance.port === 'Mirage project']),
+    [
+      ['base', port, false],
+      ['variant', port + 1, false],
+      ['open', port, true],
+    ],
+  );
+  const { findings } = await new SetupStore({ directory, processEnv: {} }).snapshot();
+  assert.ok(!findings.some(({ code, site }) => code === 'duplicate-port' && site === 'variant'));
+  const project = await loadProjectConfig(file);
+  assert.equal(project.port, undefined);
+  assert.equal(projectPort(project), port);
+  await write('api.local.yml', { port: 0 });
+  assert.equal(projectPort(await loadProjectConfig(file), port + 1), 0, 'the own port wins over both');
+});
+
+test('--portals all starts a site and the site that inherits from it on their own ports', async (t) => {
+  const host = runtimeHost(t);
+  const port = await host.reservePair();
+  const { directory, write } = await folder(t, { version: 2, catalogue: './paqvilo.config.yml', site: 'base' });
+  const standalone = (more) => ({ mirage: { runtime: { kind: 'dataverse-api' }, ...more } });
+  const config = await write('paqvilo.config.yml', {
+    sites: { base: standalone({ port }), variant: standalone({ project: 'api.yml', port: port + 1 }) },
+  });
+  const started = await runMirage(['mirage', 'start', '--config', config, '--portals', 'all', '--json'], {
+    cwd: directory,
+    host,
+  });
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  assert.deepEqual(host.launches.map(({ values }) => values.port).sort(), [String(port), String(port + 1)]);
+});
+
+test('a resolved catalogue names the state file of a standalone site with a linked project', async (t) => {
+  const { write, at } = await folder(t, { ...API, stateFile: '.paqvilo/api/state.json' });
+  const config = await write('paqvilo.config.yml', {
+    sites: { api: { mirage: { runtime: { kind: 'dataverse-api' }, project: 'api.yml' } } },
+  });
+  const [site] = (await resolveCatalogue({ config })).sites;
+  assert.equal(site.mirage.stateFile, at('.paqvilo/api/state.json'));
+  await write('api.yml', { ...API, stateDirectory: 'kept' });
+  assert.equal((await resolveCatalogue({ config })).sites[0].mirage.stateFile, at('kept/organization/state.json'));
+});
+
+/** Starts `mirage serve` for a project file: resolves with its first address, or with the result of a refused start. */
+function serve(launchCli, file) {
+  const { child, result } = launchCli(['mirage', 'serve', '--project', file, '--port', '0', '--no-watch']);
+  const ready = new Promise((resolve) => {
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += chunk;
+      const url = /"url": ?"(http:[^"]+)"/.exec(output);
+      if (url) resolve({ url: url[1] });
+    });
+  });
+  return Promise.race([ready, result]);
+}
+
+test('two projects whose state files share a folder cannot run at the same time', async (t) => {
+  const { launchCli } = await workspace(t);
+  const { file, write } = await folder(t, { ...API, stateFile: '.paqvilo/api.json' });
+  const web = await write('web.yml', { version: 2, portals: [PORTALS[0]], stateFile: '.paqvilo/web.json' });
+  const { url } = await serve(launchCli, file);
+  assert.ok(url, 'the first project runs');
+  const refused = await serve(launchCli, web);
+  assert.equal(refused.url, undefined, 'the second one would write the same file bytes, caches and keys');
+  assert.match(refused.stdout + refused.stderr, /The folder of the state file .*web\.json is in use/);
+  await write('web.yml', { version: 2, portals: [PORTALS[0]], stateFile: '.paqvilo/web/state.json' });
+  assert.ok((await serve(launchCli, web)).url, 'a folder of its own is free');
+});
+
+test('a version 1 project still ignores the port, state file and browser', async (t) => {
+  const { file, at } = await folder(t, {
+    version: 1,
+    portals: [PORTALS[0]],
+    port: 8791,
+    stateFile: 'kept.json',
+    browser: 'msedge',
+  });
+  const project = await loadProjectConfig(file);
+  assert.deepEqual([project.port, project.stateFile, project.browser], [undefined, undefined, undefined]);
+  assert.deepEqual(
+    project.diagnostics.map(({ code, severity, key }) => [code, severity, key]),
+    ['port', 'stateFile', 'browser'].map((key) => ['PROJECT_CONFIG_KEY_UNKNOWN', 'warning', key]),
+  );
+  assert.equal(projectStateFile(project, 'web', at('state')), at(`state/${project.stateNamespace}/web/state.json`));
+});
+
+test('a higher layer that names a browser profile, folder or endpoint replaces the one of the project', async (t) => {
+  const { file, write, directory } = await folder(t, { ...API, browser: { profile: 'api' } });
+  const chosen = async (values, env) => {
+    const { browser } = await configurationOf(values, 'dev', env);
+    return [browser.profile, browser.userDataDir, browser.cdpUrl];
+  };
+  const endpoint = 'http://127.0.0.1:9222';
+  assert.deepEqual(await chosen({ project: file, 'cdp-url': endpoint }), [null, null, endpoint]);
+  const root = path.join(directory, 'root');
+  assert.deepEqual(await chosen({ project: file, 'user-data-dir': root }), [null, root, null]);
+  await write('api.local.yml', { browser: { cdpUrl: 'msedge' } });
+  assert.deepEqual(await chosen({ project: file }), [null, null, 'msedge']);
+  assert.deepEqual(await chosen({ project: file, profile: 'mine' }), ['mine', null, null]);
+
+  // The project replaces the choice of the catalogue, a personal one included; options replace both.
+  await write('api.local.yml', {});
+  const config = await write('paqvilo.config.yml', linkedCatalogue());
+  await write('paqvilo.config.local.yml', { browser: { cdpUrl: 'msedge' } });
+  assert.deepEqual(await chosen({ config }), ['api', null, null]);
+  assert.deepEqual(await chosen({ config, 'user-data-dir': root }), [null, root, null]);
+  assert.deepEqual(await chosen({ config }, { PAQVILO_CDP_URL: endpoint }), [null, null, endpoint]);
+});
+
+test('start does not read the browser settings of the project', async (t) => {
+  const { file, write } = await folder(t, { ...API, browser: { profile: 'api', debugPort: 9222 } });
+  assert.equal((await configurationOf({ project: file }, 'start')).browser.profile, null);
+  await write('paqvilo.config.yml', { ...linkedCatalogue(), browser: { cdpUrl: 'msedge' } });
+  const { browser } = await configurationOf({ config: path.join(path.dirname(file), 'paqvilo.config.yml') }, 'start');
+  assert.deepEqual([browser.profile, browser.cdpUrl, browser.debugPort], [null, 'msedge', null]);
+});
+
+test('dev launches the browser with the settings of the project', async (t) => {
+  const host = runtimeHost(t);
+  const { directory, file, at } = await folder(t, {
+    ...API,
+    browser: { channel: 'chrome', profile: 'api', profileDir: 'profiles', headless: true },
+  });
+  const launches = [];
+  t.mock.method(chromium, 'launchPersistentContext', async (...args) => {
+    launches.push(args);
+    throw new Error('Invented end of the launch');
+  });
+  const result = await runMirage(['mirage', 'dev', '--project', file, '--port', '0'], { cwd: directory, host });
+  assert.match(result.stdout + result.stderr, /Invented end of the launch/);
+  assert.equal(launches.length, 1);
+  const [profileDir, options] = launches[0];
+  assert.equal(path.relative(at('profiles'), profileDir).startsWith('..'), false, profileDir);
+  assert.match(path.basename(profileDir), /api/);
+  assert.equal(options.channel, 'chrome');
+  assert.equal(options.headless, true);
+});
+
+test('stop and status find the runtime of a project whose local or project file has a mistake', async (t) => {
+  const host = runtimeHost(t);
+  for (const project of [API, { version: 2, portals: [PORTALS[0]] }])
+    for (const broken of ['api.local.yml', 'api.yml']) {
+      const { directory, file, write } = await folder(t, project);
+      const run = async (...args) => {
+        const result = await runMirage(['mirage', ...args, '--json'], { cwd: directory, host });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        return JSON.parse(result.stdout);
+      };
+      const started = await run('start', '--project', file, '--port', '0');
+      await write(broken, { ...(broken === 'api.yml' ? project : {}), bogus: 1 });
+      const status = await run('status', '--project', file);
+      assert.deepEqual(
+        status.sessions.map(({ pid }) => pid),
+        [started.pid],
+      );
+      assert.match(status.projectUnreadable, /bogus/);
+      // A selector that the record does not confirm still selects nothing.
+      const other = await runMirage(['mirage', 'stop', '--project', file, '--port', '1', '--json'], {
+        cwd: directory,
+        host,
+      });
+      assert.deepEqual(JSON.parse(other.stdout).stopped, [], other.stdout);
+      assert.equal(host.alive(started.pid), true);
+      const stopped = await run('stop', '--project', file, '--port', new URL(started.url).port);
+      assert.deepEqual(
+        stopped.stopped.map(({ pid }) => pid),
+        [started.pid],
+      );
+      assert.match(stopped.message, /The project file does not load .*bogus/);
+    }
+});
+
+test('lense list --settings prints the port of the project file', async (t) => {
+  const { write } = await folder(t, { version: 2, portals: [PORTALS[0]], port: 8791 });
+  const config = await write('paqvilo.config.yml', linkedCatalogue({ port: 8790 }));
+  const text = await captureLog(t, () => list(null, { config, settings: true }));
+  assert.match(text, /^ +mirage project .*port 8791$/m);
+  assert.doesNotMatch(text, /port 8790/);
+  assert.equal(JSON.parse(await captureLog(t, () => list(null, { config, json: true }))).inEffect.mirage.port, 8791);
+});
+
+/** What `work` prints with console.log. */
+async function captureLog(t, work) {
+  const lines = [];
+  const mock = t.mock.method(console, 'log', (...values) => lines.push(values.join(' ')));
+  try {
+    await work();
+  } finally {
+    mock.mock.restore();
+  }
+  return lines.join('\n');
+}
+
+/** The environment without the Git variables of a hook that runs the tests. */
+const gitEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+
+test('init --check reports the state folder and local file of linked and unlinked projects', async (t) => {
+  const { directory, write } = await folder(t, { ...API, stateFile: 'state.json' });
+  await write('forms.yml', { version: 2, portals: PORTALS, stateDirectory: 'kept' });
+  await write('forms.local.yml', { port: 0 });
+  await write('paqvilo.config.yml', {
+    sites: { api: { mirage: { runtime: { kind: 'dataverse-api' }, project: 'api.yml' } } },
+  });
+  execFileSync('git', ['init', '--quiet'], { cwd: directory, env: gitEnvironment() });
+  const findings = async () =>
+    (await inspectProjectPaths(directory, { processEnv: {} })).diagnostics
+      .filter(({ code }) => code.endsWith('_NOT_IGNORED'))
+      .map(({ site, code, file }) => [site, code, path.relative(directory, file)]);
+  const all = [
+    ['api', 'PROJECT_STATE_FOLDER_NOT_IGNORED', ''],
+    [undefined, 'PROJECT_STATE_FOLDER_NOT_IGNORED', path.join('kept', 'web')],
+    [undefined, 'PROJECT_STATE_FOLDER_NOT_IGNORED', path.join('kept', 'forms')],
+    [undefined, 'PROJECT_LOCAL_FILE_NOT_IGNORED', 'forms.local.yml'],
+  ];
+  assert.deepEqual(await findings(), all);
+  await write('.gitignore', 'state.json\nkept/\n*.local.yml\n');
+  assert.deepEqual(await findings(), all.slice(0, 1), 'the keys beside an ignored state file count too');
+  await write('api.yml', { ...API, stateFile: '.paqvilo/api/state.json' });
+  await write('.gitignore', '.paqvilo/\nkept/\n*.local.yml\n');
+  assert.deepEqual(await findings(), []);
+});
+
+test('the ignore rules of new projects cover the local files and state of a project', async (t) => {
+  for (const template of ['templates/project', 'examples/project']) {
+    const { directory, write } = await folder(t);
+    await write('.gitignore', await fs.readFile(new URL(`../${template}/gitignore.template`, import.meta.url), 'utf8'));
+    execFileSync('git', ['init', '--quiet'], { cwd: directory, env: gitEnvironment() });
+    const files = ['api.local.yml', 'mirage/api.local.yaml', 'api.local.json', '.paqvilo/api/mirage-vault.key'];
+    const ignored = execFileSync('git', ['check-ignore', '--stdin'], {
+      cwd: directory,
+      env: gitEnvironment(),
+      input: [...files, 'api.yml', 'mirage/api.json'].join('\n'),
+      encoding: 'utf8',
+    });
+    assert.deepEqual(ignored.trim().split('\n'), files, template);
+  }
 });

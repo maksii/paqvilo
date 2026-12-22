@@ -203,6 +203,8 @@ test('release rejects evidence ledgers and test receipts among shipped guides', 
 test('release allowlist includes Mirage runtime and excludes tests, state, profiles and live evidence', () => {
   const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
   assert.equal(validateReleaseFiles(required), required.length);
+  for (const name of ['examples/project/portal/site.local.yml', 'examples/project/solution/Other/api.local.json'])
+    assert.throws(() => validateReleaseFiles([...required, { path: name }]), /Personal settings file in the release/);
   assert.equal(
     validateReleaseFiles([
       ...required,

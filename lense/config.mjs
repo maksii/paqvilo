@@ -33,7 +33,12 @@ import {
   browserProfileDirectory,
   browserUserDataDir,
 } from './config-schema.mjs';
-import { BROWSER_CHANNELS, BROWSER_DEFAULTS } from './browser-settings.mjs';
+import {
+  BROWSER_CHANNELS,
+  BROWSER_DEFAULTS,
+  selectsBrowserProfile,
+  withoutReplacedBrowser,
+} from './browser-settings.mjs';
 import { deepMerge } from '../mirage/lib/merge-settings.mjs';
 export { deepMerge } from '../mirage/lib/merge-settings.mjs';
 import { resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
@@ -779,7 +784,8 @@ export function resolveConfig(
   const team = mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
   const startupProfile = team || (mirageLaunch && opts['browser-profile'] !== undefined);
   const browser = browserSettings({
-    browser: deepMerge(root.browser, projectBrowser ?? undefined),
+    browser: root.browser,
+    project: projectBrowser,
     options: startupProfile ? { ...opts, profile: undefined } : opts,
     settings: s,
     configDir,
@@ -915,12 +921,12 @@ function chooseAllDevInitial(catalogue, initial, targets) {
   return initial;
 }
 
-/** Gives a configuration the port of its linked project file, which wins over the catalogue's port. */
+/** Gives a configuration the port in effect with its linked project file (projectPort). */
 export async function applyProjectPort(cfg) {
   const file = cfg?.mirageConfig?.project;
   if (!file || !fs.existsSync(file)) return cfg;
-  const { loadProjectConfig } = await import('../mirage/lib/project-config.mjs');
-  const { port } = await loadProjectConfig(file, { checkSources: false });
+  const { loadProjectConfig, projectPort } = await import('../mirage/lib/project-config.mjs');
+  const port = projectPort(await loadProjectConfig(file, { checkSources: false }), cfg.mirageConfig.port);
   if (port != null) cfg.mirageConfig.port = port;
   return cfg;
 }
@@ -1004,14 +1010,29 @@ function resolveBrowserDebugPort(browser, opts, settings) {
   browser.debugPort = debugPort(browser.debugPort);
 }
 
-/** Browser selection independent of a portal/site catalogue, shared by standalone Mirage. */
+/** The catalogue's browser settings with those of a project file over them, as far as no option or variable replaces them. */
+function layeredBrowser(catalogue, project, opts, s) {
+  const browser = deepMerge(withoutReplacedBrowser(catalogue, project), project ?? undefined);
+  if (!selectsBrowserProfile(project)) return browser;
+  return withoutReplacedBrowser(browser, {
+    profile: opts['browser-profile'] ?? opts.profile ?? s.PAQVILO_PROFILE,
+    userDataDir: opts['user-data-dir'] ?? s.PAQVILO_USER_DATA_DIR,
+    cdpUrl: opts['cdp-url'] ?? s.PAQVILO_CDP_URL,
+  });
+}
+
+/**
+ * Browser selection independent of a portal/site catalogue, shared by standalone Mirage. `project` is the `browser`
+ * mapping of a project file.
+ */
 export function browserSettings({
   browser: input,
+  project = null,
   options: opts = {},
   settings: s = {},
   configDir = process.cwd(),
 } = {}) {
-  const browser = { ...(input ?? BROWSER_DEFAULTS) };
+  const browser = { ...layeredBrowser(input ?? BROWSER_DEFAULTS, project, opts, s) };
   setBrowserChannel(browser, opts, s);
   setBrowserMode(browser, opts, s);
   browser.cdpUrl = opts['cdp-url'] ?? s.PAQVILO_CDP_URL ?? browser.cdpUrl;

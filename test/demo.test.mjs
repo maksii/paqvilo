@@ -28,6 +28,15 @@ test(
     await fs.writeFile(template, 'My local changes');
     assert.equal((await prepareDemo(directory)).created, false);
     assert.equal(await fs.readFile(template, 'utf8'), 'My local changes');
+    const firstLine = async (folder) =>
+      (await fs.readFile(path.join(folder, 'paqvilo.config.yml'), 'utf8')).split('\n')[0];
+    assert.equal(await firstLine(directory), 'sourceRoot: .', 'no schema comment without an installed toolkit');
+    // Inside a project that has the toolkit installed, the comment names the schema of that installation.
+    const schema = 'node_modules/paqvilo/schemas/catalogue.schema.json';
+    await fs.mkdir(path.join(root, 'project', path.dirname(schema)), { recursive: true });
+    await fs.writeFile(path.join(root, 'project', schema), '{}');
+    await prepareDemo(path.join(root, 'project/example'));
+    assert.equal(await firstLine(path.join(root, 'project/example')), `# yaml-language-server: $schema=../${schema}`);
     const manifest = JSON.parse(await fs.readFile(path.join(directory, 'package.json'), 'utf8'));
     const toolkit = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(

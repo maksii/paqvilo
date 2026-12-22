@@ -185,11 +185,11 @@ export async function connectRuntime({
     cfg = await loadConfig({ config, site, env, repo, 'source-profile': sourceProfile }, process.env, {
       checkSource: false,
     });
-    let projectPort;
+    let port = cfg.mirageConfig.port;
     if (cfg.mirageConfig.project) {
-      const { loadProjectConfig } = await import('../lib/project-config.mjs');
+      const { loadProjectConfig, projectPort } = await import('../lib/project-config.mjs');
       const project = await loadProjectConfig(cfg.mirageConfig.project);
-      projectPort = project.port;
+      port = projectPort(project, port);
       cfg.sourceDir =
         project.portals.find((item) => samePath(item.sourceDir, cfg.sourceDir))?.sourceDir ??
         project.portals.find((item) => item.id === project.defaultPortal).sourceDir;
@@ -203,7 +203,7 @@ export async function connectRuntime({
     if (matching.length > 1) throw new Error('Multiple runtimes match this site; supply origin');
     origin = matching[0]?.url;
     if (!origin) {
-      const port = projectPort ?? cfg.mirageConfig.port ?? DEFAULT_PORT;
+      port ??= DEFAULT_PORT;
       if (
         port === 0 ||
         binding ||

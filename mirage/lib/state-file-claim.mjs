@@ -26,6 +26,14 @@ import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
 export const STATE_CLAIM = Symbol('state file claim');
 
 /**
+ * The option that tells createSimulator that a project file names the state file: the runtime then claims its folder too.
+ * File bytes, caches and keys lie beside the state file, so two such projects cannot share one folder.
+ */
+export const OWN_STATE_FOLDER = Symbol('state folder of its own');
+// The name whose claim stands for the folder; no file of this name exists.
+const STATE_FOLDER_CLAIM = '.state-folder';
+
+/**
  * The folder of this account's claims: its private folder in /tmp, which does not depend on TMPDIR (two runtimes may have
  * set it differently) and which no other account can enter. Where /tmp cannot be used, the temporary folder.
  */
@@ -86,6 +94,14 @@ const inUse = (stateFile, holder) =>
       `The state file ${stateFile} is in use by another Mirage runtime${holderText(holder)}. Two runtimes cannot write one state file: each would overwrite the other's saves. Stop that runtime, or start this one with --state <other file>.`,
     ),
     { status: 409, code: 'StateFileInUse', holder: holder ?? null },
+  );
+
+const folderInUse = (stateFile, holder) =>
+  Object.assign(
+    new Error(
+      `The folder of the state file ${stateFile} is in use by another Mirage runtime${holderText(holder)}. File bytes, caches and keys lie beside a state file, so the stateFile of each project needs a folder of its own, such as .paqvilo/<project>/state.json. Stop that runtime, or change stateFile in one of the project files.`,
+    ),
+    { status: 409, code: 'StateFolderInUse', holder: holder ?? null },
   );
 
 // How a connection fails when nobody listens. Any other failure (another account's socket) is somebody.
@@ -186,10 +202,13 @@ async function inTurn(work) {
 
 /**
  * Claims `stateFile` for this process until `release()`. Rejects with 409 `StateFileInUse`, naming the holder, when
- * another runtime holds it. `describe(info)` sets what this holder tells a later claimant (`{ pid, url }`).
+ * another runtime holds it. `describe(info)` sets what this holder tells a later claimant (`{ pid, url }`). With
+ * `ownFolder` it claims the folder as well, and rejects with 409 `StateFolderInUse` when another such claim holds that.
  */
-export async function claimStateFile(stateFile) {
-  const addresses = await stateFileEndpoints(stateFile);
+export async function claimStateFile(stateFile, { ownFolder = false } = {}) {
+  const fileAddresses = await stateFileEndpoints(stateFile);
+  const folder = path.join(path.dirname(path.resolve(stateFile)), STATE_FOLDER_CLAIM);
+  const addresses = [...fileAddresses, ...(ownFolder ? await stateFileEndpoints(folder) : [])];
   let info = { pid: process.pid };
   const listen = (address) =>
     new Promise((resolve, reject) => {
@@ -231,7 +250,7 @@ export async function claimStateFile(stateFile) {
     return null;
   };
   const held = await (process.platform === 'win32' ? take() : inTurn(take));
-  if (held) throw inUse(stateFile, await askHolder(held));
+  if (held) throw (fileAddresses.includes(held) ? inUse : folderInUse)(stateFile, await askHolder(held));
   return {
     describe: (next) => {
       info = { pid: process.pid, ...next };
@@ -245,12 +264,12 @@ export async function claimStateFile(stateFile) {
  * reason (an invalid option) says that reason; `describe` and `release` do nothing before it is taken. `prepare` runs
  * under the new claim, before the runtime reads the file; when it fails, the claim is given back.
  */
-export function deferredStateClaim(stateFile, { prepare } = {}) {
+export function deferredStateClaim(stateFile, { prepare, ownFolder } = {}) {
   let taking = null;
   let info = null;
   return {
     take: () =>
-      (taking ??= claimStateFile(stateFile).then(async (claim) => {
+      (taking ??= claimStateFile(stateFile, { ownFolder }).then(async (claim) => {
         if (info) claim.describe(info);
         try {
           await prepare?.();

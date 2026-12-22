@@ -102,6 +102,19 @@ export const ATTACH_CHANNELS = [
   'chrome-canary',
 ];
 
+// Each of these names the browser profile to use, so only one of them can apply.
+const PROFILE_SELECTORS = ['profile', 'userDataDir', 'cdpUrl'];
+export const selectsBrowserProfile = (browser) => PROFILE_SELECTORS.some((key) => browser?.[key]);
+
+/** The browser settings `lower` without the profile selection that a layer over them (`over`) replaces with another. */
+export function withoutReplacedBrowser(lower, over) {
+  if (!selectsBrowserProfile(over)) return lower;
+  const replaced = PROFILE_SELECTORS.filter((key) => lower?.[key] && !over[key]);
+  if (!replaced.length) return lower;
+  // profileDirectory names a profile inside the replaced selection.
+  return { ...lower, ...Object.fromEntries([...replaced, 'profileDirectory'].map((key) => [key, null])) };
+}
+
 /** browser.cdpUrl is a debugging endpoint URL or the channel name of a running everyday browser. */
 export function validateCdpUrl(value, name = 'browser.cdpUrl') {
   if (!ATTACH_CHANNELS.includes(value)) httpUrl(value, name, ['http:', 'https:', 'ws:', 'wss:']);
