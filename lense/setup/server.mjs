@@ -143,7 +143,7 @@ function restartCommand(prefix, runtime, store, value) {
 const RESTART_SCOPE = {
   Mirage: 'Mirage runtime settings, sources, Solutions, packs, port and startup preset of the running target',
   Lense:
-    'the site environments, start page, scope, routes and browser settings Lense loaded, plus the Mirage runtime settings',
+    'the site settings (environments, start page, scope, routes), browser and panel settings Lense loaded, plus the Mirage runtime settings',
 };
 const loopback = (name) => ['127.0.0.1', 'localhost', '[::1]'].includes(name);
 // `mirage dev` serves setup on its own port: the page reads the preview's live views through these read-only GET routes.
@@ -319,10 +319,24 @@ export async function createSetupHandler(options = {}) {
     if (useProjectRelay(name) && (runtime || !selected.owned || selected.probe !== 'answered')) return null;
     return liveOrigin({ product: 'Mirage', portalUrl: selected.url });
   };
+  // What a preview operation is compared with. A configuration that cannot be read has no identity.
+  const configuration = {
+    identity: (site) => store.runtimeIdentity(site).catch(() => null),
+    revision: () =>
+      store.files().then(
+        (files) => files.revision,
+        () => null,
+      ),
+  };
   const previewSelection = async (site, action, pid, origin) => {
     if (store.kind === 'project') return null;
     const choice = sites.find((item) => item.id === site)?.choice;
     const selected = { env: choice?.environment, profile: choice?.current ?? 'default' };
+    // A stop during a start ends that start; there is no preview of a source profile to choose yet.
+    if (action === 'stop') {
+      const current = await previewOperation(store.file, configuration);
+      if (current?.cancellable && current.site === site) return choice ? selected : null;
+    }
     if (action === 'start') return choice ? selected : null;
     const running = (await sessions(origin)).filter((item) => item.site === site);
     if (!choice && pid === undefined && !running.some((item) => item.sourceProfile)) return null;
@@ -483,7 +497,10 @@ export async function createSetupHandler(options = {}) {
           }),
         );
       } else if (pathname === '/_setup/api/preview' && req.method === 'GET')
-        respond(res, 200, { sessions: await sessions(origin), operation: await previewOperation(store.file) });
+        respond(res, 200, {
+          sessions: await sessions(origin),
+          operation: await previewOperation(store.file, configuration),
+        });
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
         const { action, site = null, pid } = await body(req);
@@ -496,13 +513,14 @@ export async function createSetupHandler(options = {}) {
             file: store.file,
             site: store.kind === 'project' ? null : site,
             selection: await previewSelection(site, action, pid, origin),
+            configuration,
             action,
           }),
         });
       } else if (pathname === '/_setup/api/config' && req.method === 'POST') {
         verified(req, origin);
-        await store.save(await body(req));
-        respond(res, 200, await snapshot());
+        const { sharedChanges } = await store.save(await body(req));
+        respond(res, 200, { ...(await snapshot()), ...(sharedChanges ? { sharedChanges } : {}) });
       } else respond(res, 404, { error: { message: 'Unknown setup endpoint.' } });
     } catch (error) {
       respond(res, error.status ?? 400, { error: { message: error.message } });

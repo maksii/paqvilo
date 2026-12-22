@@ -162,3 +162,21 @@ test('a project without startup profiles keeps the same shortcuts', () => {
     'paqvilo mirage dev --config ./paqvilo.config.yml --headed --profile mirage --preset-mode bootstrap --site alpha --portals selected',
   );
 });
+
+test('a startup profile named debug keeps the debugger task of its site', async (t) => {
+  const fx = await fixture(t);
+  const config = YAML.parse(await fs.readFile(fx.configFile, 'utf8'));
+  config.sites.portal.mirage.profiles = { debug: { startPath: '/' }, 'team-a': { startPath: '/' } };
+  await fs.writeFile(fx.configFile, YAML.stringify(config));
+  await refreshEditor(fx.directory, { processEnv: {} });
+  const { tasks } = await readJson(path.join(fx.directory, '.vscode/tasks.json'));
+  const { configurations } = await readJson(path.join(fx.directory, '.vscode/launch.json'));
+  const task = (name) => tasks.filter((item) => item.label === `Contoso: ${name}`);
+  const [debugging, ...more] = task('mirage:dev:portal:debug');
+  assert.deepEqual(more, []);
+  assert.equal(valueOf(debugging.args, '--debug-port'), '9223');
+  assert.equal(debugging.args.includes('--profile'), false);
+  assert.ok(configurations.some((item) => item.port === 9223 && item.preLaunchTask === debugging.label));
+  assert.equal(valueOf(task('mirage:dev:portal:profile:debug')[0].args, '--profile'), 'debug');
+  assert.equal(valueOf(task('mirage:dev:portal:team-a')[0].args, '--profile'), 'team-a');
+});

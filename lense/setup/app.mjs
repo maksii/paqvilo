@@ -561,6 +561,12 @@ async function loadRuntimeInfo() {
   ]);
   if (stillCurrent(base, query, key)) runtimeInfo = { status, packs };
 }
+// An edit of a part with a YAML anchor also changes what uses that anchor.
+function sharedNotice(names = []) {
+  if (!names.length) return '';
+  const rest = names.length > 5 ? ` and ${names.length - 5} more` : '';
+  return ` These settings changed too, because the file shares them through a YAML anchor: ${names.slice(0, 5).join(', ')}${rest}.`;
+}
 // The save notice follows the restart comparison: required, already matching, or unknown.
 function savedNotice(runtime) {
   // A preview this page found running (started here or from a terminal) needs a restart to use the save.
@@ -638,7 +644,7 @@ async function save(payload, form) {
     if (!state.runtime && quickSession()?.ready) restartHint = true;
     await released();
     renderPreservingContext();
-    notice(view === 'quick' ? 'Saved.' : savedNotice(state.runtime));
+    notice((view === 'quick' ? 'Saved.' : savedNotice(state.runtime)) + sharedNotice(state.sharedChanges));
     return true;
   } catch (error) {
     rejected = rejectedSetting(form, error.message) ?? pendingFocus;
@@ -1246,7 +1252,7 @@ const needsStartingData = () => {
 const stagesNow = () =>
   (state.stages ?? []).map((item) => {
     if (item.id === 10 && item.status !== 'blocked' && !state.runtime && quickSession()?.ready)
-      return { ...item, status: restartHint || preview?.operation?.settingsChanged === true ? 'next' : 'done' };
+      return { ...item, status: restartHint || operationOutdated() ? 'next' : 'done' };
     if (item.id === 5 && item.status === 'done' && needsStartingData())
       return { ...item, status: quickSession()?.ready ? 'next' : 'optional' };
     return item;
@@ -1717,7 +1723,7 @@ function quickHtml() {
     apps: runtimeApps(),
     presets: runtimePresets(),
     presetStatus: runtimeFor(target).status,
-    restartHint: restartHint || preview?.operation?.settingsChanged === true,
+    restartHint: restartHint || operationOutdated(),
     previewError,
     checking: preview === null,
     dashboard: live,
@@ -1873,9 +1879,15 @@ function previewStep(action) {
   if (action === 'stop' || action === 'restart') return 'stop';
   return 'start';
 }
+// Settings saved since this page's project was started; the last operation can be of another project.
+function operationOutdated() {
+  const operation = preview?.operation;
+  return operation?.settingsChanged === true && (state.kind === 'project' || operation.site === quickTarget()?.id);
+}
 async function previewAction(action, pid) {
   const target = quickTarget();
-  if (!target || previewWrite || preview?.operation?.state === 'running') return;
+  if (!target || previewWrite) return;
+  if (preview?.operation?.state === 'running' && !(action === 'stop' && preview.operation.cancellable)) return;
   if (
     action === 'stop' &&
     liveRuntime() &&
@@ -1939,7 +1951,7 @@ function runHtml() {
       target: quickTarget(),
       session,
       operation,
-      restartHint: restartHint || preview?.operation?.settingsChanged === true,
+      restartHint: restartHint || operationOutdated(),
       previewError,
       checking: preview === null,
       presets: runtimePresets(),
