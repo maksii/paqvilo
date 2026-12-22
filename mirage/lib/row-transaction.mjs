@@ -10,6 +10,7 @@ import { privateRecordEqual, privateRecordEqualAsync } from './record-clone.mjs'
 import {
   partContainer,
   partEquals,
+  isReadersContainer,
   restorePartInPlace,
   restorePartOnto,
   untracked,
@@ -56,7 +57,9 @@ function restoreTransactionSections(transaction, target, restoreSection) {
         target[key] = restoreSection(target[key], value);
       continue;
     }
-    Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+    // Another state object gets its own copy: this transaction can be undone on it again.
+    const restored = target === transaction.state ? value : cloneSection(value);
+    Object.defineProperty(target, key, { value: restored, enumerable: true, configurable: true, writable: true });
   }
 }
 
@@ -65,7 +68,8 @@ function restoreMappings(transaction, part, target, restoreSection) {
   const current = Object.getOwnPropertyDescriptor(target, 'mappings')?.value,
     container = current && typeof current === 'object' && !Array.isArray(current);
   let restored;
-  if (target !== transaction.state) restored = restorePartOnto(part, container ? current : null, cloneSection);
+  if (target !== transaction.state && !isReadersContainer(current))
+    restored = restorePartOnto(part, container ? current : null, cloneSection);
   else if (container) {
     restorePartInPlace(part, current, { fresh: cloneSection, restoreMember: restoreSection });
     return;
@@ -216,7 +220,7 @@ export class RowTransaction {
     for (const [key, value] of Object.entries(this.state)) {
       if (key === 'tables') continue;
       if (key === 'mappings' && this.mappingsPart) {
-        if (!partEquals(this.mappingsPart, value, sectionEqual)) yield { op: 'section', key, value };
+        if (!partEquals(this.mappingsPart, value, sectionEqual)) yield { op: 'section', key, value: untracked(value) };
         continue;
       }
       // Section copies come from cloneStateData, which never defines symbol keys.
@@ -225,9 +229,13 @@ export class RowTransaction {
         stats: this.comparison,
         symbolFreeRight: true,
       });
-      if (!equal) yield { op: 'section', key, value };
-      else this.unchanged.add(key);
+      if (equal) this.unchanged.add(key);
+      else yield { op: 'section', key, value };
     }
+  }
+  /** The value section `key` had when the transaction began, to read only; undefined when it had none. */
+  sectionBefore(key) {
+    return key === 'mappings' && this.mappingsPart ? partContainer(this.mappingsPart, null) : this.metadata[key];
   }
   /** A finished savepoint is never rolled back again: its lazily recorded mappings stop collecting copies. */
   close() {

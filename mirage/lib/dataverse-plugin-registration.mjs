@@ -798,10 +798,17 @@ export function overlayRegisteredSteps(plugins, store) {
 function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
   store.state.tables[logical] ??= [];
   const table = store.state.tables[logical];
-  const ids = new Set(rows.map((row) => String(row[idColumn]).toLowerCase()));
-  for (let i = table.length - 1; i >= 0; i--)
-    if (ids.has(String(table[i][idColumn]).toLowerCase())) store.removeRow(logical, table, i);
-  for (const row of rows) store.insertRow(logical, table, fresh ? row : structuredClone(row));
+  const idOf = (row) => String(row[idColumn]).toLowerCase(),
+    next = new Map(rows.map((row) => [idOf(row), row])),
+    kept = new Set();
+  // A row that is the same already keeps its place: a later seed of the same catalogue then changes nothing.
+  for (let i = table.length - 1; i >= 0; i--) {
+    const id = idOf(table[i]);
+    if (!next.has(id)) continue;
+    if (!kept.has(id) && isDeepStrictEqual(table[i], next.get(id))) kept.add(id);
+    else store.removeRow(logical, table, i);
+  }
+  for (const row of rows) if (!kept.has(idOf(row))) store.insertRow(logical, table, fresh ? row : structuredClone(row));
 }
 
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.

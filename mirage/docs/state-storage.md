@@ -7,12 +7,18 @@ provider instead; see [storage providers](storage-providers.md#routing).
 ## Formats
 
 - A state below 16 MiB is plain JSON.
-- At or above 16 MiB the same path holds a `mirage-state-journal-v1` checkpoint (`-v2` when it references
-  [paged records](#paged-record-storage)) followed by committed row transactions. The file is self-contained: a copy
-  includes the checkpoint and every committed edit. A file named `.json` may therefore hold a journal. Plain JSON and
-  journal files without paged records keep their format until a preset streams records.
+- At or above 16 MiB the same path holds a `mirage-state-journal-v3` checkpoint followed by committed transactions. The
+  file is self-contained: a copy includes the checkpoint and every committed edit. A file named `.json` may therefore
+  hold a journal. Tables in [paged storage](#paged-record-storage) are references to the folder beside it.
+- Journals of earlier releases (`-v1`, and `-v2` with paged records) open and take writes in their own format. The
+  runtime rewrites such a file as `-v3` in an idle moment after its first write. A release that does not know `-v3`
+  refuses the file with `StateVersion` and leaves it as it is, so keep a backup if you may go back.
 - `persistence: { journalThresholdBytes }` on `DataStore` or `createSimulator` changes the threshold (a non-negative
   safe integer; `0` journals every size). It is compared with the actual streamed checkpoint size.
+  `persistence: { compactionIdleMs }` (default 2000) is the wait before a grown journal is
+  [rewritten](#how-the-journal-stays-small).
+- Findings about the current sources (`simulator.importDiagnostics`) are made again at every start and are not kept in
+  the file. Findings that an earlier release stored are ignored and leave the file with its next rewrite.
 
 Reads and checkpoint writes stream, so the document never has to fit in one JavaScript string or Buffer. The decoded
 rows, running operations and requested snapshots must still fit in memory, and one scalar string is still subject to the
@@ -31,7 +37,7 @@ await store.compact(); // optional, during an idle period
 
 - The fourth `update` argument is the identity: without `{ admin: true }` the portal table permissions of an anonymous
   visitor apply and the write can fail with 403 `PermissionDenied`.
-- `readStateFile` (also exported by `paqvilo/mirage/fixtures`) reads both formats. Never `JSON.parse` a state file
+- `readStateFile` (also exported by `paqvilo/mirage/fixtures`) reads every format. Never `JSON.parse` a state file
   yourself. A `sections` projection does not keep unselected rows, but integrity verification still reads and checksums
   every journal byte.
 - `snapshot()` copies what it returns; select sections or tables when a complete copy is not needed. Use the streamed
@@ -45,7 +51,8 @@ await store.compact(); // optional, during an idle period
 
 - **Checkpoints** are written to an exclusive temporary file, synced, checked for external changes and renamed into
   place. Invalid or unpersistable replacements fail before the current checkpoint is replaced.
-- **Journal commits** append the row operations and a SHA-256 commit marker, then sync before the write is acknowledged.
+- **Journal commits** append the changed rows and section members and a SHA-256 commit marker, then sync before the write
+  is acknowledged.
   Restart verifies the checksums and ignores a transaction left unfinished by an interrupted write; the next locked
   commit removes that tail. A damaged committed checksum fails with `StateIntegrity`.
 - **A state of a newer release** (a later state version or journal format) is refused with `StateVersion` at start, by
@@ -84,15 +91,33 @@ grants no permission to read or write a reference environment.
 
 ### What journals and what checkpoints
 
-| Write                                                                                                           | Persistence                                          |
-| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Core CRUD, deep inserts, associations, cascades, declarative secondary effects, native form and multistep saves | journaled row transaction with undo entries          |
-| A plug-in SDK call                                                                                              | its own savepoint inside the caller's journal        |
-| Full state replacement, presets, arbitrary `transact` callbacks                                                 | full checkpoint                                      |
-| A trusted handler or CLR step that actually executes                                                            | promotes its unit to a full rollback copy/checkpoint |
-| An independent PreValidation commit                                                                             | copies the state once                                |
+| Write                                                                                                           | Persistence                                        |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Core CRUD, deep inserts, associations, cascades, declarative secondary effects, native form and multistep saves | journaled row transaction with undo entries        |
+| A plug-in SDK call                                                                                              | its own savepoint inside the caller's journal      |
+| Background jobs, change sets and other `transact` calls with `tracked` or `isolated`                            | journaled difference                               |
+| A trusted handler or CLR step that actually executes, also while it waits for a service                         | journaled difference                               |
+| What a failed transaction keeps (elastic rows, independent PreValidation writes, plug-in traces)                | journaled difference                               |
+| A start                                                                                                         | journaled difference; nothing when nothing changed |
+| Full state replacement, presets, `transact` callbacks without these options                                     | full checkpoint                                    |
 
-`compact()` queues an atomic checkpoint without cloning rows; the journal otherwise grows with changes. Journaling does
+A journaled difference compares the tables and sections the transaction took with the durable state, and writes the rows
+that differ. Its size does not depend on unrelated rows. The transaction copies a table or mapping when it first takes
+it, never the whole state.
+
+A change in a large section (`mappings`, `dataverse`, ...) writes the members that changed. A section or member below
+4 KiB is written whole, and so is one whose members were reordered.
+
+### How the journal stays small
+
+The transactions after a checkpoint may take as many bytes as the checkpoint (at least 16 MiB, which matters only with a
+lowered threshold). At half of that the runtime rewrites the checkpoint once no write has been requested for
+`compactionIdleMs`. A write requested meanwhile ends the rewrite and runs at once; the rewrite is tried again later. A
+commit that would pass the limit writes a checkpoint instead, so the file stays below twice its checkpoint size.
+`store.lastCompaction` holds the duration of the last idle rewrite and `store.compactionError` the error of one that
+failed; the journal is complete either way. An embedded host awaits `store.stopCompaction()` before `store.close()`.
+
+`compact()` queues an atomic checkpoint without cloning rows, whatever the size of the journal. Journaling does
 not index every query and does not remove the memory cost of a complete state export. The HTTP audit ledger records
 `saveMs` and `saveMode` (`journal` or `checkpoint`) for persisted writes; embedded hosts read the same values from
 `DataStore.lastSave` and `onSave(timing)`.
