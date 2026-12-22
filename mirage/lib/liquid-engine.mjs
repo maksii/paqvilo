@@ -40,6 +40,7 @@ import {
   createRenderBuffer,
   renderFragment,
   appendRenderFragment,
+  fragmentSourceIds,
   withRenderSource,
   withRenderNode,
   setBindingFragment,
@@ -390,7 +391,8 @@ function shorthandText(text, start, end, stats) {
   const body = text.slice(start, end).trimEnd();
   return /[\n\r\u2028\u2029]/.test(body) ? null : body;
 }
-const tokenLocations = new WeakMap();
+// The source span of each token, by token array (tokenize).
+const tokenSpans = new WeakMap();
 const listLocations = new WeakMap();
 function parsedNode(list, node, span) {
   if (!listLocations.has(list)) listLocations.set(list, []);
@@ -465,15 +467,31 @@ function tokenizeTokens(text, rawTags, offsets, stats) {
     if (isTag) position = consumeTagBody(text, scanned.token, position, rawTags, add);
   }
   if (position < text.length) add(text.slice(position), position, text.length);
-  const metadata = { spans, cursor: 0, current: null };
-  tokenLocations.set(tokens, metadata);
-  Object.defineProperty(tokens, 'shift', {
-    value() {
-      metadata.current = metadata.spans[metadata.cursor++];
-      return Array.prototype.shift.call(tokens);
-    },
-  });
+  tokenSpans.set(tokens, spans);
   return tokens;
+}
+/**
+ * The tokens of a template in reading order: `length` counts those left. A parser takes them one by one; the shift() of a
+ * large array moves the whole array each time, which took 20 s for 160,000 tokens.
+ */
+class TokenReader {
+  #tokens;
+  #spans;
+  #next = 0;
+  constructor(tokens) {
+    this.#tokens = tokens;
+    this.#spans = tokenSpans.get(tokens) ?? [];
+  }
+  get length() {
+    return this.#tokens.length - this.#next;
+  }
+  /** The source span of the token that shift() returned last. */
+  get span() {
+    return this.#spans[this.#next - 1] ?? null;
+  }
+  shift() {
+    return this.#tokens[this.#next++];
+  }
 }
 
 // The source span of a token. The whitespace-control pre-pass removes characters anywhere in the text (DotLiquid
@@ -631,8 +649,7 @@ export class Variable {
     else if (filtered?.text === text) fragment = filtered;
     if (fragment && fragment.text === text) appendRenderFragment(out, fragment);
     else {
-      if (context.provenance?.node && origin)
-        context.provenance.node.contributors = [...new Set(origin.intervals.map((span) => span.sourceRefId))];
+      if (context.provenance?.node && origin) context.provenance.node.contributors = fragmentSourceIds(origin);
       out.push(text);
     }
     noteTwin(out, safe);
@@ -788,11 +805,17 @@ function checkFilterArguments(name, overloads, count) {
       `Error - Filter '${name}' does not have a default value for '${missing.name}' and no value was supplied`,
     );
 }
+// DotLiquid Context.Push: the scopes one render may nest.
+const MAX_DEPTH = 80;
+const tooDeep = () => new LiquidError('Nesting too deep', 'DotLiquid.Exceptions.StackLevelException');
 export class LiquidContext {
-  constructor(engine, { environment = {}, scope, registers, diagnostics, state } = {}) {
+  /** `outerDepth`: the nesting of the context this one renders inside (depth), which counts for the depth limit. */
+  constructor(engine, { environment = {}, scope, registers, diagnostics, state, outerDepth = 0 } = {}) {
+    if (outerDepth > MAX_DEPTH) throw tooDeep();
     this.engine = engine;
     this.environments = [LiquidHash.from(environment)];
     this.scopes = [scope instanceof LiquidHash ? scope : new LiquidHash(scope ?? {})];
+    this.outerDepth = outerDepth;
     this.registers = registers ?? new Map();
     this.diagnostics = diagnostics ?? [];
     this.errors = [];
@@ -801,8 +824,12 @@ export class LiquidContext {
   get outerScope() {
     return this.scopes.at(-1);
   }
+  /** The scopes opened up to here, those of the contexts around this one included. */
+  get depth() {
+    return this.outerDepth + this.scopes.length;
+  }
   push(scope = new LiquidHash()) {
-    if (this.scopes.length > 80) throw new LiquidError('Nesting too deep', 'DotLiquid.Exceptions.StackLevelException');
+    if (this.depth > MAX_DEPTH) throw tooDeep();
     this.scopes.unshift(scope instanceof LiquidHash ? scope : new LiquidHash(scope));
   }
   pop() {
@@ -833,7 +860,11 @@ export class LiquidContext {
     if (this.state.encodedRoots === undefined) this.state.encodedRoots = this.engine.autoEncodeRoots?.(this) ?? null;
     return this.state.encodedRoots;
   }
-  /** Merged plain-object view of all variables (innermost wins) for host components. */
+  /**
+   * Merged plain-object view of all variables (innermost wins) for host components. `__depth` is the nesting of the tag
+   * that asks for the component: a component that renders Liquid (a list's custom JavaScript) and comes to its own tag
+   * again then reaches the depth limit.
+   */
   snapshot() {
     const result = {};
     const plain = (value) => (value instanceof LiquidHash ? Object.fromEntries(value.entries()) : value);
@@ -844,6 +875,7 @@ export class LiquidContext {
         ...result.request,
         params: plainParams(plain(result.request.params), result.request.params.named),
       };
+    result.__depth = this.depth;
     return result;
   }
   async findVariable(key) {
@@ -1096,7 +1128,7 @@ export class Block extends Tag {
     this.nodeList.length = 0;
     while (tokens.length) {
       const token = tokens.shift();
-      const span = tokenLocations.get(tokens)?.current ?? null;
+      const span = tokens.span;
       if (parseBlockToken(this, token, tokens, span)) return;
     }
     this.assertMissingDelimitation();
@@ -1234,7 +1266,7 @@ export class RawBlock extends Block {
       const token = tokens.shift();
       const full = FULL_TOKEN.exec(token);
       if (full?.[1] === this.blockDelimiter) return;
-      parsedNode(this.nodeList, token, tokenLocations.get(tokens)?.current ?? null);
+      parsedNode(this.nodeList, token, tokens.span);
     }
     this.assertMissingDelimitation();
   }
@@ -1284,7 +1316,7 @@ class LiteralTag extends Block {
       const token = tokens.shift();
       const full = FULL_TOKEN.exec(token);
       if (full?.[1] === this.blockDelimiter) return;
-      parsedNode(this.nodeList, token, tokenLocations.get(tokens)?.current ?? null);
+      parsedNode(this.nodeList, token, tokens.span);
     }
     this.assertMissingDelimitation();
   }
@@ -1976,7 +2008,7 @@ export class LiquidEngine {
     const key = String(source ?? '');
     const cached = this.cache.get(key);
     if (cached) return sourceRef ? new Template(this, cached.root, key, sourceRef) : cached;
-    const template = new Template(this, new Document(this, tokenize(key, this.rawTags)), key);
+    const template = new Template(this, new Document(this, new TokenReader(tokenize(key, this.rawTags))), key);
     if (this.cache.size > 4000) this.cache.clear();
     this.cache.set(key, template);
     return sourceRef ? new Template(this, template.root, key, sourceRef) : template;

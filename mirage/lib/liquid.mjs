@@ -94,6 +94,7 @@ import {
   transformRenderFragment,
   finalizePortalProvenance,
   appendRenderFragment,
+  clipRenderSpans,
   setObjectSource,
   getObjectSource,
   platformFragment,
@@ -1291,7 +1292,16 @@ class SubstitutionTag extends RawBlock {
       out.push(error.message);
       return;
     }
-    await context.stack(() => template.renderInto(fresh, out));
+    // The block reads the current request, also inside a cached header or footer: whether a form tag in it renders is
+    // decided by the page that is shown, not by the page that filled the copy.
+    const { state } = context,
+      { formTags } = state;
+    state.formTags = fresh.environments[0].get('__formTags') ?? formTags;
+    try {
+      await context.stack(() => template.renderInto(fresh, out));
+    } finally {
+      state.formTags = formTags;
+    }
   }
 }
 /** Editable: CMS wrapper markup for page attributes and snippets (non-editor view). */
@@ -1431,8 +1441,11 @@ function haltedFragment(fragment, halt) {
   let text = fragment.text + (halt.partial ?? '');
   const cut = halt.truncateAt ? text.indexOf(halt.truncateAt) : -1;
   if (cut >= 0) text = text.slice(0, cut);
-  const intervals = fragment.intervals.filter((interval) => interval.end <= text.length);
-  return { text: text + openElementEnds(text), intervals };
+  return {
+    text: text + openElementEnds(text),
+    intervals: clipRenderSpans(fragment.intervals, text.length),
+    complete: fragment.complete,
+  };
 }
 class EditableTag extends Tag {
   parse() {
@@ -2434,6 +2447,9 @@ export function createPortalRenderer(
         registers: context.registers,
         diagnostics: context.diagnostics,
         state: context.state,
+        // A template that includes itself inside the block has to reach the depth limit. The outermost scope of the new
+        // context stands for the current one of the block, so the block itself adds nothing.
+        outerDepth: context.depth - 1,
       }),
     siteMarkerUrl: (name) => {
       const target = portal.sitemarkers?.[name];
@@ -3061,7 +3077,7 @@ export function createPortalRenderer(
     if (environment.request && typeof environment.request === 'object' && environment.request.params)
       environment.request = { ...environment.request, params: asHash(environment.request.params) };
     environment.params = environment.params ? asHash(environment.params) : (environment.request?.params ?? null);
-    const liquidContext = new LiquidContext(engine, { environment, diagnostics });
+    const liquidContext = new LiquidContext(engine, { environment, diagnostics, outerDepth: environment.__depth });
     // The page's form tag rule (claimFormTag) is carried by the fragment state, as the page's own render sees it.
     liquidContext.state.formTags = environment.__formTags;
     return liquidContext;
@@ -3190,7 +3206,8 @@ export function createPortalRenderer(
         source: template.source,
         page,
         url,
-        extra: { ...extra, now: context.now },
+        // The form tag rule is the filling page's too: a rewrite page renders no form tag from its copy.
+        extra: { ...extra, now: context.now, __formTags: context.__formTags },
       });
       return renderSourceFragment(template.source, context, sourceRef);
     }
@@ -3593,7 +3610,7 @@ export function createPortalRenderer(
       const nativeContentFragment = {
         ...contentFragment,
         text: nativeRegions.content,
-        intervals: editedContent.intervals.filter((span) => span.end <= contentRange.length).map(shifted),
+        intervals: clipRenderSpans(editedContent.intervals, contentRange.length).map(shifted),
         ...(editedContent.marks
           ? { marks: editedContent.marks.filter((mark) => mark.end <= contentRange.length).map(shifted) }
           : {}),
