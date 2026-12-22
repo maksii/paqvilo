@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { runtimeOrigin } from './runtime.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
+import { runtimeFailure } from './transport-failure.mjs';
 
 const failure = (message, code, status) => Object.assign(new Error(message), { code, ...(status ? { status } : {}) });
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
@@ -47,6 +48,15 @@ function acceptCookie(entry, target, cookies) {
     throw failure('Portal visitor exceeded its cookie bound.', 'PortalCookieLimit');
   cookies.set(key, { name, value, path, expires: Number.isFinite(expires) ? expires : null });
 }
+// Reading the body is part of the request: a connection lost or a deadline passed there is named the same way.
+function nameBodyFailures(response, named) {
+  for (const read of ['arrayBuffer', 'blob', 'formData', 'json', 'text']) {
+    const original = response[read]?.bind(response);
+    if (original) response[read] = () => original().catch((error) => named(error, true));
+  }
+  return response;
+}
+
 function portalRoute(origin, route) {
   if (
     typeof route !== 'string' ||
@@ -129,6 +139,22 @@ export async function createPortalSession(
   const check = () => {
     if (closed) throw failure('Portal session is closed.', 'PortalSessionClosed');
   };
+  // One request under the client deadline and the caller's signals, with transport failures named.
+  const send = async (url, init, callers) => {
+    const deadline = clientDeadline();
+    const named = (error, reading) => {
+      throw runtimeFailure(error, { origin, deadline, timeoutMs, signals: callers, reading });
+    };
+    const signals = [deadline, ...callers].filter(Boolean);
+    let response;
+    try {
+      // Awaited rather than chained: a caller's fetchImpl may answer with a plain Response.
+      response = await fetchImpl(url, { ...init, signal: AbortSignal.any(signals) });
+    } catch (error) {
+      named(error);
+    }
+    return nameBodyFailures(response, named);
+  };
   const transport = async (url, init = {}) => {
     const headers = new Headers(init.headers),
       method = String(init.method ?? 'GET').toUpperCase();
@@ -143,14 +169,7 @@ export async function createPortalSession(
     const cookie = cookieHeader(url);
     if (cookie) headers.set('cookie', cookie);
     headers.set('x-paqvilo-local-only', 'true');
-    const signals = [clientDeadline(), signal, init.signal].filter(Boolean);
-    const response = await fetchImpl(url, {
-      ...init,
-      method,
-      headers,
-      redirect: 'manual',
-      signal: AbortSignal.any(signals),
-    });
+    const response = await send(url, { ...init, method, headers, redirect: 'manual' }, [signal, init.signal]);
     acceptCookies(response, url);
     return response;
   };
@@ -162,13 +181,16 @@ export async function createPortalSession(
     // Administration's CSRF header is internal, separate from arbitrary portal headers.
     const url = `${origin}/_sim/api${route}`,
       cookie = cookieHeader(url),
-      response = await fetchImpl(url, {
-        method,
-        headers: { ...headers, ...(cookie ? { cookie } : {}) },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        redirect: 'error',
-        signal: AbortSignal.any([clientDeadline(), signal].filter(Boolean)),
-      });
+      response = await send(
+        url,
+        {
+          method,
+          headers: { ...headers, ...(cookie ? { cookie } : {}) },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          redirect: 'error',
+        },
+        [signal],
+      );
     const value = await response.json();
     if (!response.ok)
       throw failure(

@@ -139,7 +139,10 @@ Client notes:
   then also sends the application's other `http://` requests there, except to hosts in `no_proxy`. .NET Framework
   ignores `http_proxy`: set `port: 80` for it, which must be free and on macOS and Linux needs administrator rights. Use
   the constructor that takes a token provider. `IOrganizationService` calls go to the
-  [SOAP endpoint](#soap-organization-service).
+  [SOAP endpoint](#soap-organization-service). A connection string (`AuthType=ClientSecret;...` or another `AuthType`)
+  cannot use the local authority: MSAL needs a trusted https authority, and the connection string takes no custom
+  certificate authority or `WithInstanceDiscovery(false)`. Use the token-provider constructor,
+  `new ServiceClient(new Uri(origin), url => GetTokenAsync(), useUniqueInstance: true)`.
 - **`Microsoft.CrmSdk.XrmTooling.CoreAssembly`** (`CrmServiceClient`, .NET Framework, used by XrmToolBox) lets Entra
   validate the authority of its own authentication types, so it cannot use the local authority. Set `port: 80`, register
   an `IOverrideAuthHookWrapper` in `CrmServiceClient.AuthOverrideHook` and construct
@@ -471,6 +474,12 @@ empty error code; an unknown function call (`Name()`) answers 404 `0x80060888` (
 supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloademailasattachment`,
 `_InvokeHideReserveEntities`, `_SyncKnowledgeManagementSettings` and `cascadeAsync_SuccessAPI`.
 
+A standard operation Mirage has no handler for, such as `CloseIncident`, answers 501 "The standard operation
+'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the names of
+the SDK message catalogue and of the request classes of `Microsoft.Xrm.Sdk` and `Microsoft.Crm.Sdk.Proxy`, without the
+messages the Web API offers as HTTP requests (`Create`, `Update`, `Associate`, `ExecuteMultiple` and the like). A custom
+API or a registered operation of such a name answers as usual; any other unknown name keeps the 404.
+
 ### Records and bulk
 
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,
@@ -506,15 +515,17 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 answers a SOAP fault (HTTP 500):
 
 - Body operations: `Create`, `Retrieve`, `RetrieveMultiple`, `Update`, `Delete`, `Associate`, `Disassociate`.
-- Execute messages: `Upsert`, `UpdateMultiple`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`,
-  `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`, `RetrieveUserPrivileges`, `ExecuteFetch`,
-  `ExecuteMultiple`, `ExecuteTransaction`.
+- Execute messages: `Upsert`, `CreateMultiple`, `UpdateMultiple`, `UpsertMultiple`, `DeleteMultiple`, `Assign`,
+  `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`,
+  `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `ExecuteFetch`, `ExecuteMultiple`, `ExecuteTransaction`. The
+  `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
+  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
-  (`ExecuteWorkflowRequest` among them).
+  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way.
 
 ### Metadata writes
 
@@ -564,8 +575,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
   decoded. A file's MIME type comes from its extension.
-- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`. The size limit is the
-  column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
+- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`. A standard table also
+  keeps its own file and image columns, such as `contact.entityimage`, when a Solution customises other columns of it.
+  The size limit is the column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
   `MaxValue` of a Solution file or image column; without one, the file and image defaults apply. An upload over it
   answers 400 ("Attachment file size is too big." for a file; "Error occured when processing image. Reason: File size
   is too big. …" for an image), for a single `PATCH` and for each `UploadBlock` alike. An image whose blob is missing

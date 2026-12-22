@@ -592,6 +592,14 @@ const unsupportedFunction = (name) => {
     throw error;
   }
 };
+const invalidOperandCount = (name) => {
+  try {
+    fail('Invalid argument count for ' + name);
+  } catch (error) {
+    error.invalidOperandCount = true;
+    throw error;
+  }
+};
 // An evaluated number is an Integer when it is an exact numeric with scale 0 or a JavaScript integer, otherwise a Float.
 // The equals function converts a null or undefined operand to "" when the other operand is a string or null.
 // Switch and contains use equivalent directly, so they keep the exact match.
@@ -613,9 +621,31 @@ function checkFlowCall(node) {
   const n = node.name.toLowerCase(),
     signature = Object.hasOwn(FLOW_EXPRESSION_ARITY, n) && FLOW_EXPRESSION_ARITY[n];
   if (!signature) unsupportedFunction(node.name);
-  if (node.args.length < signature[0] || node.args.length > signature[1])
-    fail('Invalid argument count for ' + node.name);
+  if (node.args.length < signature[0] || node.args.length > signature[1]) invalidOperandCount(node.name);
   return n;
+}
+// A condition object is { operator: operand | operands }. The designer writes and/or around a single row, so these
+// groups take one or more operands; the and()/or() expression functions keep their own arity.
+const CONDITION_GROUPS = new Set(['and', 'or']);
+const isConditionObject = (value) => typeof value === 'object' && !Array.isArray(value);
+function flowConditionCall(value) {
+  if (!value || !isConditionObject(value) || Object.keys(value).length !== 1) fail('Unsupported flow condition.');
+  const [name, args] = Object.entries(value)[0],
+    operator = name.toLowerCase(),
+    operands = [args].flat();
+  if (!CONDITION_GROUPS.has(operator)) checkFlowCall({ name, args: operands });
+  else if (!operands.length || operands.length > FLOW_EXPRESSION_ARITY[operator][1]) invalidOperandCount(name);
+  return { name, operator, operands };
+}
+// Operands are evaluated in order, and only until the result is known.
+function evaluateConditionGroup(operator, operands, evaluateOne) {
+  const decisive = operator === 'or';
+  for (const operand of operands) {
+    const value = evaluateOne(operand);
+    if (typeof value !== 'boolean') fail('Boolean arguments required.', 400, 'LocalFlowExpression');
+    if (value === decisive) return decisive;
+  }
+  return !decisive;
 }
 function flowVariable(name, state) {
   if (!own(state.variables, name)) fail('Unknown flow variable.', 400, 'LocalFlowExpression');
@@ -1271,11 +1301,13 @@ export function parseFlowExpression(source) {
   return result;
 }
 
-// The diagnostic keeps its code and message; an unsupported function also carries its name, as a non-enumerable property.
+// The diagnostic keeps its code and message. What failed (an unsupported function, by name, or an operand count) is
+// carried as a non-enumerable property.
 function flowDiagnostic(error) {
   const diagnostic = { code: error.code ?? 'LocalFlowUnsupported', message: error.message };
-  if (error.unsupportedFunction !== undefined)
-    Object.defineProperty(diagnostic, 'unsupportedFunction', { value: error.unsupportedFunction, enumerable: false });
+  for (const property of ['unsupportedFunction', 'invalidOperandCount'])
+    if (error[property] !== undefined)
+      Object.defineProperty(diagnostic, property, { value: error[property], enumerable: false });
   return diagnostic;
 }
 /** Pure syntax/function diagnostics. Dynamic properties and argument types require an explicit runtime input. */
@@ -1287,12 +1319,7 @@ export function inspectFlowExpression(source) {
     while (pending.length) {
       const node = pending.pop();
       if (node.kind === 'call') {
-        const signature =
-          Object.hasOwn(FLOW_EXPRESSION_ARITY, node.name.toLowerCase()) &&
-          FLOW_EXPRESSION_ARITY[node.name.toLowerCase()];
-        if (!signature) unsupportedFunction(node.name);
-        if (node.args.length < signature[0] || node.args.length > signature[1])
-          fail('Invalid argument count for ' + node.name);
+        checkFlowCall(node);
         pending.push(...node.args);
       } else if (node.kind === 'property') pending.push(node.object, node.key);
     }
@@ -1328,18 +1355,11 @@ function inspectTriggerConditions(trigger) {
   return errors;
 }
 
-// Every string an action evaluates: its inputs (Select, Query and Table sources included), the If, Until or Switch
-// expression (a string or a condition object) and the foreach source.
-function actionExpressionStrings(action) {
-  const strings = [];
-  const walk = (value) => {
-    if (typeof value === 'string') strings.push(value);
-    else if (value && typeof value === 'object') Object.values(value).forEach(walk);
-  };
-  walk(action.inputs);
-  walk(action.expression);
-  walk(action.foreach);
-  return strings;
+// Every string an action evaluates: its inputs (Select, Query and Table sources included), the Switch expression and the
+// foreach source. An If or Until condition is inspected by its operators instead.
+function valueStrings(value) {
+  if (typeof value === 'string') return [value];
+  return value && typeof value === 'object' ? Object.values(value).flatMap(valueStrings) : [];
 }
 // Each @{...} segment of an interpolated string, except a segment escaped as @@{...}. Every source starts with @,
 // so inspectFlowExpression parses exactly the text the runtime parses.
@@ -1360,21 +1380,49 @@ function expressionSources(value) {
   if (value.startsWith('@') && !value.startsWith('@{')) return [value];
   return interpolationSources(value);
 }
-// Only an unsupported function refuses the flow here. A malformed expression keeps its runtime failure, which an action
-// can route with runAfter, so its syntax diagnostics are not reported by the contract.
-function unsupportedActionExpressions(action, key) {
-  return actionExpressionStrings(action)
+function stringDiagnostics(value) {
+  return valueStrings(value)
     .flatMap(expressionSources)
-    .flatMap((source) => inspectFlowExpression(source).diagnostics)
-    .filter((diagnostic) => diagnostic.unsupportedFunction !== undefined)
-    .map(
-      (diagnostic) =>
-        'Unsupported expression in ' +
-        key +
-        ': ' +
-        diagnostic.message +
-        '; configure an explicit action mock or disable it.',
+    .flatMap((source) => inspectFlowExpression(source).diagnostics);
+}
+// The errors the runtime raises for a condition's operators: an unsupported function or operator, a wrong operand count
+// and a value that is no condition, in nested groups and operand expressions too.
+function conditionDiagnostics(value) {
+  if (typeof value === 'string')
+    return stringDiagnostics(value).filter(
+      (diagnostic) => diagnostic.unsupportedFunction !== undefined || diagnostic.invalidOperandCount,
     );
+  try {
+    return flowConditionCall(value).operands.flatMap((operand) =>
+      isConditionObject(operand) ? conditionDiagnostics(operand) : valueStrings(operand).flatMap(conditionDiagnostics),
+    );
+  } catch (error) {
+    return [flowDiagnostic(error)];
+  }
+}
+// An Until without an expression object or string already has its own error.
+function hasCondition(action) {
+  if (action.type === 'If') return true;
+  return (
+    action.type === 'Until' && ['string', 'object'].includes(typeof action.expression) && action.expression !== null
+  );
+}
+// Only an unsupported function refuses the flow for an ordinary expression: a malformed one keeps its runtime failure,
+// which an action can route with runAfter.
+function unsupportedActionExpressions(action, key) {
+  const condition = hasCondition(action),
+    values = [action.inputs, action.foreach, condition ? undefined : action.expression];
+  return [
+    ...stringDiagnostics(values).filter((diagnostic) => diagnostic.unsupportedFunction !== undefined),
+    ...(condition ? conditionDiagnostics(action.expression) : []),
+  ].map(
+    (diagnostic) =>
+      'Unsupported expression in ' +
+      key +
+      ': ' +
+      diagnostic.message +
+      '; configure an explicit action mock or disable it.',
+  );
 }
 
 export function evaluateFlowTriggerConditions(definition, { input, parameters = {}, store = null } = {}) {
@@ -2560,19 +2608,11 @@ export function executeFlowDefinition({
   };
   const condition = (value, sc) => {
     if (typeof value === 'string') return resolveFlowValue(value, sc);
-    if (!value || typeof value !== 'object' || Object.keys(value).length !== 1) fail('Unsupported flow condition.');
-    const [fn, args] = Object.entries(value)[0];
-    return evaluate(
-      {
-        kind: 'call',
-        name: fn,
-        args: [args].flat().map((v) => ({
-          kind: 'literal',
-          value: typeof v === 'object' && !Array.isArray(v) ? condition(v, sc) : resolveFlowValue(v, sc),
-        })),
-      },
-      sc,
-    );
+    const { name, operator, operands } = flowConditionCall(value);
+    const operand = (v) => (isConditionObject(v) ? condition(v, sc) : resolveFlowValue(v, sc));
+    if (CONDITION_GROUPS.has(operator)) return evaluateConditionGroup(operator, operands, operand);
+    const args = operands.map((v) => ({ kind: 'literal', value: operand(v) }));
+    return evaluate({ kind: 'call', name, args }, sc);
   };
   // An action result is recorded in its frame and, for the run's actions output, in the run's results (the last iteration's).
   // With result() in the definition every action result keeps its start and end time (state.flow.timings). A tracked run
