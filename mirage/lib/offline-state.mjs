@@ -4,7 +4,7 @@ import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
-import { canonicalPath, nearestRealPath, onOtherServer, samePath } from '../../lense/local-file.mjs';
+import { canonicalPath, nearestRealPath, otherServer, samePath } from '../../lense/local-file.mjs';
 
 /** The discovery file name of a runtime. */
 export const SESSION_FILE = /^session-\d+\.json$/;
@@ -54,17 +54,15 @@ async function sessionFiles(directory) {
   }
 }
 
-/** A state path as text for comparison. */
-const spelled = (file) => (process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file));
-
 /**
- * Whether a runtime recorded `stateFile` as `recorded`. A recorded path on another server is compared as text only: that
- * server may be gone, and this tool, which works offline, would wait for it.
+ * Whether a runtime recorded `stateFile` as `recorded`. A path on a server that does not hold `stateFile` names another
+ * state, and that server is not asked: it may be gone, and this tool, which works offline, would wait for it.
  */
-const recordsState = (recorded, stateFile) =>
-  onOtherServer(recorded)
-    ? [spelled(stateFile), canonicalPath(stateFile)].includes(spelled(recorded))
-    : samePath(recorded, stateFile);
+function recordsState(recorded, stateFile) {
+  const server = otherServer(recorded);
+  if (server && ![stateFile, canonicalPath(stateFile)].some((file) => otherServer(file) === server)) return false;
+  return samePath(recorded, stateFile);
+}
 
 /**
  * The discovery file in `candidate` of a runtime that may use `stateFile`, or null. A runtime stamped with another

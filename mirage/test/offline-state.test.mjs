@@ -133,6 +133,40 @@ test(
   },
 );
 
+test(
+  'a state on another server is refused when a running Mirage uses it through a link or a long path there',
+  { skip: process.platform !== 'win32' && 'network paths with a server name are Windows paths' },
+  async (t) => {
+    const directory = await fs.realpath(await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-offline-remote-')));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    await fs.mkdir(path.join(directory, 'real'));
+    await fs.symlink(path.join(directory, 'real'), path.join(directory, 'link'), 'junction');
+    for (const name of ['state.json', 'other.json']) await fs.writeFile(path.join(directory, 'real', name), '{}');
+    // The folder stands for a share of a server at an address for documentation; its real paths name that server.
+    const share = String.raw`\\192.0.2.1\share`;
+    const lookup = syncFs.realpathSync.native;
+    t.mock.method(syncFs.realpathSync, 'native', (target) => {
+      const asked = String(target).replace(String.raw`\\?\UNC`, '\\');
+      return asked.startsWith(share)
+        ? share + lookup(directory + asked.slice(share.length)).slice(directory.length)
+        : lookup(target);
+    });
+    const opened = path.join(share, 'real', 'state.json');
+    for (const recorded of [
+      path.join(share, 'link', 'state.json'),
+      String.raw`\\?\UNC\192.0.2.1\share\real\state.json`,
+    ]) {
+      await fs.writeFile(path.join(directory, 'session-1.json'), JSON.stringify({ pid: 1, stateFile: recorded }));
+      await assert.rejects(
+        assertOfflineState(opened, { directory, isRunning: () => true }),
+        /Stop the Mirage/,
+        recorded,
+      );
+      await assertOfflineState(path.join(share, 'real', 'other.json'), { directory, isRunning: () => true });
+    }
+  },
+);
+
 test('a runtime discovered with another host stamp counts as using its state, whatever a local PID says', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-offline-foreign-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

@@ -28,14 +28,14 @@ export function canonicalPath(file) {
 }
 
 /**
- * Whether `file` lies on a share of another computer, by its spelling alone. A drive letter mapped to one is not seen. Asking
- * a server that does not answer holds the whole process until Windows gives up, which takes about twenty seconds.
+ * The other computer whose share holds `file`, by its spelling alone, or null. A drive letter mapped to one is not seen.
+ * Asking a server that does not answer holds the whole process until Windows gives up, which takes about twenty seconds.
  */
-export function onOtherServer(file) {
+export function otherServer(file) {
   const server = /^\\\\(?:\?\\UNC\\)?([^\\?.][^\\]*)/i.exec(path.resolve(file))?.[1].toLowerCase();
-  return (
-    Boolean(server) && !['localhost', os.hostname().toLowerCase()].includes(server) && !/^127(?:\.\d+){3}$/.test(server)
-  );
+  if (!server || ['localhost', os.hostname().toLowerCase()].includes(server) || /^127(?:\.\d+){3}$/.test(server))
+    return null;
+  return server;
 }
 
 /** The volume and number the file system keeps `file` under, or null for a missing file or one without a number. */
@@ -52,7 +52,7 @@ export function samePath(a, b) {
   if (!a || !b) return false;
   const paths = [canonicalPath(a), canonicalPath(b)];
   if (paths[0] === paths[1]) return true;
-  if (paths.some(onOtherServer)) return false;
+  if (paths.some(otherServer)) return false;
   try {
     const [first, second] = paths.map(fileNumber);
     return first !== null && first === second;
