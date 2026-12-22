@@ -78,7 +78,7 @@ Unknown keys are refused.
 | `organizationId`, `uniqueName`, `friendlyName`                   | Organization identity returned by `WhoAmI` and `RetrieveCurrentOrganization`. `uniqueName` defaults to `orgsim`, `friendlyName` to `Simulated environment`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `organizationUniqueName`, `environmentId`, `datacenterId`, `geo` | Facts `RetrieveCurrentOrganization` reports: `UniqueName` (defaults to `uniqueName`), `EnvironmentId` (`Default-<tenantId>`), `DatacenterId` (the empty GUID) and `Geo` (`NA`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `version`                                                        | Four-part version reported by `RetrieveVersion` and the SOAP organization detail. Default `9.2.25041.00000`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `managedIdentity`                                                | `{ mode }`: `appservice` (default), `imds` or `arc`. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `managedIdentity`                                                | `{ mode, resourceAliases? }`: `appservice` (default), `imds` or `arc`, and other URLs of this organization. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `managedIdentities`                                              | `{ clientId, principalId?, resourceId?, displayName, roles }`; `roles` defaults to `Basic User`. Each becomes an application user.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `federatedIssuers`                                               | `{ issuer, jwks: { keys } }`, public keys only. They verify the RS256 client assertions of `applications[].federatedCredentials`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `auditing`                                                       | Sets `organization.isauditenabled`. Tables and columns are audited by their own flags. Default `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -416,8 +416,12 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   when label order differs from numeric order. The default `value` compares numeric values throughout.
 - By default a collection query can expand up to 15 root lookups. Nine lookups each expanding one parent
   use nine root links in this compatibility mode (`root`). You can request all nine projections in a single
-  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit and
-  restrictions on nesting many-to-many relationships still apply.
+  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit still
+  applies.
+- A collection query can expand a many-to-many navigation at its root, also beside a lookup that expands another
+  lookup. It answers 400 `0x80060888` when the many-to-many navigation has a nested `$expand`, sits below another
+  expansion, or stands beside a collection that has a nested `$expand`. The message names the nested navigation. A
+  read of one row by its key accepts these queries.
 - Check the target organization before relying on wide queries. A developer organization tested with v9.2
   counted **all joined lookup links** on collection reads. Seven lookups with a nested parent each plus
   one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
@@ -914,8 +918,28 @@ Manager path. Use an invented path such as
 `/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/demo/providers/Microsoft.ManagedIdentity/userAssignedIdentities/demo-worker`.
 Supply just one selector per request. [App Service](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity)
 calls it `mi_res_id` and [IMDS](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/how-to-use-vm-token)
-calls it `msi_res_id`. Mirage accepts both spellings and compares identifiers case-insensitively. The separate
-`resource` parameter still names the local Dataverse audience. No Azure lookup occurs.
+calls it `msi_res_id`. Mirage accepts both spellings and compares identifiers case-insensitively. No Azure lookup
+occurs.
+
+The separate `resource` parameter names what the token is for:
+
+- The organization's origin. The token's audience is that origin.
+- The API of a registered application, as `api://<appId>` or `<appId>`. The token carries that audience and the
+  identity's `appid`, as a client credentials token does. Your own local API can accept it; the Web API answers 401.
+- A loopback URL without a port, such as `http://127.0.0.1/`, or an entry of `managedIdentity.resourceAliases`. Azure
+  libraries drop the port when they go through `http_proxy`. Both name this organization, so the audience is its
+  origin. Aliases are `http` or `https` URLs. Host casing and a trailing slash do not matter.
+
+Any other resource answers 400 `invalid_resource`.
+
+```yaml
+dataverse:
+  managedIdentity:
+    mode: appservice
+    resourceAliases: ['https://contoso.example.test']
+```
+
+A [companion service](data-packs.md#companion-services) with `managedIdentity` gets the matching variables from Mirage.
 
 The other mode's path is refused, and these
 endpoints send no CORS headers, so a page on another origin cannot read a token. Managed identities are application

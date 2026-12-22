@@ -5,6 +5,7 @@ import { codeAppSettings } from './code-app-settings.mjs';
 import { companionLogFile } from './companion-log.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 import { personaStartPath } from './persona-path.mjs';
+import { GUID_PATTERN } from './dataverse-settings.mjs';
 
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value);
 function map(value, at, fields) {
@@ -94,6 +95,15 @@ export function companionProcessOptions(
   return { passEnv: [...passEnv], captureStderr, stdin, outbound };
 }
 
+const identityVariables =
+  /^(?:IDENTITY_ENDPOINT|IDENTITY_HEADER|IMDS_ENDPOINT|AZURE_POD_IDENTITY_AUTHORITY_HOST|AZURE_CLIENT_ID)$/i;
+function assertManagedIdentity({ managedIdentity = false, env = {}, passEnv = [] }, field) {
+  if (typeof managedIdentity !== 'boolean' && !GUID_PATTERN.test(managedIdentity))
+    throw new Error(field + '.managedIdentity must be true or the client ID of a managed identity.');
+  const declared = managedIdentity && [...Object.keys(env), ...passEnv].find((key) => identityVariables.test(key));
+  if (declared) throw new Error(field + '.managedIdentity sets ' + declared + ': remove it from env and passEnv.');
+}
+
 function serviceOverrides(entry, field, outbound) {
   const {
     pluginRules = {},
@@ -102,6 +112,7 @@ function serviceOverrides(entry, field, outbound) {
     environmentVariables = {},
     entraAuthority,
     clientId,
+    managedIdentity,
     rewriteFrom = [],
     pluginOutbound = {},
   } = entry;
@@ -109,6 +120,7 @@ function serviceOverrides(entry, field, outbound) {
     throw new Error(field + '.entraAuthority must be local.');
   if (clientId !== undefined && (entraAuthority !== 'local' || !id(clientId)))
     throw new Error(field + '.clientId requires a seeded app ID and entraAuthority: local.');
+  assertManagedIdentity(entry, field);
   if (typeof admin !== 'boolean') throw new Error(field + '.admin must be boolean.');
   map(operations, field + '.operations');
   map(pluginRules, field + '.pluginRules');
@@ -137,6 +149,7 @@ function serviceOverrides(entry, field, outbound) {
     logFile: companionLogFile(entry.logFile, field + '.logFile'),
     entraAuthority,
     clientId,
+    ...(managedIdentity && { managedIdentity }),
     admin,
     operations,
     pluginRules,
@@ -167,6 +180,7 @@ export function companions(services, at, base, outbound) {
       'pluginOutbound',
       'entraAuthority',
       'clientId',
+      'managedIdentity',
       'admin',
       'operations',
       'pluginRules',

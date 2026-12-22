@@ -182,6 +182,7 @@ function operations(api) {
       collectionActions: c.collectionActions,
       collectionFunctions: c.collectionFunctions,
       propertyOrder: c.propertyOrder,
+      metadataOrders: c.metadataOrders,
       navigationOrder: c.navigationOrder,
       linkedNavigations: c.linkedNavigations,
       linkedCollections: c.linkedCollections,

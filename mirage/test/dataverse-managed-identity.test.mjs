@@ -134,6 +134,54 @@ test('App Service: wrong or missing X-IDENTITY-HEADER is refused; a foreign reso
   assert.equal(appService(endpoints, {}).body.error, 'invalid_request');
 });
 
+test('a registered application resource and an alias of the organization get a token, a foreign one none', () => {
+  const app = '7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d';
+  const apps = createAuthority({
+    tenantId: TENANT,
+    applications: () => [{ appId: app }],
+    users: { byObjectId: () => null, list: () => [] },
+  });
+  const settings = { ...SETTINGS, resourceAliases: ['https://Contoso.example.test/'] };
+  const endpoints = createManagedIdentityEndpoints({ authority: apps, settings, origin: ORIGIN });
+  const claims = (resource) => {
+    const { status, body } = appService(endpoints, { resource });
+    assert.equal(status, 200, resource);
+    assert.equal(body.resource, resource);
+    const { aud, appid } = JSON.parse(Buffer.from(body.access_token.split('.')[1], 'base64url'));
+    return { aud, appid };
+  };
+  for (const resource of [`api://${app}`, app])
+    assert.deepEqual(claims(resource), { aud: resource, appid: APP_CLIENT });
+  // A client behind http_proxy drops the port of a loopback origin.
+  for (const resource of ['http://127.0.0.1/', 'http://127.0.0.1', 'https://localhost/', 'http://[::1]/'])
+    assert.deepEqual(claims(resource), { aud: ORIGIN, appid: APP_CLIENT });
+  for (const resource of ['https://contoso.example.test', 'https://contoso.example.test:443/'])
+    assert.deepEqual(claims(resource), { aud: ORIGIN, appid: APP_CLIENT });
+  for (const resource of [
+    'http://127.0.0.1:9/',
+    'http://127.0.0.1/api',
+    'http://127.0.0.1.example.test/',
+    'https://contoso.example.test/api',
+    'https://contoso.example.test:8443',
+    'api://7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0e',
+    'contoso',
+  ])
+    assert.equal(appService(endpoints, { resource }).body.error, 'invalid_resource', resource);
+});
+
+// @test-kind compatibility: @azure/msal-node 7 requests <AZURE_POD_IDENTITY_AUTHORITY_HOST>/metadata/identity/oauth2/token/
+test('the IMDS endpoint takes the trailing slash of the client library', () => {
+  const endpoints = createManagedIdentityEndpoints({
+    authority: authority(),
+    settings: SETTINGS,
+    origin: ORIGIN,
+    mode: 'imds',
+  });
+  const params = { resource: ORIGIN, 'api-version': '2018-02-01' };
+  assert.equal(get(endpoints, `${IMDS}/`, params, { metadata: 'true' }).status, 200);
+  assert.equal(get(endpoints, `${IMDS}//`, params, { metadata: 'true' }), null);
+});
+
 test('App Service: no identities configured means no token', () => {
   const endpoints = createManagedIdentityEndpoints({ authority: authority(), settings: {}, origin: ORIGIN });
   assert.equal(appService(endpoints, { resource: ORIGIN }).status, 401);

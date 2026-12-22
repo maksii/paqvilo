@@ -17,6 +17,7 @@ export async function launchRuntimeCompanions(
     applications,
     azure: host.providers?.azureEndpoints?.environment() ?? {},
     outboundPolicy: (plan) => companionPolicy(host.pluginOutbound(), plan),
+    managedIdentity: host.managedIdentity,
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {
