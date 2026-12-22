@@ -101,6 +101,23 @@ test('secondary edits skip runtime jobs but packaged documentation retains relea
   assert.equal(operations.package, true);
 });
 
+// @test-kind tooling: the declaration check of the Lense suite reads its files through package.json, which no import shows
+test('a change of a public type declaration selects the suite that compares it with its module', () => {
+  const { exports } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const declarations = Object.values(exports).flatMap((entry) => (entry.types ? [entry.types.slice(2)] : []));
+  assert.ok(declarations.length > 5);
+  for (const file of declarations) {
+    const scope = classifyCheckout([file]);
+    assert.equal(scope.lense, true, file);
+    if (file.startsWith('mirage/')) assert.deepEqual([scope.mirage, scope.sdk], [true, true], file);
+  }
+  assert.equal(
+    classifyCheckout(['mirage/lib/shared-types.d.mts']).lense,
+    true,
+    'a declaration that a public one imports',
+  );
+});
+
 test('description, title, base and source events validate the same complete PR diff with a stable required gate', (t) => {
   const { root, env: fixtureEnv, git, write } = fixture(t);
   write('README.md', '# Invented toolkit\n');

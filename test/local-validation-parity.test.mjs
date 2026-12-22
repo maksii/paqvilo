@@ -10,6 +10,7 @@ import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fi
 import { classifyChanges, createChangeClassifier } from '../.github/scripts/change-scope.mjs';
 import { acquireCiWorkspaceLease } from '../scripts/ci-workspace-lease.mjs';
 import {
+  GUIDE_TESTS,
   changedTests,
   localBrowserChannels,
   runSteps,
@@ -247,6 +248,15 @@ test('local validation checks test kinds against the default branch, as the host
   assert.equal(labels(steps(scope, [], { env: { GITHUB_ACTIONS: 'true' } })).includes('test kinds'), false);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.ok(ci.jobs.changes.steps.some((step) => step.run === 'node scripts/check-test-tags.mjs --event'));
+});
+
+test('a scoped local run checks the samples of a changed guide, unless the Lense suite does', () => {
+  const guides = (files, suites = []) => steps(classifyCheckout(files), suites).find((step) => step.label === 'guides');
+  for (const file of ['mirage/docs/service-fixtures.md', 'mirage/docs/dataverse-api.md', 'README.md'])
+    assert.deepEqual(guides([file])?.commands, [['--test', ...GUIDE_TESTS]], file);
+  assert.equal(guides(['docs/lense.md'], ['lense']), undefined);
+  assert.equal(guides(['site/style.css']), undefined);
+  assert.equal(labels(steps(classifyChanges([], { full: true }), ['lense'])).includes('guides'), false);
 });
 
 test('local validation approximates the SonarQube rules on changes from the default branch, hosted CI does not', () => {

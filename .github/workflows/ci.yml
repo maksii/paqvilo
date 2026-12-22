@@ -156,9 +156,9 @@ jobs:
         if: needs.changes.outputs.runtime == 'true'
         run: npm run check
       # The Lense unit suite includes these files. Pages also runs the site tests on PRs to main.
-      - name: Check documented CLI commands
+      - name: Check documented CLI commands and configuration samples
         if: github.event_name == 'pull_request' && needs.changes.outputs.lense != 'true' && needs.changes.outputs.quality == 'true'
-        run: node --test test/cli-docs.test.mjs
+        run: node --test test/cli-docs.test.mjs test/config-schemas.test.mjs test/settings-contracts.test.mjs
       - name: Check site metadata, links and guide controls
         if: github.event_name == 'pull_request' && needs.changes.outputs.lense != 'true' && needs.changes.outputs.site == 'true' && (github.base_ref != 'main' || github.event.action == 'edited')
         run: node --test test/site-build.test.mjs test/site-guide-script.test.mjs
