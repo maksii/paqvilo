@@ -286,7 +286,7 @@ import {
   codeSiteNavigation,
   resolveCompiledCodeSiteFile,
 } from './lib/code-site.mjs';
-import { CONTEXT_LANGUAGE_COOKIE, localizedPortalPage } from './lib/portal-languages.mjs';
+import { CONTEXT_LANGUAGE_COOKIE, localizedPortalPage, localizedSnippet } from './lib/portal-languages.mjs';
 import { cachedImplementationSourceFingerprint, observedEvidence, implementationEvidence } from './lib/evidence.mjs';
 import { verificationWitness, verificationTableSelection } from './lib/verification-witness.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from './lib/solution-metadata.mjs';
@@ -7682,6 +7682,28 @@ async function startSimulator(options) {
   // copy is the Account/SignIn/PageCopy content snippet (hosted sign-in page, observed).
   const SIGN_IN_MARKER = '<!--paqvilo-mirage-sign-in-content-->';
   const SIGN_IN_COPY_SNIPPET = 'account/signin/pagecopy';
+  const signInCopy = (copy) => {
+    const html = (copy ?? '') + SIGN_IN_MARKER;
+    return { html, metadata: { adx_copy: html } };
+  };
+  // What each website language replaces of the default title, copy and styles, as for every page; a language without its
+  // own copy keeps the default one.
+  const signInTranslations = (exported, copySnippet, home) => {
+    const translation = (id) => {
+      const variant = exported ? exported.translations?.[id] : home?.translations?.[id];
+      const copy = exported ? variant?.html : copySnippet && localizedSnippet(portal, copySnippet[0], id);
+      return {
+        ...(variant?.title ? { title: variant.title } : {}),
+        ...(typeof copy === 'string' ? signInCopy(copy) : {}),
+        ...(exported && variant ? { css: variant.css ?? '' } : {}),
+      };
+    };
+    return Object.fromEntries(
+      (portal.websiteLanguages ?? [])
+        .map(({ id }) => [id, translation(id)])
+        .filter(([, fields]) => Object.keys(fields).length),
+    );
+  };
   let signInShell = null;
   const signInRenderer = () => {
     if (signInShell?.renderer === renderer) return signInShell;
@@ -7695,31 +7717,32 @@ async function startSimulator(options) {
       : Object.entries(portal.snippets ?? {}).find(
           ([name, value]) => name.toLowerCase() === SIGN_IN_COPY_SNIPPET && typeof value === 'string',
         );
-    const html = (exported?.html ?? copySnippet?.[1] ?? '') + SIGN_IN_MARKER;
+    const home = servicePages(portal).home;
     const page = {
       id: 'paqvilo-mirage-sign-in',
       // The platform's account pages are not site map nodes (live sign-in: data-sitemap-state "/").
       outsideSitemap: true,
       name: exported?.name ?? 'Sign in',
       // Outside the site map the layout title is the home page's (live sign-in: "Home").
-      title: exported?.title ?? servicePages(portal).home?.title ?? 'Sign in',
+      title: exported?.title ?? home?.title ?? 'Sign in',
       url: '/SignIn/',
-      parentId: exported?.parentId ?? servicePages(portal).home?.id ?? null,
+      parentId: exported?.parentId ?? home?.id ?? null,
       pageTemplateId: null,
-      html,
+      ...signInCopy(exported?.html ?? copySnippet?.[1]),
       css: exported?.css ?? '',
       js: '',
       summary: '',
       formId: null,
       advancedFormId: null,
       listId: null,
-      metadata: { adx_copy: html },
+      translations: signInTranslations(exported, copySnippet, home),
     };
     const value = buildRenderer({ ...portal, pages: [page, ...portal.pages] });
     // The exported sign-in page copy or copy snippet the account layout embeds (render provenance: derived from it).
-    let copySourceRefId = null;
-    if (exported) copySourceRefId = renderer.sourceIndex().source(exported.metadata, 'copy')?.id ?? null;
-    else if (copySnippet) copySourceRefId = renderer.sourceIndex().snippet(copySnippet[0])?.id ?? null;
+    const copySourceRefId = (index, languageId) => {
+      if (exported) return index.source(localizedPortalPage(exported, languageId).metadata, 'copy')?.id ?? null;
+      return copySnippet ? (index.snippet(copySnippet[0])?.id ?? null) : null;
+    };
     signInShell = { renderer, page, value, copySourceRefId };
     return signInShell;
   };
@@ -7731,9 +7754,9 @@ async function startSimulator(options) {
   // The account page content edits (lib/liquid.mjs accountPageEdits): the content is the platform sign-in page's, each
   // part of it (a provider tile, local sign-in, registration, invitation) named with the authentication site settings
   // that configure that part (lib/sign-in-provenance.mjs).
-  const applyAccountPageContent = (html, content, shell) => {
-    const index = renderer.sourceIndex();
-    const copySourceRefId = shell?.copySourceRefId ?? null;
+  const applyAccountPageContent = (html, content, shell, languageId) => {
+    const index = renderer.sourceIndex(languageId);
+    const copySourceRefId = shell.copySourceRefId(index, languageId);
     const edits = accountPageEdits(html, content, {
       marker: SIGN_IN_MARKER,
       contentPlatform: signInPartTags({ portal, index, providers: externalSignIn?.signInProviders() ?? [] }),
@@ -7743,18 +7766,22 @@ async function startSimulator(options) {
     });
     return { html: applyMarkupEdits(html, edits), edits };
   };
-  /** A platform account page (sign-in, invitation redemption) inside the site's shell. */
+  // An account page's language: the request's own address still has the language code that the page route removed.
+  const accountPageLanguage = (req) => requestLocale(req, requestTargetUrl(req.url, localOrigin));
+  /** A platform account page (sign-in, invitation redemption) inside the site's shell, in the request's language. */
   async function renderAccountPage(req, res, url, { status = 200, content, route = 'sign-in-page' }) {
     const shell = signInRenderer();
     const renderedRevision = revision;
     const identity = currentIdentity();
+    const language = accountPageLanguage(req);
     const rendered = await shell.value.renderPage(shell.page.url, {
       user: identity,
+      languageCode: language?.code ?? null,
       previewCookie: requestPublishingPreview(req),
       request: { url: url.href, path: url.pathname, params: requestParams(req, url, {}), method: req.method },
     });
     for (const diagnostic of rendered.diagnostics ?? []) recordDiagnostic({ ...diagnostic, path: url.pathname });
-    const applied = applyAccountPageContent(String(rendered.html ?? ''), content, shell);
+    const applied = applyAccountPageContent(String(rendered.html ?? ''), content, shell, language?.id ?? null);
     let html = applied.html;
     // A browser document gets the render provenance of the composed page: the exported header, footer and copy keep
     // their sources, the account content is the sign-in page's (platform-shell:sign-in).
@@ -7847,7 +7874,7 @@ async function startSimulator(options) {
         invitationCode,
         redeemInvitation: providers.length > 0 && !invitationCode && flags.registration && flags.invitation,
         error: problem,
-        title: signInRenderer().page.title,
+        title: localizedPortalPage(signInRenderer().page, accountPageLanguage(req)?.id).title,
       }) + localAccounts.signInLink(returnUrl);
     return renderAccountPage(req, res, url, { status, content, route: 'sign-in-page' });
   }
@@ -8858,6 +8885,7 @@ async function startSimulator(options) {
         attachmentBody: portalAttachmentReader(currentIdentity(), organizationHost.attachmentBody),
         params: url.searchParams,
         languageCode: locale?.code,
+        languageId: locale?.id,
         action: searchLanguage?.kind === 'rewrite' ? `/${encodeURIComponent(searchLanguage.code)}/search/` : '/search/',
         diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
       });
@@ -9644,7 +9672,8 @@ async function startSimulator(options) {
     }
     // External sign-in: ExternalLogin, the provider's response at the reply URL,
     // ExternalLoginCallback, RedeemInvitation, LogOff and the default-provider redirect.
-    if (await externalSignIn.route(req, res, url, { language: selectedLanguage?.code ?? null })) return;
+    const requestLanguage = { language: selectedLanguage?.code ?? null, languageId: selectedLanguage?.id ?? null };
+    if (await externalSignIn.route(req, res, url, requestLanguage)) return;
     const signInRoute = authRoute(url.pathname, req.method, { loginPath: loginPath(portal) });
     if (signInRoute) return authenticate(req, res, url, signInRoute);
     let formParams = {};

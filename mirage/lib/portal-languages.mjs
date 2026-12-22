@@ -80,6 +80,13 @@ export function localizedPortalPage(page, languageId) {
   return variant ? { ...page, ...variant } : page;
 }
 
+/** A content snippet's value in a website language, else the import language's; undefined without the snippet. */
+export function localizedSnippet(portal, name, languageId) {
+  const translations = languageId ? portal?.snippetTranslations?.[languageId] : null;
+  if (Object.hasOwn(translations ?? {}, name)) return translations[name];
+  return Object.hasOwn(portal?.snippets ?? {}, name) ? portal.snippets[name] : undefined;
+}
+
 export const CONTEXT_LANGUAGE_COOKIE = 'ContextLanguageCode';
 
 /** Contact preferred language: the standard Portal Language lookup or the standard/enhanced LCID choice. */

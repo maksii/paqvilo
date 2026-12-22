@@ -264,6 +264,72 @@ function pageUrlFor(pageId, aliases, rootMap, urls, seen = new Set()) {
   return url;
 }
 
+/**
+ * Why a page has no URL (pageUrlFor answers null), for the diagnostics of a page or web file left out of the site:
+ * page(id) for a page's own parents, parent(id) for the parent page a record names. `records` are all exported records,
+ * so an inactive parent is not called missing.
+ */
+function unservedPages({ aliases, rootMap, records }) {
+  // Built for the first page or web file that is not served.
+  let webpages = null;
+  const recordOf = (pageId) => {
+    if (!webpages) {
+      webpages = new Map();
+      for (const item of records) if (item.kind === 'webpage' && !webpages.has(item.id)) webpages.set(item.id, item);
+    }
+    return webpages.get(pageId);
+  };
+  const label = (record, pageId) => {
+    const name = String(field(record, 'name') ?? '').trim();
+    return name ? `'${name}' (${pageId})` : pageId;
+  };
+  const unavailable = (owner, target, correct = 'the parent page') => {
+    const record = recordOf(target);
+    if (!record) return `${owner} ${target} is not in the export; download the whole site or correct ${correct}`;
+    if (!active(record)) return `${owner} ${label(record, target)} is inactive`;
+    return `${owner} ${label(record, target)} is a content page without a root page`;
+  };
+  const unavailableParent = (pageId) => {
+    const root = aliases.get(pageId);
+    return root
+      ? unavailable(`the root page of its parent page ${pageId},`, root)
+      : unavailable('its parent page', pageId);
+  };
+  // The parents of a root page, up to the one that is not there or repeats.
+  const above = (pageId) => {
+    const chain = [];
+    let current = pageId;
+    while (!chain.includes(current)) {
+      const record = rootMap.get(current);
+      chain.push(current);
+      const parent = id(field(record, 'parentpageid'));
+      const next = aliases.get(parent) ?? parent;
+      if (!rootMap.has(next)) {
+        const reason = unavailableParent(parent);
+        return current === pageId ? reason : `the page ${label(record, current)} above it is not served: ${reason}`;
+      }
+      current = next;
+    }
+    if (chain.length === 1) return 'it is its own parent page';
+    const cycle = [...chain.slice(chain.indexOf(current)), current].map((item) => label(rootMap.get(item), item));
+    return `its parent pages form a cycle (${cycle.join(' > ')})`;
+  };
+  // A page record that names a root page has the URL of that root, also when the record does not say it is a content page.
+  const page = (pageId) => {
+    const root = aliases.get(pageId) ?? pageId;
+    if (root === pageId) return above(pageId);
+    if (!rootMap.has(root)) return unavailable('its root page', root, 'the root page');
+    return `its root page ${label(rootMap.get(root), root)} is not served: ${above(root)}`;
+  };
+  const parent = (value) => {
+    const pageId = id(value);
+    const root = aliases.get(pageId) ?? pageId;
+    if (!rootMap.has(root)) return unavailableParent(pageId);
+    return `its parent page ${label(rootMap.get(root), root)} is not served: ${above(root)}`;
+  };
+  return { label, page, parent };
+}
+
 function applyWebRoleDefaultFlag(flag, defaultName, roles, diagnostics, flagOf) {
   const flagged = roles.filter((role) => flagOf(field(role, flag, false)));
   const named = roles.filter(
@@ -969,6 +1035,7 @@ function effectiveProfileChanges(changes, profile) {
   const rootMap = new Map(roots.map((r) => [r.id, r]));
   const urls = new Map();
   const pageUrl = (pageId, seen) => pageUrlFor(pageId, aliases, rootMap, urls, seen);
+  const unserved = unservedPages({ aliases, rootMap, records });
   // Preserve the exact imported field origin for lazy provenance indexes. Later disk
   // edits must not relabel already imported/rendered bytes with a newer revision.
   for (const record of records) record._fieldOrigins = {};
@@ -1041,7 +1108,8 @@ function effectiveProfileChanges(changes, profile) {
       diagnostics.push({
         code: 'page-hierarchy',
         pageId: r.id,
-        message: 'Missing parent or cycle',
+        file: r._file,
+        message: `Web page ${unserved.label(r, r.id)} is not served: ${unserved.page(r.id)}.`,
       });
       continue;
     }
@@ -1159,10 +1227,15 @@ function effectiveProfileChanges(changes, profile) {
     // A Cloud Blob Address can be the entire content reference. Keep its route even if PAC exported no attachment.
     const hasBlob = Boolean(String(field(r, 'cloudblobaddress', '')).trim());
     if ((!file && !hasBlob) || parent === null || partial == null) {
+      const reasons = [
+        !file && !hasBlob && 'its attachment file is not in the export',
+        parent === null && unserved.parent(field(r, 'parentpageid')),
+        partial == null && 'it has no partial URL',
+      ].filter(Boolean);
       diagnostics.push({
         code: 'webfile-missing',
         file: r._file,
-        message: 'Attachment or parent missing',
+        message: `Web file ${unserved.label(r, r.id)} is not served: ${reasons.join('; ')}.`,
       });
       continue;
     }

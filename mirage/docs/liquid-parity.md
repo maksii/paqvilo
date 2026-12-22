@@ -263,6 +263,12 @@ An explicit published language in the URL wins over `ContextLanguageCode`, then 
 language, then the site default. Local requests that select a published language set the session language cookie.
 The selected page variant supplies its template, form/list bindings and publishing state. The default document shell
 uses its `adx_meta_description` or `mspp_meta_description` when an authored head snippet has no meta description.
+The snippets that Mirage writes into a document itself (`Head/Bottom`, `Tracking Code`, `Browser Title Suffix` and the
+`EntitySecurity/Record/*AccessDeniedMessage` texts of a refused form) are those of the selected language, as
+`{{ snippets }}` answers them.
+The sign-in and invitation redemption pages follow the same language order: the header, footer, snippets, title and
+page copy are those of the language, and a language without its own copy shows the default one. Mirage's own labels in
+the sign-in content stay English; no localized hosted sign-in page has been captured.
 Exported `robots.txt` and `sitemap.xml` web files follow ordinary web-file routing. Without an exported
 `robots.txt`, a site observed as private (`siteVisibility: private`) answers `/robots.txt` in any letter case and with
 any query as a hosted site answers it: 200 `text/plain`, `private, max-age=3600`, an inline disposition and the 26

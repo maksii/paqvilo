@@ -40,6 +40,7 @@ import { compilePortalSearchQuery, compilePortalSearchTemplate } from './portal-
 import { knowledgeArticleAccess } from './content-access-levels.mjs';
 import { portalField } from './importer.mjs';
 import { canPreviewUnpublished, visitorAccess } from './page-access.mjs';
+import { localizedSnippet } from './portal-languages.mjs';
 
 const DEFAULT_SEARCH_TABLES = Object.freeze([
   'knowledgearticle',
@@ -657,11 +658,11 @@ function searchFilterOptions(portal, metadata) {
   return options;
 }
 
-function searchFilterControl({ portal, metadata, logicalNames }) {
+function searchFilterControl({ portal, metadata, logicalNames, languageId }) {
   const options = searchFilterOptions(portal, metadata);
   if (!options.length)
     return logicalNames ? `<input type="hidden" name="logicalNames" value="${html(logicalNames)}">` : '';
-  const snippet = portal?.snippets?.['Search/Default/FilterText'];
+  const snippet = localizedSnippet(portal, 'Search/Default/FilterText', languageId);
   const all = typeof snippet === 'string' && snippet.trim() ? snippet.trim() : 'All';
   // A record-type value outside the options (a facet link) selects All, so a new query searches every table again.
   const current = options.some(({ value }) => value === logicalNames) ? logicalNames : '';
@@ -693,6 +694,7 @@ export async function renderPortalSearchPage({
   portal,
   params,
   languageCode = 'en',
+  languageId = null,
   action = '/search/',
   diagnostic = () => {},
   ...context
@@ -728,6 +730,6 @@ export async function renderPortalSearchPage({
   const label = html(culture?.Search_DefaultText ?? 'Search');
   const pagination = searchPagination({ found, query, logicalNames, action, culture });
   const facets = searchFacetNavigation({ found, query, logicalNames, action, culture });
-  const type = searchFilterControl({ portal, metadata: context.metadata, logicalNames });
+  const type = searchFilterControl({ portal, metadata: context.metadata, logicalNames, languageId });
   return `<!doctype html><html lang="${html(languageCode)}"><head><meta charset="utf-8"><title>${label}</title></head><body><main data-mirage-component="portal-search"><form method="get" action="${html(action)}"><input type="search" name="q" value="${html(query)}" aria-label="${label}">${type}<button type="submit">${label}</button></form>${facets}<p role="status">${html(status)}</p><ol>${items}</ol>${pagination}</main></body></html>`;
 }
