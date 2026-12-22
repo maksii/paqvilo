@@ -7971,6 +7971,7 @@ export function createRecordHandlers({
       ...(concurrencyBehavior === undefined ? {} : { concurrencyBehavior }),
       delegated,
       derivedStatus,
+      metadata: fieldsOf,
     });
   }
 

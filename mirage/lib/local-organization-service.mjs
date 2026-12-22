@@ -999,6 +999,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           // (Default) at every stage (native sdkSurface CreateMultiple/UpdateMultiple at Depth 2).
           sdkFromSandbox: requestOptions.sdkFromSandbox === true,
           ...(operation === 'updatemultiple' ? { concurrencyBehavior: 0 } : {}),
+          metadata: records?.readFields,
           write,
           runPostEffect: awaitIo
             ? undefined

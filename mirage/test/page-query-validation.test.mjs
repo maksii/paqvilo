@@ -139,6 +139,7 @@ test('a refused address answers the error page of the site before Liquid runs', 
   assert.ok(codes.has('PAGE_QUERY_REQUEST_VALIDATION') && codes.has('PAGE_PATH_REQUEST_VALIDATION'));
 });
 
+// @test-kind observation: recorded 2026-12-22, two runs: GET and HEAD of a page that does not exist, on a site with a Page Not Found page
 test('a missing page answers a refused query with 500 instead of its Page Not Found page', async (t) => {
   const app = await start(t, {
     extraFiles: {
@@ -152,7 +153,16 @@ test('a missing page answers a refused query with 500 instead of its Page Not Fo
     ['?probe=safe', 404],
     ['?probe=%3Cb', 500],
   ])
-    assert.equal((await fetch(app.url + '/no-such-page/' + query)).status, status, query);
+    for (const method of ['GET', 'HEAD']) {
+      const response = await fetch(app.url + '/no-such-page/' + query, { method });
+      const body = await response.text();
+      assert.equal(response.status, status, method + query);
+      if (method === 'HEAD') assert.equal(body, '', query);
+      if (status === 500) {
+        assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8', method);
+        assert.equal(body.includes("<title>We're sorry, but something went wrong (500)</title>"), method === 'GET');
+      }
+    }
 });
 
 test('a refused path answers 500 also where a web file has it', async (t) => {

@@ -174,7 +174,8 @@ Some forms differ from the rule:
   breaks the query, which answers the inline XML error. `{{ request.url | url_decode }}` prints `%26` and `%27` as `&` and
   `'`; `"` and `<` stay encoded. `{{ user.x | url_decode }}` prints a stored `%3Cb%3E` as `<b>` too, and
   `{{ request.query | url_decode }}` decodes one level: `?q=%253Cb%253E` prints `?q=%3Cb%3E`.
-- **`request.url` as an argument.** `{{ 'x' | append: request.url }}` prints `%22` and `%3E` as `"` and `>`.
+- **`request.url` as an argument.** `{{ 'x' | append: request.url }}` prints `%22` and `%3E` as `"` and `>`, also
+  when the result is assigned first.
 - **Comparisons.** A direct value compares as sent: `request.params.w == 'a&b'` is true. So does a piece of
   `url_decode | split`. After `{% assign w = request.params.w %}` only `w == 'a&amp;b'` is true.
 - **Filter errors.** The error text of a filter shows the value encoded.
@@ -222,9 +223,10 @@ the same: status 500 with the site's own error page, titled "We're sorry, but so
 
 A FetchXML paging cookie starts with `<cookie`, so a page address cannot carry it as it is. Send it in a form post.
 
-`%u003c` in a query value counts as `<`. A missing page answers 500 to a refused query instead of its Page Not Found page; a
-site without such a page was not recorded and keeps its 404. The query of a web file is not checked, but the path rule holds
-for it: a file `a&b.txt` cannot be opened. `HEAD` answers the status of `GET` without a body.
+`%u003c` in a query value counts as `<`. A missing page answers a refused query with 500 instead of the 404 of the Page Not
+Found page. The recorded site has that page, as Microsoft's site templates do; a site without one was not recorded and keeps
+its 404. The query of a web file is not checked, but the path rule holds for it: a file `a&b.txt` cannot be opened. `HEAD`
+answers the status of `GET` without a body, for a missing page too.
 
 A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500. The Web API,
 `/_sim/` and other local routes were not recorded and do not apply the rule. The diagnostics list shows

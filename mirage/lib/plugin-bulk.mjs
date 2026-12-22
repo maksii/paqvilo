@@ -6,7 +6,7 @@ import { pluginStepBypassed } from './plugin-bypass.mjs';
 import { messageNameOf, pluginStepMatchesEntity } from './exported-plugins.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
-import { fieldKind } from './dataverse-values.mjs';
+import { fieldKind, statusReasonError } from './dataverse-values.mjs';
 import { organizationApiOf } from './plugin-sdk-messages.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -490,10 +490,18 @@ function repeatedEntries(targets, writeIndexes) {
   return entries;
 }
 
+// The last entry decides whether a repeated row's state changes. With a statecode there, its own statecode and statuscode
+// apply. A statuscode alone is a column like any other: the first one submitted counts, even one sent with a statecode that
+// is ignored. `derivedStatus` holds the entries whose status Mirage added.
+function statusEntry(indexes, targets, derivedStatus) {
+  const last = indexes.at(-1);
+  if (carries(targets[last], 'statecode') || !carries(targets[last], 'statuscode')) return last;
+  return indexes.find((index) => carries(targets[index], 'statuscode') && !derivedStatus.has(index)) ?? last;
+}
+
 // The one write of a row named by several entries: their columns are merged and the first value of a column stays, except for
-// statecode and statuscode, which only the last entry sets (recorded live 2026-12-22, Web API, two values and two states also
-// from a plug-in).
-function mergedValues(indexes, targets, submitted) {
+// the state columns above (recorded live 2026-12-22, Web API, two values and two states also from a plug-in).
+function mergedValues(indexes, targets, submitted, derivedStatus) {
   const merged = {};
   const claimed = new Set(STATE_COLUMNS);
   for (const index of indexes) {
@@ -501,30 +509,46 @@ function mergedValues(indexes, targets, submitted) {
     Object.assign(merged, submitted(index, added));
     for (const name of added) claimed.add(name);
   }
-  return Object.assign(merged, submitted(indexes.at(-1), STATE_COLUMNS));
+  const status = statusEntry(indexes, targets, derivedStatus);
+  return Object.assign(merged, submitted(indexes.at(-1), ['statecode']), submitted(status, ['statuscode']));
 }
 
-// A state that only the last entry sets fails the request: Dataverse finds no state in the row it merged before. Recorded
-// for the state with and without its reason; a reason alone in the last entry is checked against the stored state instead.
-function refuseLateState(mapping, targets, writeIndexes) {
-  for (const [row, indexes] of repeatedEntries(targets, writeIndexes))
-    if (indexes.length > 1 && indexes.find((index) => carries(targets[index], 'statecode')) === indexes.at(-1))
-      fail(
-        `-1 is not a valid state code on ${mapping.logicalName} with Id ${row}.`,
-        'InvalidStateCodeStatusCode',
-        400,
-        {
-          innerCode: '0x80048408',
-        },
-      );
+// Why Dataverse refuses the state columns of a repeated row, or null. A statecode in the last entry needs an earlier one:
+// without it Dataverse finds no state in the row it merged before. A statuscode alone there has the merged reason checked
+// against the stored state. -1 and null ask for no particular reason.
+function repeatedStateError(store, mapping, row, indexes, { targets, previous, derivedStatus, metadata }) {
+  const last = indexes.at(-1);
+  if (carries(targets[last], 'statecode'))
+    return indexes.find((index) => carries(targets[index], 'statecode')) === last
+      ? `-1 is not a valid state code on ${mapping.logicalName} with Id ${row}.`
+      : null;
+  if (!carries(targets[last], 'statuscode')) return null;
+  const { statuscode } = sdkValueToRecord(targets[statusEntry(indexes, targets, derivedStatus)]);
+  if (statuscode == null || Number(statuscode) === -1) return null;
+  const column = (name) => store.fieldDefinition(mapping.logicalName, name, metadata);
+  return statusReasonError(
+    mapping,
+    { [mapping.idColumn]: row, statecode: previous[last].statecode, statuscode },
+    column('statecode'),
+    column('statuscode'),
+  );
 }
 
-// The columns whose value is dropped from the entries of one repeated row. `derivedStatus` holds the entries whose status
-// Mirage added.
+function refuseRepeatedState(store, mapping, writeIndexes, entries) {
+  for (const [row, indexes] of repeatedEntries(entries.targets, writeIndexes)) {
+    const message = indexes.length > 1 ? repeatedStateError(store, mapping, row, indexes, entries) : null;
+    if (message) fail(message, 'InvalidStateCodeStatusCode', 400, { innerCode: '0x80048408' });
+  }
+}
+
+// The columns whose value is dropped from the entries of one repeated row.
 function ignoredColumns(indexes, targets, primary, derivedStatus) {
   const entries = indexes.map((index) => targets[index]);
-  const writer = (name) =>
-    STATE_COLUMNS.includes(name) ? entries.at(-1) : entries.find((entry) => carries(entry, name));
+  const status = targets[statusEntry(indexes, targets, derivedStatus)];
+  const writer = (name) => {
+    if (name === 'statuscode') return status;
+    return name === 'statecode' ? entries.at(-1) : entries.find((entry) => carries(entry, name));
+  };
   const ignored = new Set();
   for (const index of indexes)
     for (const [name, value] of Object.entries(targets[index].attributes)) {
@@ -550,14 +574,14 @@ function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, d
     ignoredColumns: [...ignored].sort((left, right) => left.localeCompare(right)),
     message:
       `${upsert ? 'UpsertMultiple' : 'UpdateMultiple'} on ${mapping.logicalName} names a row more than once. Dataverse merges ` +
-      'the columns of its entries, keeps the first value of each and takes the statecode and statuscode of the last entry ' +
-      'only; the other values are ignored without an error.',
+      'the columns of its entries and keeps the first value of each. The state changes only with a statecode in the last ' +
+      'entry, which then sets statecode and statuscode; the other values are ignored without an error.',
   });
 }
 
 function prepareAuthorizedBulkWrite(
   index,
-  { targets, repeated, stamped, update, primary, store, entity, identity, single, authorize },
+  { targets, repeated, stamped, derivedStatus, update, primary, store, entity, identity, single, authorize },
 ) {
   const target = targets[index];
   const submitted = (entry, names = null) => {
@@ -573,7 +597,7 @@ function prepareAuthorizedBulkWrite(
     return record;
   };
   const entries = update ? repeated.get(target.id.toLowerCase()) : null;
-  const values = entries?.length > 1 ? mergedValues(entries, targets, submitted) : submitted(index);
+  const values = entries?.length > 1 ? mergedValues(entries, targets, submitted, derivedStatus) : submitted(index);
   const current = update ? store.get(entity, target.id, identity, { skipPluginRead: true }) : null;
   if (update && !current) fail('Bulk target was removed during PreOperation.', 'NotFound', 404);
   authorize(single, update ? { ...current, ...values } : values, current, values);
@@ -832,6 +856,8 @@ function* bulkSteps(
     delegated = false,
     // The indexes of targets whose status reason was derived from their state, not submitted.
     derivedStatus = new Set(),
+    // The columns of a table that only its solution metadata declares.
+    metadata,
   },
   awaitIo,
 ) {
@@ -930,7 +956,7 @@ function* bulkSteps(
   const check = () => checkBulkTargets(targets, original, primary, update);
   // Reported before any step or stamp changes the Targets.
   if (update) {
-    refuseLateState(mapping, targets, writeIndexes);
+    refuseRepeatedState(store, mapping, writeIndexes, { targets, previous, derivedStatus, metadata });
     reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, derivedStatus, delegated);
   }
   const phase = function* (stage, records) {
@@ -980,6 +1006,7 @@ function* bulkSteps(
         targets,
         repeated,
         stamped,
+        derivedStatus,
         update,
         primary,
         store,
