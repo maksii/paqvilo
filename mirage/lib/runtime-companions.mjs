@@ -14,6 +14,7 @@ export async function launchRuntimeCompanions(
     portals,
     dataverse,
     applications,
+    azure: host.providers?.azureEndpoints?.environment() ?? {},
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {

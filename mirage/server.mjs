@@ -6633,6 +6633,7 @@ export async function createSimulator(options) {
         localCaptcha?.clear();
         localAccounts.clear();
         await organization?.reseed();
+        await organizationHost.providers.azureEndpoints?.reset();
         void stateResponse(req, res);
       });
     if (relative === '/reload' && method === 'POST') {
@@ -11056,6 +11057,7 @@ export async function createSimulator(options) {
     // The local identity provider: its own loopback port on the runtime's host, started with
     // the runtime and closed by close() (Ctrl+C, mirage stop, POST /_sim/api/shutdown).
     await externalSignIn.start({ host });
+    if (!sharedOrganization) await organizationHost.providers.azureEndpoints?.start();
     const companionPortal = {
       services: startupProfile?.companionServices ?? [],
       portal: localOrigin,
@@ -11376,6 +11378,8 @@ export async function createSimulator(options) {
     get identityProvider() {
       return externalSignIn.status();
     },
+    // The loopback Azure endpoints (null when off): connectionStrings() for tools and tests.
+    azureEndpoints: organizationHost.providers.azureEndpoints,
     // The simulated Dataverse API listener (null when disabled), for tools and tests.
     get dataverse() {
       return dataverse

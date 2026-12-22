@@ -147,7 +147,12 @@ export function bindCompanionCredentials(scope, bindings, definitions, apps = []
   for (const {
     devServer: { env },
   } of apps) {
-    credentials.push(env.MIRAGE_CLIENT_SECRET, env.MIRAGE_CSRF);
+    credentials.push(
+      env.MIRAGE_CLIENT_SECRET,
+      env.MIRAGE_CSRF,
+      env.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
+      env.MIRAGE_SERVICEBUS_CONNECTION_STRING,
+    );
     temporaryValues.push(
       env.MIRAGE_AUTHORITY_URL,
       env.MIRAGE_DATAVERSE_ORIGIN,

@@ -1429,6 +1429,7 @@ function profileDefaultLocation({ setup, project }) {
       await previous?.close();
     }
     if (options.watch !== false && [...watchedRoots, ...canvasWatch.roots].length) await restartWatcher();
+    await organizationHost.providers.azureEndpoints?.start();
     if (options.companionServices?.length) {
       // Rebase just the temporary settings inside the store transaction. Committed SDK writes between
       // the initial snapshot and attachment or teardown must survive both transitions.
@@ -1489,6 +1490,7 @@ function profileDefaultLocation({ setup, project }) {
       store,
       runtime,
       organization,
+      azureEndpoints: organizationHost.providers.azureEndpoints,
       get dataverse() {
         return dataverse;
       },

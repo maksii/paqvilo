@@ -12,6 +12,7 @@ import { ProviderError, requestBound } from './storage-provider.mjs';
 import { CODE, connectAmqp, decodeMessage, described, encodeMessage, sym } from './amqp-client.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { DEFAULT_RETRY, MESSAGING_ENTITY as ENTITY, messagingSettings } from './messaging-settings.mjs';
+import { matchingSubscriptions, messagingTopology } from './messaging-topology.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 
@@ -50,7 +51,18 @@ export const QUEUE_SEQUENCE_MAPPING = Object.freeze({
   },
   relationships: {},
 });
-const OPERATIONS = Object.freeze(['send', 'receive', 'complete', 'abandon', 'deadLetter', 'peek']);
+const OPERATIONS = Object.freeze([
+  'send',
+  'receive',
+  'complete',
+  'abandon',
+  'deadLetter',
+  'defer',
+  'receiveDeferred',
+  'renewLock',
+  'cancelScheduled',
+  'peek',
+]);
 const DEFAULT_LOCK_MS = 60_000; // Service Bus default LockDuration (1 minute).
 
 export const localMessageBusDescriptor = Object.freeze({
@@ -72,9 +84,9 @@ export const localMessageBusDescriptor = Object.freeze({
   }),
   fidelity: Object.freeze({
     notes: Object.freeze([
-      'Queues only: a topic is one entity with a single implicit subscription (no rules or filters).',
+      'A topic declared in providers.messaging copies a message into its subscriptions (correlation filters only); an undeclared topic is one entity with a single implicit subscription.',
       'Duplicate detection by messageId covers messages the bus still holds (active, locked, scheduled, dead-lettered).',
-      'No sessions, transfers, auto-forwarding or message time-to-live.',
+      'No sessions, transactions, transfers or auto-forwarding. An expired message is dropped, not dead-lettered.',
     ]),
   }),
 });
@@ -85,6 +97,8 @@ const lockLost = () =>
     410,
     'MessageLockLost',
   );
+const mainEntity = (entity) =>
+  entity.endsWith(DEAD_LETTER_SUFFIX) ? entity.slice(0, -DEAD_LETTER_SUFFIX.length) : entity;
 function entityName(entity, { deadLetter = false } = {}) {
   const base =
     deadLetter && typeof entity === 'string' && entity.endsWith(DEAD_LETTER_SUFFIX)
@@ -129,7 +143,7 @@ function brokerFields(options) {
 }
 /** The send checks every bus applies: entity name, JSON body, broker fields, plain-value properties, messageId, scheduled time. */
 function messageInput(entity, body, options) {
-  const { messageId, properties = {}, scheduledEnqueueTime } = options;
+  const { messageId, properties = {}, scheduledEnqueueTime, timeToLiveMs = null, amqp = null, dedupe = true } = options;
   entityName(entity);
   const value = json(body, 'Message body');
   if (
@@ -147,6 +161,10 @@ function messageInput(entity, body, options) {
     properties: json(properties, 'Message properties', { exact: false }),
     messageId,
     scheduled: time(scheduledEnqueueTime),
+    timeToLiveMs,
+    // The message as an AMQP client sent it (service-bus-message.mjs), so another AMQP client receives the same bytes.
+    amqp,
+    dedupe,
   };
 }
 /** The receive checks every bus applies. */
@@ -160,17 +178,32 @@ function receiveInput(entity, mode, maxMessages) {
 function localMessageState(row, locked, now) {
   if (row.entity.endsWith(DEAD_LETTER_SUFFIX)) return 'deadLettered';
   if (locked) return 'locked';
+  if (row.deferred) return 'deferred';
   if (row.visibleat > now) return 'scheduled';
   return 'active';
 }
+const MAX_CANCELLED = 1000;
 const emptyMessageStats = () => ({ active: 0, locked: 0, scheduled: 0, deadLettered: 0 });
 const countMessage = (row, at) => localMessageState(row, row.locktoken != null && row.lockeduntil > at, at);
+// `deferred` appears only once a message is deferred, so the counts keep their four states otherwise.
+const tally = (counts, state) => (counts[state] = (counts[state] ?? 0) + 1);
+const expired = (row, at) =>
+  row.expiresat != null &&
+  row.expiresat <= at &&
+  (row.lockeduntil ?? 0) <= at &&
+  !row.entity.endsWith(DEAD_LETTER_SUFFIX);
+// Each store's listeners: every local-queue bus writes the same table, so a commit through one concerns them all.
+const listeners = new WeakMap();
+function listenersOf(store) {
+  if (!listeners.has(store)) listeners.set(store, new Set());
+  return listeners.get(store);
+}
 function emulatorMessageState(entity, lockToken) {
   if (entity.endsWith(DEAD_LETTER_SUFFIX)) return 'deadLettered';
   if (lockToken) return 'locked';
   return 'active';
 }
-function view(row, now, { lock = true } = {}) {
+function view(row, now, { lock = true, amqp = false } = {}) {
   const locked = row.locktoken != null && row.lockeduntil > now;
   return {
     entity: row.entity,
@@ -187,6 +220,14 @@ function view(row, now, { lock = true } = {}) {
     state: localMessageState(row, locked, now),
     deadLetterReason: row.deadletterreason ?? null,
     deadLetterDescription: row.deadletterdescription ?? null,
+    // What only an AMQP client is told.
+    ...(amqp
+      ? {
+          amqp: row.amqp ?? null,
+          enqueueSequenceNumber: row.enqueuesequencenumber ?? null,
+          setAside: row.deferred ? 'deferred' : (row.scheduling && 'scheduled') || null,
+        }
+      : {}),
   };
 }
 
@@ -208,10 +249,12 @@ export function createLocalMessageBus({
   retry = DEFAULT_RETRY,
   lockDurationMs = DEFAULT_LOCK_MS,
   id = 'local',
+  topology = messagingTopology(),
 } = {}) {
   if (!store || typeof store.transact !== 'function') throw new TypeError('createLocalMessageBus requires a DataStore');
   const now = () => +(clock?.now?.() ?? Date.now());
   const uuid = () => ids?.uuid?.() ?? randomUUID();
+  const cancelled = new Set(); // recent cancelled sequence numbers, for a repeated request
   const policy = { ...DEFAULT_RETRY, ...retry };
   if (!Number.isInteger(policy.maxAttempts) || policy.maxAttempts < 1)
     throw new TypeError('retry.maxAttempts must be a positive integer');
@@ -226,7 +269,18 @@ export function createLocalMessageBus({
     return store.state.tables[mapping.logicalName];
   };
   const seed = () => seedTable(QUEUE_MESSAGE_MAPPING);
-  const write = (fn, nested) => store.transact(() => fn(seed()), { incremental: true, nested });
+  const announce = () => {
+    for (const listener of listenersOf(store)) listener();
+  };
+  const write = (fn, nested) =>
+    store.transact(
+      () => {
+        store.onCommit(announce);
+        return fn(seed());
+      },
+      { incremental: true, nested },
+    );
+  const lockMsOf = (entity) => topology.policyOf(entity)?.lockDurationMs ?? lockDurationMs;
   const indexOf = (rows, rowId) => rows.findIndex((row) => row[ID] === rowId);
   // ponytail: every operation scans the table (O(messages)); index by entity if queues grow past a few thousand rows.
   const ordered = (rows, entity) =>
@@ -259,56 +313,180 @@ export function createLocalMessageBus({
       deadletterdescription: description ?? null,
     });
   }
+  const expire = (rows, row) =>
+    topology.policyOf(row.entity)?.deadLetterOnExpiration
+      ? moveToDeadLetter(rows, row, 'TTLExpiredException', 'The message expired and was dead lettered.', true)
+      : store.removeRow(QUEUE_MESSAGE_TABLE, rows, indexOf(rows, row[ID]));
   // A released delivery (abandon or lock expiry) dead-letters once maxAttempts deliveries were made; otherwise it returns
   // to the queue after the backoff for that attempt. Dead-letter queues never dead-letter again.
   function release(rows, row, at, reason) {
-    if (!row.entity.endsWith(DEAD_LETTER_SUFFIX) && row.deliverycount >= policy.maxAttempts)
+    const declared = topology.policyOf(row.entity),
+      limit = declared?.maxDeliveryCount ?? policy.maxAttempts;
+    if (!row.entity.endsWith(DEAD_LETTER_SUFFIX) && row.deliverycount >= limit)
       return moveToDeadLetter(
         rows,
         row,
         'MaxDeliveryCountExceeded',
-        reason ?? `Delivery count ${row.deliverycount} reached maxAttempts ${policy.maxAttempts}`,
+        declared
+          ? `Message could not be consumed after ${limit} delivery attempts.`
+          : (reason ?? `Delivery count ${row.deliverycount} reached maxAttempts ${limit}`),
       );
     store.mutateRow(QUEUE_MESSAGE_TABLE, rows, indexOf(rows, row[ID]), {
       locktoken: null,
       lockeduntil: null,
-      visibleat: at + backoff(row.deliverycount),
+      visibleat: at + (declared ? 0 : backoff(row.deliverycount)), // Service Bus has no redelivery backoff
     });
   }
-  function enqueue(rows, entity, { value, properties, messageId, scheduled, broker }) {
+  // A declared topic keeps only scheduled messages; anything else is copied into the matching subscriptions at once.
+  function publish(rows, entity, input) {
+    const topic = topology.topics.get(entity);
+    if (!topic || input.scheduled > now()) return enqueue(rows, entity, input);
+    const message = {
+      ...input,
+      messageId: input.messageId ?? uuid(),
+      enqueueSequenceNumber: nextSequenceNumber(rows, entity),
+    };
+    const copies = matchingSubscriptions(topic, { ...input.broker, ...message }).map((subscription) =>
+      enqueue(rows, subscription.entity, message),
+    );
+    return {
+      ...(copies[0] ?? view(messageRow(entity, message, stampMs(store, clock ?? systemClock)), now(), { lock: false })),
+      entity,
+      sequenceNumber: message.enqueueSequenceNumber,
+      duplicate: copies.length > 0 && copies.every((copy) => copy.duplicate),
+      subscriptions: copies.map((copy) => copy.entity),
+    };
+  }
+  // Moves the topic's messages that are due (scheduled ones, or those sent before the topic was declared) to its subscriptions.
+  function promote(rows, entity, at) {
+    const name = topology.policyOf(entity)?.topic;
+    if (!name) return;
+    for (const row of ordered(rows, name)) {
+      if (row.visibleat > at || row.locktoken != null) continue;
+      store.removeRow(QUEUE_MESSAGE_TABLE, rows, indexOf(rows, row[ID]));
+      publish(rows, name, {
+        value: row.body,
+        properties: row.properties,
+        messageId: row.messageid,
+        scheduled: row.scheduledat,
+        broker: row.broker,
+        timeToLiveMs: row.expiresat == null ? null : row.expiresat - (row.scheduledat ?? at),
+        amqp: row.amqp ?? null,
+        wasScheduled: row.scheduling != null,
+        dedupe: false, // checked when the topic took the message
+      });
+    }
+  }
+  const messageRow = (entity, input, at, sequencenumber = 0) => ({
+    [ID]: uuid(),
+    entity,
+    messageid: input.messageId,
+    broker: input.broker,
+    body: input.value,
+    properties: input.properties,
+    sequencenumber,
+    enqueuedon: iso(at),
+    scheduledat: input.scheduled,
+    visibleat: input.scheduled ?? Math.min(at, now()),
+    deliverycount: 0,
+    locktoken: null,
+    lockeduntil: null,
+    ...(input.amqp == null ? {} : { amqp: input.amqp }),
+    ...(input.enqueueSequenceNumber == null ? {} : { enqueuesequencenumber: input.enqueueSequenceNumber }),
+    // 'waiting' until a scheduled message is due, then 'done'.
+    ...(input.scheduled > now() || input.wasScheduled ? { scheduling: input.wasScheduled ? 'done' : 'waiting' } : {}),
+    ...(input.timeToLiveMs == null ? {} : { expiresat: (input.scheduled ?? now()) + input.timeToLiveMs }),
+  });
+  function enqueue(rows, entity, input) {
     // The send time, held across a small backward step of the wall clock (runtime-clock.mjs stampMs). Visibility is
     // compared with the clock itself, so a held stamp never delays a message.
     const at = stampMs(store, clock ?? systemClock),
-      key = messageId ?? uuid();
-    const existing = rows.find(
-      (row) => (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) && row.messageid === key,
-    );
+      key = input.messageId ?? uuid();
+    const existing =
+      input.dedupe &&
+      rows.find(
+        (row) => (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) && row.messageid === key,
+      );
     if (existing) return { ...view(existing, at, { lock: false }), duplicate: true };
-    const row = {
-      [ID]: uuid(),
-      entity,
-      messageid: key,
-      broker,
-      body: value,
-      properties,
-      sequencenumber: nextSequenceNumber(rows, entity),
-      enqueuedon: iso(at),
-      scheduledat: scheduled,
-      visibleat: scheduled ?? Math.min(at, now()),
-      deliverycount: 0,
-      locktoken: null,
-      lockeduntil: null,
-    };
+    const row = messageRow(entity, { ...input, messageId: key }, at, nextSequenceNumber(rows, entity));
     store.insertRow(QUEUE_MESSAGE_TABLE, rows, row);
     return { ...view(row, at, { lock: false }), duplicate: false };
+  }
+  // What time alone changes: expired messages leave, expired locks are released, and a scheduled message that is due joins
+  // the queue under a new sequence number, as Service Bus activates it.
+  function sweep(rows, entity, at) {
+    promote(rows, entity, at);
+    for (const row of ordered(rows, entity)) {
+      if (expired(row, at)) expire(rows, row);
+      else if (row.locktoken != null && row.lockeduntil <= at) release(rows, row, at, 'Lock expired');
+      else if (row.scheduling === 'waiting' && row.visibleat <= at)
+        store.mutateRow(QUEUE_MESSAGE_TABLE, rows, indexOf(rows, row[ID]), {
+          scheduling: 'done',
+          sequencenumber: nextSequenceNumber(rows, entity),
+        });
+    }
+  }
+  // A dead-letter queue is filled by its own queue's sweep.
+  function dueRows(rows, entity, at) {
+    sweep(rows, mainEntity(entity), at);
+    return ordered(rows, entity).filter((row) => row.locktoken == null && !row.deferred && row.visibleat <= at);
+  }
+  function take(rows, row, at, { mode, amqp }) {
+    const index = indexOf(rows, row[ID]);
+    const values = { deliverycount: row.deliverycount + 1 };
+    if (mode === 'receiveAndDelete') {
+      store.removeRow(QUEUE_MESSAGE_TABLE, rows, index);
+      return view({ ...row, ...values }, at, { lock: false, amqp });
+    }
+    Object.assign(values, { locktoken: uuid(), lockeduntil: at + lockMsOf(row.entity) });
+    store.mutateRow(QUEUE_MESSAGE_TABLE, rows, index, values);
+    return view(rows[index], at, { amqp });
+  }
+  // Whether a sweep of the entity would change this row now.
+  const sweepable = (row, at) => (row.locktoken == null ? expired(row, at) : row.lockeduntil <= at);
+  // amend(row) returns column values a settlement changes with it (an AMQP client's propertiesToModify).
+  function amended(rows, row, amend) {
+    if (!amend) return row;
+    const index = indexOf(rows, row[ID]);
+    store.mutateRow(QUEUE_MESSAGE_TABLE, rows, index, amend(row));
+    return rows[index];
   }
   const bus = {
     id,
     descriptor: localMessageBusDescriptor,
     retry: policy,
+    topology,
+    /** Runs fn() after every commit of a message through any local bus of this store; returns the function that stops it. */
+    onChange(fn) {
+      listenersOf(store).add(fn);
+      return () => listenersOf(store).delete(fn);
+    },
+    /** True when a receive on the entity would deliver, release or drop a message now. Reads only. */
+    ready(entity) {
+      const at = now(),
+        main = mainEntity(entity),
+        topic = topology.policyOf(entity)?.topic;
+      return rowsOf().some((row) => {
+        if (main !== entity && row.entity === main) return sweepable(row, at);
+        if (row.entity !== entity) return row.entity === topic && row.locktoken == null && row.visibleat <= at;
+        return row.locktoken == null ? !row.deferred && row.visibleat <= at : row.lockeduntil <= at;
+      });
+    },
+    /** The names of the entities that hold a message or have numbered one. */
+    entities() {
+      const names = [...rowsOf(), ...(store.state.tables?.[QUEUE_SEQUENCE_TABLE] ?? [])].map(({ entity }) =>
+        mainEntity(entity),
+      );
+      return [...new Set(names)];
+    },
     async send(entity, body, { nested = false, ...options } = {}) {
       const input = messageInput(entity, body, options);
-      return write((rows) => enqueue(rows, entity, input), nested);
+      return write((rows) => publish(rows, entity, input), nested);
+    },
+    /** Sends [{ body, ...options }] in one transaction: every message is stored, or none. */
+    sendBatch(entity, messages, { nested = false } = {}) {
+      const inputs = messages.map(({ body, ...options }) => messageInput(entity, body, options));
+      return write((rows) => inputs.map((input) => publish(rows, entity, input)), nested);
     },
     // A synchronous SDK callback must see any failure before it returns to the CLR. Only the enclosing
     // organization transaction may own this write. The regular async send() owns all other writes.
@@ -316,9 +494,12 @@ export function createLocalMessageBus({
       if (!store.inTransaction())
         throw new DataError('A local SDK post requires an active store transaction.', 501, 'LocalPluginSdkUnsupported');
       const input = messageInput(entity, body, options);
-      return enqueue(seed(), entity, input);
+      store.onCommit(announce);
+      return publish(seed(), entity, input);
     },
-    async receive(entity, { mode = 'peekLock', maxMessages = 1, waitMs = 0, nested = false } = {}) {
+    /** Applies what time alone changes on the entity, so a peek that follows shows it. */
+    refresh: (entity) => write((rows) => sweep(rows, mainEntity(entity), now())),
+    async receive(entity, { mode = 'peekLock', maxMessages = 1, waitMs = 0, nested = false, amqp = false } = {}) {
       receiveInput(entity, mode, maxMessages);
       // A nested receive shares the caller's transaction, so no other writer can send while it polls: the wait could only time out.
       if (nested && (Number(waitMs) || 0) > 0)
@@ -327,22 +508,9 @@ export function createLocalMessageBus({
       for (;;) {
         const received = await write((rows) => {
           const at = now();
-          for (const row of ordered(rows, entity))
-            if (row.locktoken != null && row.lockeduntil <= at) release(rows, row, at, 'Lock expired');
-          const due = ordered(rows, entity)
-            .filter((row) => row.locktoken == null && row.visibleat <= at)
-            .slice(0, maxMessages);
-          return due.map((row) => {
-            const index = indexOf(rows, row[ID]);
-            const values = { deliverycount: row.deliverycount + 1 };
-            if (mode === 'receiveAndDelete') {
-              store.removeRow(QUEUE_MESSAGE_TABLE, rows, index);
-              return view({ ...row, ...values }, at, { lock: false });
-            }
-            Object.assign(values, { locktoken: uuid(), lockeduntil: at + lockDurationMs });
-            store.mutateRow(QUEUE_MESSAGE_TABLE, rows, index, values);
-            return view(rows[index], at);
-          });
+          return dueRows(rows, entity, at)
+            .slice(0, maxMessages)
+            .map((row) => take(rows, row, at, { mode, amqp }));
         }, nested);
         // ponytail: a waiting receive polls every 20 ms of real time; add send-side wake-ups if receivers wait on hot paths.
         if (received.length || Date.now() >= deadline) return received;
@@ -356,29 +524,87 @@ export function createLocalMessageBus({
         return true;
       }, nested);
     },
-    abandon(lockToken, { reason, nested = false } = {}) {
+    abandon(lockToken, { reason, amend, nested = false } = {}) {
       return write((rows) => {
         const at = now();
-        release(rows, locked(rows, lockToken, at), at, reason);
+        release(rows, amended(rows, locked(rows, lockToken, at), amend), at, reason);
         return true;
       }, nested);
     },
-    deadLetter(lockToken, { reason, description, nested = false } = {}) {
+    deadLetter(lockToken, { reason, description, amend, nested = false } = {}) {
       return write((rows) => {
         const row = locked(rows, lockToken, now());
         if (row.entity.endsWith(DEAD_LETTER_SUFFIX))
           throw new DataError('A dead-lettered message cannot be dead-lettered again', 400, 'InvalidOperation');
-        moveToDeadLetter(rows, row, reason, description, true); // an explicit dead-letter always lands in the sub-queue
+        // an explicit dead-letter always lands in the sub-queue
+        moveToDeadLetter(rows, amended(rows, row, amend), reason, description, true);
         return true;
       }, nested);
     },
-    peek(entity, { max = 10 } = {}) {
+    /** Sets a locked message aside: only receiveDeferred with its sequence number returns it. */
+    defer(lockToken, { amend, nested = false } = {}) {
+      return write((rows) => {
+        const row = amended(rows, locked(rows, lockToken, now()), amend);
+        const values = { deferred: true, locktoken: null, lockeduntil: null };
+        store.mutateRow(QUEUE_MESSAGE_TABLE, rows, indexOf(rows, row[ID]), values);
+        return true;
+      }, nested);
+    },
+    /** The deferred messages with these sequence numbers; an unknown or locked one fails MessageNotFound (404). */
+    receiveDeferred(entity, sequenceNumbers, { mode = 'peekLock', nested = false, amqp = false } = {}) {
+      entityName(entity, { deadLetter: true });
+      return write((rows) => {
+        const at = now(),
+          wanted = new Set(sequenceNumbers);
+        const found = ordered(rows, entity).filter(
+          (row) => row.deferred && (row.lockeduntil ?? 0) <= at && wanted.has(row.sequencenumber),
+        );
+        if (found.length !== wanted.size)
+          throw new DataError('No deferred message has the requested sequence number.', 404, 'MessageNotFound');
+        return found.map((row) => take(rows, row, at, { mode, amqp }));
+      }, nested);
+    },
+    /** Extends a lock by the entity's lock duration and returns its new end (ISO text). */
+    renewLock(lockToken, { nested = false } = {}) {
+      return write((rows) => {
+        const at = now(),
+          row = locked(rows, lockToken, at),
+          lockeduntil = at + lockMsOf(row.entity);
+        store.mutateRow(QUEUE_MESSAGE_TABLE, rows, indexOf(rows, row[ID]), { lockeduntil });
+        return iso(lockeduntil);
+      }, nested);
+    },
+    /** Removes scheduled messages that are not due yet. */
+    cancelScheduled(entity, sequenceNumbers, { nested = false } = {}) {
+      entityName(entity);
+      return write((rows) => {
+        const at = now();
+        for (const sequenceNumber of new Set(sequenceNumbers)) {
+          const id = `${entity}/${sequenceNumber}`;
+          if (cancelled.has(id)) continue; // cancelling twice succeeds
+          const index = rows.findIndex(
+            (row) => row.entity === entity && row.sequencenumber === sequenceNumber && row.visibleat > at,
+          );
+          if (index < 0)
+            throw new DataError('No scheduled message has the requested sequence number.', 404, 'MessageNotFound');
+          store.removeRow(QUEUE_MESSAGE_TABLE, rows, index);
+          store.onCommit(() => {
+            cancelled.add(id);
+            if (cancelled.size > MAX_CANCELLED) cancelled.delete(cancelled.values().next().value);
+          });
+        }
+        return true;
+      }, nested);
+    },
+    /** fromSequenceNumber starts at a message; amqp adds the bytes an AMQP client sent. */
+    peek(entity, { max = 10, fromSequenceNumber = 0, amqp = false } = {}) {
       entityName(entity, { deadLetter: true });
       const at = now();
       return structuredClone(
         ordered(rowsOf(), entity)
+          .filter((row) => row.sequencenumber >= fromSequenceNumber && !expired(row, at))
           .slice(0, Math.max(0, max))
-          .map((row) => view(row, at, { lock: false })),
+          .map((row) => view(row, at, { lock: false, amqp })),
       );
     },
     stats(entity) {
@@ -386,17 +612,19 @@ export function createLocalMessageBus({
       const at = now(),
         counts = emptyMessageStats();
       for (const row of rowsOf())
-        if (row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) counts[countMessage(row, at)] += 1;
+        if ((row.entity === entity || row.entity === entity + DEAD_LETTER_SUFFIX) && !expired(row, at))
+          tally(counts, countMessage(row, at));
       return counts;
     },
     statsByEntity(knownNames = []) {
       const at = now();
       const queues = new Map([...knownNames].map((entity) => [entity, emptyMessageStats()]));
       for (const row of rowsOf()) {
+        if (expired(row, at)) continue;
         const state = countMessage(row, at);
         const entity = state === 'deadLettered' ? row.entity.slice(0, -DEAD_LETTER_SUFFIX.length) : row.entity;
         if (!queues.has(entity)) queues.set(entity, emptyMessageStats());
-        queues.get(entity)[state] += 1;
+        tally(queues.get(entity), state);
       }
       return queues;
     },

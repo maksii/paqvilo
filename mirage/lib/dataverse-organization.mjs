@@ -113,6 +113,7 @@ function seedRegistrations(store, settings, ids, clock) {
 const PROVIDER_KEYS = [
   'storage',
   'messaging',
+  'azureEndpoints',
   'outbox',
   'connectors',
   'secrets',

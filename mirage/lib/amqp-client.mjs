@@ -22,8 +22,13 @@ const sym = typed('symbol'),
   uint = typed('uint'),
   ulong = typed('ulong'),
   ubyte = typed('ubyte'),
-  ushort = typed('ushort');
-export { sym, uint, ulong, ubyte };
+  ushort = typed('ushort'),
+  int = typed('int'),
+  uuid = typed('uuid'),
+  // Items of one AMQP type (symbols, bigints, Dates or uuids), and bytes that are already an encoded value.
+  array = typed('array'),
+  encoded = typed('encoded');
+export { sym, uint, ulong, ubyte, ushort, int, uuid, array, encoded };
 /** A described value; descriptor is a numeric code (encoded as ulong) or a symbol name. */
 export class Described {
   constructor(descriptor, value) {
@@ -47,15 +52,21 @@ function variable(small, large, body) {
   head.writeUInt32BE(body.length, 1);
   return Buffer.concat([head, body]);
 }
-function compound(small, large, items) {
+function compound(small, large, items, count = items.length) {
   const body = Buffer.concat(items);
-  if (body.length + 1 <= 0xff && items.length <= 0xff)
-    return Buffer.concat([bytes(small, body.length + 1, items.length), body]);
+  if (body.length + 1 <= 0xff && count <= 0xff) return Buffer.concat([bytes(small, body.length + 1, count), body]);
   const head = Buffer.alloc(9);
   head[0] = large;
   head.writeUInt32BE(body.length + 4, 1);
-  head.writeUInt32BE(items.length, 5);
+  head.writeUInt32BE(count, 5);
   return Buffer.concat([head, body]);
+}
+// Every element shares the first one's constructor byte, written once before them (types 1.6.24).
+function encodeArray(items) {
+  const elements = items.map(encode);
+  const constructor = elements[0]?.[0] ?? 0x40;
+  if (elements.some((element) => element[0] !== constructor)) throw new TypeError('AMQP array items differ in type');
+  return compound(0xe0, 0xf0, [bytes(constructor), ...elements.map((element) => element.subarray(1))], items.length);
 }
 function encodeTyped(type, value) {
   switch (type) {
@@ -73,6 +84,14 @@ function encodeTyped(type, value) {
       return bytes(0x50, value);
     case 'ushort':
       return fixed(0x60, 2, (b) => b.writeUInt16BE(value, 1));
+    case 'int':
+      return fixed(0x71, 4, (b) => b.writeInt32BE(value, 1));
+    case 'uuid':
+      return Buffer.concat([bytes(0x98), Buffer.from(value.replaceAll('-', ''), 'hex')]);
+    case 'array':
+      return encodeArray(value);
+    case 'encoded':
+      return value;
     default:
       throw new TypeError(`Unknown AMQP type ${type}`);
   }
@@ -98,7 +117,7 @@ function encodeCollection(value) {
 }
 
 /** Encodes one value: null, boolean, string (str), Buffer (binary), Date (timestamp), safe integer (long), other number
- * (double), bigint (long), Array (list), Map or plain object (map), a sym/uint/ulong/ubyte/ushort wrapper or Described. */
+ * (double), bigint (long), Array (list), Map or plain object (map), a typed wrapper (sym, uint, uuid, ...) or Described. */
 export function encode(value) {
   if (value == null) return bytes(0x40);
   if (value === true) return bytes(0x41);
@@ -293,6 +312,23 @@ function decodeAs(code, b, at) {
   }
 }
 
+/** The encoded items of the list or map at offset (described or not): their AMQP types, which decode drops, stay intact. */
+export function rawItems(buffer, offset = 0) {
+  const start = buffer[offset] === 0x00 ? decode(buffer, offset + 1)[1] : offset;
+  const code = buffer[start],
+    end = decode(buffer, start)[1];
+  if (code === 0x40 || code === 0x45) return [];
+  const wide = code === 0xd0 || code === 0xd1;
+  if (!wide && code !== 0xc0 && code !== 0xc1) throw new TypeError('Expected an AMQP list or map');
+  const items = [];
+  for (let at = start + (wide ? 9 : 3); at < end;) {
+    const next = decode(buffer, at)[1];
+    items.push(buffer.subarray(at, next));
+    at = next;
+  }
+  return items;
+}
+
 // --- Frames (transport 2.2, 2.3; security 5.2)
 export const AMQP_HEADER = Buffer.from([0x41, 0x4d, 0x51, 0x50, 0, 1, 0, 0]);
 export const SASL_HEADER = Buffer.from([0x41, 0x4d, 0x51, 0x50, 3, 1, 0, 0]);
@@ -319,6 +355,7 @@ export const CODE = Object.freeze({
   saslInit: 0x41,
   saslOutcome: 0x44,
   header: 0x70,
+  deliveryAnnotations: 0x71,
   messageAnnotations: 0x72,
   properties: 0x73,
   applicationProperties: 0x74,
@@ -350,7 +387,14 @@ export function readFrame(buffer, maxSize) {
   if (!body.length)
     return { type: buffer[5], channel: buffer.readUInt16BE(6), performative: null, payload: null, size };
   const [performative, next] = decode(body);
-  return { type: buffer[5], channel: buffer.readUInt16BE(6), performative, payload: body.subarray(next), size };
+  return {
+    type: buffer[5],
+    channel: buffer.readUInt16BE(6),
+    performative,
+    raw: body.subarray(0, next),
+    payload: body.subarray(next),
+    size,
+  };
 }
 
 // --- Messages (messaging 3.2)
