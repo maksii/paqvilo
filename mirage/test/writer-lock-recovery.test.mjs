@@ -19,6 +19,7 @@ import {
   writerLockBusyMessage,
 } from '../lib/transactional-files.mjs';
 import { stateFileEndpoints } from '../lib/state-file-claim.mjs';
+import { holdStartToken, newStartIdentity, startTokenOf } from '../../lense/process-identity.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
@@ -281,6 +282,51 @@ test('a lock naming this process with a nonce it does not hold is reclaimed: its
   await store.create('item', { itemid: 'written' });
   assert.deepEqual(await fs.readdir(root), ['state.json']);
 });
+
+test(
+  'Windows: a lock is reclaimed when another program has the number of its ended writer, and kept while the writer runs',
+  { skip: process.platform === 'win32' ? false : 'a start token names its writer on Windows only' },
+  async (t) => {
+    const file = path.join(await directory(t), 'state.json'),
+      lock = `${file}.lock`;
+    // An unrelated live process has the number that the lock names.
+    const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+      stdio: ['pipe', 'ignore', 'inherit'],
+      windowsHide: true,
+    });
+    const exited = once(other, 'exit');
+    ownedFixture(t).add(async () => {
+      other.stdin.end();
+      await exited;
+    });
+    const start = newStartIdentity();
+    const pipe = holdStartToken(startTokenOf(start));
+    await once(pipe, 'listening');
+    const live = record(other.pid, { start });
+    await fs.writeFile(lock, live.text);
+    assert.equal(
+      (await takeWriterLock(file)).busy?.kind,
+      'live',
+      'the pipe of the start token shows the writer running',
+    );
+    assert.equal(await fs.readFile(lock, 'utf8'), live.text);
+    // The system removes the pipe with its writer.
+    await new Promise((resolve) => pipe.close(resolve));
+    const reported = [];
+    const taken = await takeWriterLock(file, { onReclaim: (entry) => reported.push(entry.ownerPid) });
+    assert.equal(taken.busy, undefined);
+    assert.deepEqual(reported, [other.pid]);
+    // This writer holds the pipe of the token its own lock names.
+    const own = JSON.parse(taken.text);
+    assert.match(own.start, /^token:[\da-f]{32}$/);
+    await fs.writeFile(lock, JSON.stringify({ ...own, owner: live.owner, pid: other.pid }));
+    assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+    // Without a token nothing tells the two apart: the lock is kept.
+    const unnamed = record(other.pid);
+    await fs.writeFile(lock, unnamed.text);
+    assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+  },
+);
 
 test('starters racing to reclaim one stale lock: exactly one reclaims it and takes the lock', async (t) => {
   const root = await directory(t),

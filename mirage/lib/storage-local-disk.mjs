@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ProviderError, STORAGE_OPERATIONS, validateKey } from './storage-provider.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const INDEX_VERSION = 1;
@@ -86,10 +87,21 @@ export function createLocalDiskStorage({
       await handle.close();
     }
   };
-  const persist = async () => {
-    const temp = within('tmp', `index-${ids()}.json`);
-    await durable(temp, JSON.stringify({ version: INDEX_VERSION, sequence, entries: Object.fromEntries(index) }));
-    await fs.rename(temp, within('index.json'));
+  // The changed index is the current one only once it is on disk: a failed write changes nothing, in memory or after a restart.
+  const publish = async (next, nextSequence = sequence) => {
+    const temp = within('tmp', `index-${ids()}.json`),
+      file = within('index.json');
+    try {
+      await durable(
+        temp,
+        JSON.stringify({ version: INDEX_VERSION, sequence: nextSequence, entries: Object.fromEntries(next) }),
+      );
+      await waitOutSharingHold(file, () => fs.rename(temp, file));
+    } finally {
+      await fs.rm(temp, { force: true }).catch(() => {});
+    }
+    index = next;
+    sequence = nextSequence;
   };
   const referenced = (digest) => {
     for (const entry of index.values()) if (entry.sha256 === digest) return true;
@@ -166,21 +178,25 @@ export function createLocalDiskStorage({
           await fs.access(target);
           await discard(temp);
         } catch {
-          await fs.rename(temp, target);
+          await waitOutSharingHold(target, () => fs.rename(temp, target));
           writingTemps.delete(temp);
         }
-        sequence += 1;
+        const version = sequence + 1;
         const entry = {
           sha256: digest,
           size,
-          etag: `"${digest.slice(0, 16)}-${sequence}"`,
-          version: sequence,
+          etag: `"${digest.slice(0, 16)}-${version}"`,
+          version,
           contentType: options.contentType ?? 'application/octet-stream',
           metadata: { ...options.metadata },
           lastModified: new Date(clock()).toISOString(),
         };
-        index.set(key, entry);
-        await persist();
+        try {
+          await publish(new Map(index).set(key, entry), version);
+        } catch (e) {
+          await release(digest);
+          throw e;
+        }
         if (current && current.sha256 !== digest) await release(current.sha256);
         return publicEntry(key, entry);
       } finally {
@@ -226,9 +242,13 @@ export function createLocalDiskStorage({
       const dir = stagingDir(key),
         name = blockName(options.blockId);
       const { temp, size } = await streamToTemp(body, options.signal);
-      await fs.mkdir(dir, { recursive: true });
-      await fs.rename(temp, within('staging', path.basename(dir), name));
-      writingTemps.delete(temp);
+      try {
+        const target = within('staging', path.basename(dir), name);
+        await fs.mkdir(dir, { recursive: true });
+        await waitOutSharingHold(target, () => fs.rename(temp, target));
+      } finally {
+        await discard(temp);
+      }
       return { key, blockId: options.blockId, size };
     },
 
@@ -320,8 +340,9 @@ export function createLocalDiskStorage({
         // does), so an abandoned or failed block upload leaves nothing under staging/.
         await fs.rm(stagingDir(key), { recursive: true, force: true });
         if (!current) return false;
-        index.delete(key);
-        await persist();
+        const next = new Map(index);
+        next.delete(key);
+        await publish(next);
         await release(current.sha256);
         return true;
       });

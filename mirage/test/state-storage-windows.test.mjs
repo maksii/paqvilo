@@ -5,9 +5,11 @@ import fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { DataStore } from '../lib/data.mjs';
 import { stateFileSignature } from '../lib/state-storage.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { holdFile, withoutWaits } from './support/held-file.mjs';
 
 // hang guard only: a blocked synchronous child cannot be ended by the test runner
 const CLI_HANG_GUARD_MS = 170_000;
@@ -148,3 +150,95 @@ for (const journal of [false, true])
       }
     },
   );
+
+/** A store whose state file, in either format, holds the row `one`; `kept` reads the row ids back from the file. */
+async function savedStore(t, journal) {
+  const mappings = { item: { idColumn: 'itemid', entitySet: 'items' } };
+  const persistence = journal ? { journalThresholdBytes: 0 } : undefined;
+  const root = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-held-state-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = join(root, 'state.json');
+  const open = (state) => new DataStore({ file, persistence, state }).init();
+  const store = await open({ mappings, tables: { item: [] }, settings: { permissionMode: 'permissive' } });
+  await store.create('item', { itemid: 'one' });
+  const kept = async () => (await open()).tableRows('item').map((row) => row.itemid);
+  return { root, file, store, kept };
+}
+
+for (const [journal, hold] of [
+  [false, { operation: 'rename', code: 'EPERM' }],
+  [true, { operation: 'open', code: 'EBUSY' }],
+]) {
+  const format = journal ? 'journal' : 'JSON';
+  // @test-kind contract: a write waits for another program that has the state file open for a moment instead of failing the request (mirage/docs/state-storage.md "Write integrity")
+  test(`a write waits for a program that has the ${format} state file open for a moment`, async (t) => {
+    const { root, file, store, kept } = await savedStore(t, journal);
+    const held = holdFile(t, file, hold);
+    await store.create('item', { itemid: 'two' });
+    assert.equal(held.refusals, 2);
+    assert.equal(store.lastSave.mode, journal ? 'journal' : 'checkpoint');
+    assert.deepEqual(await kept(), ['one', 'two']);
+    assert.deepEqual(await fs.readdir(root), ['state.json']);
+  });
+
+  // @test-kind contract: a hold that does not end fails the write, keeps the last saved state and names the file (mirage/docs/state-storage.md "Write integrity")
+  test(`a ${format} state file that stays open fails the write, names the file and keeps the saved state`, async (t) => {
+    const { root, file, store, kept } = await savedStore(t, journal);
+    const before = await fs.readFile(file);
+    withoutWaits(t);
+    const held = holdFile(t, file, { ...hold, times: Infinity });
+    await assert.rejects(store.create('item', { itemid: 'two' }), (error) => {
+      assert.equal(error.code, hold.code);
+      assert.equal(error.persistenceFailure, true);
+      assert.ok(error.message.startsWith(`${file} cannot be written (${hold.code}): another program`), error.message);
+      return true;
+    });
+    assert.ok(held.refusals > 2 && held.refusals < 100, `${held.refusals} attempts`);
+    assert.deepEqual(
+      store.tableRows('item').map((row) => row.itemid),
+      ['one'],
+    );
+    assert.deepEqual(await fs.readFile(file), before);
+    assert.deepEqual(await kept(), ['one']);
+    assert.deepEqual(await fs.readdir(root), ['state.json']);
+  });
+
+  // @test-kind contract: the wait never overwrites an edit made while the file was held (mirage/docs/state-storage.md "Write integrity")
+  test(`an edit made while the ${format} state file is held is a conflict and stays`, async (t) => {
+    const { file, store } = await savedStore(t, journal);
+    const edited = Buffer.concat([await fs.readFile(file), Buffer.from('\n')]);
+    const held = holdFile(t, file, { ...hold, times: 1, onRefusal: () => fs.writeFile(file, edited) });
+    await assert.rejects(store.create('item', { itemid: 'two' }), { status: 409, code: 'StateConflict' });
+    assert.equal(held.refusals, 1);
+    assert.deepEqual(await fs.readFile(file), edited);
+  });
+}
+
+// @test-kind contract: a real open handle refuses the replacement on Windows, and the write lands once it is closed (mirage/docs/state-storage.md "Write integrity")
+test(
+  'Windows: a write lands once the reader of the state file has closed it',
+  { skip: process.platform === 'win32' ? false : 'POSIX replaces an open file' },
+  async (t) => {
+    const { file, store, kept } = await savedStore(t, false);
+    const reader = await fs.open(file, 'r'),
+      rename = fs.rename;
+    let refused = null;
+    const replaced = t.mock.method(fs, 'rename', async (...args) => {
+      try {
+        return await rename(...args);
+      } catch (error) {
+        refused ??= error.code;
+        await reader.close().catch(() => {});
+        throw error;
+      }
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      replaced.mock.restore();
+      syncBuiltinESMExports();
+    });
+    await store.create('item', { itemid: 'two' });
+    assert.equal(refused, 'EPERM', 'the open reader refused the first replacement');
+    assert.deepEqual(await kept(), ['one', 'two']);
+  },
+);

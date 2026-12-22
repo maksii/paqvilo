@@ -94,6 +94,9 @@ const simulator = await createSimulator({
 
 - **Checkpoints** are written to an exclusive temporary file, synced, checked for external changes and renamed into
   place. Invalid or unpersistable replacements fail before the current checkpoint is replaced.
+- **Other programs**: on Windows, a virus scanner, a backup, a sync client or an editor that has the state file open can
+  block a write. The write waits for about two seconds. If the file is still open then, the write fails with a message
+  that names the file, and the state file and the running state keep what was saved before.
 - **Journal commits** append the changed rows and section members and a SHA-256 commit marker, then sync before the write
   is acknowledged.
   Restart verifies the checksums and ignores a transaction left unfinished by an interrupted write; the next locked
@@ -116,8 +119,9 @@ const simulator = await createSimulator({
 - **Stale locks**: each lock records its owner (process, host, toolkit version). A writer killed during a checkpoint
   leaves `<state file>.lock` and possibly `<state file>.paqvilo-<token>.tmp`; the state file keeps its last committed
   content. A lock taken on this host whose owner process has ended is reclaimed, with its unpublished temporary file, at
-  the next start or write and reported as a `WRITER_LOCK_RECLAIMED` warning in `/_sim/api/diagnostics`. A live owner is
-  never reclaimed: writes answer 409 `StateConflict`
+  the next start or write and reported as a `WRITER_LOCK_RECLAIMED` warning in `/_sim/api/diagnostics`. On Windows and
+  Linux this also holds when another program has the process number of the ended owner by now. A live owner is never
+  reclaimed: writes answer 409 `StateConflict`
   (`A writer owns <state file>.lock: process <pid> on this host is still running; retry after it finishes.`). A lock
   from another host, or one without owner identity (an older toolkit's lock), is never reclaimed either; its 409 message
   names the files to delete once no runtime uses the state. Lock age plays no part.

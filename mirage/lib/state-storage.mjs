@@ -18,6 +18,7 @@ import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
 import { hasRecordGraph } from './record-clone.mjs';
 import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences } from './record-state.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 import { applyMember, FileSections } from './state-members.mjs';
 
 const magicOf = (format) => `{"$paqvilo":"mirage-state-journal-v${format}"}\n`;
@@ -725,7 +726,7 @@ export class StateStorage {
   async appendChanges(entries, { state } = {}) {
     await this.assertUnchanged();
     if (this.committedBytes >= this.limitBytes) return false;
-    const handle = await open(this.file, 'r+');
+    const handle = await waitOutSharingHold(this.file, () => open(this.file, 'r+'));
     const { committedBytes: previousBytes, sections } = this,
       sectionEntries = [];
     let result,

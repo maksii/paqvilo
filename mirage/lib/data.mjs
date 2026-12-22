@@ -15,7 +15,7 @@ import { RecordPageSession, pagedRecordsOf } from './record-tables.mjs';
 import { recordSources } from './record-sources.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
 import { privateRecordEqual } from './record-clone.mjs';
-import { collectRecordGarbage } from './record-file-lease.mjs';
+import { collectRecordGarbage, waitOutSharingHold } from './record-file-lease.mjs';
 import { syncDirectory } from './record-page-file.mjs';
 import { encodeRecordReferences } from './record-state.mjs';
 import { releaseStamps, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
@@ -2666,11 +2666,13 @@ export class DataStore {
           return;
         }
         const prepared = await this.storage.prepareCheckpoint(temp, selectedState, { signal: compaction });
-        compaction?.throwIfAborted();
-        // Recheck immediately before replacement to catch non-cooperating edits
-        // made while the temporary snapshot was being prepared.
-        await this.storage.assertUnchanged();
-        await rename(temp, this.file);
+        await waitOutSharingHold(this.file, async () => {
+          compaction?.throwIfAborted();
+          // Recheck immediately before every replacement to catch non-cooperating edits
+          // made while the temporary snapshot was being prepared or another program held the file.
+          await this.storage.assertUnchanged();
+          await rename(temp, this.file);
+        });
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
         this.persistedDigest = this.storage.digest;

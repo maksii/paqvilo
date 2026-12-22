@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { validateLivePath } from './live.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 import {
   isManagedRichTextPreviewDocument,
   managedRichTextPreviewMaxBytes,
@@ -557,10 +558,11 @@ export class AssetCache {
     };
   }
   async save() {
-    const temporary = path.join(this.directory, `${randomUUID()}.tmp`);
+    const temporary = path.join(this.directory, `${randomUUID()}.tmp`),
+      manifest = path.join(this.directory, 'manifest.json');
     try {
       await fs.writeFile(temporary, JSON.stringify(this.manifest(), null, 2) + '\n');
-      await fs.rename(temporary, path.join(this.directory, 'manifest.json'));
+      await waitOutSharingHold(manifest, () => fs.rename(temporary, manifest));
     } finally {
       await fs.rm(temporary, { force: true });
     }
@@ -629,7 +631,7 @@ export class AssetCache {
             else {
               const rollback = path.join(this.directory, randomUUID() + '.tmp');
               await fs.writeFile(rollback, previous);
-              await fs.rename(rollback, manifest);
+              await waitOutSharingHold(manifest, () => fs.rename(rollback, manifest));
             }
           } catch (error_) {
             throw new AggregateError([error, error_], 'Asset publication and rollback failed.', { cause: error_ });

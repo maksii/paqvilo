@@ -37,6 +37,7 @@ import { nodeHeapOption } from '../../mirage/lib/launch-settings.mjs';
 import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
 import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
@@ -3446,8 +3447,12 @@ async function matchingPacks(cfg, dataPacks) {
       ? `${JSON.stringify(document, null, 2)}\n`
       : `${header}\n${YAML.stringify(document)}`;
     const temporary = `${file}.${process.pid}-${Date.now()}.tmp`;
-    await fs.writeFile(temporary, text);
-    await fs.rename(temporary, file);
+    try {
+      await fs.writeFile(temporary, text);
+      await waitOutSharingHold(file, () => fs.rename(temporary, file));
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
   };
   await write();
   let loaded;

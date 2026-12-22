@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { restrictToCurrentUser } from './flow-vault.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 
 // Self-signed loopback certificate for the Dataverse simulator. Node has no X.509 creation API,
 // so the DER structure is encoded here. Trust it with NODE_EXTRA_CA_CERTS, the `ca` option or REQUESTS_CA_BUNDLE.
@@ -277,7 +278,7 @@ export async function ensureCertificate(file, options = {}) {
     await writeFile(temporary, '', { mode: 0o600 });
     await restrictKeyFile(temporary);
     await writeFile(temporary, `${generated.cert}${generated.key}`);
-    await rename(temporary, file);
+    await waitOutSharingHold(file, () => rename(temporary, file));
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;

@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { createSelfSignedCertificate, ensureCertificate } from '../lib/dataverse-tls.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { tlsTools } from './tls-tools-fixture.mjs';
+import { holdFile } from './support/held-file.mjs';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -193,6 +194,18 @@ test(
     assert.match(warning.message, /may be able to read .*mirage\.pem/);
   },
 );
+
+// @test-kind contract: a renewed certificate replaces the earlier file once another program has closed it
+test('a renewed certificate waits for a program that has the earlier file open for a moment', async (t) => {
+  const dir = await makeTemporaryDirectory(join(tmpdir(), 'paqvilo-tls-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'mirage.pem');
+  await writeFile(file, 'not a certificate');
+  const held = holdFile(t, file);
+  const { cert } = await ensureCertificate(file);
+  assert.equal(held.refusals, 2);
+  assert.ok((await readFile(file, 'utf8')).startsWith(cert));
+});
 
 test(
   'the CA is path-length 0 and name-constrained, and a leaf for another name fails verification',
