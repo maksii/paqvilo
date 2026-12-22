@@ -256,11 +256,11 @@ const selectedProfiles = (profiles, name) => (name ? { ...profiles, default: nam
 /** The inputs of a catalogue site with a standalone runtime. */
 async function standaloneSiteInputs(args) {
   if (args.source || (!args.config && !args.site)) return null;
-  const [{ loadCatalogue }, { standaloneCatalogueConfiguration }] = await Promise.all([
+  const [{ catalogueOptions, loadCatalogue }, { standaloneCatalogueConfiguration }] = await Promise.all([
     import('../lense/config.mjs'),
     import('../lense/standalone-mirage.mjs'),
   ]);
-  const catalogue = loadCatalogue(args);
+  const catalogue = loadCatalogue(catalogueOptions(args));
   const name =
     args.site ??
     catalogue.settings.values.PAQVILO_SITE ??

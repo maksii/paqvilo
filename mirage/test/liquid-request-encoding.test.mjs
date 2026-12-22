@@ -25,11 +25,11 @@ const EMPTY_PORTAL = {
   pageTemplates: [],
 };
 
-function site({ encoding, observed, options = {} } = {}) {
+function site({ encoding, observed, options: { portal: portalSettings, ...options } = {} } = {}) {
   const portal = {
     ...EMPTY_PORTAL,
     settings: encoding === undefined ? {} : { 'Site/EnableDefaultHtmlEncoding': encoding },
-    ...options.portal,
+    ...portalSettings,
   };
   const renderer = createPortalRenderer(portal, { observed: observed ?? {}, ...options });
   return (source, query = { q: SENT, w: 'a&b' }) =>

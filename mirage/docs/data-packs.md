@@ -171,6 +171,9 @@ On a site with startup profiles, `--profile` names one of them; choose the brows
 `browser.profile` or `PAQVILO_PROFILE`. The [generated editor files](../../docs/project-scaffold.md#editor-refresh) do
 this and add one task for each startup profile.
 
+From a test or an embedded tool, pass the ID to
+[`createSimulator({ config, site, profile })`](../../docs/public-api.md#start-a-configured-site-or-project).
+
 A profile can build on another one with `extends`:
 
 ```yaml

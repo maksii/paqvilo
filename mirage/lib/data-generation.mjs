@@ -3,6 +3,7 @@
 // merges them additively (by primary key) into an explicit local state file
 // through the runtime's lock, digest and atomic-replace protocol. It never
 // contacts a portal or PAC.
+import { assertKnownOptions } from './known-options.mjs';
 import { dataAction } from '../tool-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
@@ -634,6 +635,16 @@ export function mergeDataset(
   fragment = requiredArgument('mergeDataset(state, fragment, options)', 'a dataset fragment'),
   options,
 ) {
+  assertKnownOptions('mergeDataset(state, fragment, options)', options, [
+    'basePreset',
+    'packId',
+    'sliceId',
+    'materializePersonaMemberships',
+    'portal',
+    'additivePermissions',
+    'patchRows',
+    'groupMetadata',
+  ]);
   return mergeDatasetState(state, fragment, options);
 }
 

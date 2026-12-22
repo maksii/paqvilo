@@ -1,7 +1,14 @@
 // The picker persists a name only. Configuration keeps ownership of paths, trusted build folders and origins.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isExtract, loadCatalogue, resolveMirageConfig, resolveSiteSources, sourceEnvironment } from '../config.mjs';
+import {
+  catalogueFolders,
+  isExtract,
+  loadCatalogue,
+  resolveMirageConfig,
+  resolveSiteSources,
+  sourceEnvironment,
+} from '../config.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { hasSourceProfiles, selectedPluginBuilds } from '../source-reports.mjs';
 
@@ -29,7 +36,7 @@ function resolved(catalogue, id, env, profile, runtime = {}) {
 
 export function runtimeSources(catalogue, id, runtime = {}) {
   const site = catalogue.sites[id];
-  if (!hasSourceProfiles(site)) return { site, mirage: resolveMirageConfig(site.mirage, catalogue) };
+  if (!hasSourceProfiles(site)) return { site, mirage: resolveMirageConfig(site.mirage, catalogueFolders(catalogue)) };
   const environment = sourceEnvironment(id, site, catalogue.settings, {
     site: runtime.implicitSite ? undefined : id,
     env: runtime.env,
@@ -72,7 +79,7 @@ function sourceRow(site, personal, shared, environment, active) {
 /** Reference data for one site card. A broken selection stays available for repair and never falls back to another checkout. */
 export async function setupSources(catalogue, id, personal, shared) {
   const site = catalogue.sites[id];
-  const configured = resolveMirageConfig(site.mirage, catalogue);
+  const configured = resolveMirageConfig(site.mirage, catalogueFolders(catalogue));
   if (!hasSourceProfiles(site)) return { mirage: configured, sourceDir: site.sourceDir };
   const names = Object.keys(site.sourceProfiles ?? {});
   // Start & check invokes Mirage with an explicit --site (preview-runner.mjs).

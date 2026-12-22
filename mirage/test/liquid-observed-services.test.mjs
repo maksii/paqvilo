@@ -10,7 +10,7 @@ import { observedChartMarkup } from '../lib/liquid-service-observations.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const WEBSITE = '10000000-0000-4000-8000-000000000001';
-function fixture(observed, extra = {}) {
+function fixture(observed, { portal: portalSettings, components, ...options } = {}) {
   const portal = {
     templates: {},
     snippets: {},
@@ -27,17 +27,17 @@ function fixture(observed, extra = {}) {
     lists: [],
     serverLogics: [],
     observed,
-    ...extra.portal,
+    ...portalSettings,
   };
   const engine = createPortalRenderer(portal, {
-    ...extra,
+    ...options,
     renderComponent: (kind, args, context) =>
       renderComponent(kind, args?.name ?? args?.id ?? args?.key ?? '', context, {
         portal,
         args,
         observed,
         metadata: { views: [] },
-        ...extra.components,
+        ...components,
       }),
   });
   return { engine, portal };

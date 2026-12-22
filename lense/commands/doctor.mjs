@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { loadCatalogue, resolveConfig, mirageOnlySite, TOOL_ROOT } from '../config.mjs';
+import { catalogueOptions, loadCatalogue, resolveConfig, mirageOnlySite, TOOL_ROOT } from '../config.mjs';
 import { OverlaySession } from '../session.mjs';
 import { mirageReadiness } from './mirage.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
@@ -324,7 +324,7 @@ export async function collectDoctor(args, { processEnv = process.env } = {}) {
   checkFindingOptions(args);
   // Checked before any source is read.
   parseAnalysisLimitOptions(args['analysis-limit']);
-  const catalogue = loadCatalogue(args, processEnv);
+  const catalogue = loadCatalogue(catalogueOptions(args), processEnv);
   if (args.site && !Object.hasOwn(catalogue.sites, args.site))
     throw Object.assign(
       new Error(`Unknown site "${args.site}". Known sites: ${Object.keys(catalogue.sites).join(', ')}`),

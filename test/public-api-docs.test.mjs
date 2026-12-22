@@ -266,9 +266,14 @@ test('createSimulator() and preflight() refuse options that select no sources an
       message: `${call} requires an options object with the portal sources (sourceDir or project).`,
     });
     await assert.rejects(fn({}), { name: 'TypeError', message: `${call} requires ${wanted}; got no options.` });
-    await assert.rejects(fn({ source: './portal', strict: true }), {
+    await assert.rejects(fn({ port: 0, watch: false }), {
       name: 'TypeError',
-      message: `${call} requires ${wanted}; got source, strict.`,
+      message: `${call} requires ${wanted}; got port, watch.`,
+    });
+    // A misspelt name is refused by itself, before the sources are looked at.
+    await assert.rejects(fn({ source: './portal', port: 0 }), {
+      name: 'TypeError',
+      message: new RegExp(`^${RegExp.escape(call)} does not know the option 'source'`),
     });
   }
   await assert.rejects(preflight({ runtime: { kind: 'dataverse-api' }, solutionRoots: [] }), {

@@ -227,8 +227,9 @@ export async function startCompanions(services, context) {
     if (detach) void close().catch(context.onRestoreFailure);
   };
   const releaseSignals = context.handleSignals ? onShutdownSignals(cancel) : () => {};
-  // The runtime was closed while the services start.
-  context.signal?.addEventListener('abort', cancel);
+  // The start was cancelled, or the runtime was closed during it; once the services run, only close() stops them.
+  context.signal?.addEventListener('abort', cancel, { once: true });
+  if (context.signal?.aborted) cancel();
   try {
     let plan;
     try {

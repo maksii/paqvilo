@@ -105,7 +105,7 @@ test('PAC assembly attributes and GUID-only messages resolve only through export
     evidence: 'Invented API response fixture',
     sdkMessages: { [messageId]: { name: 'Update', evidence: 'Exact SDK message row fixture' } },
   });
-  const resolved = importSolutionPlugins(layers, observed);
+  const resolved = importSolutionPlugins(layers, { sdkMessages: observed.sdkMessages });
   assert.equal(resolved.steps[0].message, 'Update');
   assert.equal(resolved.steps[0].messageEvidence, 'project-observation');
   assert.equal(resolved.steps[0].unsupported, null);
@@ -533,7 +533,7 @@ test('well-known SDK message ids resolve without a project observation', () => {
     evidence: 'Invented',
     sdkMessages: { [createId]: { name: 'Update', evidence: 'Invented row' } },
   });
-  assert.equal(importSolutionPlugins(layers, observed).steps[0].message, 'Update');
+  assert.equal(importSolutionPlugins(layers, { sdkMessages: observed.sdkMessages }).steps[0].message, 'Update');
 });
 
 // @test-kind unproven: local model of a shared JavaScript/CLR Depth counter faulting at combined thirteen; the cap of 12 is native depth39 and asyncLoop (two captures each): chains run to Depth 12 and the next level fails 0x80044182

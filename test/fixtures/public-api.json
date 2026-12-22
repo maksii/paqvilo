@@ -25,6 +25,7 @@
       "readSolutionPluginAssemblies",
       "initialState",
       "loadPack",
+      "loadProjectConfig",
       "loadSourceGraph",
       "preflight",
       "migrateScenarioState",

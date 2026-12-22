@@ -26,6 +26,7 @@ export async function launchRuntimeCompanions(
   const companions = await startCompanions(services, {
     portals,
     stateDir,
+    signal,
     dataverse,
     applications,
     azure: host.providers?.azureEndpoints?.environment() ?? {},
@@ -49,7 +50,6 @@ export async function launchRuntimeCompanions(
         message: 'Could not restore the runtime after a companion service exited.',
       }),
     handleSignals: Boolean(onShutdown),
-    signal,
     onFailure: () => {
       for (const entry of portals) {
         if (portals.length > 1) entry.startupPreset.organizationCompanions = 'stopped';

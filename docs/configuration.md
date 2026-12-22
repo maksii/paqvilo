@@ -620,4 +620,5 @@ project file; `mirage inspect` reports it as `localFile`. A version 1 project fi
 for its project file, and `paqvilo init --check` reports the local file of a linked project that Git does not ignore.
 
 Use the catalogue for ordinary project development; the standalone form suits embedded tools and repeatable runtime
-inputs. See [bootstrap and sources](../mirage/docs/bootstrap-and-sources.md).
+inputs. A test starts a project file with
+[`createSimulator({ projectFile })`](public-api.md#start-a-configured-site-or-project). See [bootstrap and sources](../mirage/docs/bootstrap-and-sources.md).

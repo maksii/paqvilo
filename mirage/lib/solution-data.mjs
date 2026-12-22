@@ -1,4 +1,6 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { assertSignal, throwIfAborted } from './start-signal.mjs';
 import { applyCustomColumns } from './dataverse-custom-columns.mjs';
 import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
 import {
@@ -102,6 +104,7 @@ function addStateDefaults(mapping, table) {
  * properties keep earlier values. Unpacked directories, XML files and solution
  * ZIPs are supported; nothing is written outside an optional parse cache.
  * A root that cannot be read rejects; `allowUnreadableRoots: true` reports it in `diagnostics` instead.
+ * An aborted `signal` rejects with an AbortError before the next root is read.
  */
 export async function importSolutionData(
   roots = [],
@@ -115,10 +118,27 @@ export async function importSolutionData(
     schema,
     sideHashes,
     allowUnreadableRoots = false,
+    signal,
+    ...unknown
   } = {},
 ) {
+  assertKnownOptions('importSolutionData(roots, options)', unknown, [
+    'entities',
+    'cacheFile',
+    'cache',
+    'order',
+    'lcid',
+    'scan',
+    'schema',
+    'sideHashes',
+    'allowUnreadableRoots',
+    'signal',
+  ]);
+  assertSignal('importSolutionData(roots, options)', signal);
+  throwIfAborted(signal);
   if (typeof roots === 'string') roots = [roots];
-  scan ??= await scanSolutionSources(roots, { cacheFile, cache, order });
+  scan ??= await scanSolutionSources(roots, { cacheFile, cache, order, signal });
+  throwIfAborted(signal);
   if (!allowUnreadableRoots) assertReadableRoots(scan);
   schema ??= buildSolutionSchema(scan, { lcid, sideHashes });
 
@@ -366,8 +386,24 @@ const fieldsWithoutProvenance = (schema, name) => tableFields(schema, name, { pr
 export function applySolutionData(
   state = requiredArgument('applySolutionData(state, metadata)', 'a runtime state'),
   metadata = requiredArgument('applySolutionData(state, metadata)', 'the importSolutionData result'),
-  { webApiTables, environmentVariables, connectionReferences, variableLayers, presetLibrary, owned = false } = {},
+  {
+    webApiTables,
+    environmentVariables,
+    connectionReferences,
+    variableLayers,
+    presetLibrary,
+    owned = false,
+    ...unknown
+  } = {},
 ) {
+  assertKnownOptions('applySolutionData(state, metadata, options)', unknown, [
+    'webApiTables',
+    'environmentVariables',
+    'connectionReferences',
+    'variableLayers',
+    'presetLibrary',
+    'owned',
+  ]);
   const input = {
     ...state,
     presets: compactBuiltinPresets(state.presets ?? {}, presetLibrary),

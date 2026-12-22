@@ -1,6 +1,7 @@
 import { printableText } from '../lense/printable.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -241,8 +242,27 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     // top-level page; and the evidence for the expectation. `flow` limits the entry to the flow of that name. A match
     // is reported under expectedPageErrors instead of failing its flow; an entry no flow matched fails the run.
     expectedPageErrors = [],
+    ...unknown
   } = requiredArgument('runAcceptance(options)', 'an options object with localUrl, outputDir and flows'),
 ) {
+  assertKnownOptions('runAcceptance(options)', unknown, [
+    'localUrl',
+    'liveOrigin',
+    'cdpUrl',
+    'outputDir',
+    'flows',
+    'nativeNetworkBaseline',
+    'nativeBrowserDiagnosticBaseline',
+    'channel',
+    'timeout',
+    'navigationCommitReserveMs',
+    'prepareContext',
+    'onNavigationHold',
+    'requires',
+    'strict',
+    'expectedConsole',
+    'expectedPageErrors',
+  ]);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('timeout must be a positive finite number.');
   if (
     navigationCommitReserveMs !== undefined &&

@@ -7,7 +7,7 @@ import chokidar from 'chokidar';
 import { watchOptions } from '../watch-options.mjs';
 import { readLocalFileSync } from '../local-file.mjs';
 import { openBrowser, refreshPages } from '../browser.mjs';
-import { loadDevTargets } from '../config.mjs';
+import { catalogueOptions, loadDevTargets } from '../config.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { urlKey } from '../portal-model.mjs';
 import { compareWebFile } from '../online.mjs';
@@ -869,7 +869,7 @@ export async function develop(args, setup, { open = openBrowser, source = proces
     args.devSelection ??
     (args.mirageTarget
       ? { mode: 'selected', initial: args.mirageTarget, targets: [args.mirageTarget] }
-      : await loadDevTargets(args));
+      : await loadDevTargets(catalogueOptions(args)));
   const config = selection.initial;
   applySetupUrl(selection.targets, setup.url);
   const { startDevSessions } = await import('../dev-sessions.mjs');

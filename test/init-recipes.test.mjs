@@ -31,11 +31,13 @@ test('optional two-site recipe uses production schema and remains inactive with 
   assert.deepEqual(Object.keys(catalogue.sites), ['customer', 'partner']);
   assert.equal(catalogue.sourceRoot, path.join(base, 'checkouts'));
   const customer = resolveMirageConfig(catalogue.sites.customer.mirage, {
-    ...catalogue,
+    configDir: catalogue.configDir,
+    sourceRoot: catalogue.sourceRoot,
     sourceDir: catalogue.sites.customer.sourceDir,
   });
   const partner = resolveMirageConfig(catalogue.sites.partner.mirage, {
-    ...catalogue,
+    configDir: catalogue.configDir,
+    sourceRoot: catalogue.sourceRoot,
     sourceDir: catalogue.sites.partner.sourceDir,
   });
   assert.deepEqual(

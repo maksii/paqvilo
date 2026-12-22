@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { observeDocumentCommits } from './document-commits.mjs';
 import { simulatorBackgroundRequest } from './simulator-background-requests.mjs';
@@ -23,8 +24,9 @@ const safeUrl = (value) => {
  * already observed when the failure occurs; later navigation never repairs a failure. */
 export async function observePageLifecycle(
   page = requiredArgument('observePageLifecycle(page, { origin })', 'a Playwright page'),
-  { origin, maxRecords = 10000, clock = defaultClock } = {},
+  { origin, maxRecords = 10000, clock = defaultClock, ...unknown } = {},
 ) {
+  assertKnownOptions('observePageLifecycle(page, options)', unknown, ['origin', 'maxRecords', 'clock']);
   if (!origin || !['http:', 'https:'].includes(new URL(origin).protocol))
     throw new Error('A valid HTTP origin is required.');
   if (!Number.isSafeInteger(maxRecords) || maxRecords < 1) throw new Error('maxRecords must be a positive integer.');
@@ -181,6 +183,7 @@ export async function observeContextLifecycle(
   context = requiredArgument('observeContextLifecycle(context)', 'a Playwright browser context'),
   options = {},
 ) {
+  assertKnownOptions('observeContextLifecycle(context, options)', options, ['origin', 'maxRecords', 'clock']);
   const clock = options.clock ?? defaultClock;
   const pages = new Map(),
     observers = new Map(),

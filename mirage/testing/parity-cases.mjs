@@ -1,5 +1,6 @@
 // Parity replay cases: validation, building from recorded oracle captures, structural diff and replay.
 // Pure Node built-ins only. Case files live under mirage/test/parity/cases/<surface>/<suite>.json.
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -248,7 +249,8 @@ function historyProblems(history) {
  * @param {{ surface?: string, suite?: string }} [expected] names the file path implies; checked when given
  * @returns {string[]} human-readable problems, empty when valid
  */
-export function validateParityCases(value, { surface, suite } = {}) {
+export function validateParityCases(value, { surface, suite, ...unknown } = {}) {
+  assertKnownOptions('validateParityCases(value, expected)', unknown, ['surface', 'suite']);
   if (!isObject(value)) return ['file must be a JSON object'];
   const problems = Object.keys(value)
     .filter((key) => !TOP_LEVEL_KEYS.has(key))
@@ -564,11 +566,20 @@ function mergeIntoExisting(existing, { surface, suite, oracle, captures, built, 
  * @throws {Error} when captures disagree, a root pointer differs, or an existing case would change unrevised
  */
 export function buildParityCases(
-  { surface, suite, oracle, captures: raw, existing, revise, redact } = requiredArgument(
+  { surface, suite, oracle, captures: raw, existing, revise, redact, ...unknown } = requiredArgument(
     'buildParityCases({ captures })',
     'an options object with at least two captures',
   ),
 ) {
+  assertKnownOptions('buildParityCases(options)', unknown, [
+    'surface',
+    'suite',
+    'oracle',
+    'captures',
+    'existing',
+    'revise',
+    'redact',
+  ]);
   if (!Array.isArray(raw) || raw.length < 2) throw new Error('at least two captures are required');
   if (raw.some((capture) => !Array.isArray(capture?.results))) throw new Error('every capture needs results');
   const terms = redactionTerms(redact);
@@ -644,7 +655,8 @@ function walkDiff(actual, expected, pointer, ctx) {
  *   `actual` at exactly that pointer and a missing key
  * @returns {Array<{ pointer: string, actual: unknown, expected: unknown }>} differences in document order
  */
-export function diffParityOutput(actual, expected, { volatile = [], gaps = [] } = {}) {
+export function diffParityOutput(actual, expected, { volatile = [], gaps = [], ...unknown } = {}) {
+  assertKnownOptions('diffParityOutput(actual, expected, options)', unknown, ['volatile', 'gaps']);
   const ctx = { volatile: new Set(volatile), gaps: new Set(gaps), out: [] };
   walkDiff(toJson(actual), expected, '', ctx);
   return ctx.out;
@@ -737,8 +749,9 @@ async function replayCase(parityCase, run, gap, key, context) {
 export function replayParityCases(
   fileUrlOrPath = requiredArgument('replayParityCases(fileUrlOrPath, run)', 'a case file URL or path'),
   run = requiredArgument('replayParityCases(fileUrlOrPath, run)', 'a run adapter function'),
-  { test = nodeTest, knownGaps = {} } = {},
+  { test = nodeTest, knownGaps = {}, ...unknown } = {},
 ) {
+  assertKnownOptions('replayParityCases(fileUrlOrPath, run, options)', unknown, ['test', 'knownGaps']);
   const file = loadParityCases(fileUrlOrPath);
   const context = Object.freeze({ surface: file.surface, suite: file.suite });
   const ids = new Set(file.cases.map((parityCase) => parityCase.id));
@@ -807,13 +820,16 @@ function adapterRunner(surface, adapter) {
  * @returns {Promise<{ files: number, cases: number }>} case files and cases registered
  * @throws {Error} when an adapter cannot be imported or exports neither `run` nor `open`
  */
-export async function replayParityDirectory({
-  cases = requiredArgument('replayParityDirectory({ cases, adapters })', 'a cases directory'),
-  adapters = requiredArgument('replayParityDirectory({ cases, adapters })', 'an adapters directory'),
-  knownGaps,
-  test = nodeTest,
-  after = nodeAfter,
-} = {}) {
+export async function replayParityDirectory(options = {}) {
+  // Before the required ones: a misspelt `cases` is reported as that, not as missing.
+  assertKnownOptions('replayParityDirectory(options)', options, ['cases', 'adapters', 'knownGaps', 'test', 'after']);
+  const {
+    cases = requiredArgument('replayParityDirectory({ cases, adapters })', 'a cases directory'),
+    adapters = requiredArgument('replayParityDirectory({ cases, adapters })', 'an adapters directory'),
+    knownGaps,
+    test = nodeTest,
+    after = nodeAfter,
+  } = options;
   const adapterDir = toFilePath(adapters);
   const gapDir = knownGaps === undefined ? undefined : toFilePath(knownGaps);
   const files = listCaseFiles(toFilePath(cases));

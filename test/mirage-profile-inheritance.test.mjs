@@ -102,7 +102,7 @@ quick: { extends: api, preStart: [], companionServices: [] }`,
 
 test('the launch opens the inherited start page', async (t) => {
   const { config } = await workspace(t, 'base: { startPath: /a/ }\napi: { extends: base }');
-  const loaded = await loadConfig({ config, site: 'contoso', profile: 'api', mirageLaunch: true });
+  const loaded = await loadConfig({ config, site: 'contoso', profile: 'api' }, process.env, { mirageLaunch: true });
   assert.equal(loaded.site.startPath, '/a/');
 });
 
@@ -162,7 +162,7 @@ test('a profile extends one that another part of the catalogue declares', async 
     assert.deepEqual([profiles.api.startPath, profiles.api.environmentVariables], ['/a/', { x_A: 'one', x_B: 'two' }]);
   }
   const config = await layered(t, { defaults: { base }, profiles: { api } });
-  const loaded = await loadConfig({ config, site: 'contoso', profile: 'api', mirageLaunch: true }, {});
+  const loaded = await loadConfig({ config, site: 'contoso', profile: 'api' }, {}, { mirageLaunch: true });
   assert.equal(loaded.site.startPath, '/a/');
   // A shared default changes for one site only.
   const own = await layeredProfiles(t, { defaults: { base }, profiles: { base: { startPath: '/b/' }, api } });

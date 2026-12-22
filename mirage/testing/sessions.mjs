@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { randomUUID } from 'node:crypto';
 import { runtimeOrigin } from './runtime.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
@@ -132,8 +133,18 @@ export async function createPortalSession(
     fetchImpl = globalThis.fetch,
     timeoutMs = 30000,
     signal,
+    ...unknown
   } = requiredArgument('createPortalSession({ origin })', 'an options object with the runtime origin'),
 ) {
+  assertKnownOptions('createPortalSession(options)', unknown, [
+    'origin',
+    'contactId',
+    'roles',
+    'id',
+    'fetchImpl',
+    'timeoutMs',
+    'signal',
+  ]);
   origin = runtimeOrigin(origin);
   if (
     typeof id !== 'string' ||

@@ -116,13 +116,15 @@ export async function launchSettingsOf(cfg, args, project = null) {
   const own = launchChoices(args, { project, catalogue: cfg.mirageConfig });
   const members = project ? null : cfg.site?.organization?.portals;
   if (!members) return own;
-  const { loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
+  const { catalogueFolders, loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
   const catalogue = loadCatalogue({ config: cfg.configFile, repo: args.repo });
   return combinedLaunchSettings(
     members.map((site) =>
       site === cfg.siteName
         ? own
-        : launchChoices(args, { catalogue: resolveMirageConfig(catalogue.sites[site].mirage, catalogue) }),
+        : launchChoices(args, {
+            catalogue: resolveMirageConfig(catalogue.sites[site].mirage, catalogueFolders(catalogue)),
+          }),
     ),
   );
 }

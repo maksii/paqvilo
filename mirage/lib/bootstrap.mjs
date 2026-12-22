@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { portalField as field } from './importer.mjs';
 import { applyPlatformConfig } from './platform-config.mjs';
@@ -105,8 +106,9 @@ function addImportedPermission(record, { ensure, roles, permissions, importDiagn
  */
 export function initialState(
   portal = requiredArgument('initialState(portal)', 'a portal (the importPortal result)'),
-  { origin, packs, metadata, platform } = {},
+  { origin, packs, metadata, platform, ...unknown } = {},
 ) {
+  assertKnownOptions('initialState(portal, options)', unknown, ['origin', 'packs', 'metadata', 'platform']);
   const mappings = {};
   const tables = {};
   const permissions = [];

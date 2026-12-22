@@ -243,7 +243,7 @@ async function datasetPortal(t, options = {}) {
     if (url.pathname.startsWith('/_services/')) bodies.push({ path: url.pathname, body: request.postDataJSON() });
   });
   if (options.initScript) await page.addInitScript(options.initScript);
-  if (options.signIn) await signInContext(context, app, options.signIn.contactId, options.signIn);
+  if (options.signIn) await signInContext(context, app, options.signIn.contactId, { roles: options.signIn.roles });
   const grid = Promise.withResolvers();
   if (options.checkPending) {
     await page.route('**/_services/entity-grid-data.json/**', (route) => grid.resolve(route), { times: 1 });

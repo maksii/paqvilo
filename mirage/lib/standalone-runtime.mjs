@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { launchRuntimeCompanions } from './runtime-companions.mjs';
 import { startupStop } from './runtime-shutdown.mjs';
 import { liveDataverseSettings } from './live-dataverse-settings.mjs';
+import { firstSignal, throwIfAborted } from './start-signal.mjs';
 import { STATE_CLAIM } from './state-file-claim.mjs';
 import { onProjectCodeFault } from './project-code-watch.mjs';
 import { createRecordCapabilitiesSummary } from './record-capabilities-summary.mjs';
@@ -259,6 +260,8 @@ function profileDefaultLocation({ setup, project }) {
     } catch {
       /* progress observer only */
     }
+    // As in server.mjs: a host that is ready closes through its handle.
+    if (phase !== 'listener-ready') throwIfAborted(options.signal);
   };
   startupPhase('configuration');
   const runtime = runtimeSettings(options.runtime),
@@ -1599,7 +1602,7 @@ function profileDefaultLocation({ setup, project }) {
           ? commit()
           : organizationHost.applyOperationOverrides(operationModes.effective(next), commit);
       };
-      await startup.launch(async (signal) => {
+      await startup.launch(async (stopped) => {
         companions = await launchRuntimeCompanions(
           [
             {
@@ -1622,7 +1625,7 @@ function profileDefaultLocation({ setup, project }) {
             onShutdown: options.onShutdown,
             startupPhase,
             stateDir: options.stateDir,
-            signal,
+            signal: firstSignal(stopped, options.signal),
           },
         );
       });

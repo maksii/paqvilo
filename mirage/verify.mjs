@@ -1,6 +1,7 @@
 import { printableText } from '../lense/printable.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import pathModule from 'node:path';
@@ -558,8 +559,23 @@ export async function verifyParity(
     allowLoopbackLive = false,
     sessionStorageSeeds = {},
     requiredSelectors = [],
+    ...unknown
   } = requiredArgument('verifyParity(options)', 'an options object with localUrl, origin, cdpUrl and outputDir'),
 ) {
+  assertKnownOptions('verifyParity(options)', unknown, [
+    'localUrl',
+    'origin',
+    'cdpUrl',
+    'path',
+    'outputDir',
+    'viewport',
+    'timeout',
+    'readinessTimeout',
+    'settleMs',
+    'allowLoopbackLive',
+    'sessionStorageSeeds',
+    'requiredSelectors',
+  ]);
   const validated = validateParityInputs({
     localUrl,
     origin,

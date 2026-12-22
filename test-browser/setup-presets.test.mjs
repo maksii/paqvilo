@@ -14,9 +14,15 @@ import { startupPresetChoice } from '../mirage/lib/config-keys.mjs';
 import { createSimulator } from '../mirage/api.mjs';
 import { prepareDemo } from '../lense/commands/demo.mjs';
 import { catalogueArgs } from '../lense/commands/mirage.mjs';
-import { loadCatalogue, resolveMirageConfig } from '../lense/config.mjs';
+import { catalogueFolders, loadCatalogue, resolveMirageConfig } from '../lense/config.mjs';
 
 const pageFor = sharedAdminBrowser();
+
+/** The startup preset as options of createSimulator, which has none for where the choice came from. */
+function presetOptions(args, configuration) {
+  const { preset, presetMode, presetConfiguration } = startupPresetChoice(args, configuration);
+  return { preset, presetMode, presetConfiguration };
+}
 
 test('Power Pages startup selection leaves the running data intact and takes effect on restart', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-portal-'));
@@ -28,7 +34,7 @@ test('Power Pages startup selection leaves the running data intact and takes eff
   const start = () => {
     const catalogue = loadCatalogue({ config }, {});
     const site = catalogue.sites.example;
-    const mirageConfig = resolveMirageConfig(site.mirage, catalogue);
+    const mirageConfig = resolveMirageConfig(site.mirage, catalogueFolders(catalogue));
     return createSimulator({
       sourceDir: site.sourceDir,
       solutionRoots: mirageConfig.solutionRoots,
@@ -37,7 +43,7 @@ test('Power Pages startup selection leaves the running data intact and takes eff
       watch: false,
       port: 0,
       stateFile: path.join(directory, 'state.json'),
-      ...startupPresetChoice(catalogueArgs({ mirageConfig }, {}), { catalogue: mirageConfig }),
+      ...presetOptions(catalogueArgs({ mirageConfig }, {}), { catalogue: mirageConfig }),
     });
   };
   const first = await start();
@@ -84,7 +90,7 @@ test('standalone preview uses the saved project startup ID and mode after restar
       port: 0,
       stateFile: path.join(directory, 'state.json'),
       dataverse: { enabled: true, tls: false, tds: { enabled: false } },
-      ...startupPresetChoice({}, { project }),
+      ...presetOptions({}, { project }),
     });
   };
   const first = await start();

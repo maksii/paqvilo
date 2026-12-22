@@ -11,7 +11,7 @@ check the types of pinned exports and verify that compatibility imports share th
 
 | Import                            | Exports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paqvilo/mirage`                  | `createSimulator`, `DataStore`, `DataError`, `readStateFile`, `copyState`, `stateFileHolder`, `initialState`, `discoverSolutionRoots`, `resolveSolutionRoots`, `importSolutionData`, `readSolutionPluginAssemblies`, `applySolutionData`, `migrateScenarioState`, `discoverPacks`, `loadPack`, `presetLibrary`, `createMirageContext`, `loadSourceGraph`, `preflight`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `paqvilo/mirage`                  | `createSimulator`, `DataStore`, `DataError`, `readStateFile`, `copyState`, `stateFileHolder`, `initialState`, `discoverSolutionRoots`, `resolveSolutionRoots`, `importSolutionData`, `readSolutionPluginAssemblies`, `applySolutionData`, `migrateScenarioState`, `discoverPacks`, `loadPack`, `presetLibrary`, `loadProjectConfig`, `createMirageContext`, `loadSourceGraph`, `preflight`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `paqvilo/mirage/acceptance`       | `runAcceptance`, `verifyParity`, `compareReferenceContracts`, `simulatorBackgroundRequest`, `observePageLifecycle`, `observeContextLifecycle`, `observeBrowserPolicyDiagnostics`; browser launch (`browserChannel`, `browserLaunchOptions`, `captureLaunchOptions`, `windowsLaunchOptions`, `BROWSER_HANG_GUARD_MS`, `CHROMIUM_DISABLED_FEATURES`, `CHROMIUM_DEFAULT_DISABLED_FEATURES`); fingerprints and evidence (`sourceFingerprint`, `cachedSourceFingerprint`, `implementationSourceFingerprint`, `cachedImplementationSourceFingerprint`, `stateFingerprint`, `implementationEvidence`, `observedEvidence`); request and navigation classifiers (`reconcileSupersededRead`, `correlateNetworkConsole`, `recordCdpFailure`, `classifyNativeNetworkFailures`, `validateNativeNetworkBaseline`, `classifyNavigationObservations`); runner helpers (`AssetCache`, `validateLivePath`, `decodePagingCookie`, `collectFetchXmlPages`, `escapeXmlAttribute`, `auditQuery`); [rich text](#shell-capture-and-rich-text) (`richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText`, `assertRichText`, `extractManagedRichTextControls`, `findRichTextResource`, `validateRichTextConfiguration`), `observeContext`, `assertLocalRuntime`, `assertReportOutput`, `runBoundedStage` |
 | `paqvilo/mirage/packs`            | `validatePack`, `loadPack`, `discoverPacks`, `presetLibrary`, `presetDescriptor`, `defineLazyPreset`, `bootstrapPresetLibrary`, `compactBuiltinPresets`, `listPresets`, `resolvePreset`, `configurationPresetDiagnostics`, `assertReadOnlyPath`, `DENIED_ROUTE_PATTERNS`, `validatePlan`, `activatePackDeniedRoutes`, `validatePersonaCatalog`, `mergePersonaCatalogs`, `PACK_EXPORTS`, `validatePackExports`, `collectPackExport`, `packProvides` ([data packs](../mirage/docs/data-packs.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `paqvilo/mirage/fixtures`         | `formatMockRecord`, `mergeDataset`, `findDanglingLookups`, `schemaViolations`, `fieldIndexFromMappings`, `schemaFieldIndex`, `formatViolations`, `assertOfflineState`, `readStateFile`, `stateFileFingerprint`, `importPortal`, `createPortalRenderer`, `generateDataset`, `summarizeDataset`, `generateSchemaDeclarations`, `remapDatasetIdentities`, `comparePluginRegistrations`, `comparePermissionModels`, `buildPermissionModel`, `parsePluginDocument`, `importSolutionPlugins`, `inspectFlowExpression`, `evaluateFlowTriggerConditions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -34,7 +34,18 @@ is pinned evidence, so they do not check their arguments.
 when that file does not exist it throws an error with code `CONFIG_NOT_FOUND`. Only a `source` or `project` selection
 without `site` runs without a catalogue.
 
-The three Code Apps entry points ship TypeScript declarations; `codeApps(options?)` is the
+A function that takes an options object refuses a name it does not know with a `TypeError`, before it reads or starts
+anything: `createSimulator(options) does not know the option 'prot' (did you mean 'port'?). It accepts: …`. The message
+lists names only, never a value. This covers `/mirage`, `/mirage/packs`, `/mirage/testing`, `/mirage/acceptance`,
+`/mirage/fixtures` and `/lense`, except `validateNativeNetworkBaseline`, the `capture*Contract` exports and the
+entries of `additionalPortals`. `resolveMirageConfig(raw, where)` takes only `configDir`, `sourceRoot`, `sourceDir` and
+`analysis` in `where`. `loadConfig` and `loadDevTargets` take `checkSource` and `resolveSources` in their third
+argument, not among the selection options.
+
+Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
+in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
+acceptance and testing declarations use the types of `playwright-core`, which Paqvilo installs. The Code Apps entry
+points need `vite` and `@microsoft/power-apps` in your project for theirs. `codeApps(options?)` is the
 development-only Vite plugin for a local Mirage workbench, and the client exports are the typed
 lower-level APIs for application-owned service adapters.
 
@@ -165,6 +176,103 @@ synchronous FetchXML query is checked only after it returns (it stays subject to
 join-row limits). Within one render Mirage reuses planned FetchXML and permission-filtered inputs and
 indexes GUID equality lookups; it does not cache results or skip plug-in calls, and data or identity
 changes invalidate those inputs.
+
+## Start a configured site or project
+
+`createSimulator` starts what `paqvilo mirage serve` starts when you name the configuration instead of its sources:
+
+```js
+import { createSimulator } from 'paqvilo/mirage';
+const simulator = await createSimulator({ config: './paqvilo.config.yml', site: 'my-site', profile: 'dev-companion' });
+const project = await createSimulator({ projectFile: './mirage.project.yml', portalId: 'main' });
+```
+
+| Option                         | Meaning                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `config`, `site`               | Catalogue file and site. Pass both.                                                                                      |
+| `env`, `repo`, `sourceProfile` | As `--env`, `--repo` and `--source-profile`.                                                                             |
+| `profile`                      | ID of a [startup profile](../mirage/docs/data-packs.md#startup-profiles) of the site. Needs a Power Pages site.          |
+| `projectFile`                  | A [Mirage project file](configuration.md#standalone-mirage-projects), as `--project`. `extends` is followed.             |
+| `portalId`                     | The portal of a project with several, as `--portal`. Default: the project's `defaultPortal`. One call starts one portal. |
+
+- A profile applies its preset, datasets, deployment profile, environment variables, operation modes, plug-in rules,
+  Dataverse settings and companion services. `close()` stops the companion services and restores what they changed. An
+  unknown ID fails with the IDs of the site.
+- `startupTimeout`, `preStart` and `nodeHeapMb` belong to the commands that start a runtime. They have no effect here.
+- Any other `createSimulator` option can be added and wins over the configuration. `dataPacks` are added to the configured
+  packs. Beside `profile`, `dataverse` and `environmentVariables` change only the fields you pass, so
+  `dataverse: { port: 0 }` keeps the site's applications.
+- The runtime listens on a free port and keeps its state in memory, also when the configuration sets a port or a state
+  file. Pass `port` and `stateFile` to change that. The state
+  of a runtime started by a command is never used. Pass `stateDir` to record companion processes and to keep their logs.
+- A site of a [shared organization](../mirage/docs/toolkit-integration.md#shared-organizations) starts alone. Add its
+  siblings with `additionalPortals`.
+
+`preflight` takes the same options, except that its `env` stays the environment that `env:NAME` references resolve in.
+`createMirageContext` takes all of them but `profile`. Pass `profile` to the context's `createSimulator`. Without it, a
+context applies no startup preset.
+
+`loadProjectConfig(file, options)` returns the resolved project file: `runtime`, `portals`, `solutions`, `solutionRoots`,
+`references`, `dataPacks`, `diagnostics` and every [project setting](configuration.md#settings-table) such as
+`deploymentProfiles`, `uploadedAssemblies` and `pluginAssemblyBuilds`. A portal's `observed` settings are in its
+`portals` entry. Paths are absolute. `file` is a path or a file URL. `{ checkSources: false }` resolves paths without
+reading them, and `{ allowMissingSolutions: true }` accepts missing Solution folders. An invalid file is refused.
+
+### Cancel a start
+
+`createSimulator`, `createMirageContext`, `preflight` and `importSolutionData` take a `signal`:
+
+```js
+const controller = new AbortController();
+const starting = createSimulator({ sourceDir: './portal', signal: controller.signal });
+controller.abort(new Error('The test run ended'));
+await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reason you gave
+```
+
+- The start ends at its next phase. A wait for a companion service ends at once.
+- Listeners, companion services, file watchers, locks and temporary files of the start are gone when the call rejects.
+  What could not be closed is in `error.cleanupErrors`.
+- The signal cancels only the start. It has no effect on a started runtime: call `close()`.
+- A context does not pass its signal on. Give `context.createSimulator` its own.
+
+## The simulator object
+
+`createSimulator` resolves to an object with the members below. "Power Pages" is the runtime of a portal export,
+"standalone" the one of `runtime.kind` `model-driven` or `dataverse-api`.
+
+| Member                                         | Runtime     | Meaning                                                                                                                                                                      |
+| ---------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                                          | both        | Origin of the runtime, such as `http://127.0.0.1:49152`.                                                                                                                     |
+| `origin`, `port`                               | standalone  | The same origin, and its port.                                                                                                                                               |
+| `adminOrigin`, `adminUrl`                      | both        | Origin and start page of the administration.                                                                                                                                 |
+| `setupUrl`                                     | both        | The setup page.                                                                                                                                                              |
+| `appsOrigin`, `appsUrl`                        | Power Pages | Origin and start page of model-driven, canvas and code apps.                                                                                                                 |
+| `appsToken`                                    | both        | Request token of the app pages.                                                                                                                                              |
+| `csrf`                                         | both        | Administration token: send it as `x-sim-csrf` with a change to `/_sim/api`.                                                                                                  |
+| `portalToken`                                  | Power Pages | Request verification token of the portal pages.                                                                                                                              |
+| `server`, `adminServer`, `appsServer`          | Power Pages | The Node.js HTTP servers.                                                                                                                                                    |
+| `instance`, `identity()`                       | both        | ID, name and start time of the runtime, and its document at `/.well-known/paqvilo`.                                                                                          |
+| `store`                                        | both        | The `DataStore` with the rows. `store.update(table, id, data, { admin: true })` changes one without a permission check.                                                      |
+| `state({ summary })`                           | both        | A copy of the state with the runtime's status. `summary: true` leaves the rows out.                                                                                          |
+| `status()`                                     | standalone  | The status without the state.                                                                                                                                                |
+| `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                       |
+| `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                         |
+| `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                                |
+| `azureEndpoints`                               | both        | The local Azure endpoints with `connectionStrings()`. `null` when they are off.                                                                                              |
+| `identityProvider`                             | both        | Status of the local identity provider.                                                                                                                                       |
+| `live`                                         | both        | The optional read connection to a portal in your browser. `live.status()` describes it.                                                                                      |
+| `trace`                                        | both        | The recorded [traces](design/tracing.md): `query`, `spans`, `tree`, `span`, `ancestry`, `stats`, `export`, `clear`, `settings`, `configure`, `status`, `subscribe`, `flush`. |
+| `signIn(contactId, { roles, browserSession })` | Power Pages | Signs a contact in. Returns `cookieHeader` for the `Cookie` request header and the `identity`; with `browserSession: true` also `setCookie`.                                 |
+| `applyPreset(name)`                            | Power Pages | Applies a preset and waits for it.                                                                                                                                           |
+| `preflight({ scenario, strict })`              | both        | The [preflight report](#preflight) of the running simulator.                                                                                                                 |
+| `reload({ settle })`                           | both        | Reads the sources again.                                                                                                                                                     |
+| `settle()`                                     | both        | Resolves when the queued work has run: asynchronous plug-in steps, web hooks, flows and due jobs.                                                                            |
+| `pendingWork()`                                | both        | Counts what `close()` still waits for.                                                                                                                                       |
+| `close()`                                      | both        | Stops listeners, companion services and queued work, and releases the state file. Always call it.                                                                            |
+| `selectedPluginBuilds()`                       | both        | The plug-in builds in use. Only with `selectedPluginRoot`.                                                                                                                   |
+| `additionalPortals`                            | Power Pages | The simulators of the other portals. Only with the option of the same name.                                                                                                  |
+
+`csrf`, `appsToken`, `portalToken` and `cookieHeader` give access to the runtime. Do not log them.
 
 ## Bind project packs once
 

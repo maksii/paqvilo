@@ -101,6 +101,8 @@ active deployment profile.
 `preflight(options)` from `paqvilo/mirage` returns the same report without exiting. It takes the `createSimulator`
 options (including `connections`, `secrets`, `canvas`, `dataverse`, `projectRoot` and `packs`; already loaded packs go
 in `loadedPacks`) plus `scenario`, `strict`, `env` and `preset`, and needs `sourceDir` or a non-empty `solutionRoots`.
+It can also read a configuration: `config` and `site`, with an optional `profile`, or `projectFile`
+([start a configured site or project](../../docs/public-api.md#start-a-configured-site-or-project)).
 Without either it throws `TypeError`: `preflight(options) requires sourceDir (the exported portal directory) or
 solutionRoots; got <the keys passed>.` For a standalone `runtime.kind` the message names `solutions:` and
 `--solution-root` instead of the portal directory. The command accepts a standalone runtime without Solutions, as `start` does, and

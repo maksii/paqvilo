@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { floatParameterError } from './dataverse-condition-checks.mjs';
 import { parseDataverseDecimalString } from './dataverse-decimal-input.mjs';
 import { remainingPageTop } from './dataverse-top.mjs';
@@ -2110,7 +2111,23 @@ export class DataStore {
     onLockRecovery = null,
     // Receives a STATE_COMPACTION_FAILED diagnostic when an idle rewrite of the state file fails, once until one succeeds.
     onCompactionFailure = null,
+    ...unknown
   } = {}) {
+    assertKnownOptions('new DataStore(options)', unknown, [
+      'file',
+      'state',
+      'presetLibrary',
+      'platform',
+      'persistence',
+      'storageAdapter',
+      'clock',
+      'ids',
+      'unpublished',
+      'deferFirstCheckpoint',
+      'ownedState',
+      'onLockRecovery',
+      'onCompactionFailure',
+    ]);
     this.file = file;
     this.onLockRecovery = onLockRecovery;
     this.onCompactionFailure = onCompactionFailure;

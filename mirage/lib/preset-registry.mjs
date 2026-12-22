@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -409,7 +410,9 @@ export async function discoverPacks({
   explicit = [],
   root = PACKS_ROOT,
   packs: suppliedPacks = [],
+  ...unknown
 } = {}) {
+  assertKnownOptions('discoverPacks(options)', unknown, ['project', 'portal', 'explicit', 'root', 'packs']);
   if (!Array.isArray(suppliedPacks)) throw new Error('packs must be an array');
   const entries = [...(await packModules({ project, explicit, root })), ...suppliedPacks.map((module) => ({ module }))];
   const loaded = new Map();
@@ -487,8 +490,9 @@ export function defineLazyPreset(
   library = requiredArgument('defineLazyPreset(library, id, entry, options)', 'a preset library'),
   id,
   entry,
-  { pack, finish, detached = false } = {},
+  { pack, finish, detached = false, ...unknown } = {},
 ) {
+  assertKnownOptions('defineLazyPreset(library, id, entry, options)', unknown, ['pack', 'finish', 'detached']);
   if (!presetIdPattern.test(id) || reserved.has(id))
     throw new Error(`Invalid preset id '${id}'${pack ? ' in data pack ' + pack : ''}`);
   if (!entry || typeof entry !== 'object')
@@ -573,7 +577,8 @@ export function packPresetEntries(pack, { portal, metadata, options } = {}) {
  * remain lazy getters until first read; `presetDescriptor` lists them without
  * generating records.
  */
-export function presetLibrary({ portal, metadata, packs = [], options } = {}) {
+export function presetLibrary({ portal, metadata, packs = [], options, ...unknown } = {}) {
+  assertKnownOptions('presetLibrary(options)', unknown, ['portal', 'metadata', 'packs', 'options']);
   const library = genericPresets();
   for (const pack of packs) {
     if (!packMatches(pack, portal)) continue;
@@ -595,6 +600,11 @@ export function configurationPresetDiagnostics(
   packOrPacks = requiredArgument('configurationPresetDiagnostics(packOrPacks)', 'a pack or an array of packs'),
   options = {},
 ) {
+  assertKnownOptions('configurationPresetDiagnostics(packOrPacks, options)', options, [
+    'portal',
+    'metadata',
+    'options',
+  ]);
   const packs = Array.isArray(packOrPacks) ? packOrPacks : [packOrPacks];
   const report = configurationPresetReport(packs);
   const diagnostics = [...report.diagnostics],

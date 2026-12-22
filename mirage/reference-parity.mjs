@@ -1,6 +1,7 @@
 import { printableText } from '../lense/printable.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -180,11 +181,22 @@ export function normalizeContract(body, contract) {
     bridge: suppliedBridge,
     localSession,
     localVisitor,
+    ...unknown
   } = requiredArgument(
     'compareReferenceContracts(options)',
     'an options object with localUrl, origin, cdpUrl, contracts and outputDir',
   ),
 ) {
+  assertKnownOptions('compareReferenceContracts(options)', unknown, [
+    'localUrl',
+    'origin',
+    'cdpUrl',
+    'contracts',
+    'outputDir',
+    'bridge',
+    'localSession',
+    'localVisitor',
+  ]);
   const { local, reference } = validateComparisonOrigins(localUrl, origin);
   validateContractPlan(contracts);
   if (!outputDir) throw new Error('Supply an ignored evidence output directory.');

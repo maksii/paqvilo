@@ -1,6 +1,7 @@
 // One registry of recognised data-pack exports. Each row says how an export is shaped
 // (kind), how its keys are normalised (key), how its value is validated (check, throws) and what happens
 // when two packs register the same key (collide). Unknown pack keys produce PACK_EXPORT_UNKNOWN.
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { validateEndpoints } from './extensions.mjs';
 import { choiceMessage } from './runtime-config.mjs';
@@ -276,8 +277,9 @@ const entriesOf = (spec, value) => (spec.entries ? spec.entries(value) : Object.
  */
 export function validatePackExports(
   pack = requiredArgument('validatePackExports(pack)', 'a pack module object'),
-  { strict = false } = {},
+  { strict = false, ...unknownOptions } = {},
 ) {
+  assertKnownOptions('validatePackExports(pack, options)', unknownOptions, ['strict']);
   const unknown = Object.keys(pack).filter((key) => !CORE.includes(key) && !Object.hasOwn(PACK_EXPORTS, key));
   if (unknown.length && strict) throw new Error(`Data pack ${pack.id}: unknown exports ${unknown.join(', ')}`);
   const diagnostics = unknown.map((key) => ({

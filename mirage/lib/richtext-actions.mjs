@@ -1,10 +1,12 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 /** Exercise the visible native editor, then wait for its bound value to commit. */
 export function richTextBody(
   page = requiredArgument('richTextBody(page, field)', 'a Playwright page'),
   field,
-  { mode = 'native' } = {},
+  { mode = 'native', ...unknown } = {},
 ) {
+  assertKnownOptions('richTextBody(page, field, options)', unknown, ['mode']);
   if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error('Rich text field must be a logical field name.');
   const root = `div.control[data-logical-name="${field}"]`;
   if (mode === 'native')
@@ -24,8 +26,9 @@ export function richTextBody(
 export async function resolveRichTextMode(
   page = requiredArgument('resolveRichTextMode(page, field)', 'a Playwright page'),
   field,
-  { timeout = 30000 } = {},
+  { timeout = 30000, ...unknown } = {},
 ) {
+  assertKnownOptions('resolveRichTextMode(page, field, options)', unknown, ['timeout']);
   if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error('Rich text field must be a logical field name.');
   const root = `div.control[data-logical-name="${field}"]`;
   const deadline = Date.now() + timeout;
@@ -44,8 +47,9 @@ export async function resolveRichTextMode(
  */
 export async function settleHostModal(
   frame = requiredArgument('settleHostModal(frame)', 'a Playwright frame'),
-  { timeout = 5000 } = {},
+  { timeout = 5000, ...unknown } = {},
 ) {
+  assertKnownOptions('settleHostModal(frame, options)', unknown, ['timeout']);
   const host = typeof frame.frameElement === 'function' ? await frame.frameElement().catch(() => null) : null;
   if (!host) return;
   await host
@@ -94,6 +98,7 @@ export async function editRichText(
   text,
   options,
 ) {
+  assertKnownOptions('editRichText(page, field, text, options)', options, ['mode']);
   const mode = options?.mode === 'auto' ? await resolveRichTextMode(page, field) : options?.mode;
   const body = await actionBody(page, field, options, mode);
   await body.waitFor({ state: 'visible' });
@@ -154,6 +159,7 @@ export async function assertRichText(
   text,
   options,
 ) {
+  assertKnownOptions('assertRichText(page, field, text, options)', options, ['mode']);
   const mode = options?.mode === 'auto' ? await resolveRichTextMode(page, field) : options?.mode;
   const body = await actionBody(page, field, options, mode);
   await body.waitFor({ state: 'visible' });

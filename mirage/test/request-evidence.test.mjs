@@ -3,6 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reconcileSupersededRead, correlateNetworkConsole, recordCdpFailure } from '../lib/request-evidence.mjs';
 
+// A fixture holds the request and the options of one call.
+const reconcile = ({ request, ...options }) => reconcileSupersededRead(request, options);
+
 test('duplicate CDP failures preserve the first failure and its receipt for one request', () => {
   const startedAt = '2026-10-07T12:00:00.000Z';
   const record = { requestId: 'navigation', startedAt, startedTimestamp: 10 };
@@ -72,7 +75,7 @@ const fixture = () => {
 };
 test('Superseded read needs exact independent server proof, identity, trace and newer completed same-frame document', () => {
   const f = fixture(),
-    proof = reconcileSupersededRead(f.request, f);
+    proof = reconcile(f);
   assert.equal(proof.serverAuditId, 'server');
   assert.equal(proof.browserResponseConsumptionObserved, false);
   assert.equal(proof.browserFinalEventAbsent, true);
@@ -98,7 +101,7 @@ test('Superseded read needs exact independent server proof, identity, trace and 
   ]) {
     const denied = fixture();
     mutate(denied);
-    assert.equal(reconcileSupersededRead(denied.request, denied), null);
+    assert.equal(reconcile(denied), null);
   }
 });
 test('Static orphan requires same actual resource type and URL successfully loaded in replacement document; API never uses this proof', () => {
@@ -115,8 +118,8 @@ test('Static orphan requires same actual resource type and URL successfully load
     status: 200,
     finishedTimestamp: 11,
   });
-  assert.equal(reconcileSupersededRead(f.request, f).proof, 'same-resource-reloaded');
-  assert.equal(reconcileSupersededRead(f.request, f).olderServerCompletionObserved, false);
+  assert.equal(reconcile(f).proof, 'same-resource-reloaded');
+  assert.equal(reconcile(f).olderServerCompletionObserved, false);
   for (const mutate of [
     (f) => (f.cdpRecords[2].status = 404),
     (f) => (f.cdpRecords[2].type = 'Fetch'),
@@ -131,7 +134,7 @@ test('Static orphan requires same actual resource type and URL successfully load
   ]) {
     const copy = structuredClone(f);
     mutate(copy);
-    assert.equal(reconcileSupersededRead(copy.request, copy), null);
+    assert.equal(reconcile(copy), null);
   }
 });
 test('A jQuery script load (XHR with a numeric _ cache-buster) is proven only by its reloaded script or style copy', () => {
@@ -149,7 +152,7 @@ test('A jQuery script load (XHR with a numeric _ cache-buster) is proven only by
     mimeType: 'application/javascript',
     finishedTimestamp: 11,
   });
-  const proof = reconcileSupersededRead(f.request, f);
+  const proof = reconcile(f);
   assert.equal(proof.proof, 'same-resource-reloaded');
   assert.equal(proof.resourceType, 'XHR');
   assert.equal(proof.cacheBusterIgnored, '_');
@@ -177,7 +180,7 @@ test('A jQuery script load (XHR with a numeric _ cache-buster) is proven only by
   ]) {
     const copy = structuredClone(f);
     mutate(copy);
-    assert.equal(reconcileSupersededRead(copy.request, copy), null);
+    assert.equal(reconcile(copy), null);
   }
 });
 test('Old page can issue a read while its replacing document is still loading; completion must follow that read', () => {
@@ -193,9 +196,9 @@ test('Old page can issue a read while its replacing document is still loading; c
     startedAt: '2026-10-07T11:59:59.000Z',
     finishedTimestamp: 9,
   });
-  assert.equal(reconcileSupersededRead(f.request, f).proof, 'exact-server-audit');
+  assert.equal(reconcile(f).proof, 'exact-server-audit');
   f.cdpRecords[1].finishedTimestamp = 10.04;
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
 });
 // A wall clock stepped back between two document loads (lab night medium-20261119 saw ~1 s steps on WSL) makes the later
 // document's wallTime older than the page it replaced: the browser's monotonic timestamps still order them.
@@ -225,7 +228,7 @@ test('A wall clock stepped back before the replacing document still proves the r
   });
   // 'b' starts 100 ms after the read; the clock then steps back 1 s before 'new' starts 200 ms after it.
   f.cdpRecords.push(document('b', 100, 9.6), document('new', 200 - 1000, 9.7));
-  const proof = reconcileSupersededRead(f.request, f);
+  const proof = reconcile(f);
   assert.equal(proof.proof, 'exact-server-audit');
   assert.equal(proof.replacementLoaderId, 'new');
 });
@@ -288,7 +291,7 @@ const childFrameFixture = () => {
 };
 test('A destroyed child frame needs a current frame tree, replaced parent and identical completed child document', () => {
   const f = childFrameFixture();
-  const proof = reconcileSupersededRead(f.request, f);
+  const proof = reconcile(f);
   assert.equal(proof.proof, 'exact-server-audit');
   assert.equal(proof.replacedChildFrame.currentFrameTreeObserved, true);
   assert.equal(proof.browserResponseConsumptionObserved, false);
@@ -309,7 +312,7 @@ test('A destroyed child frame needs a current frame tree, replaced parent and id
   ]) {
     const copy = structuredClone(f);
     mutate(copy);
-    assert.equal(reconcileSupersededRead(copy.request, copy), null);
+    assert.equal(reconcile(copy), null);
   }
 });
 // The runner's request event, its receipt of the CDP send and of frame events, the browser's wallTime and the server's audit
@@ -330,18 +333,18 @@ test("A wall clock stepped between the browser's send and the runner's request e
   });
   // The runner records its request event 20 ms after it received the send, after a 1.2 s backward step.
   Object.assign(f.request, { startedAt: '2026-10-07T11:59:58.820Z', startedTicks: 5020 });
-  assert.equal(reconcileSupersededRead(f.request, f).proof, 'same-resource-reloaded');
+  assert.equal(reconcile(f).proof, 'same-resource-reloaded');
   // Both receipts of one send come through one connection, in either order, at most RECEIPT_SKEW_MS apart.
   f.request.startedTicks = 5000 - RECEIPT_SKEW_MS;
-  assert.equal(reconcileSupersededRead(f.request, f).proof, 'same-resource-reloaded');
+  assert.equal(reconcile(f).proof, 'same-resource-reloaded');
   f.request.startedTicks = 5000 + RECEIPT_SKEW_MS + 1;
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
   f.request.startedTicks = 5000 - RECEIPT_SKEW_MS - 1;
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
   // A second identical pending send inside that bound leaves the read unbound.
   f.request.startedTicks = 5020;
   f.cdpRecords.push({ ...f.cdpRecords[0], requestId: 'twin', observedTicks: 5100 });
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
 });
 test('An abandoned copy of the same read sent 2 s apart is another send, not a second candidate', () => {
   const f = fixture();
@@ -352,7 +355,7 @@ test('An abandoned copy of the same read sent 2 s apart is another send, not a s
     { ...f.cdpRecords[0], requestId: 'aborted-copy', observedTicks: 3000, failure: 'net::ERR_ABORTED' },
     { ...f.cdpRecords[0], requestId: 'abandoned-copy', observedTicks: 7000 },
   );
-  assert.equal(reconcileSupersededRead(f.request, f).requestId, 'xhr');
+  assert.equal(reconcile(f).requestId, 'xhr');
 });
 test('A wall clock stepped back between the child frame attaching and the read keeps the frame attached before the read', () => {
   const f = childFrameFixture();
@@ -368,20 +371,20 @@ test('A wall clock stepped back between the child frame attaching and the read k
       observedTicks: 4500,
     },
   ];
-  assert.equal(reconcileSupersededRead(f.request, f).replacedChildFrame.removedFrameId, 'child-old');
+  assert.equal(reconcile(f).replacedChildFrame.removedFrameId, 'child-old');
   // A frame attached more than 1 s after the read is a different attachment.
   f.frameEvents[0].observedTicks = 6001;
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
 });
 test("The server audit id the browser received binds the audit row whatever the server's wall clock read", () => {
   const f = fixture();
   // The server's wall clock read 1.5 s before the runner's request event: a step between the two readings.
   f.audit.items[0].startedAt = '2026-10-07T11:59:58.500Z';
-  assert.equal(reconcileSupersededRead(f.request, f), null, 'without the audit id only the wall readings link them');
+  assert.equal(reconcile(f), null, 'without the audit id only the wall readings link them');
   f.cdpRecords[0].serverTraceId = 'server';
-  assert.equal(reconcileSupersededRead(f.request, f).serverAuditId, 'server');
+  assert.equal(reconcile(f).serverAuditId, 'server');
   f.cdpRecords[0].serverTraceId = 'other';
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
 });
 test("The host's monotonic clock links the runner's request start to the loopback server's audit start", () => {
   const f = fixture();
@@ -390,33 +393,33 @@ test("The host's monotonic clock links the runner's request start to the loopbac
   f.request.startedHostMs = 80000;
   f.sharedHostClock = true;
   Object.assign(f.audit.items[0], { startedAt: '2026-10-07T11:59:58.510Z', startedHostMs: 80010 });
-  assert.equal(reconcileSupersededRead(f.request, f).serverAuditId, 'server');
+  assert.equal(reconcile(f).serverAuditId, 'server');
   // An honest clock outside the window: the wall and monotonic readings agree that they are 1.5 s apart.
   Object.assign(f.audit.items[0], { startedHostMs: 81500, startedAt: '2026-10-07T12:00:01.500Z' });
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
   f.audit.items[0].startedHostMs = 78500;
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
   // Older audit data without the monotonic reading keeps the wall window.
   delete f.audit.items[0].startedHostMs;
   f.audit.items[0].startedAt = '2026-10-07T12:00:00.010Z';
-  assert.equal(reconcileSupersededRead(f.request, f).serverAuditId, 'server');
+  assert.equal(reconcile(f).serverAuditId, 'server');
 });
 test("Without a proven shared host clock the server's monotonic reading is ignored and the wall window decides", () => {
   const f = fixture();
   // A server in another VM or time namespace: its monotonic reading is unrelated to the runner's.
   f.request.startedHostMs = 80000;
   f.audit.items[0].startedHostMs = 9000000;
-  assert.equal(reconcileSupersededRead(f.request, f).serverAuditId, 'server', 'honest wall clocks 10 ms apart');
+  assert.equal(reconcile(f).serverAuditId, 'server', 'honest wall clocks 10 ms apart');
   f.audit.items[0].startedAt = '2026-10-07T11:59:58.510Z';
-  assert.equal(reconcileSupersededRead(f.request, f), null, 'a stepped wall clock refuses, as without the reading');
+  assert.equal(reconcile(f), null, 'a stepped wall clock refuses, as without the reading');
 });
 test('Observed server trace disambiguates identical reads without relaxing identity or query matching', () => {
   const f = fixture();
   f.cdpRecords[0].serverTraceId = 'server';
   f.audit.items.push({ ...f.audit.items[0], id: 'another' });
-  assert.equal(reconcileSupersededRead(f.request, f).serverAuditId, 'server');
+  assert.equal(reconcile(f).serverAuditId, 'server');
   f.cdpRecords[0].serverTraceId = 'absent';
-  assert.equal(reconcileSupersededRead(f.request, f), null);
+  assert.equal(reconcile(f), null);
 });
 test('Only zero-argument browser HTTP diagnostics correlate; script errors, missing HTTP proof and other resources remain errors', () => {
   const message = {
@@ -452,7 +455,7 @@ test('A portal page read that the replacing document issued again and completed 
     status: 200,
     finishedTimestamp: 12,
   });
-  const proof = reconcileSupersededRead(f.request, f);
+  const proof = reconcile(f);
   assert.equal(proof.proof, 'same-read-reissued');
   assert.equal(proof.reissuedRequestId, 'reissued');
   assert.equal(proof.olderServerCompletionObserved, false);
@@ -470,6 +473,6 @@ test('A portal page read that the replacing document issued again and completed 
   ]) {
     const copy = structuredClone(f);
     mutate(copy);
-    assert.equal(reconcileSupersededRead(copy.request, copy), null);
+    assert.equal(reconcile(copy), null);
   }
 });

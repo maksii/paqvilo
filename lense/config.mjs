@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../mirage/lib/required-argument.mjs';
 import { identityProviderSettings, identityProviderAssets } from '../mirage/lib/identity-provider-settings.mjs';
 // Configuration, from the most general to the most specific:
@@ -40,6 +41,43 @@ import { isLoopbackUrl } from '../mirage/lib/loopback-url.mjs';
 import { checkProfileParents, inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
+
+// What loadCatalogue, loadConfig, loadDevTargets and resolveCatalogue read of their options: each takes the options of one
+// command line, and the catalogue is only the first step of resolving them.
+export const CATALOGUE_OPTIONS = Object.freeze([
+  'config',
+  'cwd',
+  'repo',
+  'site',
+  'env',
+  'url',
+  'portals',
+  'source',
+  'source-profile',
+  'solution-root',
+  'project',
+  'scope',
+  'path',
+  'baseline',
+  'browser',
+  'browser-profile',
+  'headed',
+  'headless',
+  'profile',
+  'profile-directory',
+  'user-data-dir',
+  'cdp-url',
+  'debug-port',
+]);
+
+/** The catalogue options among the parsed options of a command, which has others of its own. */
+export const catalogueOptions = (values) =>
+  Object.fromEntries(
+    CATALOGUE_OPTIONS.filter((name) => Object.hasOwn(values, name)).map((name) => [name, values[name]]),
+  );
+
+/** Where resolveMirageConfig resolves the relative paths of a catalogue's sites. */
+export const catalogueFolders = ({ configDir, sourceRoot }) => ({ configDir, sourceRoot });
 
 /** The command that lists the catalogue's sites and environments, as the user runs it here. */
 const listCommand = (configFile, opts) =>
@@ -392,10 +430,12 @@ function storedCase(file) {
 /**
  * Reads the catalogue (all sites and environments) without selecting one: --config, else `cwd`/paqvilo.config.yml;
  * without either only a --source or --project selection without --site runs, on the sample catalogue's site defaults.
+ * An option it does not know is refused.
  * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
  *   paths resolve against
  */
 export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
+  assertKnownOptions('loadCatalogue(options)', opts, CATALOGUE_OPTIONS);
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
@@ -493,11 +533,12 @@ export function isExtract(dir) {
  */
 export function resolveMirageConfig(
   raw,
-  { configDir, sourceRoot, sourceDir = sourceRoot, analysis } = requiredArgument(
+  { configDir, sourceRoot, sourceDir = sourceRoot, analysis, ...unknown } = requiredArgument(
     'resolveMirageConfig(raw, where)',
     'where: an object with the catalogue folder (configDir) and the portal checkout root (sourceRoot)',
   ),
 ) {
+  assertKnownOptions('resolveMirageConfig(raw, where)', unknown, ['configDir', 'sourceRoot', 'sourceDir', 'analysis']);
   const value = isPlainObject(raw) ? raw : {};
   if (value.presetConfiguration !== undefined && !['data-only', 'apply'].includes(value.presetConfiguration))
     throw configurationError('mirage.presetConfiguration must be data-only or apply');
@@ -525,9 +566,11 @@ export function resolveMirageConfig(
 export async function loadConfig(
   opts = {},
   processEnv = process.env,
-  { checkSource = true, resolveSources = true, browser } = {},
+  { checkSource = true, resolveSources = true, mirageLaunch = false, browser, ...unknown } = {},
 ) {
-  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources, browser });
+  assertKnownOptions('loadConfig(options, env, resolution)', unknown, ['checkSource', 'resolveSources']);
+  assertKnownOptions('loadConfig(options)', opts, CATALOGUE_OPTIONS);
+  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources, mirageLaunch, browser });
 }
 
 /** Resolve only the selected site. Missing worktrees elsewhere must not block startup. */
@@ -702,6 +745,8 @@ export function resolveConfig(
     checkSource = true,
     resolveSources = true,
     devTargets = false,
+    // `mirage dev` and `start`: --profile names a startup profile of the site before a browser profile.
+    mirageLaunch = false,
     browser: projectBrowser,
   } = {},
 ) {
@@ -731,8 +776,8 @@ export function resolveConfig(
 
   // A declared Mirage startup profile is independent of the persistent browser profile.
   // --browser-profile names the browser profile, so --profile beside it can only be a startup profile.
-  const team = opts.mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
-  const startupProfile = team || (opts.mirageLaunch && opts['browser-profile'] !== undefined);
+  const team = mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
+  const startupProfile = team || (mirageLaunch && opts['browser-profile'] !== undefined);
   const browser = browserSettings({
     browser: deepMerge(root.browser, projectBrowser ?? undefined),
     options: startupProfile ? { ...opts, profile: undefined } : opts,
@@ -882,6 +927,8 @@ export async function applyProjectPort(cfg) {
 
 /** Resolve all dev origins once, before any browser or source model is created. */
 export async function loadDevTargets(opts = {}, processEnv = process.env, options = {}) {
+  assertKnownOptions('loadDevTargets(options)', opts, CATALOGUE_OPTIONS);
+  assertKnownOptions('loadDevTargets(options, env, resolution)', options, ['checkSource', 'resolveSources']);
   const selection = resolveDevTargets(loadCatalogue(opts, processEnv), opts, options);
   // The port tells whether a loopback target is the site's own Mirage (lense/panel.mjs servedByLocalMirage). Lense does
   // not run the project, so a project file that does not load leaves the catalogue's port.

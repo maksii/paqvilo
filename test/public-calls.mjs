@@ -1,0 +1,167 @@
+// How to call every public function that takes options with nothing but the options left open. The option tests and the
+// type declaration tests share it, so a function that is added here is checked by both.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+
+// A call that got past the check of its options would use one of these.
+const untouched = new Proxy(
+  {},
+  {
+    get: (_target, key) => (key === 'then' ? undefined : assert.fail(`the call used ${String(key)} of an argument`)),
+  },
+);
+// observeContext looks for these two members before it reads its options.
+const context = { pages: () => assert.fail('the call attached to the context'), newCDPSession: () => null };
+const page = { context: () => assert.fail('the call attached to the page') };
+
+/** By entry point and call: how to call the function with nothing but `options` left open. */
+export const CALLS = {
+  'paqvilo/mirage': {
+    'createSimulator(options)': (api, options) => api.createSimulator(options),
+    'createMirageContext(options)': (api, options) => api.createMirageContext(options),
+    'preflight(options)': (api, options) => api.preflight(options),
+    'new DataStore(options)': (api, options) => new api.DataStore(options),
+    'initialState(portal, options)': (api, options) => api.initialState({ records: [] }, options),
+    'importSolutionData(roots, options)': (api, options) => api.importSolutionData([], options),
+    'applySolutionData(state, metadata, options)': (api, options) => api.applySolutionData({}, {}, options),
+    'readSolutionPluginAssemblies(roots, options)': (api, options) => api.readSolutionPluginAssemblies([], options),
+    'discoverSolutionRoots(sourceDir, options)': (api, options, dir) => api.discoverSolutionRoots(dir, options),
+    'resolveSolutionRoots(options)': (api, options) => api.resolveSolutionRoots(options),
+    'loadSourceGraph(options)': (api, options) => api.loadSourceGraph(options),
+    'discoverPacks(options)': (api, options) => api.discoverPacks(options),
+    'presetLibrary(options)': (api, options) => api.presetLibrary(options),
+    'readStateFile(file, options)': (api, options, dir) => api.readStateFile(path.join(dir, 'state.json'), options),
+    'copyState(from, to, options)': (api, options, dir) =>
+      api.copyState(path.join(dir, 'a.json'), path.join(dir, 'b.json'), options),
+    'migrateScenarioState(current, options)': (api, options) => api.migrateScenarioState({}, options),
+    'loadProjectConfig(configFile, options)': (api, options, dir) =>
+      api.loadProjectConfig(path.join(dir, 'mirage.project.yml'), options),
+  },
+  'paqvilo/mirage/packs': {
+    'activatePackDeniedRoutes(portal, options)': (api, options) => api.activatePackDeniedRoutes({}, options),
+    'assertReadOnlyPath(value, options)': (api, options) => api.assertReadOnlyPath('/', options),
+    'bootstrapPresetLibrary(options)': (api, options) => api.bootstrapPresetLibrary(options),
+    'configurationPresetDiagnostics(packOrPacks, options)': (api, options) =>
+      api.configurationPresetDiagnostics([], options),
+    'defineLazyPreset(library, id, entry, options)': (api, options) =>
+      api.defineLazyPreset({}, 'invented', { name: 'Invented', load: () => ({}) }, options),
+    'listPresets(options)': (api, options) => api.listPresets(options),
+    'mergePersonaCatalogs(primary, fallback, options)': (api, options) =>
+      api.mergePersonaCatalogs(undefined, undefined, options),
+    'resolvePreset(state, name, generatedPresets, context)': (api, options) =>
+      api.resolvePreset({ presets: {} }, 'invented', {}, options),
+    'validatePackExports(pack, options)': (api, options) => api.validatePackExports({}, options),
+  },
+  'paqvilo/mirage/testing': {
+    // Without a configuration it would look for the one of the working folder.
+    'connectRuntime(options)': (api, options, dir) =>
+      api.connectRuntime({ ...options, config: path.join(dir, 'absent.yml') }),
+    'createPortalSession(options)': (api, options) => api.createPortalSession(options),
+    'createPersonaSession(options)': (api, options) => api.createPersonaSession(options),
+    'createPersonaBrowserContext(browser, options)': (api, options) =>
+      api.createPersonaBrowserContext(untouched, options),
+    'runSessionMatrix(options)': (api, options) => api.runSessionMatrix(options),
+    'signInHeaders(simulator, contactId, options)': (api, options) =>
+      api.signInHeaders({ signIn: () => ({ cookieHeader: 'invented' }) }, 'invented', options),
+    'signInContext(context, simulator, contactId, options)': (api, options) =>
+      api.signInContext(untouched, untouched, 'invented', options),
+    'createScheduler(options)': (api, options) => api.createScheduler(options),
+    'diffParityOutput(actual, expected, options)': (api, options) => api.diffParityOutput(1, 1, options),
+    'buildParityCases(options)': (api, options) => api.buildParityCases(options),
+    'validateParityCases(value, expected)': (api, options) => api.validateParityCases({}, options),
+    'replayParityDirectory(options)': (api, options) => api.replayParityDirectory(options),
+    'replayParityCases(fileUrlOrPath, run, options)': (api, options, dir) =>
+      api.replayParityCases(path.join(dir, 'cases', 'invented', 'a.json'), () => null, options),
+    'runStorageContract(test, makeProvider, options)': (api, options) =>
+      api.runStorageContract(
+        () => {},
+        () => assert.fail('the contract made a provider'),
+        options,
+      ),
+  },
+  'paqvilo/mirage/acceptance': {
+    'runAcceptance(options)': (api, options) => api.runAcceptance(options),
+    'verifyParity(options)': (api, options) => api.verifyParity(options),
+    'compareReferenceContracts(options)': (api, options) => api.compareReferenceContracts(options),
+    'observeContextLifecycle(context, options)': (api, options) => api.observeContextLifecycle(untouched, options),
+    'observePageLifecycle(page, options)': (api, options) => api.observePageLifecycle(page, options),
+    'observeBrowserPolicyDiagnostics(page, options)': (api, options) =>
+      api.observeBrowserPolicyDiagnostics(page, options),
+    'observeContext(context, options)': (api, options) => api.observeContext(context, options),
+    'assertReportOutput(file, options)': (api, options, dir) =>
+      api.assertReportOutput(path.join(dir, 'report.json'), options),
+    'runBoundedStage(options)': (api, options) => api.runBoundedStage(options),
+    'browserChannel(options)': (api, options) => api.browserChannel(options),
+    'browserLaunchOptions(options, config)': (api, options) => api.browserLaunchOptions(options),
+    'windowsLaunchOptions(options)': (api, options) => api.windowsLaunchOptions(options),
+    'collectFetchXmlPages(options)': (api, options) => api.collectFetchXmlPages(options),
+    'reconcileSupersededRead(request, options)': (api, options) =>
+      api.reconcileSupersededRead({ method: 'POST' }, options),
+    'richTextBody(page, field, options)': (api, options) => api.richTextBody(untouched, 'x_note', options),
+    'resolveRichTextMode(page, field, options)': (api, options) =>
+      api.resolveRichTextMode(untouched, 'x_note', options),
+    'settleHostModal(frame, options)': (api, options) => api.settleHostModal(untouched, options),
+    'editRichText(page, field, text, options)': (api, options) =>
+      api.editRichText(untouched, 'x_note', 'text', options),
+    'assertRichText(page, field, text, options)': (api, options) =>
+      api.assertRichText(untouched, 'x_note', 'text', options),
+    'new AssetCache(options)': (api, options) => new api.AssetCache(options),
+  },
+  'paqvilo/mirage/fixtures': {
+    'importPortal(sourceDir, options)': (api, options, dir) => api.importPortal(dir, options),
+    'createPortalRenderer(portal, options)': (api, options) => api.createPortalRenderer({}, options),
+    'mergeDataset(state, fragment, options)': (api, options) =>
+      api.mergeDataset({ mappings: {}, permissions: [] }, {}, options),
+    'generateDataset(options)': (api, options) => api.generateDataset(options),
+    'summarizeDataset(options)': (api, options) => api.summarizeDataset(options),
+    'remapDatasetIdentities(fragment, options)': (api, options) => api.remapDatasetIdentities({ tables: {} }, options),
+    'buildPermissionModel(portal, state, options)': (api, options) =>
+      api.buildPermissionModel({ records: [] }, {}, options),
+    'assertOfflineState(stateFile, options)': (api, options, dir) =>
+      api.assertOfflineState(path.join(dir, 'state.json'), options),
+    'evaluateFlowTriggerConditions(definition, options)': (api, options) =>
+      api.evaluateFlowTriggerConditions({}, options),
+    'importSolutionPlugins(layers, options)': (api, options) => api.importSolutionPlugins([], options),
+    'generateSchemaDeclarations(schema, options)': (api, options) =>
+      api.generateSchemaDeclarations({ tables: {} }, options),
+    'schemaViolations(tables, index, options)': (api, options) => api.schemaViolations({}, new Map(), options),
+    'readStateFile(file, options)': (api, options, dir) => api.readStateFile(path.join(dir, 'state.json'), options),
+  },
+  'paqvilo/lense': {
+    'loadCatalogue(options)': (api, options, dir) => api.loadCatalogue(inFolder(options, dir), {}),
+    'loadConfig(options)': (api, options, dir) => api.loadConfig(inFolder(options, dir), {}),
+    'loadConfig(options, env, resolution)': (api, options, dir) => api.loadConfig({ cwd: dir }, {}, options),
+    'loadDevTargets(options)': (api, options, dir) => api.loadDevTargets(inFolder(options, dir), {}),
+    'loadDevTargets(options, env, resolution)': (api, options, dir) => api.loadDevTargets({ cwd: dir }, {}, options),
+    'resolveCatalogue(options)': (api, options, dir) => api.resolveCatalogue(inFolder(options, dir), {}),
+    'resolveMirageConfig(raw, where)': (api, options) => api.resolveMirageConfig({}, options),
+    'analyzeProject(sourceDir, options)': (api, options, dir) => api.analyzeProject(dir, options),
+  },
+};
+/** The catalogue functions read the working folder: an empty one, not the folder the tests run in. */
+const inFolder = (options, dir) => ({ ...options, cwd: dir });
+
+/** An empty folder for the calls that name a file. */
+export async function emptyFolder(t) {
+  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-public-calls-'));
+  ownedFixture(t).remove(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export const failureOf = async (run) => {
+  try {
+    await run();
+    return null;
+  } catch (error) {
+    return error;
+  }
+};
+/** The option names that a refusal lists, or undefined when it lists none. */
+export const acceptedNames = (message) =>
+  / It accepts: (.*)\.$/
+    .exec(message)?.[1]
+    .split(', ')
+    .filter((name) => name);

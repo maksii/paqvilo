@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { createHash } from 'node:crypto';
 import { collectAnalysisInputs, ANALYSIS_LIMITS } from './inventory.mjs';
 import { LIMIT_REASONS } from './limits.mjs';
@@ -124,8 +125,14 @@ function findingLocation(source, field, offset) {
  */
 export function analyzeProject(
   sourceDir,
-  { failOn = 'error', limits = ANALYSIS_LIMITS, limitSources = {}, sourceRoots } = {},
+  { failOn = 'error', limits = ANALYSIS_LIMITS, limitSources = {}, sourceRoots, ...unknown } = {},
 ) {
+  assertKnownOptions('analyzeProject(sourceDir, options)', unknown, [
+    'failOn',
+    'limits',
+    'limitSources',
+    'sourceRoots',
+  ]);
   if (sourceDir === undefined && sourceRoots === undefined)
     throw new TypeError('analyzeProject(sourceDir) requires a source directory (or options.sourceRoots).');
   validateAnalysisPolicy(failOn);

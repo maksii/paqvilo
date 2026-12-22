@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import { runtimeFailure } from './transport-failure.mjs';
 // Shared sign-in helpers for tests and tools that request portal routes as a persona.
@@ -13,6 +14,7 @@ export function signInHeaders(
   contactId,
   options = {},
 ) {
+  assertKnownOptions('signInHeaders(simulator, contactId, options)', options, ['roles', 'browserSession']);
   return { cookie: simulator.signIn(contactId, options).cookieHeader };
 }
 
@@ -27,6 +29,7 @@ export async function signInContext(
   contactId,
   options = {},
 ) {
+  assertKnownOptions('signInContext(context, simulator, contactId, options)', options, ['roles']);
   let response;
   try {
     response = await context.request.post(`${simulator.url}/_sim/api/session/sign-in`, {

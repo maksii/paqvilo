@@ -37,7 +37,7 @@ test('catalogue API joins pack/state entries, native groups work without JavaScr
   assert.equal(saved.response.status, 200);
   assert.equal(saved.value.personas.find((p) => p.key === 'person-1').label, 'Local label');
   await app.close();
-  const restarted = await createSimulator({ ...f, stateFile: f.stateFile, packs: [f.pack], watch: false });
+  const restarted = await createSimulator({ ...f.options, initial: f.initial, packs: [f.pack], watch: false });
   f.onCleanup(() => restarted.close());
   const again = await fetch(restarted.url + '/_sim/api/personas').then((r) => r.json());
   assert.equal(again.personas.find((p) => p.key === 'person-1').label, 'Local label');

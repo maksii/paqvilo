@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { loadCatalogue, resolveConfig, mirageOnlySite } from './config.mjs';
+import { CATALOGUE_OPTIONS, loadCatalogue, resolveConfig, mirageOnlySite } from './config.mjs';
+import { assertKnownOptions } from '../mirage/lib/known-options.mjs';
 import { catalogueStateFile } from '../mirage/lib/source-state.mjs';
 import { resolveSolutionRoots } from '../mirage/lib/solution-roots.mjs';
 import { loadProjectConfig, projectStateFile } from '../mirage/lib/project-config.mjs';
@@ -7,6 +8,7 @@ import { DEFAULT_PORT, miragePaths } from './commands/mirage.mjs';
 
 /** JSON-safe resolved paths and provenance; no browser discovery or credentials. */
 export async function resolveCatalogue(options = {}, processEnv = process.env) {
+  assertKnownOptions('resolveCatalogue(options)', options, CATALOGUE_OPTIONS);
   return catalogueReport(loadCatalogue(options, processEnv), options);
 }
 

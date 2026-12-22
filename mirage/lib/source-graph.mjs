@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { canvasRenderingGaps } from './canvas-rendering.mjs';
 // Read-only index over the sources the existing loaders already produced (Solution scan, schema, metadata, workflows,
 // optional portal). Nothing is re-read or rewritten; consumers ask the graph which source of a component is in effect
@@ -808,7 +809,15 @@ export async function loadSourceGraph({
   sourceDir = null,
   lcid = 1033,
   bindings,
+  ...unknown
 } = {}) {
+  assertKnownOptions('loadSourceGraph(options)', unknown, [
+    'solutionRoots',
+    'solutionOrder',
+    'sourceDir',
+    'lcid',
+    'bindings',
+  ]);
   const sources = await loadOrganizationSources({ solutionRoots, solutionOrder, lcid });
   const portal = sourceDir ? await (await import('./importer.mjs')).importPortal(sourceDir, { lcid }) : null;
   return buildSourceGraph({ ...sources, portal, bindings });

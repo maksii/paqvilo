@@ -1,4 +1,4 @@
-import { CONFIGURATION_ERROR_CODES, loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
+import { CONFIGURATION_ERROR_CODES, catalogueOptions, loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
 import { analyzeProject, validateAnalysisPolicy } from '../analysis/index.mjs';
 import { analysisLabelPath, analysisLabelRoots } from '../analysis/inventory.mjs';
 import {
@@ -187,7 +187,7 @@ export function analysisFailure(analysis) {
 
 function analysisSiteArgs(catalogue, site, args) {
   return {
-    ...args,
+    ...catalogueOptions(args),
     site,
     ...(args.all
       ? { env: catalogue.sites[site].defaultEnv ?? Object.keys(catalogue.sites[site].environments)[0] }
@@ -326,7 +326,7 @@ function checkEnvironmentOption(catalogue, args) {
 
 async function catalogueAnalysisReports(args, failOn) {
   const reports = [];
-  const catalogue = loadCatalogue(args);
+  const catalogue = loadCatalogue(catalogueOptions(args));
   if (args.site && !Object.hasOwn(catalogue.sites, args.site))
     throw Object.assign(new Error('Unknown site selected for static analysis.'), { code: 'invalid_argument' });
   checkEnvironmentOption(catalogue, args);

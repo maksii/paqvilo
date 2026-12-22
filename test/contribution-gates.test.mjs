@@ -878,6 +878,15 @@ test('literal and package imports expand suites while isolated overlays remain L
   assert.deepEqual(suitesForScope(completeScope(['unclassified/file.mjs'], { root })), ['lense', 'mirage', 'examples']);
 });
 
+test('a package import selects its suite when the entry also names type declarations', (t) => {
+  const { root, write } = fixture(t);
+  const entry = { types: './lense/api.d.mts', default: './lense/api.mjs' };
+  write('package.json', JSON.stringify({ name: 'paqvilo', exports: { './lense': entry } }));
+  write('lense/api.mjs', 'export const value = 1;');
+  write('examples/project/test/api.test.mjs', "import { value } from 'paqvilo/lense';");
+  assert.deepEqual(suitesForScope(completeScope(['lense/api.mjs'], { root })), ['lense', 'examples']);
+});
+
 test('the shared browser bootstrap and its dependencies select every browser suite', () => {
   const suites = (file) => suitesForScope(classifyCheckout([file]));
   const all = ['lense', 'mirage', 'examples'];

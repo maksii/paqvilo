@@ -77,7 +77,7 @@ test('with --portals all a startup profile named mirage starts on its own site, 
 test('--browser-profile names the browser profile beside a startup profile', async (t) => {
   const fx = await fixture(t);
   const load = (options) =>
-    loadConfig({ config: fx.configFile, site: 'portal', env: 'dev', mirageLaunch: true, ...options }, {});
+    loadConfig({ config: fx.configFile, site: 'portal', env: 'dev', ...options }, {}, { mirageLaunch: true });
   assert.equal((await load({ 'browser-profile': 'mirage' })).browser.profile, 'mirage');
   assert.equal((await load({ 'browser-profile': 'mirage', profile: 'team-a' })).browser.profile, 'mirage');
   assert.equal((await load({ 'browser-profile': 'review', profile: 'other' })).browser.profile, 'review');

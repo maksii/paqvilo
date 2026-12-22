@@ -28,3 +28,14 @@ export function requireRuntimeSources(call, options, { solutionRoots = false } =
   }
   return options;
 }
+
+const CONFIGURATION_SELECTORS = ['config', 'site', 'sourceProfile', 'projectFile', 'portalId', 'profile'];
+
+/** Whether options select a catalogue site or a project file instead of naming their sources. */
+export function selectsConfiguration(options) {
+  return (
+    options !== null &&
+    typeof options === 'object' &&
+    CONFIGURATION_SELECTORS.some((name) => options[name] !== undefined && options[name] !== null)
+  );
+}

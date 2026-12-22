@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { orderedMap as mapLimit } from '../../lense/async-map.mjs';
 import { directoryFiles } from '../../lense/directory-files.mjs';
@@ -676,8 +677,19 @@ function effectiveProfileChanges(changes, profile) {
     recordOverrides = {},
     // Internal: the patches the pages modules of this import have computed, by file.
     modulePatches = new Map(),
+    ...unknown
   } = {},
 ) {
+  assertKnownOptions('importPortal(sourceDir, options)', unknown, [
+    'languageId',
+    'lcid',
+    'deploymentProfile',
+    'deploymentProfileFile',
+    'dataModel',
+    'cache',
+    'git',
+    'recordOverrides',
+  ]);
   // A pages module sees the portal as the export and the profile files before it make it. Each module runs once per import.
   const options = { languageId, lcid, dataModel: requestedDataModel, cache, sources, git, modulePatches };
   const requestedDir = sourceDir;

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DEV_PROBLEM_MATCHER, STANDALONE_PROBLEM_MATCHER } from './dev-messages.mjs';
 import { assertScaffoldPath } from './scaffold.mjs';
-import { loadCatalogue, resolveMirageConfig } from './config.mjs';
+import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
 import { resolveCatalogue } from './resolved-catalogue.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import {
@@ -148,7 +148,10 @@ async function deploymentFolders(catalogue, resolved) {
       for (const paths of Object.values(sections)) for (const file of [].concat(paths)) files.add(file); // NOSONAR: preserve concat spreading semantics
   };
   for (const site of resolved.sites) {
-    const mirage = resolveMirageConfig(catalogue.sites[site.name].mirage, { ...catalogue, sourceDir: site.sourceDir });
+    const mirage = resolveMirageConfig(catalogue.sites[site.name].mirage, {
+      ...catalogueFolders(catalogue),
+      sourceDir: site.sourceDir,
+    });
     add(mirage.deploymentProfiles);
     if (mirage.project) {
       if (!projects.has(mirage.project)) projects.set(mirage.project, loadProjectConfig(mirage.project));

@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { sourceBinding } from '../lib/source-state.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import path from 'node:path';
@@ -157,7 +158,19 @@ export async function connectRuntime({
   project,
   fetchImpl = globalThis.fetch,
   timeoutMs = 30000,
+  ...unknown
 } = {}) {
+  assertKnownOptions('connectRuntime(options)', unknown, [
+    'origin',
+    'config',
+    'site',
+    'env',
+    'repo',
+    'sourceProfile',
+    'project',
+    'fetchImpl',
+    'timeoutMs',
+  ]);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)
     throw new Error('timeoutMs must be an integer from 0 to 2147483647 (0 disables the client timeout)');
   let cfg;

@@ -1,0 +1,115 @@
+// @test-kind contract: every public function refuses an option it does not know, before it reads, starts or requests anything
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { MIRAGE_SETTINGS } from '../mirage/lib/config-keys.mjs';
+import { PREFLIGHT_OPTIONS, SIMULATOR_OPTIONS } from '../mirage/lib/runtime-option-names.mjs';
+import { acceptedNames, CALLS, emptyFolder, failureOf } from './public-calls.mjs';
+
+for (const [entry, calls] of Object.entries(CALLS))
+  test(`every options object of ${entry} is checked, and each accepted name passes the check`, async (t) => {
+    const api = await import(entry);
+    const dir = await emptyFolder(t);
+    const problems = [];
+    for (const [call, run] of Object.entries(calls)) {
+      const refused = await failureOf(() => run(api, { __typo: 'a value that no message shows' }, dir));
+      if (!(refused instanceof TypeError) || !refused.message.startsWith(`${call} does not know the option '__typo'`)) {
+        problems.push(`${call}: ${refused ?? 'accepted __typo'}`);
+        continue;
+      }
+      assert.doesNotMatch(refused.message, /a value that no message shows/);
+      const names = acceptedNames(refused.message);
+      if (!names) problems.push(`${call}: names no accepted option: ${refused.message}`);
+      const all = Object.fromEntries((names ?? []).map((name) => [name, undefined]));
+      const accepted = await failureOf(() => run(api, all, dir));
+      if (/does not know the option/.test(accepted?.message)) problems.push(`${call}: ${accepted.message}`);
+    }
+    assert.deepEqual(problems, []);
+  });
+
+test('a misspelt option names the function, the option and the nearest accepted name', async () => {
+  const { createMirageContext, createSimulator, preflight } = await import('paqvilo/mirage');
+  const { connectRuntime, createPortalSession } = await import('paqvilo/mirage/testing');
+  const refusal = async (run) => {
+    const error = await failureOf(run);
+    assert.ok(error instanceof TypeError, String(error));
+    return error.message;
+  };
+  assert.match(
+    await refusal(() => createMirageContext({ cofig: 'paqvilo.config.yml', sites: 'contoso' })),
+    /^createMirageContext\(options\) does not know the option 'cofig' \(did you mean 'config'\?\), 'sites' \(did you mean 'site'\?\)\./,
+  );
+  assert.match(
+    await refusal(() => preflight({ sourceDir: 'portal', scenaro: 'review' })),
+    /^preflight\(options\) does not know the option 'scenaro' \(did you mean 'scenario'\?\)\./,
+  );
+  assert.match(
+    await refusal(() => createSimulator({ sourceDir: 'portal', prot: 0, stateFil: 'state.json' })),
+    /^createSimulator\(options\) does not know the option 'prot' \(did you mean 'port'\?\), 'stateFil' \(did you mean 'stateFile'\?\)\./,
+  );
+  assert.match(
+    await refusal(() => connectRuntime({ origin: 'http://127.0.0.1:1', __typo: true })),
+    /^connectRuntime\(options\) does not know the option '__typo'\./,
+  );
+  assert.match(
+    await refusal(() => createPortalSession({ origin: 'http://127.0.0.1:1', contact: 'invented' })),
+    /^createPortalSession\(options\) does not know the option 'contact' \(did you mean 'contactId'\?\)\./,
+  );
+});
+
+test('the functions of a context check their options as the public ones do', async () => {
+  const { createMirageContext } = await import('paqvilo/mirage');
+  const context = await createMirageContext();
+  for (const [call, run] of [
+    ['createSimulator(options)', () => context.createSimulator({ prot: 0 })],
+    ['new DataStore(options)', () => new context.DataStore({ fil: 'state.json' })],
+    ['initialState(portal, options)', () => context.initialState({ records: [] }, { orign: null })],
+    ['applySolutionData(state, metadata, options)', () => context.applySolutionData({}, {}, { ownd: true })],
+    ['migrateScenarioState(current, options)', () => context.migrateScenarioState({}, { latst: null })],
+    ['activatePackDeniedRoutes(portal, options)', () => context.activatePackDeniedRoutes({}, { fils: [] })],
+  ]) {
+    const error = await failureOf(run);
+    assert.ok(error instanceof TypeError, `${call}: ${error}`);
+    assert.ok(error.message.startsWith(`${call} does not know the option `), error.message);
+  }
+});
+
+test('createSimulator and preflight accept the option of every registered setting', () => {
+  // `option: null` belongs to the launcher; a dotted option is a field of the option before the dot.
+  const options = Object.entries(MIRAGE_SETTINGS)
+    .filter(([, row]) => row.option !== null)
+    .map(([key, row]) => (row.option ?? key).split('.')[0]);
+  assert.ok(options.length > 20);
+  assert.deepEqual(
+    options.filter((name) => !SIMULATOR_OPTIONS.includes(name)),
+    [],
+  );
+  assert.deepEqual(
+    SIMULATOR_OPTIONS.filter((name) => !PREFLIGHT_OPTIONS.includes(name)),
+    [],
+  );
+});
+
+// @test-kind tooling: the accepted launch options follow the pinned Playwright, whose type declarations list them
+test('the launch options are those of the pinned Playwright', async () => {
+  const { browserLaunchOptions } = await import('paqvilo/mirage/acceptance');
+  const refused = await failureOf(() => browserLaunchOptions({ __typo: true }));
+  const types = fs.readFileSync(new URL('../node_modules/playwright-core/types/types.d.ts', import.meta.url), 'utf8');
+  // The option names stand at one indentation inside the block that `start` opens.
+  const namesOf = (start, indent) => {
+    const from = types.indexOf(start);
+    assert.notEqual(from, -1, start);
+    const lines = types.slice(from).split('\n').slice(1);
+    const end = lines.findIndex((line) => line.startsWith(`${indent.slice(2)}}`));
+    return lines
+      .slice(0, end)
+      .map((line) => new RegExp(`^${indent}(\\w+)\\??:`).exec(line)?.[1])
+      .filter(Boolean);
+  };
+  const expected = new Set([
+    ...namesOf('export interface LaunchOptions {', '  '),
+    ...namesOf('launchPersistentContext(userDataDir: string, options?: {', '    '),
+  ]);
+  assert.ok(expected.has('headless') && expected.has('viewport'));
+  assert.deepEqual(acceptedNames(refused.message).sort(), [...expected].sort());
+});

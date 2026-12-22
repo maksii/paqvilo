@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -1130,8 +1131,9 @@ const registeredToken = (assembly) =>
  */
 export async function readSolutionPluginAssemblies(
   roots = requiredArgument('readSolutionPluginAssemblies(roots)', 'a Solution folder or ZIP, or a list of them'),
-  { order = 'explicit' } = {},
+  { order = 'explicit', ...unknown } = {},
 ) {
+  assertKnownOptions('readSolutionPluginAssemblies(roots, options)', unknown, ['order']);
   const scan = await scanSolutionSources([roots].flat(), { order });
   try {
     return importSolutionPlugins(scan.layers)

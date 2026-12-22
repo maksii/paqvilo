@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { DataError } from './data-error.mjs';
 import { logicAppsCall, logicAppsInputs, logicAppsParameters } from './flow-logic-apps.mjs';
 import { randomUUID, createHash } from 'node:crypto';
@@ -1425,7 +1426,8 @@ function unsupportedActionExpressions(action, key) {
   );
 }
 
-export function evaluateFlowTriggerConditions(definition, { input, parameters = {}, store = null } = {}) {
+export function evaluateFlowTriggerConditions(definition, { input, parameters = {}, store = null, ...unknown } = {}) {
+  assertKnownOptions('evaluateFlowTriggerConditions(definition, options)', unknown, ['input', 'parameters', 'store']);
   const trigger = Object.values(definition?.triggers ?? {})[0],
     errors = inspectTriggerConditions(trigger);
   if (errors.length) fail(errors.join(' '));

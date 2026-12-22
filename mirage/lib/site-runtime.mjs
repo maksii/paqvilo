@@ -1,6 +1,6 @@
 // The running runtime of a catalogue site that serves no portal. connectRuntime() finds a portal's runtime by its source
 // folder; a standalone runtime has none, so it is found by the site its identity document names.
-import { loadCatalogue } from '../../lense/config.mjs';
+import { catalogueOptions, loadCatalogue } from '../../lense/config.mjs';
 import { discoveries, miragePaths } from '../../lense/commands/mirage.mjs';
 import { identifyMirage } from '../../lense/mirage-identity.mjs';
 import { standaloneCatalogueConfiguration } from '../../lense/standalone-mirage.mjs';
@@ -10,7 +10,7 @@ const selectedSite = ({ settings, root, sites }, site) =>
 
 /** The origin of the running standalone runtime of the selected catalogue site; undefined for a site with a portal. */
 export async function standaloneSiteOrigin(selection) {
-  const catalogue = loadCatalogue(selection);
+  const catalogue = loadCatalogue(catalogueOptions(selection));
   const name = selectedSite(catalogue, selection.site);
   const kind = catalogue.sites[name]?.mirage?.runtime?.kind;
   if (!kind || kind === 'power-pages') return undefined;

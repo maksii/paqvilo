@@ -1,0 +1,346 @@
+// Type declarations of `paqvilo/mirage/acceptance` (docs/public-api.md). test/public-types.test.mjs compares them with
+// the exports and the accepted option names.
+import type { BrowserContext, BrowserType, Frame, LaunchOptions, Locator, Page } from 'playwright-core';
+import type { Diagnostic, JsonObject, Portal } from './api.mjs';
+import type { PortalSession } from './testing.mjs';
+
+type Fetch = typeof globalThis.fetch;
+type Environment = Record<string, string | undefined>;
+
+/** Launch options of Playwright, for a browser and for a persistent context. */
+export type BrowserLaunchOptions = LaunchOptions & NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]>;
+/** The browser of owned runs: `PAQVILO_BROWSER`, else Edge on Windows and Chromium elsewhere. */
+export function browserChannel(options?: { platform?: string; env?: Environment }): string;
+export function browserLaunchOptions(
+  options?: BrowserLaunchOptions,
+  config?: { platform?: string; env?: Environment },
+): BrowserLaunchOptions;
+export function windowsLaunchOptions(options?: BrowserLaunchOptions): BrowserLaunchOptions;
+/** Launch options of an anonymous capture with a debugging port. */
+export function captureLaunchOptions(channel: string, port: number, platform?: string): LaunchOptions;
+export const BROWSER_HANG_GUARD_MS: number;
+export const CHROMIUM_DISABLED_FEATURES: readonly string[];
+export const CHROMIUM_DEFAULT_DISABLED_FEATURES: string;
+
+export interface AcceptanceFlow extends JsonObject {
+  name: string;
+}
+export interface ExpectedConsoleMessage {
+  message: string;
+  evidence: string;
+  id?: string;
+}
+export interface ExpectedPageError {
+  message: string;
+  /** Served path of the script in the top stack frame. */
+  script?: string;
+  /** Exported source file, when the top stack frame names it. */
+  sourceFile?: string;
+  page: string;
+  evidence: string;
+  flow?: string;
+  id?: string;
+}
+export interface AcceptanceResult extends JsonObject {
+  passed: boolean;
+  evidenceDirectory: string;
+  flows: JsonObject[];
+}
+/** Runs the flows in a browser of its own and writes the evidence. */
+export function runAcceptance(options: {
+  localUrl: string;
+  /** Origin of the reference site for a comparison. */
+  liveOrigin?: string;
+  cdpUrl?: string;
+  outputDir: string;
+  flows: AcceptanceFlow[];
+  nativeNetworkBaseline?: JsonObject | null;
+  nativeBrowserDiagnosticBaseline?: JsonObject | null;
+  channel?: string;
+  timeout?: number;
+  navigationCommitReserveMs?: number;
+  /** Runs on the local browser context before the flows. */
+  prepareContext?: ((context: BrowserContext) => unknown) | null;
+  onNavigationHold?: ((hold: any) => unknown) | null;
+  /** Capabilities that the flows need, as IDs or patterns. */
+  requires?: string[] | null;
+  strict?: boolean;
+  expectedConsole?: ExpectedConsoleMessage[];
+  expectedPageErrors?: ExpectedPageError[];
+}): Promise<AcceptanceResult>;
+/** True for the lifecycle requests of the runtime, which are not portal work. */
+export function simulatorBackgroundRequest(value: string, origin: string): boolean;
+
+/** Compares one page with the reference site. It only reads. */
+export function verifyParity(options: {
+  localUrl: string;
+  origin: string;
+  cdpUrl: string;
+  path?: string;
+  outputDir: string;
+  viewport?: { width: number; height: number };
+  timeout?: number;
+  readinessTimeout?: number;
+  settleMs?: number;
+  allowLoopbackLive?: boolean;
+  sessionStorageSeeds?: Record<string, string>;
+  requiredSelectors?: string[];
+}): Promise<JsonObject & { passed: boolean; verified: boolean; differences: JsonObject[] }>;
+/** Compares the answers of explicit GET contracts. */
+export function compareReferenceContracts(options: {
+  localUrl: string;
+  origin: string;
+  cdpUrl: string;
+  contracts: (JsonObject & { id: string; path: string })[];
+  outputDir: string;
+  bridge?: any;
+  /** Pass `localSession` or `localVisitor`. */
+  localSession?: PortalSession;
+  localVisitor?: JsonObject;
+}): Promise<JsonObject & { passed: boolean; contracts: JsonObject[] }>;
+
+export interface SettleOptions {
+  timeout?: number;
+  quietMs?: number;
+  pollMs?: number;
+}
+export interface PageObservation {
+  requests: JsonObject[];
+  overflow: boolean;
+  disposed: boolean;
+  closed: boolean;
+  pendingRequests: JsonObject[];
+  supersededReads: JsonObject[];
+  failures: JsonObject[];
+}
+export type SettledPage = PageObservation & { settled: boolean; passed: boolean; waitedMs: number };
+interface LifecycleOptions {
+  origin: string;
+  maxRecords?: number;
+  clock?: {
+    now(): number;
+    setTimeout(callback: () => void, delayMs: number): any;
+    clearTimeout(timer: any): void;
+  };
+}
+/** Observes a page. Attach before the navigation. */
+export function observePageLifecycle(
+  page: Page,
+  options: LifecycleOptions,
+): Promise<{
+  snapshot(): PageObservation;
+  settle(options?: SettleOptions): Promise<SettledPage>;
+  dispose(): Promise<void>;
+}>;
+/** Observes the present and future pages of a context. */
+export function observeContextLifecycle(
+  context: BrowserContext,
+  options: LifecycleOptions,
+): Promise<{
+  /** Await it after you create a page and before you navigate it. */
+  ready(): Promise<void>;
+  settle(options?: SettleOptions): Promise<JsonObject & { settled: boolean; passed: boolean; waitedMs: number }>;
+  dispose(): Promise<void>;
+}>;
+/** Observes the policy diagnostics of a page. Attach before the navigation. */
+export function observeBrowserPolicyDiagnostics(
+  page: Page,
+  options: { origin: string; capturedAssets?: JsonObject[] },
+): Promise<{
+  report(): Promise<{
+    version: 1;
+    origin: string;
+    browser: any;
+    observedAt: string;
+    overflow: boolean;
+    diagnostics: JsonObject[];
+  }>;
+  dispose(): Promise<void>;
+}>;
+
+/** Static files of one origin, by content digest. */
+export class AssetCache {
+  constructor(options: { directory: string; origin?: string | null; fetchImpl?: Fetch });
+  readonly directory: string;
+  readonly origin: string | null;
+  /** Reads the manifest. Call it first. */
+  init(): Promise<this>;
+  manifest(): { version: 1; assets: JsonObject[] };
+  save(): Promise<unknown>;
+  /** Publishes the captured files together, or none of them. */
+  transaction<T>(
+    capture: (cache: AssetCache) => Promise<T>,
+    options?: { accept?: (result: T) => boolean; publish?: (result: T) => unknown },
+  ): Promise<T>;
+  capture(
+    paths: string[],
+    bridge: any,
+    options?: { observedAspNetScripts?: any; expectedContentType?: string },
+  ): Promise<JsonObject>;
+  captureOfficeFonts(urls: string[], options?: { portalOrigin?: string | null }): Promise<JsonObject>;
+  capturePublic(paths: string[], options?: { portalOrigin?: string | null; recursive?: boolean }): Promise<JsonObject>;
+  capturePublicAlias(
+    alias: { sourcePath: string; targetPath: string; requiredCodepoints?: number[] },
+    options?: { portalOrigin?: string | null },
+  ): Promise<JsonObject>;
+  /** The cached answer of a path, or null. */
+  get(
+    path: string,
+    options?: { origin?: string | null },
+  ): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array } | null>;
+  clear(): Promise<void>;
+}
+
+/** Refuses a path that can leave the portal or reach its administration. Returns the path. */
+export function validateLivePath(pathname: string): string;
+export function decodePagingCookie(value: string | null | undefined): string | null;
+/** Reads every page. It throws for a partial or repeated page. */
+export function collectFetchXmlPages(options: {
+  readPage(request: { page: number; cookie: string | null; pageSize: number }): Promise<{
+    entities: JsonObject[];
+    more_records?: boolean;
+    paging_cookie?: string | null;
+  }>;
+  idColumn: string;
+  pageSize?: number;
+  maxPages?: number;
+  simplePaging?: boolean;
+}): Promise<{ records: JsonObject[]; pages: JsonObject[]; complete: true }>;
+export function escapeXmlAttribute(value: unknown): string;
+/** Query values without secrets, in the form they were given in. */
+export function auditQuery(value: unknown): any;
+
+export type RichTextMode = 'native' | 'adapter';
+export function richTextBody(page: Page | Frame, field: string, options?: { mode?: RichTextMode }): Locator;
+export function resolveRichTextMode(
+  page: Page | Frame,
+  field: string,
+  options?: { timeout?: number },
+): Promise<RichTextMode>;
+/** Waits until the modal that shows the frame has finished opening. */
+export function settleHostModal(frame: Frame | Page, options?: { timeout?: number }): Promise<void>;
+/** Edits a rich text control and returns the mode that was used. */
+export function editRichText(
+  page: Page | Frame,
+  field: string,
+  text: string,
+  options?: { mode?: RichTextMode | 'auto' },
+): Promise<RichTextMode>;
+export function assertRichText(
+  page: Page | Frame,
+  field: string,
+  text: string,
+  options?: { mode?: RichTextMode | 'auto' },
+): Promise<unknown>;
+export function extractManagedRichTextControls(html: string): {
+  managedControls: JsonObject;
+  frameResources: any[];
+  diagnostics: Diagnostic[];
+};
+export function findRichTextResource(portal: Portal, configUrl: string): JsonObject | undefined;
+/** Accepts configuration JSON only, never a script. */
+export function validateRichTextConfiguration(bytes: string | Uint8Array): JsonObject;
+
+export function stateFingerprint(state: { config?: any; data?: any }): string;
+export function implementationEvidence(
+  loaded: string,
+  current: string,
+): { loadedImplementationFingerprint: string; implementationFingerprint: string; implementationChanged: boolean };
+export function sourceFingerprint(sourceDir: string): Promise<string>;
+export function implementationSourceFingerprint(sourceDir: string): Promise<string>;
+export function cachedSourceFingerprint(sourceDir: string): Promise<string>;
+export function cachedImplementationSourceFingerprint(sourceDir: string): Promise<string>;
+/** The report with `stale` set when the state, the sources or the toolkit changed since. */
+export function observedEvidence(report: JsonObject | null | undefined, state: JsonObject): JsonObject | null;
+
+export function recordCdpFailure(record: JsonObject | undefined, event: JsonObject, observedTicks?: number): void;
+/** The proof that a read without a final browser event was replaced, or null. */
+export function reconcileSupersededRead(
+  request: JsonObject,
+  options: {
+    cdpRecords: any;
+    audit?: any;
+    origin: string;
+    identity?: any;
+    frameEvents?: JsonObject[];
+    currentFrames?: any[];
+    sharedHostClock?: boolean;
+  },
+): JsonObject | null;
+export function correlateNetworkConsole(
+  message: JsonObject,
+  failures: JsonObject[],
+): { classification: string; console: JsonObject; response: JsonObject } | null;
+export interface NativeBaselineValidation {
+  valid: boolean;
+  diagnostics: Diagnostic[];
+  observation?: JsonObject | null;
+}
+export function validateNativeNetworkBaseline(options: {
+  report: JsonObject;
+  portal: Portal;
+  cache: AssetCache;
+  localOrigin: string;
+}): Promise<NativeBaselineValidation>;
+export function classifyNativeNetworkFailures(
+  failures: JsonObject[],
+  validated: NativeBaselineValidation,
+): Promise<{
+  rawFailures: JsonObject[];
+  expectedNativeFailures: JsonObject[];
+  unexpectedFailures: JsonObject[];
+  validation: NativeBaselineValidation;
+}>;
+export function classifyNavigationObservations(report: JsonObject, pages?: JsonObject[]): Record<string, JsonObject[]>;
+
+/** Observes the pages of your own Playwright script under the pass rules of `runAcceptance`. */
+export function observeContext(
+  context: BrowserContext,
+  options: {
+    /** Origin of the site under test. */
+    origin: string;
+    expectedConsole?: ExpectedConsoleMessage[];
+    expectedPageErrors?: Omit<ExpectedPageError, 'flow'>[];
+    /** Elements that are visible while the page works. */
+    busySelectors?: string[];
+    allowedHttpStatuses?: number[];
+    allowQuickViewReloads?: boolean;
+  },
+): Promise<ContextObservation>;
+export interface ContextObservation {
+  /** Await it after you open a page and before you drive it. */
+  ready(): Promise<void>;
+  /** Waits until no request is open and no busy selector is visible. `settled` is false when `timeout` came first. */
+  settle(options?: { timeout?: number }): Promise<{
+    settled: boolean;
+    waitedMs: number;
+    pendingRequests: JsonObject[];
+    busy: JsonObject[];
+  }>;
+  /** The report as of now, or as of `close()`. */
+  result(): Promise<JsonObject & { passed: boolean; origin: string; failures: string[]; pages: JsonObject[] }>;
+  /** Stops the observation. The context stays open. */
+  close(): Promise<void>;
+}
+/** Throws unless the state is that of a runtime that answers from local data only and the origin is a loopback address. */
+export function assertLocalRuntime(state: JsonObject, origin: string): void;
+/** Rejects a report path inside the sources or over an input file. */
+export function assertReportOutput(
+  file: string,
+  options?: { sourceRoots?: (string | null | undefined)[]; inputFiles?: (string | null | undefined)[] },
+): Promise<void>;
+/** Runs a program without a shell, with a time limit that ends its whole process tree. */
+export function runBoundedStage(options: {
+  command: string;
+  args?: string[];
+  timeoutMs: number;
+  cwd?: string;
+  env?: Environment;
+  signal?: AbortSignal;
+  /** Receives the output of the program. */
+  outputFile?: string;
+  graceMs?: number;
+}): Promise<{ ok: boolean; exitCode: number | null; signal: string | null; timedOut: boolean; durationMs: number }>;
+
+// Keeps the helper types above private to this file.
+export {};

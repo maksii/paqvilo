@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { resetDatasetSlices } from './dataset-slices.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -67,6 +68,7 @@ const isCompactDescriptor = (preset) => preset?.builtin === true && !bodyKeys.so
   generatedPresets = builtinPresets,
   context,
 ) {
+  assertKnownOptions('resolvePreset(state, name, generatedPresets, context)', context, ['records']);
   const copySaved = (value) => cloneStateData(value, { forkTables: Boolean(context?.records) });
   const saved = hasOwn(state.presets, name) ? state.presets[name] : undefined;
   const generatedHas = hasOwn(generatedPresets, name);
@@ -183,7 +185,16 @@ export function bootstrapPresetLibrary({
   tables = {},
   packs = defaultPacks,
   options,
+  ...unknown
 } = {}) {
+  assertKnownOptions('bootstrapPresetLibrary(options)', unknown, [
+    'portal',
+    'metadata',
+    'mappings',
+    'tables',
+    'packs',
+    'options',
+  ]);
   const importedMappings = clone(mappings);
   const importedTables = clone(tables);
   const library = {
@@ -227,7 +238,8 @@ export function bootstrapPresetLibrary({
  * Body-free preset listing for admin/CLI: generic presets, the portal library
  * (`library`, normally the bootstrap presets) and stored state presets.
  */
-export function listPresets({ state = {}, library = {} } = {}) {
+export function listPresets({ state = {}, library = {}, ...unknown } = {}) {
+  assertKnownOptions('listPresets(options)', unknown, ['state', 'library']);
   const stored = state.presets ?? {};
   const ids = [...new Set([...Object.keys(genericPresets()), ...Object.keys(library ?? {}), ...Object.keys(stored)])];
   return ids.map((id) => {

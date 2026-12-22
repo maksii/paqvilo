@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadCatalogue, mirageOnlySite, resolveMirageConfig, resolveConfig, resolveSiteSources } from './config.mjs';
+import {
+  catalogueFolders,
+  loadCatalogue,
+  mirageOnlySite,
+  resolveMirageConfig,
+  resolveConfig,
+  resolveSiteSources,
+} from './config.mjs';
 import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
 import { readLocalFileSync } from './local-file.mjs';
@@ -132,7 +139,7 @@ function checkCatalogueSources(name, site, catalogue, folder, add) {
   if (site.sourceDir) folder(site.sourceDir, `sites.${name}.source`);
   else if (!mirageOnlySite(site))
     add('missing-source', `sites.${name}.source: select a portal export folder`, `sites.${name}.source`, 'warning');
-  const mirage = resolveMirageConfig(site.mirage, { ...catalogue, sourceDir: site.sourceDir });
+  const mirage = resolveMirageConfig(site.mirage, { ...catalogueFolders(catalogue), sourceDir: site.sourceDir });
   for (const root of mirage.solutionRoots) folder(root, `sites.${name}.mirage.solutionRoots`);
   if (mirage.selectedPluginRoot) folder(mirage.pluginAssemblyBuilds, `sites.${name}.mirage.pluginAssemblyBuilds`);
   for (const { file } of mirage.localResources ?? [])

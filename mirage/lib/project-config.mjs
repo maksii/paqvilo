@@ -1,9 +1,12 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { validateCanvasDisplay } from './canvas-display.mjs';
 import { validateDataverseAttributeErrorContexts } from './dataverse-attribute-context.mjs';
 import { isTimeZoneName } from './portal-query-time-zone.mjs';
 import { observedFirewall, observedIpRestrictions } from './edge-access.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { requiredArgument } from './required-argument.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { createHash } from 'node:crypto';
 import YAML from 'yaml';
@@ -1064,9 +1067,15 @@ function mergeProjectLocal(raw, local) {
  * selection, references with a default, data packs, lcid, watch, a state
  * directory override, solution order, local environment-variable values and the
  * personal settings of `<name>.local.yml` beside the file.
+ * A file that `extends` a catalogue inherits that site's settings. Options: `checkSources: false` resolves paths
+ * without reading them; `allowMissingSolutions: true` accepts missing Solution folders.
  */
-export async function loadProjectConfig(configFile, options) {
-  const absoluteConfig = path.resolve(configFile);
+export async function loadProjectConfig(
+  configFile = requiredArgument('loadProjectConfig(configFile)', 'a project file path'),
+  options,
+) {
+  assertKnownOptions('loadProjectConfig(configFile, options)', options, ['checkSources', 'allowMissingSolutions']);
+  const absoluteConfig = path.resolve(configFile instanceof URL ? fileURLToPath(configFile) : configFile);
   const raw = parseProjectText(await fs.readFile(absoluteConfig, 'utf8'), absoluteConfig);
   const local = await readProjectLocal(absoluteConfig);
   try {

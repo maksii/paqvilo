@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -522,11 +523,12 @@ function manifestEntry(item) {
 /** Cache same-origin static bytes only; authentication stays in the browser. */
 export class AssetCache {
   constructor(
-    { directory, origin = null, fetchImpl = globalThis.fetch } = requiredArgument(
+    { directory, origin = null, fetchImpl = globalThis.fetch, ...unknown } = requiredArgument(
       'AssetCache(options)',
       'an options object with a local directory',
     ),
   ) {
+    assertKnownOptions('new AssetCache(options)', unknown, ['directory', 'origin', 'fetchImpl']);
     if (!directory) throw fail('Asset cache requires a local directory.');
     this.directory = path.resolve(directory);
     this.origin = origin ? safeOrigin(origin) : null;

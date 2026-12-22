@@ -1,4 +1,5 @@
 // Power Pages Liquid rendering for exported portal sources.
+import { assertKnownOptions } from './known-options.mjs';
 import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
@@ -1975,6 +1976,29 @@ export function createPortalRenderer(
   portal = requiredArgument('createPortalRenderer(portal)', 'a portal (the importPortal result)'),
   options = {},
 ) {
+  assertKnownOptions('createPortalRenderer(portal, options)', options, [
+    'clock',
+    'codeCatalogue',
+    'entity',
+    'entityMembers',
+    'fetchXml',
+    'knowledgeArticleAccess',
+    'metadata',
+    'observationOrigin',
+    'observed',
+    'previewFetchXml',
+    'provenance',
+    'render',
+    'renderComponent',
+    'serverLogic',
+    'shellProfile',
+    'shellScripts',
+    'shellStyles',
+    'sourceDependencies',
+    'sourceIndexCache',
+    'traces',
+    'user',
+  ]);
   // The runtime clock (wall time by default) is the only source of the current time in rendering.
   const clock = clockFunction(options.clock ?? systemClock);
   const choiceColumns = (entity) => choiceColumnsOf(options.metadata, entity);

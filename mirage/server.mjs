@@ -1,4 +1,7 @@
-import { requireRuntimeSources } from './lib/required-argument.mjs';
+import { requireRuntimeSources, selectsConfiguration } from './lib/required-argument.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
+import { SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
+import { abortable, assertSignal, firstSignal, throwIfAborted } from './lib/start-signal.mjs';
 import { trailingParenthesized } from './lib/trailing-parenthesized.mjs';
 import {
   dataverseEnvironmentValue,
@@ -1185,8 +1188,24 @@ async function createPortalGroup(options, runtime) {
 }
 
 export async function createSimulator(options) {
-  requireRuntimeSources('createSimulator(options)', options);
-  return atOwnOrigin(options, startSimulator);
+  const call = 'createSimulator(options)';
+  assertKnownOptions(call, options, SIMULATOR_OPTIONS);
+  const signal = options?.signal;
+  assertSignal(call, signal);
+  return abortable(
+    signal,
+    () => startConfigured(call, options),
+    (simulator) => simulator.close(),
+  );
+}
+
+async function startConfigured(call, options) {
+  // config and site, or projectFile: the options a started runtime of that configuration gets (configured-runtime.mjs).
+  const resolved = selectsConfiguration(options)
+    ? await (await import('./lib/configured-runtime.mjs')).expandConfiguredOptions(call, options)
+    : options;
+  requireRuntimeSources(call, resolved);
+  return atOwnOrigin(resolved, startSimulator);
 }
 
 async function startSimulator(options) {
@@ -1290,6 +1309,8 @@ async function startSimulator(options) {
   onStartup,
   // Whether the configuration files changed since the start (lib/configuration-watch.mjs); the CLI passes it.
   configurationCheck = null,
+  // Cancels the start (lib/start-signal.mjs). It has no effect on the running host.
+  signal,
   richTextCompatibility: richTextCompatibilityOverride,
   // Per-site observed configuration ({ loginPath, evidence }; lib/project-config.mjs).
   observed: observedOption = null,
@@ -1369,6 +1390,8 @@ async function startSimulator(options) {
     } catch {
       /* progress observer only */
     }
+    // A host that is ready closes through its handle: createSimulator does it for a signal that aborts this late.
+    if (phase !== 'listener-ready') throwIfAborted(signal);
   };
   startupPhase('configuration');
   const simulation = simulationSettings(simulationOption ?? project?.simulation);
@@ -11587,7 +11610,7 @@ async function startSimulator(options) {
       startupPreset,
     };
     const launchCompanions = (portals) =>
-      startup.launch(async (signal) => {
+      startup.launch(async (stopped) => {
         companions = await launchRuntimeCompanions(portals, {
           dataverse,
           applications: dataverseConfig.applications,
@@ -11600,7 +11623,7 @@ async function startSimulator(options) {
           onShutdown,
           startupPhase,
           stateDir,
-          signal,
+          signal: firstSignal(stopped, signal),
         });
       });
     if (portalGroup) {

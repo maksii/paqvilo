@@ -1,4 +1,4 @@
-import { loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
+import { catalogueOptions, loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
 import { PortalModel } from '../portal-model.mjs';
 import { auditResources } from '../resource-audit.mjs';
 import { auditCodeComponents } from '../pcf-audit.mjs';
@@ -27,7 +27,7 @@ function skippedReport(site) {
 async function auditSite(args, catalogue, site, env = args.env) {
   try {
     const cfg = await loadConfig({
-      ...args,
+      ...catalogueOptions(args),
       site,
       env,
     });
@@ -136,7 +136,7 @@ async function auditTargets(args, catalogue) {
 }
 
 export default async function audit(_cfg, args) {
-  const catalogue = loadCatalogue(args);
+  const catalogue = loadCatalogue(catalogueOptions(args));
   const reports = await auditTargets(args, catalogue);
   const audited = reports.filter((report) => !report.skipped);
   const complete = audited.length > 0 && audited.every((report) => report.coverage.complete);

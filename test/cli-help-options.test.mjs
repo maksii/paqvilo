@@ -137,7 +137,7 @@ test('--browser-profile names the browser profile, also beside a startup profile
     catalogue: contosoCatalogue({ port: 0, profiles: { 'team-a': { startPath: '/team/' } } }),
   });
   const resolve = (options) =>
-    loadConfig({ config: portal.file('paqvilo.config.yml'), mirageLaunch: true, ...options }, {});
+    loadConfig({ config: portal.file('paqvilo.config.yml'), ...options }, {}, { mirageLaunch: true });
   const both = await resolve({ profile: 'team-a', 'browser-profile': 'work' });
   assert.equal(both.browser.profile, 'work');
   assert.equal(both.site.startPath, '/team/');

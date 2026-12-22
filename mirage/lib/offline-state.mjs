@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hashStateFile } from './state-stream.mjs';
@@ -93,8 +94,15 @@ export const usedOnOtherHost = async (stateFile, options) =>
  */
 export async function assertOfflineState(
   stateFile,
-  { directory, isRunning = running, operation = 'importing reference records', host, isForeign } = {},
+  { directory, isRunning = running, operation = 'importing reference records', host, isForeign, ...unknown } = {},
 ) {
+  assertKnownOptions('assertOfflineState(stateFile, options)', unknown, [
+    'directory',
+    'isRunning',
+    'operation',
+    'host',
+    'isForeign',
+  ]);
   // Only a call without arguments names the function; a command without --state passes undefined.
   if (arguments.length === 0) requiredArgument('assertOfflineState(stateFile)', 'a state file path');
   if (typeof stateFile !== 'string' || !stateFile) throw new Error('An existing state file is required.');

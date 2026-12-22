@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { projectCode } from './project-code-watch.mjs';
 import { canonicalTagVariables } from './plugin-request-tag.mjs';
@@ -427,7 +428,8 @@ function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
 }
 
 /** Selected solution layer order wins, with explicit provenance and no inferred deployed state. */
-export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessLogicOwnership = {} } = {}) {
+export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessLogicOwnership = {}, ...unknown } = {}) {
+  assertKnownOptions('importSolutionPlugins(layers, options)', unknown, ['sdkMessages', 'businessLogicOwnership']);
   const maps = {
     assemblies: new Map(),
     types: new Map(),

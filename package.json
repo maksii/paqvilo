@@ -35,6 +35,7 @@
     "bin/",
     "lense/",
     "mirage/*.mjs",
+    "mirage/*.d.mts",
     "mirage/lib/",
     "mirage/admin/",
     "mirage/testing/",
@@ -138,10 +139,22 @@
   },
   "license": "AGPL-3.0-only",
   "exports": {
-    "./mirage": "./mirage/api.mjs",
-    "./mirage/acceptance": "./mirage/acceptance-api.mjs",
-    "./mirage/testing": "./mirage/testing.mjs",
-    "./mirage/code-apps": "./mirage/lib/code-apps-sdk.js",
+    "./mirage": {
+      "types": "./mirage/api.d.mts",
+      "default": "./mirage/api.mjs"
+    },
+    "./mirage/acceptance": {
+      "types": "./mirage/acceptance-api.d.mts",
+      "default": "./mirage/acceptance-api.mjs"
+    },
+    "./mirage/testing": {
+      "types": "./mirage/testing.d.mts",
+      "default": "./mirage/testing.mjs"
+    },
+    "./mirage/code-apps": {
+      "types": "./mirage/lib/code-apps-sdk.d.ts",
+      "default": "./mirage/lib/code-apps-sdk.js"
+    },
     "./mirage/code-apps/vite": {
       "types": "./mirage/lib/code-apps-vite.d.ts",
       "default": "./mirage/lib/code-apps-vite.mjs"
@@ -150,10 +163,22 @@
       "types": "./mirage/lib/code-apps-client.d.ts",
       "default": "./mirage/lib/code-apps-client.js"
     },
-    "./mirage/packs": "./mirage/packs.mjs",
-    "./mirage/fixtures": "./mirage/fixtures.mjs",
-    "./lense": "./lense/api.mjs",
-    "./dataverse": "./lense/dataverse/index.mjs",
+    "./mirage/packs": {
+      "types": "./mirage/packs.d.mts",
+      "default": "./mirage/packs.mjs"
+    },
+    "./mirage/fixtures": {
+      "types": "./mirage/fixtures.d.mts",
+      "default": "./mirage/fixtures.mjs"
+    },
+    "./lense": {
+      "types": "./lense/api.d.mts",
+      "default": "./lense/api.mjs"
+    },
+    "./dataverse": {
+      "types": "./lense/dataverse/index.d.mts",
+      "default": "./lense/dataverse/index.mjs"
+    },
     "./package.json": "./package.json",
     "./lense/*": "./lense/*",
     "./mirage/*": "./mirage/*"

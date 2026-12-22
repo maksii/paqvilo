@@ -39,7 +39,7 @@ test('a JSON profile serves a captured web file the export lists without content
   const app = ownedClose(
     t,
     await createSimulator({
-      ...fixture,
+      ...fixture.options,
       deploymentProfiles: { ...fixture.deploymentProfiles, default: 'test' },
       watch: false,
     }),
@@ -133,7 +133,7 @@ adx_webfile:
   const app = ownedClose(
     t,
     await createSimulator({
-      ...fixture,
+      ...fixture.options,
       watch: false,
       port: 0,
       deploymentProfiles: { default: 'dev', profiles: { dev: { pages } } },

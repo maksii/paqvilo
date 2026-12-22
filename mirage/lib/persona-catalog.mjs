@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { validatePortalOverrides } from './portal-overrides.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { personaCatalogError, personaStartPath } from './persona-path.mjs';
@@ -351,7 +352,8 @@ function mergeGroupText(target, slice) {
 }
 
 /** Primary entries win as a whole. A dataset can explicitly refine group and subgroup display text. */
-export function mergePersonaCatalogs(primary, fallback, { groupMetadata = 'existing' } = {}) {
+export function mergePersonaCatalogs(primary, fallback, { groupMetadata = 'existing', ...unknown } = {}) {
+  assertKnownOptions('mergePersonaCatalogs(primary, fallback, options)', unknown, ['groupMetadata']);
   if (!['existing', 'slice'].includes(groupMetadata))
     throw personaCatalogError('groupMetadata must be existing or slice.');
   if (!primary) return fallback ? structuredClone(fallback) : undefined;

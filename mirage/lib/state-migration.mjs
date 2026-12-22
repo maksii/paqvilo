@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -237,8 +238,16 @@ export function migrateScenarioState(
     shellProfile,
     managedControls,
     presetLibrary,
+    ...unknown
   } = {},
 ) {
+  assertKnownOptions('migrateScenarioState(current, options)', unknown, [
+    'latest',
+    'legacy',
+    'shellProfile',
+    'managedControls',
+    'presetLibrary',
+  ]);
   const result = cloneStateData({
       ...current,
       presets: compactBuiltinPresets(current.presets ?? {}, presetLibrary),

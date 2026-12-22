@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 /**
  * Bounded acceptance collector. Never treats a partial or repeated page as complete. `simplePaging`: a page that reports
@@ -6,11 +7,18 @@ import { requiredArgument } from './required-argument.mjs';
  * cookies"); a repeated cookie or primary key still throws.
  */
 export async function collectFetchXmlPages(
-  { readPage, idColumn, pageSize = 5000, maxPages = 100, simplePaging = false } = requiredArgument(
+  { readPage, idColumn, pageSize = 5000, maxPages = 100, simplePaging = false, ...unknown } = requiredArgument(
     'collectFetchXmlPages(options)',
     'an options object with readPage and idColumn',
   ),
 ) {
+  assertKnownOptions('collectFetchXmlPages(options)', unknown, [
+    'readPage',
+    'idColumn',
+    'pageSize',
+    'maxPages',
+    'simplePaging',
+  ]);
   const records = [],
     pages = [],
     ids = new Set(),

@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
 import { portalField } from './importer.mjs';
@@ -334,8 +335,15 @@ export function buildPermissionModel(
     source = state.simulator?.permissionSource ?? 'configured',
     shared = false,
     observed = portal.observed ?? {},
+    ...unknown
   } = {},
 ) {
+  assertKnownOptions('buildPermissionModel(portal, state, options)', unknown, [
+    'relationships',
+    'source',
+    'shared',
+    'observed',
+  ]);
   if (!['configured', 'exported', 'combined'].includes(source)) throw new Error('Unknown permissionSource.');
   const identityModel = membershipModel(portal, state),
     configured = clone((state.permissions ?? []).filter((rule) => !isDatasetPermission(rule))),

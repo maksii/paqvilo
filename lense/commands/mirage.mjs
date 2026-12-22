@@ -17,6 +17,7 @@ import { installedSchemaComment } from '../config-schema-comment.mjs';
 import {
   applyProjectPort,
   catalogueNotFound,
+  catalogueOptions,
   loadCatalogue,
   loadConfig,
   loadDevTargets,
@@ -1498,7 +1499,8 @@ export async function mirageCommandConfiguration(
   if (bare) return bare;
   // stop selects the runtimes recorded for the selection, so the selected sources need not exist (as for status).
   const cfg = await withProjectBrowser(values, action, (browser) =>
-    loadConfig({ ...values, mirageLaunch: ['dev', 'start'].includes(action) }, env, {
+    loadConfig(catalogueOptions(values), env, {
+      mirageLaunch: ['dev', 'start'].includes(action),
       checkSource: checkSource && !values.project && action !== 'stop',
       resolveSources: action !== 'stop',
       browser,
@@ -1541,13 +1543,14 @@ async function whoamiSelection(values, env) {
   if (!values.config && !values.site && !values.env && !isFile(path.resolve('paqvilo.config.yml'))) return null;
   const standalone = await standaloneConfiguration(values, 'whoami');
   try {
-    if (!standalone) return await loadConfig(values, env, { checkSource: false, resolveSources: false });
+    if (!standalone)
+      return await loadConfig(catalogueOptions(values), env, { checkSource: false, resolveSources: false });
   } catch (error) {
     if (error.code !== 'mirage_only_site') throw error;
   }
   if (values.env) throw new Error('--env selects a portal environment; this site is a Mirage site without a portal');
   if (standalone) return standalone;
-  const catalogue = loadCatalogue(values, env);
+  const catalogue = loadCatalogue(catalogueOptions(values), env);
   const { standaloneCatalogueConfiguration } = await import('../standalone-mirage.mjs');
   return standaloneCatalogueConfiguration(catalogue, values.site ?? catalogue.root.defaultSite, values);
 }
@@ -1680,7 +1683,7 @@ export async function whoami(cfg, args, { identify = identifyMirage, probe = pro
 async function removedSite(values, env) {
   const config = path.resolve(values.config ?? 'paqvilo.config.yml');
   if (!values.site || !isFile(config)) return false;
-  const { sites, configFile } = loadCatalogue(values, env);
+  const { sites, configFile } = loadCatalogue(catalogueOptions(values), env);
   if (Object.hasOwn(sites, values.site)) return false;
   const recorded = await ownedSessionsIn(await recordFolders(miragePaths(null, values), values.project));
   return recorded.some((entry) => recordedForSite(entry, { configFile, siteName: values.site }));
@@ -1723,7 +1726,7 @@ async function standaloneConfiguration(values, action) {
     if (candidate.runtime?.kind !== 'power-pages') standaloneProject = candidate;
   }
   if (!values.project && (values.config || values.site)) {
-    const catalogue = loadCatalogue(values),
+    const catalogue = loadCatalogue(catalogueOptions(values)),
       name =
         values.site ??
         catalogue.settings.values.PAQVILO_SITE ??
@@ -3841,7 +3844,7 @@ export function severalPortals(cfg, args, action) {
 /** Catalogue sites with their resolved portal source folders (for labelling sessions). */
 function catalogueSiteFolders(args) {
   try {
-    const catalogue = loadCatalogue(args);
+    const catalogue = loadCatalogue(catalogueOptions(args));
     return Object.entries(catalogue.sites)
       .map(([site, entry]) => ({ site, sourceDir: entry.sourceDir }))
       .filter((item) => item.sourceDir);
@@ -3869,7 +3872,7 @@ async function portalConfigs(cfg, args, action) {
       `--portals all manages one Mirage per catalogue site; ${conflictNames} applies to a single runtime.${selectedHint} Set it per site in the catalogue (sites.<id>.mirage) or use --portals selected.`,
     );
   }
-  const catalogue = loadCatalogue(args);
+  const catalogue = loadCatalogue(catalogueOptions(args));
   // The other sites resolve without the selected site's own options.
   const shared = Object.fromEntries(Object.entries(args).filter(([option]) => !PER_PORTAL_OPTIONS.includes(option)));
   const entries = [];
@@ -3889,7 +3892,7 @@ async function portalConfigs(cfg, args, action) {
               { ...shared, site, env: undefined },
               { resolveSources: action !== 'stop' },
             )
-          : await loadConfig({ ...shared, site, env: undefined, portals: 'selected' }, process.env, {
+          : await loadConfig({ ...catalogueOptions(shared), site, env: undefined, portals: 'selected' }, process.env, {
               checkSource: action !== 'stop',
               resolveSources: action !== 'stop',
             }),
@@ -4091,8 +4094,7 @@ export async function portalSelection(cfg, args, running) {
   let live = [],
     note = null;
   try {
-    live = (await loadDevTargets({ ...args, project: undefined, portal: undefined, port: undefined, portals: 'all' }))
-      .targets;
+    live = (await loadDevTargets({ ...catalogueOptions(args), project: undefined, portals: 'all' })).targets;
   } catch (error) {
     note = error.message.split('\n')[0];
   }

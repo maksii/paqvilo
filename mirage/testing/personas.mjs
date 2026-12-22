@@ -1,6 +1,19 @@
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { connectRuntime } from './runtime.mjs';
 import { createPortalSession } from './sessions.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
+
+const LAUNCH_OPTIONS = [
+  'origin',
+  'config',
+  'site',
+  'personaKey',
+  'scenario',
+  'instanceKey',
+  'returnUrl',
+  'fetchImpl',
+  'timeoutMs',
+];
 
 async function launch(options, call) {
   const { origin, config, site, fetchImpl, personaKey, scenario, instanceKey, returnUrl } = options;
@@ -26,8 +39,12 @@ async function launch(options, call) {
  * returned client uses the actual context origin, never a hard-coded port.
  * close() ends only this visitor; context disposal is an explicit parent API. */
 export async function createPersonaSession(options = {}) {
-  const { opened, description } = await launch(options, 'createPersonaSession(options)');
-  const client = await createPortalSession({ ...options, origin: opened.origin, contactId: opened.contactId });
+  const call = 'createPersonaSession(options)';
+  assertKnownOptions(call, options, [...LAUNCH_OPTIONS, 'roles', 'id', 'signal']);
+  const { opened, description } = await launch(options, call);
+  const { roles, id, signal, fetchImpl, timeoutMs } = options;
+  const { origin, contactId } = opened;
+  const client = await createPortalSession({ origin, contactId, roles, id, signal, fetchImpl, timeoutMs });
   return Object.freeze({ ...client, persona: description });
 }
 
@@ -38,7 +55,9 @@ export async function createPersonaBrowserContext(
   browser = requiredArgument('createPersonaBrowserContext(browser, options)', 'a Playwright browser'),
   options = {},
 ) {
-  const { opened, description } = await launch(options, 'createPersonaBrowserContext(browser, options)');
+  const call = 'createPersonaBrowserContext(browser, options)';
+  assertKnownOptions(call, options, [...LAUNCH_OPTIONS, 'browserOptions']);
+  const { opened, description } = await launch(options, call);
   const context = await browser.newContext({ ...opened.browser, ...options.browserOptions });
   try {
     // A long session cookie arrives as its chunks (name=chunks:<n>; nameC1=…), each its own cookie.

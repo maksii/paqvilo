@@ -7,6 +7,7 @@
  */
 import { printableText } from '../lense/printable.mjs';
 import { startedAsProgram } from './cli-output.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
@@ -119,8 +120,9 @@ const trace = (...parts) => {
 /** Validate a portal-relative scenario path before any request is formed. */
 export function assertReadOnlyPath(
   value = requiredArgument('assertReadOnlyPath(value, options)', 'a portal-relative path'),
-  { allowDenied = false, denied = activePlanDeniedRoutes() } = {},
+  { allowDenied = false, denied = activePlanDeniedRoutes(), ...unknown } = {},
 ) {
+  assertKnownOptions('assertReadOnlyPath(value, options)', unknown, ['allowDenied', 'denied']);
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.length > 8192)
     throw new Error('Scenario paths must be portal-relative.');
   validateLivePath(value);
@@ -3672,6 +3674,15 @@ export async function /* NOSONAR */ scenarioSources({
  * were selected (a custom --plan file included). They live in the packs' own parity plans.
  */
 export async function activatePackDeniedRoutes(portal, options = {}) {
+  assertKnownOptions('activatePackDeniedRoutes(portal, options)', options, [
+    'core',
+    'packs',
+    'boundPacks',
+    'files',
+    'packsRoot',
+    'project',
+    'explicit',
+  ]);
   for (const { file } of await scenarioSources({ core: false, packs: 'auto', portal, ...options })) {
     const entries = JSON.parse(await fs.readFile(file, 'utf8')).deniedRoutes ?? [];
     rememberDeniedRoutes(entries, compileDeniedRoutes(entries));

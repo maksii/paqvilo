@@ -1,3 +1,4 @@
+import { throwIfAborted } from './start-signal.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -1150,7 +1151,7 @@ function xmlZipEntry(bytes, member, classified) {
  */
 /* NOSONAR */ export async function scanSolutionSources(
   roots = [],
-  { cache, cacheFile, order = 'explicit', previous, analysisLimits = {} } = {},
+  { cache, cacheFile, order = 'explicit', previous, analysisLimits = {}, signal } = {},
 ) {
   const limits = parseAnalysisLimits(analysisLimits);
   const textLimit = limits.fileBytes ?? TEXT_LIMIT;
@@ -1164,6 +1165,7 @@ function xmlZipEntry(bytes, member, classified) {
   const layers = [];
   const inputs = [];
   for (const [inputIndex, root] of roots.filter(Boolean).entries()) {
+    throwIfAborted(signal);
     let absolute = path.resolve(root);
     let stat;
     try {

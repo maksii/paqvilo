@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
@@ -32,8 +33,9 @@ async function repositoryRoot(directory) {
  */
 export async function discoverSolutionRoots(
   sourceDir = requiredArgument('discoverSolutionRoots(sourceDir)', 'a portal source directory'),
-  { cacheFile, diagnostics } = {},
+  { cacheFile, diagnostics, ...unknown } = {},
 ) {
+  assertKnownOptions('discoverSolutionRoots(sourceDir, options)', unknown, ['cacheFile', 'diagnostics']);
   const current = await repositoryRoot(path.resolve(sourceDir));
   if (!current) return [];
   const container = path.dirname(current);
@@ -89,7 +91,21 @@ export function assertSolutionOrder(order, project) {
  * unless the order is explicit. For either list, `--solution-order` takes precedence
  * over the catalogue site's `solutionOrder`. Discovery always derives its own order.
  */
-export async function resolveSolutionRoots({ sourceDir, explicitRoots, explicitOrder, catalogue, cacheFile } = {}) {
+export async function resolveSolutionRoots({
+  sourceDir,
+  explicitRoots,
+  explicitOrder,
+  catalogue,
+  cacheFile,
+  ...unknown
+} = {}) {
+  assertKnownOptions('resolveSolutionRoots(options)', unknown, [
+    'sourceDir',
+    'explicitRoots',
+    'explicitOrder',
+    'catalogue',
+    'cacheFile',
+  ]);
   assertSolutionOrder(explicitOrder);
   const listed = explicitRoots?.length ? explicitRoots : catalogue?.solutionRoots;
   if (listed?.length)

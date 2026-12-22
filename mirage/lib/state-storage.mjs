@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { createJsonTextCoalescer } from './json-text.mjs';
 import { createReadStream } from 'node:fs';
@@ -768,6 +769,7 @@ export class StateStorage {
 /** Public file reads return ordinary detached data. Runtime owners use
  * StateStorage.load() to retain bounded page storage and close its session. */
 export async function readStateFile(file = requiredArgument('readStateFile(file)', 'a state file path'), options) {
+  assertKnownOptions('readStateFile(file, options)', options, ['sections', 'describeRecords']);
   const storage = new StateStorage(file);
   try {
     const state = await storage.load(options);

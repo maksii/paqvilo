@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { createHash } from 'node:crypto';
 import { requiredArgument } from './required-argument.mjs';
 
@@ -266,6 +267,7 @@ function diagnosticWithReceivedPolicy({ policyDocument, ...proof }, documentResp
 export async function observeBrowserPolicyDiagnostics(page, options) {
   const call = 'observeBrowserPolicyDiagnostics(page, options)';
   if (typeof page?.context !== 'function') requiredArgument(call, 'a Playwright page');
+  assertKnownOptions(call, options ?? undefined, ['origin', 'capturedAssets']);
   const { origin, capturedAssets = [] } = options ?? {};
   if (origin === undefined) requiredArgument(call, 'options.origin');
   if (!allowedOrigin(origin))

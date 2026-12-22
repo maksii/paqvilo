@@ -1695,8 +1695,8 @@ async function resolveGenerationSource(options, cwd, siteMirage) {
  */
 async function catalogueSiteMirage(args, cwd, project) {
   if (!args.site && !((args.config || args['source-profile']) && !project && !args.source)) return undefined;
-  const { loadCatalogue, resolveMirageConfig } = await import('../lense/config.mjs');
-  const catalogue = loadCatalogue({ ...args, cwd });
+  const { catalogueOptions, loadCatalogue, resolveMirageConfig } = await import('../lense/config.mjs');
+  const catalogue = loadCatalogue({ ...catalogueOptions(args), cwd });
   const name =
     args.site ??
     catalogue.settings.values.PAQVILO_SITE ??

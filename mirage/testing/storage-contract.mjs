@@ -2,6 +2,7 @@
 //   runStorageContract(test, async (t) => myProvider(t), { skip: ['sas'] });
 // makeProvider(t) returns a fresh, empty provider and registers its own cleanup with t.after().
 // Every case drives the provider through guardProvider(), the same wrapper the storage router uses.
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -47,8 +48,9 @@ const providerError = (code) => (error) => {
 export function runStorageContract(
   test = requiredArgument('runStorageContract(test, makeProvider)', 'the node:test test function'),
   makeProvider = requiredArgument('runStorageContract(test, makeProvider)', 'a storage provider factory'),
-  { skip = [], label = 'storage contract', clock = systemClock } = {},
+  { skip = [], label = 'storage contract', clock = systemClock, ...unknown } = {},
 ) {
+  assertKnownOptions('runStorageContract(test, makeProvider, options)', unknown, ['skip', 'label', 'clock']);
   for (const name of skip)
     if (!STORAGE_CONTRACT_CASES.includes(name)) throw new TypeError(`Unknown storage contract case '${name}'`);
   const raw = new WeakMap();

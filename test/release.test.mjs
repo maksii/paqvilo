@@ -368,6 +368,26 @@ test('release requires the public Code Apps integration and workbench assets', (
   );
 });
 
+// @test-kind tooling: a package without the declarations of an entry point gives its imports the type any
+test('release requires the type declarations of every public entry point', () => {
+  const { exports: entries } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const declarations = Object.entries(entries)
+    .filter(([subpath]) => subpath !== './package.json' && !subpath.includes('*'))
+    .map(([subpath, entry]) => {
+      assert.equal(Object.keys(entry)[0], 'types', `${subpath} must name its declarations first`);
+      return entry.types.slice('./'.length);
+    });
+  assert.ok(declarations.length > 8);
+  const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
+  for (const path of declarations) {
+    assert.ok(fs.existsSync(new URL(`../${path}`, import.meta.url)), path);
+    assert.ok(REQUIRED_RELEASE_FILES.includes(path), `${path} must be packaged`);
+    assert.throws(() => validateReleaseFiles(required.filter((file) => file.path !== path)), /Required release file/);
+  }
+  for (const path of ['mirage/unreviewed.d.mts', 'lense/unreviewed.d.mts'])
+    assert.throws(() => validateReleaseFiles([...required, { path }]), /Unexpected release file/);
+});
+
 test('the package names its GitHub repository, which npm provenance requires', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.doesNotThrow(() => checkPackageMetadata(pkg));

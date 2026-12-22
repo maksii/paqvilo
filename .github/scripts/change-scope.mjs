@@ -123,7 +123,9 @@ export function dependencyConsumers(root = toolkitRoot) {
   function resolveSelf(specifier) {
     if (!specifier.startsWith(`${pkg.name}/`)) return null;
     const key = `.${specifier.slice(pkg.name.length)}`;
-    const exact = pkg.exports?.[key];
+    // A conditional entry names the module as its default beside the type declarations.
+    const entry = pkg.exports?.[key];
+    const exact = entry?.default ?? entry;
     if (typeof exact === 'string') return path.resolve(root, exact);
     for (const [pattern, target] of Object.entries(pkg.exports ?? {})) {
       if (!pattern.endsWith('/*') || typeof target !== 'string' || !key.startsWith(pattern.slice(0, -1))) continue;

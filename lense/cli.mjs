@@ -401,7 +401,8 @@ try {
   let cfg = null;
   const pick = async (selection) => {
     const { pickSiteAndEnv, pickSourceProfile } = await import('./prompt.mjs');
-    const catalogue = (await configuration()).loadCatalogue(selection);
+    const { catalogueOptions, loadCatalogue } = await configuration();
+    const catalogue = loadCatalogue(catalogueOptions(selection));
     const current = {
       site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
       env: catalogue.settings.values.PAQVILO_ENV,
@@ -417,10 +418,11 @@ try {
     ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
   else if (needsSite) {
     if (values.pick) await pick(values);
+    const { catalogueOptions, loadConfig, loadDevTargets } = await configuration();
     if (command === 'dev') {
-      values.devSelection = await (await configuration()).loadDevTargets(values);
+      values.devSelection = await loadDevTargets(catalogueOptions(values));
       cfg = values.devSelection.initial;
-    } else cfg = await (await configuration()).loadConfig(values, process.env, { checkSource: true });
+    } else cfg = await loadConfig(catalogueOptions(values), process.env, { checkSource: true });
   }
   const { default: run } = await load();
   phase = 'execution';

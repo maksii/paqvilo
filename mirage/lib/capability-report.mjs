@@ -8,7 +8,10 @@ import path from 'node:path';
 import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
 import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
-import { requireRuntimeSources } from './required-argument.mjs';
+import { requireRuntimeSources, selectsConfiguration } from './required-argument.mjs';
+import { assertKnownOptions } from './known-options.mjs';
+import { PREFLIGHT_OPTIONS } from './runtime-option-names.mjs';
+import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
@@ -407,10 +410,27 @@ export function preflightExitCode(report) {
  * dataModel, lcid, project, dataPacks, packs (module paths, loaded as createSimulator loads them), environmentVariables, deploymentProfiles, modelDriven, localServices,
  * providers, connections, secrets, canvas, dataverse, uploadedAssemblies, pluginAssemblyBuilds, pluginAssemblySources, pluginSandboxAssemblies, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
  * preset a fresh host applies), stateFile with presetMode and startupProfile (the saved state is compared with the loaded packs, never written); plus scenario, strict and env (where env:NAME references
- * resolve, default process.env); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
+ * resolve, default process.env); config and site, or projectFile, with an optional profile select a configuration as in
+ * createSimulator (configured-runtime.mjs); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
+ * An aborted `signal` rejects with an AbortError after the step that is running.
  */
 export async function preflight(options) {
-  return composePreflight(requireRuntimeSources('preflight(options)', options, { solutionRoots: true }));
+  const call = 'preflight(options)';
+  assertKnownOptions(call, options, PREFLIGHT_OPTIONS);
+  const signal = options?.signal;
+  assertSignal(call, signal);
+  return abortable(signal, () => runPreflight(call, options));
+}
+
+async function runPreflight(call, options) {
+  if (!selectsConfiguration(options))
+    return composePreflight(requireRuntimeSources(call, options, { solutionRoots: true }));
+  // `env` is the environment that references resolve in, not the catalogue environment of the same name.
+  const { env, ...selected } = options;
+  const { expandConfiguredOptions } = await import('./configured-runtime.mjs');
+  // A missing Solution folder is a finding of the report, as for the command.
+  const configured = await expandConfiguredOptions(call, selected, { allowMissingSolutions: true });
+  return composePreflight({ lcid: configured.project?.lcid, ...configured, env });
 }
 
 /** The finding of a standalone runtime without Solution sources: it starts, with the standard tables only. */
@@ -423,7 +443,7 @@ export const NO_SOLUTIONS = Object.freeze({
 
 /**
  * Preflight of a standalone runtime. It starts without Solution sources, so their absence is a finding here;
- * `preflight()` refuses options that select no source, because a misspelt key looks the same.
+ * `preflight()` refuses options that select no source, because the caller may have left them out by mistake.
  */
 export async function standalonePreflight(options) {
   return composePreflight(options);
@@ -509,6 +529,7 @@ async function describeConfiguration({
   observed = null,
   stateFile = null,
   startupProfile = null,
+  signal,
 }) {
   // The observed settings are validated as the running host validates them (server.mjs), before any source read:
   // a combination serve refuses is a configuration error here too.
@@ -535,6 +556,7 @@ async function describeConfiguration({
     pluginAssemblySources,
     selectedPluginRoot,
   });
+  throwIfAborted(signal);
   let portal = null;
   if (sourceDir) {
     const [{ importPortal }, { assertPortalSource }] = await Promise.all([
@@ -543,6 +565,7 @@ async function describeConfiguration({
     ]);
     portal = assertPortalSource(await importPortal(sourceDir, { dataModel, lcid }));
   }
+  throwIfAborted(signal);
   const deploymentProfile = await activeDeploymentProfile({ deploymentProfiles, projectRoot, sourceDir });
   // packs: module paths, as createSimulator reads them (one loader); loadedPacks: already discovered packs (internal callers).
   const packs = loadedPacks ?? (await discoverPacks({ project, portal, explicit: dataPacks, packs: packModules }));
@@ -597,10 +620,12 @@ async function composePreflight(options) {
     stateFile = null,
     pluginSandboxAssemblies = null,
     simulation,
+    signal,
   } = options;
   const { readSandboxAssemblies } = await import('./plugin-uploaded.mjs');
   const { description, sources, packs, portal, observedSettings } = await describeConfiguration(options);
   try {
+    throwIfAborted(signal);
     // The pluginSandboxAssemblies folder is read as the running host reads it at start (organization-host.mjs).
     const sandbox = pluginSandboxAssemblies
       ? readSandboxAssemblies(path.resolve(projectRoot, pluginSandboxAssemblies))

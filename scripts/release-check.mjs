@@ -13,6 +13,16 @@ import { baseVersion } from './release-version.mjs';
 const CLR_SOURCES =
   /^mirage\/lib\/(?:plugin-clr-host|outbound-guard-hook|functions-startup-hook|clr-compat-[a-z0-9-]+)\.cs$/;
 
+// The type declarations beside the public entry modules.
+const API_DECLARATIONS = new Set([
+  'mirage/api.d.mts',
+  'mirage/acceptance-api.d.mts',
+  'mirage/testing.d.mts',
+  'mirage/packs.d.mts',
+  'mirage/fixtures.d.mts',
+  'lense/api.d.mts',
+  'lense/dataverse/index.d.mts',
+]);
 const DOCUMENTATION_ASSETS = new Set([
   'docs/assets/overview.svg',
   'docs/assets/lense-icon.png',
@@ -435,6 +445,7 @@ export const REQUIRED_RELEASE_FILES = [
   'docs/faq.md',
   ...DOCUMENTATION_ASSETS,
   'examples/project/pack/pack.mjs',
+  ...API_DECLARATIONS,
   'mirage/lib/code-apps-sdk.js',
   'mirage/lib/code-apps-sdk.d.ts',
   'mirage/lib/code-apps-client.js',
@@ -574,6 +585,7 @@ export function validateReleaseFiles(files) {
       !designDocuments.has(name) &&
       !CLR_SOURCES.test(name) &&
       name !== 'mirage/lib/outbound-guard-node.cjs' &&
+      !API_DECLARATIONS.has(name) &&
       name !== 'mirage/lib/code-apps-sdk.d.ts' &&
       name !== 'mirage/lib/code-apps-client.d.ts' &&
       name !== 'mirage/lib/code-apps-vite.d.ts' &&

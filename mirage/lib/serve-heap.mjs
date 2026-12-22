@@ -11,9 +11,10 @@ async function configuredHeap(args, cwd) {
     project = await loadProjectConfig(args.project, { checkSources: false });
     if (!args.config && !args.site) return launchChoices(args, { project }).nodeHeapMb;
   }
-  const { loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
+  const { catalogueFolders, catalogueOptions, loadCatalogue, resolveMirageConfig } =
+    await import('../../lense/config.mjs');
   const { launchSettingsOf } = await import('./shared-organization.mjs');
-  const catalogue = loadCatalogue({ ...args, cwd });
+  const catalogue = loadCatalogue({ ...catalogueOptions(args), cwd });
   const siteName =
     args.site ??
     catalogue.settings.values.PAQVILO_SITE ??
@@ -24,7 +25,7 @@ async function configuredHeap(args, cwd) {
     siteName,
     site,
     configFile: catalogue.configFile,
-    mirageConfig: resolveMirageConfig(site.mirage, catalogue),
+    mirageConfig: resolveMirageConfig(site.mirage, catalogueFolders(catalogue)),
   };
   return (await launchSettingsOf(cfg, args, project)).nodeHeapMb;
 }

@@ -194,7 +194,6 @@ describe('DefaultAzureCredential in a companion with managedIdentity', () => {
     it(`gets ${mode} tokens for Dataverse and a second local API`, T, async (t) => {
       const app = await createSimulator({
         runtime: { kind: 'dataverse-api' },
-        dryRun: true,
         watch: false,
         port: 0,
         dataverse: {

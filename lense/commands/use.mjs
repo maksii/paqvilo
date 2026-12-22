@@ -1,7 +1,7 @@
 // `paqvilo use [site] [environment]`: remember in .env which site and environment you work on.
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadCatalogue } from '../config.mjs';
+import { catalogueOptions, loadCatalogue } from '../config.mjs';
 import { pickSiteAndEnv } from '../prompt.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 
@@ -27,7 +27,7 @@ export function rememberSelection(text, site, env, previousSite) {
 }
 
 export default async function use(_cfg, args, positionals = []) {
-  const catalogue = loadCatalogue(args);
+  const catalogue = loadCatalogue(catalogueOptions(args));
   const current = {
     site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
     env: catalogue.settings.values.PAQVILO_ENV,

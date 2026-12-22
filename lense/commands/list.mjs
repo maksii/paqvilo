@@ -10,6 +10,7 @@ import {
   resolveMirageConfig,
   mirageOnlySite,
   sourceEnvironment,
+  catalogueOptions,
 } from '../config.mjs';
 import { hasSourceProfiles, sourceSelectionText, selectedPluginBuilds } from '../source-reports.mjs';
 import { printable } from '../printable.mjs';
@@ -646,7 +647,7 @@ async function describeSources(catalogue, sites, inEffect, targets, args) {
 }
 
 export default async function list(_cfg, args) {
-  const catalogue = { ...loadCatalogue(args), worktrees: new Map() };
+  const catalogue = { ...loadCatalogue(catalogueOptions(args)), worktrees: new Map() };
   let inEffect = null;
   let targets = [];
   let problem = null;

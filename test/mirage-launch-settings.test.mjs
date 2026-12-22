@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import mirage from '../lense/commands/mirage.mjs';
-import { loadConfig } from '../lense/config.mjs';
+import { catalogueOptions, loadConfig } from '../lense/config.mjs';
 import { launchChoices, parseSetting, runtimeIdentity } from '../mirage/lib/config-keys.mjs';
 import { nodeHeapOption } from '../mirage/lib/launch-settings.mjs';
 import { serveHeap } from '../mirage/lib/serve-heap.mjs';
@@ -66,7 +66,7 @@ test('startupTimeout applies without the flag, per profile, and the flag overrid
   };
   const limitOf = async (options) => {
     const args = { config, site: 'portal', ...options };
-    const cfg = await loadConfig(args);
+    const cfg = await loadConfig(catalogueOptions(args));
     const error = await mirage(cfg, args, ['start'], host).then(
       () => assert.fail('the silent runtime became ready'),
       (reason) => reason,
