@@ -526,6 +526,23 @@ async function composeOrganizationRuntime({
   bindGlobalMetadataEpoch(store, () =>
     store.observed?.webApiGlobalMetadataVersion == null ? undefined : metadata.etag().slice(1, -1),
   );
+  const seedAgain = async () => {
+    await registerApplications();
+    await store.transact(() => composeInternalTables(store), { cloneResult: false });
+    api.diagnostic.hold();
+    try {
+      for (const extension of extensions) await extension.reset?.(api);
+    } finally {
+      api.diagnostic.flush();
+    }
+    await seedSecurity();
+    store.state.rowVersion = maxRowVersion(store.state);
+  };
+  // The rows seeded again are no changes, and a token issued before them no longer names anything.
+  const expireChanges = async () => {
+    await store.flushCommittedEvents?.();
+    changes.reset();
+  };
   pendingSchedulers.delete(store);
 
   return {
@@ -561,21 +578,12 @@ async function composeOrganizationRuntime({
       store.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true }),
     // A preset applied to a running organization (its rows bypass the create pipeline).
     stampSeededRows,
+    // What a replaced state lacks, for a caller that replaces it in the same transaction and calls expireChanges() after.
+    seedAgain,
+    expireChanges,
     reseed: async () => {
-      await registerApplications();
-      await store.transact(() => composeInternalTables(store));
-      api.diagnostic.hold();
-      try {
-        for (const extension of extensions) await extension.reset?.(api);
-      } finally {
-        api.diagnostic.flush();
-      }
-      await seedSecurity();
-      await store.transact(() => {
-        store.state.rowVersion = maxRowVersion(store.state);
-      });
-      await store.flushCommittedEvents?.();
-      changes.reset();
+      await store.transact(seedAgain, { isolated: true, cloneResult: false });
+      await expireChanges();
     },
     close,
   };

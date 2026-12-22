@@ -65,7 +65,7 @@ test('a startup slice builds its rows from the imported schema, and an existing 
   assert.match(names.named, new RegExp(`^${SITE} .*x_itemid x_name`));
   assert.equal(names.general, names.named);
   assert.equal(names.legacy, '72');
-  assert.deepEqual(app.store.state.provenance.datasetSliceDetails.named.provenance.extra, []);
+  assert.deepEqual(app.store.state.provenance.datasetSliceDetails.named.provenance.extra, ['records']);
 });
 
 test('data generate passes the selected source, and only the Solution metadata of a standalone site', async (t) => {

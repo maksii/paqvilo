@@ -1044,7 +1044,8 @@ show `passwordSet`).
 | `POST /_sim/api/dataverse/token`                                            | 501 `NotAvailable`: create a secret and use the token endpoint.                                                                                                                                                                                                                                                                                                                 |
 
 On the Power Pages host, `POST /_sim/api/reset` keeps registrations, passwords, users and their role assignments,
-re-seeds the other security tables and expires change-tracking tokens. A standalone runtime has no reset route (404).
+rebuilds the startup preset and the datasets of the startup profile, re-seeds the other security tables and expires
+change-tracking tokens. A standalone runtime has no reset route (404).
 The seeded tables are ordinary tables to the portal: `/_api/systemusers` answers 404 `9004010C` until
 `Webapi/systemuser/enabled` is true, then follows table permissions (403 `90040120` without read);
 Liquid and FetchXML read them under the same permissions.

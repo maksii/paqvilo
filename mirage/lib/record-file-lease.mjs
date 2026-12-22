@@ -135,7 +135,7 @@ function removeTemporary(directory, name, pid, otherLive, isAlive) {
 }
 
 // Link failures meaning the filesystem has no hard links (FAT32, exFAT, some shares).
-const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EINVAL', 'EXDEV', 'EMLINK']);
+export const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EINVAL', 'EXDEV', 'EMLINK']);
 /** Publish an owner marker unless one exists. A complete temporary is linked to
  * the final name; without hard links the final name is created exclusively and
  * written by one call, and readers wait for that write to land. */
@@ -311,6 +311,19 @@ function migrateRecordOwner(directory, owner, location, io) {
   } finally {
     io.rmSync(temporary, { force: true });
   }
+}
+
+/**
+ * Copies the record files in `from` to the new directory `to` of the state `stateFile`. The owner key goes along, because
+ * the state file names it. Leases and temporaries belong to running processes and stay behind. `copyFile(from, to)` copies
+ * one file.
+ */
+export async function copyRecordDirectory(from, to, stateFile, copyFile) {
+  await fs.promises.mkdir(to, { mode: 0o700 });
+  for (const name of await fs.promises.readdir(from))
+    if (recordFileName.test(name)) await copyFile(path.join(from, name), path.join(to, name));
+  const owner = readOwner(from);
+  if (owner) publishRecordOwner(to, { format: 2, key: owner.key, state: stateRecordOwner(stateFile) });
 }
 
 /** A live session protects every file it has ever admitted. Publish protection

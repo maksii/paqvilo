@@ -139,7 +139,8 @@ when the source site disables native local login.
 ## Isolated contexts and scenarios
 
 A context, or a scenario with a preset, starts a local runtime from a consistent snapshot of the parent and applies
-preset, profile and overrides to that copy. It has its own cookie, state and loopback origin; live forwarding/writes are
+preset, profile and overrides to that copy. The snapshot includes the parent's record pages, file bytes, keys and
+caches ([copy a state](state-storage.md#copy-a-state)). It has its own cookie, state and loopback origin; live forwarding/writes are
 disabled on launch. Parent state/source files stay intact. If the preset removes the selected contact, launch fails and
 the new copy is disposed.
 

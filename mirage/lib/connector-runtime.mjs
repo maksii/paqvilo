@@ -44,6 +44,7 @@ import { flowVault } from './flow-vault.mjs';
 import { packFlowActions } from './flow-actions.mjs';
 import { effectiveEnvironmentVariables } from './secret-resolver.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 // Own properties only, for the maps keyed by flow-author, connector or request text: a name such as constructor, __proto__
 // or toString is then not found, and a write defines that name as data instead of replacing a prototype.
@@ -94,7 +95,8 @@ function answerError(answer, secure) {
 }
 const same = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-const clone = (value) => (value === undefined ? null : structuredClone(value));
+// Rows of a paged table are facades that native cloning refuses.
+const clone = (value) => (value === undefined ? null : cloneStateData(value));
 
 /** The connector id at the end of an action apiId (`/providers/Microsoft.PowerApps/apis/<id>`). */
 export const connectorOf = (apiId) =>

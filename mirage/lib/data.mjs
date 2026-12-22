@@ -3306,6 +3306,8 @@ export class DataStore {
    * only the tables and mappings the transaction reaches (state-tracking.mjs) instead of the whole state. A reference to
    * a row, table or mapping kept from before the transaction is outside that backup, so a callback that may use one
    * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
+   * `checkpoint: true` is for one that replaces the state: the commit writes the new state whole, so the file does not
+   * keep the replaced rows.
    * `concurrentReads: true` is for an isolated transaction that takes long (a source reload): readOperation answers from
    * the committed state meanwhile instead of waiting behind it.
    */
@@ -3324,6 +3326,7 @@ export class DataStore {
       tracked = false,
       concurrentReads = false,
       deferSave = false,
+      checkpoint = false,
       [callbackQueue]: owner = this,
     } = {},
   ) {
@@ -3403,7 +3406,7 @@ export class DataStore {
             independentCommit: false,
             eventCount: 0,
             // Whether the commit may journal its difference from persistenceBackup (#deltaBaseline).
-            deltaCommit: tracked || incremental || isolated,
+            deltaCommit: (tracked || incremental || isolated) && !checkpoint,
           };
           boundary.persistenceBackup = boundary.backup;
           if (lazyReadSnapshot)

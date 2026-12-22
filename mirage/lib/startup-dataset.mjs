@@ -1,5 +1,6 @@
 import { assertDatasetPermissionWebsite } from './dataset-permissions.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
+import { recordSources } from './record-sources.mjs';
 
 // Older checkpoints only have the ordered list. When a receipt also records the source,
 // never let one pack silently claim the slice another pack already applied.
@@ -77,14 +78,15 @@ export function assertDatasetProfile(pack, profile) {
 }
 
 /**
- * The fragment of one startup slice. `context` holds the imported portal and Solution metadata that presets() gets.
+ * The fragment of one startup slice. `context` holds the imported portal and Solution metadata that presets() gets, and
+ * `records`, the row streams of the runtime's store (state-storage.md, paged record storage); without a store they are arrays.
  * `version` is the one the pack declares beside its function, else the fragment's `provenance.version`; without either the
  * result has none.
  */
-export async function startupDataset(packs, item, { portal, metadata } = {}) {
+export async function startupDataset(packs, item, { portal, metadata, records = recordSources() } = {}) {
   const { pack, slice, version } = findDataset(packs, item);
   const { profile, seed, counts } = item;
-  const args = { profile, seed, counts: structuredClone(counts), portal, metadata };
+  const args = { profile, seed, counts: structuredClone(counts), portal, metadata, records };
   let fragment = slice;
   if (slice === undefined) fragment = await pack.dataset(args);
   else if (typeof slice === 'function') fragment = await slice.call(pack, args);

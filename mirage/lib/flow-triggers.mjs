@@ -17,6 +17,7 @@ import { systemIds, storeScheduler } from './runtime-clock.mjs';
 import { registerPackExport } from './pack-exports.mjs';
 import { customMessageRows } from './custom-process-actions.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
+import { cloneStateData } from './state-clone.mjs';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 const definitionOf = (workflow) => workflow?.definition?.properties?.definition ?? workflow?.definition?.definition;
 const flowItems = (items) =>
@@ -284,7 +285,7 @@ function triggerServiceProfile(item, definition, connectionReferences, identitie
 function requireTriggerReadGrant(store, profile, event) {
   if (profile.dataverseSecurity) return authorizeGrant(store, profile, event.entity, 'read', event.row);
   const grants = profile.grants.filter((grant) => grant.entity === event.entity && grant.operations.includes('read'));
-  if (!grants.some((grant) => !grant.predicate || grant.predicate(structuredClone(event.row), 'read') === true))
+  if (!grants.some((grant) => !grant.predicate || grant.predicate(cloneStateData(event.row), 'read') === true))
     throw new Error('Trigger backend profile has no matching read grant for the committed source row.');
 }
 function requireExportedFlowMode(item) {
@@ -456,7 +457,7 @@ export function createFlowTriggerRunner({
               requireExportedFlowMode(item);
               // The trigger body is the connector's Web API row (_<lookup>_value with annotations, choice integers).
               const input = {
-                  ...dataverseConnectorRow(store, event.entity, structuredClone(event.row)),
+                  ...dataverseConnectorRow(store, event.entity, cloneStateData(event.row)),
                   SdkMessage: { create: 'Create', update: 'Update', delete: 'Delete' }[event.operation],
                 },
                 answer = await runTrackedFlow({

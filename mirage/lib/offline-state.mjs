@@ -4,6 +4,9 @@ import { hashStateFile } from './state-stream.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
 
+/** The discovery file name of a runtime. */
+export const SESSION_FILE = /^session-\d+\.json$/;
+
 function discoveryDirectories(stateFile) {
   const directories = new Set([path.join(process.cwd(), '.paqvilo/simulator')]);
   let ancestor = path.dirname(path.resolve(stateFile));
@@ -43,7 +46,7 @@ async function readDiscovery(file) {
 /** The names of the session files in `directory`; none when it does not exist. */
 async function sessionFiles(directory) {
   try {
-    return (await fs.readdir(directory)).filter((name) => /^session-\d+\.json$/.test(name));
+    return (await fs.readdir(directory)).filter((name) => SESSION_FILE.test(name));
   } catch (cause) {
     if (cause.code === 'ENOENT') return [];
     throw cause;
@@ -71,33 +74,38 @@ async function candidateUsesState(candidate, stateFile, isRunning, host, isForei
   return null;
 }
 
+/** The first runtime whose discovery file names `stateFile`, as candidateUsesState answers it, or null. */
+async function discoveredUser(stateFile, { directory, isRunning, host = lockHost(), isForeign = isForeignHost }) {
+  for (const candidate of directory ? [directory] : discoveryDirectories(stateFile)) {
+    const user = await candidateUsesState(candidate, stateFile, isRunning, host, isForeign);
+    if (user) return user;
+  }
+  return null;
+}
+
+/** Whether a runtime on another host may use `stateFile`. Nothing here can tell whether it still runs. */
+export const usedOnOtherHost = async (stateFile, options) =>
+  Boolean((await discoveredUser(stateFile, { ...options, isRunning: () => false }))?.host);
+
 /**
  * Offline writes never replace an active runtime's independently held state. `operation` names the attempted
  * operation in the refusal (for example "scaffolding data").
  */
 export async function assertOfflineState(
   stateFile,
-  {
-    directory,
-    isRunning = running,
-    operation = 'importing reference records',
-    host = lockHost(),
-    isForeign = isForeignHost,
-  } = {},
+  { directory, isRunning = running, operation = 'importing reference records', host, isForeign } = {},
 ) {
   // Only a call without arguments names the function; a command without --state passes undefined.
   if (arguments.length === 0) requiredArgument('assertOfflineState(stateFile)', 'a state file path');
   if (typeof stateFile !== 'string' || !stateFile) throw new Error('An existing state file is required.');
-  for (const candidate of directory ? [directory] : discoveryDirectories(stateFile)) {
-    const user = await candidateUsesState(candidate, stateFile, isRunning, host, isForeign);
-    if (user)
-      throw new Error(
-        `Stop the Mirage using this state (${path.resolve(stateFile)}) before ${operation}.` +
-          (user.host
-            ? ` It was started on ${user.host}; if it no longer runs there (the host was renamed or removed), delete ${user.file}.`
-            : ''),
-      );
-  }
+  const user = await discoveredUser(stateFile, { directory, isRunning, host, isForeign });
+  if (user)
+    throw new Error(
+      `Stop the Mirage using this state (${path.resolve(stateFile)}) before ${operation}.` +
+        (user.host
+          ? ` It was started on ${user.host}; if it no longer runs there (the host was renamed or removed), delete ${user.file}.`
+          : ''),
+    );
 }
 
 export async function stateFileFingerprint(

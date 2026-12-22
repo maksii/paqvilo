@@ -457,18 +457,37 @@ export function presetDescriptor(library, id) {
   };
 }
 
+// Every build answers a graph that nobody else holds. What a loader returned stays memoized instead.
+const buildsPrivately = ({ owned, generated, detached }) => owned || (detached && !generated);
+
+// A complete preset body is already held by its pack: its finished copy, as large as the data, is built again when needed.
+// What a loader returned is kept, since a second call may answer something else.
+function keptBody(build, { rebuilt }) {
+  let kept = null;
+  return () => {
+    let body = kept?.deref();
+    if (body === undefined) {
+      body = build();
+      const strong = body;
+      kept = rebuilt ? new WeakRef(body) : { deref: () => strong };
+    }
+    return body;
+  };
+}
+
 /**
  * Define a memoized lazy preset. `entry` is either a complete preset body or
  * `{ name, description, load() }`, or an explicit `createOwned()` factory.
- * Legacy loads and public previews are memoized; owned applications create a
- * new transferred graph. `finish(body, { owned: true })` may adopt only that graph. A lazy entry may declare `plugins`
+ * Legacy loads and public previews are memoized (the copy of a complete body only while it is in use); owned
+ * applications create a new transferred graph. `finish(body, { owned: true })` may adopt only that graph. `detached` says
+ * that `finish` always answers a private copy, which an application then takes as it is. A lazy entry may declare `plugins`
  * beside its loader: they are the preset's rules, and a kept state is compared with them without loading the body.
  */
 export function defineLazyPreset(
   library = requiredArgument('defineLazyPreset(library, id, entry, options)', 'a preset library'),
   id,
   entry,
-  { pack, finish } = {},
+  { pack, finish, detached = false } = {},
 ) {
   if (!presetIdPattern.test(id) || reserved.has(id))
     throw new Error(`Invalid preset id '${id}'${pack ? ' in data pack ' + pack : ''}`);
@@ -477,13 +496,12 @@ export function defineLazyPreset(
   const legacyLoad = typeof entry.load === 'function';
   const factory = legacyLoad ? undefined : Object.getOwnPropertyDescriptor(entry, 'createOwned')?.value;
   const owned = typeof factory === 'function';
+  const generated = legacyLoad || owned;
   let load;
   if (legacyLoad) load = entry.load;
   else if (owned) load = factory;
   else load = () => entry;
-  let body;
-  let loaded = false;
-  const declaredRules = (legacyLoad || owned) && entry.plugins !== undefined ? { plugins: entry.plugins } : null;
+  const declaredRules = generated && entry.plugins !== undefined ? { plugins: entry.plugins } : null;
   const loadBody = (context) => {
     const value = owned ? load({ records: recordSources(), ...context }) : load();
     if (
@@ -511,17 +529,11 @@ export function defineLazyPreset(
     }
     return finishRecordSources(finished);
   };
-  const get = () => {
-    if (!loaded) {
-      body = build();
-      loaded = true;
-    }
-    return body;
-  };
-  if (owned) get[OWNED_PRESET] = build;
+  const get = keptBody(build, { rebuilt: !generated });
+  if (buildsPrivately({ owned, generated, detached })) get[OWNED_PRESET] = build;
   get[PRESET_BODY] = ({ declaredOnly = false } = {}) => {
     if (!declaredOnly) return loadBody();
-    return declaredRules ?? (legacyLoad || owned ? { generator: owned ? 'createOwned' : 'load' } : loadBody());
+    return declaredRules ?? (generated ? { generator: owned ? 'createOwned' : 'load' } : loadBody());
   };
   get[LAZY_PRESET] = Object.freeze({
     id,

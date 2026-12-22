@@ -4,6 +4,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const guid = (value) => lower(value).replace(/[{}]/g, '');
@@ -344,7 +345,7 @@ export function applySolutionPayloads(
     const row = rows.find((row) => guid(row[idColumn]) === id);
     const record = (bag[id] ??= {
       component: { ...component, row: undefined },
-      baseRow: row ? structuredClone(row) : null,
+      baseRow: row ? cloneStateData(row) : null,
       layers: [],
     });
     record.layers = record.layers.filter((layer) => lower(layer.solutionId) !== lower(solutionId));

@@ -2,6 +2,8 @@
 export { createSimulator } from './server.mjs';
 export { DataStore, DataError } from './lib/data.mjs';
 export { readStateFile } from './lib/state-storage.mjs';
+export { copyState } from './lib/state-copy.mjs';
+export { stateFileHolder } from './lib/state-file-claim.mjs';
 export { initialState } from './lib/bootstrap.mjs';
 export { discoverSolutionRoots, resolveSolutionRoots } from './lib/solution-roots.mjs';
 export { importSolutionData, applySolutionData } from './lib/solution-data.mjs';

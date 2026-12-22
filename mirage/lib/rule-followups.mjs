@@ -3,6 +3,7 @@ import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.
 import { compileFilter } from './data.mjs';
 import { PLUGIN_MAX_DEPTH } from './plugin-clr.mjs';
 import { ruleApplies } from './rule-switches.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 // The job kind of a declarative rule's delayed outcome (a `plugins` rule with `after: { delayMs }`).
 const RULE_FOLLOW_UP_KIND = 'rule-after';
@@ -105,8 +106,8 @@ export function createRuleFollowUpRunner({ store, diagnostic = () => {}, accepte
         try {
           const context = {
             entity,
-            record: structuredClone(row),
-            previous: structuredClone(row),
+            record: cloneStateData(row),
+            previous: cloneStateData(row),
             identity: { admin: true },
             now: new Date(stampMs(store, store.clock ?? systemClock)).toISOString(),
           };

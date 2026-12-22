@@ -981,6 +981,14 @@ test('preset history distinguishes missing metadata and a missing receipt from a
   assert.equal((await call('tweaks')).ok, false);
 });
 
+// @test-kind contract: a Mirage reset applies the startup preset again, and the picker names that
+test('the preset picker shows a preset that a reset applied', async () => {
+  const { b, call } = await setup({}, { origin: presetOrigin, mirage: true });
+  fakeMirage(b, { status: { ...presetStatus(), lastAppliedPreset: { id: 'orders', via: 'reset' } } });
+  const { presetContext } = await call('tweaks');
+  assert.deepEqual([presetContext.lastAppliedPreset.id, presetContext.lastAppliedPreset.via], ['orders', 'reset']);
+});
+
 // @test-kind contract: Mirage administration pages are neither decorated nor inspected
 test('Mirage administration pages are neither decorated nor inspected', async () => {
   const { b, tab, session, panel } = await setup();

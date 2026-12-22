@@ -107,12 +107,13 @@ async function startTeam(t, portal, stateFile, team) {
   );
 }
 
-test('applying a base preset removes only its discarded slice rules and keeps local plugins', async (t) => {
+test('applying a base preset brings the slice of the running profile back as it was applied and keeps local plugins', async (t) => {
   const { portal } = await environmentVariableFixture(t, 'slice-reset-');
   const app = await startTeam(t, portal, null, 'first');
   const call = adminJsonCaller(app);
   const store = app.store;
-  assert.equal(store.tableRows('item').length, 2);
+  const before = store.tableRows('item').map((row) => row.itemid);
+  assert.equal(before.length, 2);
   await store.create('item', { itemid: 'created' }, { admin: true });
   assert.equal(store.tableRows('item').at(-1).activeTeam, 'first');
   assert.equal((await call('/_sim/api/plugins', 'POST', rule('local'))).status, 201);
@@ -120,14 +121,18 @@ test('applying a base preset removes only its discarded slice rules and keeps lo
   assert.equal(batch.status, 200);
   assert.equal(store.state.pluginBatchUndo.id, batch.json.batchId);
   await app.applyPreset('core');
-  assert.equal(store.tableRows('item').length, 1);
-  assert.equal(store.state.provenance?.datasetSlices, undefined);
+  assert.deepEqual(
+    store.tableRows('item').map((row) => row.itemid),
+    before,
+  );
+  assert.deepEqual(store.state.provenance.datasetSlices, ['first']);
   assert.equal(store.state.pluginBatchUndo, undefined);
   await store.create('item', { itemid: 'after' }, { admin: true });
   const last = store.tableRows('item').at(-1);
   assert.equal(last.local, true);
-  assert.equal(last.activeTeam, undefined);
-  assert.equal(last.first, undefined);
+  assert.equal(last.activeTeam, 'first');
+  // The switched-off rule was the slice's own: the slice is new again.
+  assert.equal(last.first, true);
 });
 
 test('a local replacement of a deleted slice rule keeps its ID across data reset', async (t) => {
@@ -137,7 +142,7 @@ test('a local replacement of a deleted slice rule keeps its ID across data reset
   assert.equal((await call('/_sim/api/plugins/first', 'DELETE')).status, 200);
   assert.equal((await call('/_sim/api/plugins', 'POST', rule('first', 'local'))).status, 201);
   await app.applyPreset('core');
-  assert.deepEqual(app.store.state.plugins, [rule('first', 'local')]);
+  assert.deepEqual(app.store.state.plugins, [rule('first', 'local'), rule('activeTeam', 'first')]);
 });
 
 test('preset mode always switches teams without old slice rules shadowing a reused ID', async (t) => {

@@ -1239,7 +1239,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       parameters: parametersOf(store, row),
       properties,
     },
-    record = c.target?.row ? structuredClone(c.target.row) : {},
+    record = c.target?.row ? cloneStateData(c.target.row) : {},
     identity = c.identity ?? { id: c.user?.systemuserid ?? null, admin: true },
     messageParameters = {
       inputParameters: pluginMessageParameters(store, customApi.parameters, inputs),

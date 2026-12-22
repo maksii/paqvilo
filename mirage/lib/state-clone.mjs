@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
+import { materializeRecord, pagedRecordsOf, rawRecordOf, recordTablesCreated } from './record-tables.mjs';
 import { cloneRecordGraph } from './record-clone.mjs';
 import { untracked } from './state-tracking.mjs';
 
@@ -177,6 +177,15 @@ const stateTables = (value) => {
   return false;
 };
 
+/**
+ * A private copy of a state, or a part of one, that shares the text of its source whatever its size. Native cloning, which
+ * cloneStateData uses for smaller states, copies every string as well.
+ */
+export const copyStateGraph = (value) =>
+  recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))
+    ? cloneRecordGraph(value, { forkTables: true })
+    : copyPlainGraph(untracked(value));
+
 // Native cloning is fast for small values. Large JSON state/metadata needs no
 // duplicated scalar strings or deserialized wire buffer. Record proxies are not
 // structured-cloneable: a graph holding one elsewhere is detected by that clone
@@ -186,6 +195,8 @@ export const cloneStateData = (source, options) => {
   // A state whose containers a running transaction tracks is read without handing its members out.
   const value = untracked(source);
   if (recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))) return cloneRecordGraph(value, options);
+  // A row of a paged table is a facade over the stored values.
+  if (recordTablesCreated && rawRecordOf(value)) return materializeRecord(value);
   try {
     return bulkRows(value) || bulkMetadata(value) || bulkSourceComponents(value)
       ? copyPlainGraph(value)

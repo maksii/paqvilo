@@ -199,6 +199,7 @@ export function bootstrapPresetLibrary({
         throw new Error(`Preset '${id}' from data pack ${pack.id} duplicates an existing preset`);
       defineLazyPreset(library, id, entry, {
         pack: pack.id,
+        detached: true,
         finish: (body, { owned = false } = {}) => {
           // These sections are composed separately; cloning the whole body first
           // temporarily duplicates every generated business row for no purpose.

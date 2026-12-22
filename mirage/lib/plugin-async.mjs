@@ -19,6 +19,7 @@ import { PLUGIN_MAX_DEPTH, recordToSdkEntity } from './plugin-clr.mjs';
 import { multipleMessage } from './plugin-single-multiple.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
 import { DataError } from './data-error.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 // Each run gets its own request context: the starting request's correlation (carried by the committed event, else the chain)
 // as the parent, mode async, the writer as principal; a plug-in trace log and nested events then carry that correlation.
@@ -416,9 +417,9 @@ export function createAsyncPluginRunner({
           entity: event.entity,
           operation: event.operation,
           stage: 40,
-          target: structuredClone(event.target ?? {}),
-          record: structuredClone(event.row),
-          previous: structuredClone(event.previous ?? null),
+          target: cloneStateData(event.target ?? {}),
+          record: cloneStateData(event.row),
+          previous: cloneStateData(event.previous ?? null),
           identity: structuredClone(event.identity ?? {}),
           // The operation's portal caller (exported-plugins.mjs), as the synchronous web hook context reports it.
           portalCaller: event.frame?.portalCallerUserId ?? null,
@@ -563,9 +564,9 @@ export function createAsyncPluginRunner({
             entity: event.entity,
             operation: event.operation,
             stage: 40,
-            target: structuredClone(event.target ?? {}),
-            record: structuredClone(event.row),
-            previous: structuredClone(event.previous ?? null),
+            target: cloneStateData(event.target ?? {}),
+            record: cloneStateData(event.row),
+            previous: cloneStateData(event.previous ?? null),
             identity: structuredClone(event.identity ?? {}),
             changedAttributes: event.submittedAttributes,
             customApi: event.customApi,
