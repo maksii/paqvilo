@@ -305,9 +305,11 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   };
 
   // Portal file reads include the stored name alongside a selected file id, without changing $select or its context
-  // (dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a/b). An empty file has no name.
-  const writeFileName = (out, stored, key, value) => {
+  // (dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a/b). An empty file has no name: a
+  // list answers it null, a single row leaves it out (recorded live 2026-12-22, two equal runs).
+  const writeFileName = (out, stored, key, value, listed) => {
     const name = `${key}_name`;
+    if (value == null && listed) out[name] = null;
     if (value != null && stored?.[key] === value && typeof stored[name] === 'string') out[name] = stored[name];
   };
 
@@ -321,7 +323,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return { ...saved, id: value };
   };
 
-  const formatEntityProperty = (out, key, value, mapping, stored, expanded) => {
+  const formatEntityProperty = (out, key, value, mapping, stored, expanded, listed) => {
     const spec = expanded.get(key);
     const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
     if (relationship) {
@@ -347,7 +349,8 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       : formatted(value, columnDefinition, key);
     if (text != null) out[`${key}${FORMATTED}`] = text;
     out[key] = outputValue(value, columnDefinition, key);
-    if (formatting.fileNames && fieldTypeOf(columnDefinition) === 'file') writeFileName(out, stored, key, value);
+    if (formatting.fileNames && fieldTypeOf(columnDefinition) === 'file')
+      writeFileName(out, stored, key, value, listed);
   };
 
   // formatting.rowCurrency (the portal Web API): a money amount is stated in its row's transaction currency, and a row
@@ -445,9 +448,9 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * Format one OData entity. `projected` is the store projection (with
    * expanded navigation values); the stored row supplies lookups and version.
    * Expanded collections carry row ETags. On observed keyed reads only the first
-   * level of single-valued expansions carries the related record's ETag.
+   * level of single-valued expansions carries the related record's ETag. `listed` marks a row of a list.
    */
-  function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false } = {}) {
+  function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false, listed = false } = {}) {
     if (projected == null) return projected;
     const stored = storedRow(mapping, projected[mapping.idColumn], projected.partitionid);
     const out = {};
@@ -462,7 +465,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       if (isPrivate(key) || key.includes('@')) continue;
       if (formatting.primaryKeyFirst && key === mapping.idColumn) continue;
       const value = projected[key];
-      formatEntityProperty(out, key, value, mapping, stored, expanded);
+      formatEntityProperty(out, key, value, mapping, stored, expanded, listed);
     }
     writeRowCurrency(out, mapping, stored);
     return orderEntity(out, mapping);

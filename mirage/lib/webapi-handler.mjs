@@ -2133,12 +2133,13 @@ function shapeNestedCollections(row, specs, keyed, depth = 0) {
   return row;
 }
 
-function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null } = {}) {
+function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null, listed = false } = {}) {
   const specs = Array.isArray(expand) ? expand : parseExpand(expand);
   const formatted = t.formatter.formatEntity(projected, mapping, {
     etag: true,
     expand: specs,
     keyed: t.target?.kind === 'entity',
+    listed,
   });
   if (fill) fillDeclaredColumns(t, formatted, policy, mapping);
   nullProviderLookups(t, mapping, formatted, specs);
@@ -2538,7 +2539,7 @@ async function shapeCollectionRows(t, mapping, rows, { apply, policy, specs, nes
   for (const row of rows) {
     if (apply) value.push(withApplyAnnotations(t.formatter.formatEntity(row, mapping, { etag: false }), row));
     else {
-      const shaped = shapeEntity(t, policy, mapping, row, { expand: specs });
+      const shaped = shapeEntity(t, policy, mapping, row, { expand: specs, listed: true });
       if (nested) value.push(shapeNestedCollections(shaped, specs, false));
       else if (specs.length) value.push(await linkExpandedCollections(t, mapping, shaped, specs));
       else value.push(shaped);
@@ -2657,6 +2658,36 @@ function fetchLookupNavigation(mapping, attribute) {
   return names.length === 1 ? names[0] : attribute;
 }
 
+// The root columns the context of a FetchXML read lists, as a direct Dataverse read of the same query does (recorded live
+// 2026-12-22, two equal runs, with and without Prefer): the requested ones, the key, a column that is only ordered by, the
+// name of a file, and a file read under an alias by its own name. Nothing of a link is listed. A name or an order column
+// that the query did not request is left out when the first row has no value, which is recorded for a direct read only.
+function fetchContextColumns(t, mapping, info, first) {
+  const ignoredNames = fetchNameAttributesIgnored(t.store);
+  const isFile = (name) =>
+    t.store.fieldDefinition(mapping.logicalName, name, t.deps.metadata)?.dataverseType === 'file';
+  const groupOf = ({ key, aliased, attribute, orderAdded, fileNameOf }) => {
+    if ((orderAdded || fileNameOf) && first?.[key] == null) return null;
+    if (fileNameOf) return t.policy?.fileNameReadable(fileNameOf) === false ? null : 'fileName';
+    if (aliased) return isFile(attribute) ? 'aliasedFile' : null;
+    if (ignoredNames && t.policy?.virtualName(attribute)) return null;
+    if (orderAdded) return 'ordered';
+    return attribute.endsWith('_name') && isFile(attribute.slice(0, -'_name'.length)) ? 'fileName' : 'requested';
+  };
+  const groups = Object.groupBy(
+    info.columns.filter((column) => column.alias == null && !column.aggregate),
+    groupOf,
+  );
+  const named = (group) => (groups[group] ?? []).map(({ attribute }) => attribute);
+  // The primary key a non-distinct query did not list follows the authored columns (hosted session F7,
+  // api-s1-loc-fields locations-fetch-regarding, runs a and b: name,relativeurl -> (name,relativeurl,<id>); hosted session
+  // F1 fetch-webapi-owner-columns kept an authored id where it was authored).
+  const id = info.aggregate || info.distinct ? [] : [mapping.idColumn];
+  return [
+    ...new Set([...named('requested'), ...id, ...named('ordered'), ...named('fileName'), ...named('aliasedFile')]),
+  ];
+}
+
 function fetchContext(t, mapping, info, rows) {
   if (
     (info.aggregate || !rows.length) &&
@@ -2664,34 +2695,19 @@ function fetchContext(t, mapping, info, rows) {
       t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented')
   )
     return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}`;
-  const ignoredNames = fetchNameAttributesIgnored(t.store);
-  const columns = info.columns.filter(
-    (column) =>
-      column.alias == null &&
-      !column.aliased &&
-      !column.aggregate &&
-      // As a direct Dataverse read lists it; not recorded for the portal.
-      !(column.orderAdded && rows[0]?.[column.key] == null) &&
-      !(ignoredNames && t.policy?.virtualName(column.attribute)),
-  );
   const parts = [],
     lookups = [];
-  for (const column of columns) {
-    const definition = t.store.fieldDefinition(mapping.logicalName, column.attribute, t.deps.metadata);
-    const name = propertyName(mapping, column.attribute, definition);
-    if (name !== column.attribute) {
+  for (const attribute of fetchContextColumns(t, mapping, info, rows[0])) {
+    const definition = t.store.fieldDefinition(mapping.logicalName, attribute, t.deps.metadata);
+    const name = propertyName(mapping, attribute, definition);
+    if (name !== attribute) {
       // The lookup's single-valued navigation property names it (hosted capture 2026-12-05: `_x_value,X_Nav,...,X_Nav()`
       // for a lookup whose navigation is schema-cased); a lookup without a declared navigation keeps its logical name.
-      const navigation = fetchLookupNavigation(mapping, column.attribute);
+      const navigation = fetchLookupNavigation(mapping, attribute);
       parts.push(name, navigation);
       lookups.push(`${navigation}()`);
     } else parts.push(name);
   }
-  // The primary key a non-distinct query did not list follows the authored columns (hosted session F7,
-  // api-s1-loc-fields locations-fetch-regarding, runs a and b: name,relativeurl -> (name,relativeurl,<id>); hosted session
-  // F1 fetch-webapi-owner-columns kept an authored id where it was authored).
-  if (!info.aggregate && !info.distinct && !columns.some((column) => column.attribute === mapping.idColumn))
-    parts.push(mapping.idColumn);
   return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}(${[...parts, ...lookups].join(',')})`;
 }
 
@@ -3466,6 +3482,15 @@ function writeAndRepresent(t, mapping, params, write) {
   );
 }
 
+// The columns a write stores. The value of a file column is left out, but column security still refuses a file column that
+// the visitor's mapped user may not write.
+function prepareRow(t, policy, mapping, body, operation, id) {
+  const prepared = policy.prepareWrite(body, operation);
+  for (const column of policy.fileColumnsOf(body))
+    t.store.portalAuthorization?.assertColumnWrite?.(t.deps.identity, mapping.logicalName, column, operation, id);
+  return prepared;
+}
+
 // A POST to a collection-valued navigation creates the related row and associates it with the addressed one
 // (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 post-to-navigation-collection: POST
 // <set>(<id>)/<one-to-many navigation> with the child's columns answered 204, as Dataverse creates the related row, without
@@ -3480,7 +3505,7 @@ async function createInNavigation(t) {
   const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName);
   const body = await readBody(t);
   assertBindOrigins(t, body, childMapping);
-  const prepared = childPolicy.prepareWrite(body, 'create');
+  const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
   await writeAndRepresent(t, childMapping, null, async () => {
     const created = await portalCreate(t, childMapping, prepared);
     const row = created.row ?? created;
@@ -3499,7 +3524,7 @@ async function createEntity(t) {
   // and a row the following DELETE removed).
   const body = await readBody(t, { arrayRoot: true });
   assertBindOrigins(t, body);
-  const prepared = policy.prepareWrite(body, 'create');
+  const prepared = prepareRow(t, policy, mapping, body, 'create');
   const params = representationParams(t, mapping);
   const { id, body: represented } = await writeAndRepresent(t, mapping, params, () =>
     portalCreate(t, mapping, prepared),
@@ -3528,13 +3553,13 @@ async function patchEntity(t) {
   if (!exists && ignoresWriteHeaders(t)) throw readNotFound(t, mapping, target.key);
   let write;
   if (exists) {
-    const prepared = policy.prepareWrite(body, 'update');
+    const prepared = prepareRow(t, policy, mapping, body, 'update', located.id);
     write = existingPatchWrite(t, mapping, located.id, prepared, store, deps, options);
   } else {
     assertUpsertKeyIsGuid(located, target.key);
     // Upsert creates the record with the addressed primary or alternate key.
     const keyed = { ...body, ...located.alternate };
-    const prepared = policy.prepareWrite(keyed, 'create');
+    const prepared = prepareRow(t, policy, mapping, keyed, 'create');
     write = missingPatchWrite(t, mapping, located, prepared, store, deps, options);
   }
   const params = representationParams(t, mapping);

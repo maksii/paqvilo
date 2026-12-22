@@ -32,7 +32,7 @@ import {
   uuidV5,
 } from './dataverse-security.mjs';
 import { portalWebRoles } from './permissions.mjs';
-import { SYSTEM_ADMINISTRATOR_STAND_IN } from './dataverse-fls.mjs';
+import { SYSTEM_ADMINISTRATOR_STAND_IN, denied } from './dataverse-fls.mjs';
 import { ENHANCED_AUTHORIZATION_ENABLED, ENHANCED_AUTHORIZATION_STATES } from './platform-changes.mjs';
 import { CUSTOM_ACCESS_ENABLED_STATE } from './custom-table-permission.mjs';
 import { RECORD_FILTER_DEPTH } from './record-filter.mjs';
@@ -713,6 +713,13 @@ export function createPortalAuthorization({
           'PermissionDenied',
         );
       return { user, caller: (applicationUserId && principals.byId(applicationUserId)) || user };
+    },
+    /** Refuses a column the visitor's mapped user may not write, for a value the portal write itself leaves out. */
+    assertColumnWrite(identity, logical, column, operation, id) {
+      const { user } = this.principal(identity);
+      const fls = fieldSecurity();
+      if (user && fls && !fls.canWrite(user, logical, column, operation, id))
+        throw denied(operation, user, column, logical);
     },
     /** The systemuser row a portal read runs as (reader above); a read never creates the application user. */
     readerUser(identity = {}) {

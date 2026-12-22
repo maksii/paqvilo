@@ -686,8 +686,39 @@ Not modelled, because the Solution metadata Mirage reads cannot express them: a 
 
 ## Portal Web API file and image columns
 
-Selecting a populated file column through `/_api` also returns its stored name as `<column>_name` when column
-permissions allow it. This does not grant direct access to the name column. An empty file has no companion name.
+A read of a file column through `/_api` also returns its stored name when column permissions allow it. This does not
+grant direct access to the name column. The names below were recorded on 2026-12-22 in two agreeing runs, here for a
+column `x_file`:
+
+| Read                                        | Property of the name   | Without a file |
+| ------------------------------------------- | ---------------------- | -------------- |
+| `$select` on a list                         | `x_file_name`          | `null`         |
+| `$select` on a single row                   | `x_file_name`          | Absent         |
+| `fetchXml`                                  | `x_file_name`          | Absent         |
+| `fetchXml`, column of a link with alias `d` | `d.x_file_x_file_name` | Absent         |
+| `fetchXml`, attribute with the alias `doc`  | `doc_x_file_name`      | Absent         |
+
+The context URL of a `fetchXml` read lists the requested columns, the primary key, a column that is only ordered by, and
+the name of the file last. A file column read under an alias follows the name, as `x_file`. Columns of a link are not
+listed. The same runs recorded this for the portal and for the Dataverse Web API, with and without `Prefer`:
+
+| Query                                             | Columns in the context URL          |
+| ------------------------------------------------- | ----------------------------------- |
+| Attributes `x_name` and `x_file`                  | `x_name,x_file,x_docid,x_file_name` |
+| Attribute `x_file`, order on `x_name`             | `x_file,x_docid,x_name,x_file_name` |
+| Attributes `x_name` and `x_file` with alias `doc` | `x_name,x_docid,x_file_name,x_file` |
+| Attributes `x_name` and `x_file_name`             | `x_name,x_docid,x_file_name`        |
+| Attribute `x_name`, and `x_file` in a link        | `x_name,x_caseid`                   |
+
+When the first row has no file, Mirage leaves out a name that the query did not select; this is not recorded for the
+portal. Also not recorded, and without a name in Mirage: a `fetchXml` read with `<all-attributes/>` where only the file
+column is listed, an attribute without an alias in a `matchfirstrowusingcrossapply` link, and the empty column of an
+expanded row.
+
+A value for a file column in the body of a `PATCH` or `POST` is ignored, `null` included: the answer is 204 and the row
+keeps its file (recorded on 2026-12-22, two agreeing runs). The column must still be listed in `Webapi/<table>/fields`,
+and under enhanced authorization column security still refuses a secured column that the visitor may not write. Use the
+routes below to upload or delete a file.
 
 - `PUT` or `PATCH /_api/<set>(<id>)/<column>` uploads the request body, with the file name in the `x-ms-file-name`
   header or, for a name outside ASCII, the `x-ms-file-name` query parameter; it answers 204. An upload without a file

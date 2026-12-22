@@ -1027,6 +1027,10 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   const isIgnoredWrite = (operation, physical, definition) =>
     (operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false ||
     fetchLookup(physical);
+  const isFileColumn = (definition) => String(definition?.dataverseType ?? '').toLowerCase() === 'file';
+  // A file column in the body of a create or an update is ignored too, null included: 204 and the row keeps its file
+  // (recorded live 2026-12-22, two equal runs). Only the column's own route uploads or deletes the file.
+  const isFileValue = (name) => isFileColumn(definitionOf(name) ?? store.fieldDefinition(mapping.logicalName, name));
   const definitionIn = (definitions, physical) =>
     definitions[physical] ??
     definitions[Object.keys(definitions).find((key) => key.toLowerCase() === physical.toLowerCase())];
@@ -1038,7 +1042,8 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     const rel = relation(column);
     const physical = rel?.from ?? (/^_.*_value$/.test(column) ? column.slice(1, -6) : column);
     const definition = definitionIn(definitions, physical);
-    if (rel?.many !== true && isIgnoredWrite(operation, physical, definition)) return { skip: true };
+    if (isFileValue(name) || (rel?.many !== true && isIgnoredWrite(operation, physical, definition)))
+      return { skip: true };
     let written = value;
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object')
       written = Array.isArray(value)
@@ -1091,17 +1096,14 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     );
   // A name returned with a selected file is not a grant to request that name directly. Require both the readable
   // file id and the companion's own column permission, even though only the file is listed in Webapi/<table>/fields.
+  const fileNameReadable = (file) => allowed(file) && columnAllowed(`${file}_name`, 'read');
   const fileNameCompanion = (row, name) => {
     if (!name.endsWith('_name')) return false;
     const file = name.slice(0, -5);
-    return (
-      Object.hasOwn(row, file) &&
-      typeof row[file] === 'string' &&
-      GUID_PATTERN.test(row[file]) &&
-      String(definitionOf(file)?.dataverseType ?? '').toLowerCase() === 'file' &&
-      allowed(file) &&
-      columnAllowed(name, 'read')
-    );
+    if (!Object.hasOwn(row, file)) return false;
+    // A list row names the missing file of an empty column null (webapi-format.mjs writeFileName).
+    const answered = row[name] === null ? row[file] === null : GUID_PATTERN.test(String(row[file] ?? ''));
+    return answered && isFileColumn(definitionOf(file)) && fileNameReadable(file);
   };
   // One property of a projected row.
   const projectEntry = (result, name, value, allowedColumn, currency) => {
@@ -1131,7 +1133,8 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     const result = {};
     const currency = currencyCompanion(row, allowedColumn);
     for (const [name, value] of Object.entries(row)) {
-      if (allowedColumn === allowed && typeof value === 'string' && fileNameCompanion(row, name)) result[name] = value;
+      const text = value === null || typeof value === 'string';
+      if (allowedColumn === allowed && text && fileNameCompanion(row, name)) result[name] = value;
       else projectEntry(result, name, value, allowedColumn, currency);
     }
     return result;
@@ -1156,8 +1159,10 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     assertExpand: expand,
     assertWrite: write,
     prepareWrite,
+    fileColumnsOf: (body) => Object.keys(body).filter(isFileValue),
     project: (row) => project(row, allowed),
     projectFetch: (row) => project(row, projectedFetch),
+    fileNameReadable,
     virtualName,
   };
 }
@@ -1410,7 +1415,16 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   // matchfirstrowusingcrossapply does.
   return (row, info) => {
     const out = policy.projectFetch(row);
-    for (const key of Object.keys(out)) if (ignoredRootNames.has(key.split('@')[0])) delete out[key];
+    // The name the platform answers beside a file needs no listing of its own: the file's, and both column permissions.
+    const fileNames = new Map((info?.columns ?? []).filter((item) => item.fileNameOf).map((item) => [item.key, item]));
+    const hidesFileName = (key) => {
+      const column = fileNames.get(key);
+      return column !== undefined && !aliases.get(column.alias)?.fileNameReadable?.(column.fileNameOf);
+    };
+    for (const key of Object.keys(out)) {
+      const clean = key.split('@')[0];
+      if (ignoredRootNames.has(clean) || hidesFileName(clean)) delete out[key];
+    }
     const linked = (key) => {
       const column = info?.columns.find((item) => item.key === key);
       if (column?.alias == null || column.aliased) return false;
@@ -1419,7 +1433,9 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
     for (const [name, value] of Object.entries(row)) {
       const clean = name.split('@')[0],
         dot = clean.indexOf('.');
+      if (hidesFileName(clean)) continue;
       if (
+        fileNames.has(clean) ||
         (dot > 0 && aliases.get(clean.slice(0, dot))?.allowedFetch(clean.slice(dot + 1))) ||
         (dot < 0 && (attributeAliases.has(clean) || linked(clean)))
       )
