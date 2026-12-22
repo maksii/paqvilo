@@ -416,8 +416,12 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   when label order differs from numeric order. The default `value` compares numeric values throughout.
 - By default a collection query can expand up to 15 root lookups. Nine lookups each expanding one parent
   use nine root links in this compatibility mode (`root`). You can request all nine projections in a single
-  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit and
-  restrictions on nesting many-to-many relationships still apply.
+  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit still
+  applies.
+- A collection query can expand a many-to-many navigation at its root, also beside a lookup that expands another
+  lookup. It answers 400 `0x80060888` when the many-to-many navigation has a nested `$expand`, sits below another
+  expansion, or stands beside a collection that has a nested `$expand`. The message names the nested navigation. A
+  read of one row by its key accepts these queries.
 - Check the target organization before relying on wide queries. A developer organization tested with v9.2
   counted **all joined lookup links** on collection reads. Seven lookups with a nested parent each plus
   one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
