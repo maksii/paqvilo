@@ -2975,11 +2975,17 @@ function addAzuriteTopology(storage, node, edge) {
   if (!used.length) edge('provider:storage', 'external:azurite', 'storage', 'declared', 'configured, no route uses it');
 }
 
+function entityStats(messageStats, entity) {
+  if (!messageStats.has(entity)) messageStats.set(entity, { active: 0, locked: 0, scheduled: 0, deadLettered: 0 });
+  return messageStats.get(entity);
+}
+
 function messageTopology(rows, clock, providers, config, node, edge) {
   // The local bus finds a declared entity whatever the case of the name that leads to it.
   const nameOf = providers.messaging?.bus?.nameOf ?? String;
   const at = clock.now(),
-    messageStats = {},
+    // A Map: an entity can carry any name, `__proto__` included.
+    messageStats = new Map(),
     messages = { active: 0, locked: 0, scheduled: 0, deadLettered: 0, entities: 0 };
   for (const row of rows(QUEUE_MESSAGE_TABLE)) {
     const entity = String(row.entity ?? ''),
@@ -2989,17 +2995,12 @@ function messageTopology(rows, clock, providers, config, node, edge) {
     else if (row.locktoken != null && row.lockeduntil > at) state = 'locked';
     else if (row.deferred) state = 'deferred';
     else if (row.visibleat > at) state = 'scheduled';
-    const stats = (messageStats[nameOf(dead ? entity.slice(0, -DEAD_LETTER_SUFFIX.length) : entity)] ??= {
-      active: 0,
-      locked: 0,
-      scheduled: 0,
-      deadLettered: 0,
-    });
+    const stats = entityStats(messageStats, nameOf(dead ? entity.slice(0, -DEAD_LETTER_SUFFIX.length) : entity));
     stats[state] = (stats[state] ?? 0) + 1;
     messages[state] = (messages[state] ?? 0) + 1;
   }
   addMessagingTopology(providers, config, { messageStats, nameOf }, node, edge);
-  messages.entities = Object.keys(messageStats).length;
+  messages.entities = messageStats.size;
   return messages;
 }
 
@@ -3017,13 +3018,12 @@ function addMessagingTopology(providers, config, { messageStats, nameOf }, node,
   );
   for (const target of new Set(Object.values(endpoints).map(String))) {
     const entity = target.slice(target.indexOf('/') + 1);
-    const stats = (messageStats[nameOf(entity)] ??= { active: 0, locked: 0, scheduled: 0, deadLettered: 0 });
     node(
       `provider:messaging-endpoint:${entity}`,
       'provider',
       entity,
       'ready',
-      { provider: target.slice(0, target.indexOf('/')), ...stats },
+      { provider: target.slice(0, target.indexOf('/')), ...entityStats(messageStats, nameOf(entity)) },
       { link: '#services' },
     );
     edge('provider:messaging', `provider:messaging-endpoint:${entity}`, 'bus', 'ready', entity);

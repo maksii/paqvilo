@@ -31,6 +31,7 @@ async function target(t) {
   const server = http.createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
+    response.setHeader('content-type', 'text/plain');
     if (request.url === '/away') response.writeHead(302, { location: 'https://example.invalid/redirected' });
     response.end(`${request.method} ${request.url} ${body}`.trim());
   });
