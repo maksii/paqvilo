@@ -427,6 +427,18 @@ The interpreter implements these functions, and refuses an argument count outsid
 ([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)). `action` and
 `listCallbackUrl` have no meaning in a local run and are refused with that reason.
 
+- **Property names** match in any letter case, with and without `?`, as recorded on hosted flows on 2026-12-22:
+  `outputs('Child')?['Body']` and `outputs('Child')?['body']` read the same value, and so do `triggerOutputs()?['Body']`,
+  `item()['a']` of `{ "A": 1 }` and every nested name.
+  - The exact spelling wins. Without one, the first key of the object that matches is read: `['Ab']` of
+    `{ "ab": 1, "AB": 2 }` is 1.
+  - `?` only decides what a missing property does: null with it, a failed expression that lists the available properties
+    without it. A `Select` reports that failure with its whole map, and its code in `result()` is `InvalidTemplate`.
+  - `contains`, `setProperty`, `addProperty` and `removeProperty` find a key of an object the same way. `setProperty` keeps the
+    spelling the key has and moves it to the end; `addProperty` fails when the key exists in any letter case.
+  - `union`, `intersection` and `equals` compare key names with their case, and `union` replaces a nested object as a whole.
+  - Letters outside ASCII match one for one (`É` and `é`, `σ` and `ς`); `ß` is not `ss` and `ı` is not `I`.
+  - Not recorded: the property name that `sort` takes, which needs the exact spelling here.
 - **Dates and ids** read the run's `store.clock` and `store.ids`, so a fixed store repeats results. `utcNow([format])`
   and `formatDateTime(timestamp[, format[, locale]])` default to `o`. `addDays`/`addHours`/`addMinutes`/`addSeconds`
   take `(timestamp, interval[, format])`; `addToTime`/`subtractFromTime` take `(timestamp, interval, unit[, format])`
@@ -447,9 +459,9 @@ The interpreter implements these functions, and refuses an argument count outsid
   (empty is refused); `join` uses the Join action's exact conversion and refuses results above 104,857,600 characters;
   `substring`, `skip` and `take` need non-negative safe integers and reject overflow; `skip` and `take` keep collection
   types. `startsWith` and `endsWith` are case-insensitive and need two strings (null fails: use
-  `coalesce(item()?['x_name'], '')`); `contains` is case-sensitive. `indexOf`, `lastIndexOf` and `nthIndexOf` ignore
-  case. `sort` takes numbers, texts or Booleans of one type, or objects with the name of such a property, and orders texts
-  by code unit (assumed).
+  `coalesce(item()?['x_name'], '')`); `contains` is case-sensitive in a text and in an array. `indexOf`, `lastIndexOf`
+  and `nthIndexOf` ignore case. `sort` takes numbers, texts or Booleans of one type, or objects with the name of such a
+  property, and orders texts by code unit (assumed).
 - **Numbers.** `float` and `isFloat` read a text as .NET does, in the invariant culture or the locale given: group
   separators anywhere before the decimal separator, and the sign before or after (`'12,345-'`). `decimal`
   computes as .NET's decimal and `string(decimal(...))` writes every digit; the result used as a number is a float of about

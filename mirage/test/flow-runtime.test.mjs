@@ -143,7 +143,7 @@ test('Expressions cannot access ambient JavaScript or unsafe members and retain 
   assert.throws(() => parseFlowExpression('process.exit(0)'), /bare|syntax/);
   const state = { input: { null: null }, variables: {}, parameters: {}, results: {}, items: [] };
   assert.equal(resolveFlowValue("@triggerBody()?['missing']", state), null);
-  assert.throws(() => resolveFlowValue("@triggerBody()['missing']", state), /absent/);
+  assert.throws(() => resolveFlowValue("@triggerBody()['missing']", state), /property 'missing' doesn't exist/);
   assert.throws(() => resolveFlowValue("@triggerBody()['constructor']", state), /Unsafe/);
   assert.equal(resolveFlowValue('@@literal', state), '@literal');
 });

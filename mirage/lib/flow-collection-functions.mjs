@@ -3,6 +3,7 @@
 // #manipulation-functions-json--xml.
 import { DataError } from './data-error.mjs';
 import { compareNumeric, isExactNumeric } from './exact-numeric.mjs';
+import { knownPropertyFailure, propertyKey } from './flow-property-names.mjs';
 
 const fail = (message) => {
   throw new DataError(message, 400, 'LocalFlowExpression');
@@ -106,21 +107,26 @@ function objectOf(entries) {
 function requireObject(value, name) {
   if (!isObject(value)) fail(`${name}() requires an object.`);
 }
-function setProperty([object, name, value]) {
-  requireObject(object, 'setProperty');
+// The key of the object that a name stands for, or undefined.
+function keyOfName(object, name, caller) {
+  requireObject(object, caller);
   requireName(name);
-  return { ...object, [name]: value };
+  const key = propertyKey(object, name);
+  if (key !== undefined) requireName(key);
+  return key;
+}
+const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([name]) => name !== key));
+// A property that is set keeps the spelling it has and moves to the end, also when its name is exact.
+function setProperty([object, name, value]) {
+  const key = keyOfName(object, name, 'setProperty') ?? name;
+  return { ...without(object, key), [key]: value };
 }
 function addProperty([object, name, value]) {
-  requireObject(object, 'addProperty');
-  requireName(name);
-  if (Object.hasOwn(object, name)) fail(`addProperty() cannot add '${name}': the object already has this property.`);
+  if (keyOfName(object, name, 'addProperty') !== undefined) throw knownPropertyFailure(name, object);
   return { ...object, [name]: value };
 }
 function removeProperty([object, name]) {
-  requireObject(object, 'removeProperty');
-  requireName(name);
-  return Object.fromEntries(Object.entries(object).filter(([key]) => key !== name));
+  return without(object, keyOfName(object, name, 'removeProperty'));
 }
 // Names match without case and keep the spelling of the first object; arrays merge by index.
 function mergeValues(first, second) {

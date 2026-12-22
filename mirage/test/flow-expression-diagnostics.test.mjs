@@ -128,7 +128,7 @@ test('all trigger conditions must be boolean true; malformed or unsupported cond
         definition([{ expression: '@false' }, { expression: "@triggerBody()['missing']" }]),
         { input: {} },
       ),
-    /property is absent/,
+    /property 'missing' doesn't exist, available properties are ''/,
   );
   assert.throws(
     () => evaluateFlowTriggerConditions(definition([{ expression: "@'true'" }]), { input: {} }),
