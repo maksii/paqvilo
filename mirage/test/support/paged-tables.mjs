@@ -3,9 +3,11 @@
 import fs from 'node:fs';
 import { types } from 'node:util';
 import { isMainThread } from 'node:worker_threads';
-import { DataStore } from '../../lib/data.mjs';
-import { cloneRecordGraph } from '../../lib/record-clone.mjs';
-import { pagedRecordsOf, rawRecordOf } from '../../lib/record-tables.mjs';
+
+// Workers inherit this preload and have little memory (server logic: 32 MB): only the main thread loads the runtime.
+const { DataStore } = isMainThread ? await import('../../lib/data.mjs') : {};
+const { cloneRecordGraph } = isMainThread ? await import('../../lib/record-clone.mjs') : {};
+const { pagedRecordsOf, rawRecordOf } = isMainThread ? await import('../../lib/record-tables.mjs') : {};
 
 const REPORT = process.env.PAQ_TEST_PAGED_REPORT;
 const runtimeCode = new URL('../../', import.meta.url).href;

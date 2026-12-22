@@ -36,6 +36,17 @@ const failure = (message, status = 501, code = 'LocalOperationUnsupported') => n
 const ANSWERED_EXIT_GUARD_MS = 30_000;
 // The server-logic worker's start-up limit: the cold worker start, counted apart from the execution limit.
 const WORKER_STARTUP_LIMIT_MS = 30_000;
+const WORKER_HEAP_MB = 32;
+/**
+ * Keeps the preloads of this process (--import, --require, also in NODE_OPTIONS) out of the server-logic worker: they
+ * would fill its small heap. Coverage stays. Under the permission model the worker inherits everything, because without
+ * these options it would run without the restrictions of the process.
+ */
+function workerIsolation() {
+  if (process.permission) return {};
+  const { NODE_V8_COVERAGE } = process.env;
+  return { execArgv: [], env: NODE_V8_COVERAGE ? { NODE_V8_COVERAGE } : {} };
+}
 const terminateWorker = (worker) => worker.terminate().catch(() => {});
 
 /** Registrations are functions in explicitly trusted, matching project packs. */
@@ -504,6 +515,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     // limit on its own code, and terminating a worker that has answered and is ending can end Mirage in a V8 fatal error.
     const answered = new Int32Array(new SharedArrayBuffer(4));
     const worker = new Worker(new URL('./exported-operation-worker.mjs', import.meta.url), {
+      ...workerIsolation(),
       workerData: {
         answered: answered.buffer,
         code,
@@ -515,7 +527,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         environmentVariables: variables,
         timeout: bound,
       },
-      resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8 },
+      resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB, maxYoungGenerationSizeMb: 8 },
     });
     let complete = false;
     let exited = false;
@@ -559,7 +571,15 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         ),
       WORKER_STARTUP_LIMIT_MS,
     );
-    worker.on('error', (error) => finish(failed(error.message)));
+    worker.on('error', (error) =>
+      finish(
+        failed(
+          error.code === 'ERR_WORKER_OUT_OF_MEMORY'
+            ? `Server logic ${record.name} (${context.FunctionName}) reached its memory limit of ${WORKER_HEAP_MB} MB.`
+            : error.message,
+        ),
+      ),
+    );
     worker.on('exit', (code) => {
       exited = true;
       clearTimeout(timer);

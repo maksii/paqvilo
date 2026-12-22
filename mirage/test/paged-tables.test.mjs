@@ -31,3 +31,9 @@ test('the guard reports each kind of copy, and not the one of the record-aware c
   assert.deepEqual(await seen('json'), ['JSON copy of a paged row']);
   assert.deepEqual(await seen('table'), ['JSON text of a whole paged table', 'JSON copy of a paged row']);
 });
+
+// A worker inherits the preloaded guard. Server logic runs in one with a small heap, which the runtime's modules would fill.
+test('the guard leaves the memory of a worker to the worker', async (t) => {
+  const { code, output } = await paged(t, 'support/paged-copies.mjs', 'worker');
+  assert.equal(code, 0, output);
+});
