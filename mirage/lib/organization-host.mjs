@@ -1785,6 +1785,22 @@ function sandboxAssemblies(c) {
 // The project's folder of prepared CLR assemblies and their running copies (plugin-clr.mjs).
 const uploadedClrFolder = (c) => path.join(c.projectRoot ?? process.cwd(), '.paqvilo', 'plugin-assemblies');
 
+/** The CLR folders of an older version that stay because a live process may use them, with their paths. */
+function keptClrFolders(root, kept) {
+  const pids = [...new Set(kept.flatMap((folder) => folder.pids))].sort((a, b) => a - b);
+  const reason = pids.length
+    ? `Process ${pids.join(', ')} started before them and may use them.`
+    : 'A process that is not listed here, for example in a container or on another computer, may use them.';
+  return {
+    code: 'PLUGIN_CLR_FOLDERS_KEPT',
+    severity: 'info',
+    folders: kept.map((folder) => path.join(root, folder.name)),
+    message:
+      `${kept.length} CLR folder(s) in ${root} do not name the process that made them. ${reason} ` +
+      'A start after that process ended removes them. You can delete them when no older Mirage runs.',
+  };
+}
+
 /** Removes the CLR folders that killed runtimes left in the cache folders this host uses. Never rejects. */
 async function sweepClrFolders(c) {
   const roots = [uploadedClrFolder(c), ...[...c.descriptors.values()].map((descriptor) => descriptor.cacheRoot)];
@@ -1792,7 +1808,8 @@ async function sweepClrFolders(c) {
     // A folder that does not exist yet, or one reached through a link, has nothing this host may remove.
     const canonical = await canonicalClrDirectory(root).catch(() => null);
     if (!canonical) continue;
-    const { held } = await sweepClrDirectories(canonical);
+    const { held, kept } = await sweepClrDirectories(canonical);
+    if (kept.length) c.diagnostic(keptClrFolders(canonical, kept));
     if (held.length)
       c.diagnostic({
         code: 'PLUGIN_CLR_CLEANUP_HELD',

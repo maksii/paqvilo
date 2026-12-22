@@ -18,13 +18,11 @@ import {
   processIdentity,
   processIdentityAsync,
 } from '../../lense/process-identity.mjs';
+import { createFolderUsers } from './clr-folder-users.mjs';
 
 const DIRECTORY = /^clr-(?:pool|run|[0-9a-f]{32}|[0-9a-f]{64})-(?:([0-9a-f]{8})-)?[A-Za-z0-9]{6}$/;
 const RECORD = /^owner-([0-9a-f]{8})\.json$/;
 const recordFile = (root, tag) => path.join(root, `owner-${tag}.json`);
-// A folder without a readable record (an older version made it) is removed only at this age, and only when it is also older
-// than the start of this computer. The age covers a process outside this container or virtual machine.
-const UNOWNED_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 let machine;
 /** macOS changes its host name with the network, so a record there also carries a hash of the hardware identity. */
@@ -95,12 +93,6 @@ async function ownerEnded(record) {
   return identity === null ? !isAlive(record.pid) : identity !== record.identity;
 }
 
-/** Whether a folder or record nobody can be named for is older than every process that may still use it. */
-async function isAbandoned(file, { now, bootedAt }) {
-  const stat = await fs.lstat(file).catch(() => null);
-  return stat !== null && Math.max(stat.mtimeMs, stat.ctimeMs) < Math.min(bootedAt, now - UNOWNED_AGE_MS);
-}
-
 /** The owner tag a directory entry names: '' for a folder without one, null for an entry that is not of this cache. */
 function tagOf(entry) {
   if (entry.isFile()) return RECORD.exec(entry.name)?.[1] ?? null;
@@ -132,31 +124,71 @@ async function removeFolder(directory, remove) {
   }
 }
 
-/** Removes the folders `names` of one owner tag, then its record, into the lists `removed` and `held`. */
-async function sweepOwner(root, [tag, names], { age, remove, removed, held }) {
-  const record = tag ? await readRecord(root, tag) : null;
-  if (record && !(await ownerEnded(record))) return;
-  const unused = async (name) => record !== null || isAbandoned(path.join(root, name), age);
-  for (const name of names)
-    if (await unused(name)) ((await removeFolder(path.join(root, name), remove)) ? removed : held).push(name);
+/**
+ * Removes a folder that names no owner. It first gets a name of this process: Windows refuses that while a process has a file
+ * of the folder open, so a folder in use is never removed in part, and other starts leave it to this one.
+ */
+async function removeUnowned(root, name, { remove, rename }) {
+  let claimed;
+  try {
+    claimed = path.join(root, `clr-run-${ownTag(root)}-${crypto.randomBytes(3).toString('hex')}`);
+    rename(path.join(root, name), claimed);
+  } catch {
+    if (claimed) releaseClrDirectory(claimed);
+    return false;
+  }
+  const gone = await removeFolder(claimed, remove);
+  releaseClrDirectory(claimed);
+  return gone;
+}
+
+/** Removes the folders of a process that has ended, then its record. */
+async function sweepOwned(root, tag, names, { remove, removed, held }) {
+  for (const name of names) ((await removeFolder(path.join(root, name), remove)) ? removed : held).push(name);
   // The record goes last, so a folder that is still held keeps the proof that its process has ended.
-  if (tag && names.every((name) => removed.includes(name)) && (await unused(`owner-${tag}.json`)))
+  if (names.every((name) => removed.includes(name)))
     await fs.rm(recordFile(root, tag), { force: true }).catch(() => {});
 }
 
+/** Removes the folders without a readable record that certainly no process uses, then the record that cannot be read. */
+async function sweepUnowned(root, tag, names, { users, removed, held, kept, ...files }) {
+  for (const name of names) {
+    const { state, pids } = await users(name);
+    if (state === 'unused') ((await removeUnowned(root, name, files)) ? removed : held).push(name);
+    if (state === 'unknown') kept.push({ name, pids });
+  }
+  if (!tag || !names.every((name) => removed.includes(name))) return;
+  if ((await users(`owner-${tag}.json`)).state === 'unused')
+    await fs.rm(recordFile(root, tag), { force: true }).catch(() => {});
+}
+
+async function sweepOwner(root, [tag, names], sweep) {
+  const record = tag ? await readRecord(root, tag) : null;
+  if (!record) return sweepUnowned(root, tag, names, sweep);
+  if (await ownerEnded(record)) await sweepOwned(root, tag, names, sweep);
+}
+
 /**
- * Removes the CLR folders in `root` whose owner process has ended, and returns `{ removed, held }`, the names it removed and
- * those another process still holds open (Windows); the next start tries these again. It never rejects. Several starts may
- * sweep one folder at the same time. `now` and `bootedAt` are the times (ms) the rule for folders without a record compares.
+ * Removes the CLR folders in `root` whose owner process has ended and those without a record that no process uses. Returns
+ * the names it `removed`, those another process still holds open (`held`, Windows) and those without a record that a live
+ * process may use (`kept`, as `{ name, pids }`); the next start tries `held` and `kept` again. It never rejects. Several
+ * starts may sweep one folder at the same time. `now` and `bootedAt` are times in ms; `users` goes to createFolderUsers.
  */
 export async function sweepClrDirectories(
   root,
-  { now = Date.now(), bootedAt = Date.now() - os.uptime() * 1000, remove = fs.rm } = {},
+  {
+    now = Date.now(),
+    bootedAt = Date.now() - os.uptime() * 1000,
+    remove = fs.rm,
+    rename = fsSync.renameSync,
+    ...users
+  } = {},
 ) {
-  const swept = { removed: [], held: [] };
+  const swept = { removed: [], held: [], kept: [] };
   const folders = await foldersByTag(root);
   // Windows starts PowerShell to read a start time. Read now, it does not delay the first plug-in run (ownTag).
   if (process.platform === 'win32') void processIdentityAsync(process.pid);
-  for (const owner of folders) await sweepOwner(root, owner, { age: { now, bootedAt }, remove, ...swept });
+  const sweep = { users: createFolderUsers(root, { now, bootedAt, ...users }), remove, rename, ...swept };
+  for (const owner of folders) await sweepOwner(root, owner, sweep);
   return swept;
 }

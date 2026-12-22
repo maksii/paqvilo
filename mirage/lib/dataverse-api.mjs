@@ -3,6 +3,7 @@ import { keepIdleConnections } from './idle-connections.mjs';
 import { entryMessageActive, recordSharingChange, runEntryMessage } from './plugin-platform-messages.mjs';
 import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
+import { reportOperationGap } from './dataverse-operation-gaps.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
 import { entitySetMapping } from './dataverse-values.mjs';
@@ -2373,7 +2374,9 @@ function handleDataRequest(d, request) {
     namesNothing(d, route) || (route.key == null && boundNameUnknown(d, route, request.req?.method ?? request.method));
   assertQueryNames(request.url, { routed: !unrouted });
   const parameters = request.url.searchParams.has('tag') ? { tag: request.url.searchParams.get('tag') } : {};
-  const answer = () => withPluginRequestTag(d.store, parameters, () => handleTaggedDataRequest(d, request));
+  const run = () => withPluginRequestTag(d.store, parameters, () => handleTaggedDataRequest(d, request));
+  const called = ['GET', 'POST'].includes(request.method) ? calledOperation(d, route, request.url) : null;
+  const answer = () => reportOperationGap(d.store, called, (name) => operationSimulated(d, name), run);
   if (route.set !== 'EntityDefinitions' || request.method !== 'GET') return answer();
   const { url, path = url.pathname, headers = {}, caller } = request;
   // A kept answer skips the dispatch, not the privileges the request's own headers need.
@@ -2770,6 +2773,14 @@ function calledOperation(d, route, url) {
   const [first, second] = pathSegments(url.pathname);
   return first && !second && !entitySetNamed(d.store, first.name) ? first.name : null;
 }
+
+/** Whether some call of the operation `name` is answered: by the registry or by this module. */
+const operationSimulated = (d, name) =>
+  d.operations.has(name) ||
+  BUILT_IN_FUNCTIONS.has(name) ||
+  Object.hasOwn(SHARE_ACTIONS, name) ||
+  ROUTER_BOUND.has(name) ||
+  BULK_ACTIONS.includes(name);
 
 // A standard operation without a handler is a gap in the simulator, not the not-found of a mistyped name. A registered
 // operation (a custom API, a platform provider) answers as usual whatever its name.

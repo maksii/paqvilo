@@ -485,6 +485,9 @@ registered operation of such a name answers as usual. Any other name keeps the 4
 platform itself uses. This was recorded for `Send`, `Import`, `UtcTimeFromLocalTime`, `ExecuteFetch` and
 `RetrieveMembersTeam`. Mirage runs `ExecuteFetch` over SOAP.
 
+When such a 404 names a platform message that Mirage does not run on the Web API, the diagnostics list
+(`/_sim/api/diagnostics`) has one `OPERATION_NOT_SIMULATED` warning with the name in `operation`. A mistyped name has none.
+
 ### Records and bulk
 
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,

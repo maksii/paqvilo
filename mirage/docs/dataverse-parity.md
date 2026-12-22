@@ -195,6 +195,17 @@ joined row.
 | A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
+The replay suites hold these recordings as case sets (`mirage/test/parity/cases/`):
+
+- `portal-dataverse-query/upstream-distinct`: a scoped read through a many-to-many parent permission that reaches one row on
+  two paths, in a subgrid, in Liquid (with `q.xml`) and in the portal Web API, as OData and as `fetchXml` with
+  `distinct="false"` and `"true"`. Each read answers the row once.
+- `portal-dataverse-query/upstream-null-operators`: `q.xml` under a Global permission, with `count`, `page` and `ne` for an
+  authored `neq`, and without `distinct`.
+
+The recordings of 2026-10-16 are no case set. The observation tests in `permission-query-diagnostics.test.mjs`,
+`permission-query-multiplicity.test.mjs` and `permission-cardinality.test.mjs` (`mirage/test/`) hold their results.
+
 A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
 `FetchExpression` with the page, the view's columns and then `statecode` and `statuscode`. A portal OData read arrives
 as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter. One
