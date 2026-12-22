@@ -345,7 +345,7 @@ const HELP = {
   },
   'packs.diagnostics': {
     intro:
-      'Problems found in this pack’s exports. PACK_EXPORT_UNKNOWN flags an unrecognized export name (often a typo); the pack still loads. PACK_EXPORT_PENDING flags an export whose owning module has not loaded, so only its shape was checked.',
+      'Problems found in this pack’s exports and rules. PACK_EXPORT_UNKNOWN flags an unrecognized export name (often a typo); the pack still loads. PACK_EXPORT_PENDING flags an export whose owning module has not loaded, so only its shape was checked. RULE_KEY_UNKNOWN names a key of a declarative rule that nothing reads, and the key it was probably meant to be.',
     doc: `${PACKS}#recognized-exports`,
   },
 

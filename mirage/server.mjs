@@ -350,6 +350,7 @@ import {
   uninstalledSources,
   withoutSolutions,
 } from './lib/solution-schema.mjs';
+import { currentInventory } from './lib/solution-inventory.mjs';
 import { solutionContentFingerprint, solutionSideFileHashes } from './lib/solution-content-fingerprint.mjs';
 import { SolutionFileCache, SourceBytes, sourceDirectoryDigest } from './lib/solution-cache.mjs';
 import {
@@ -1781,7 +1782,7 @@ async function startSimulator(options) {
     const publish = () => {
       [operationWorkflows, solutionOperations] = [workflows, operations];
       [solutionMetadata, solutionData] = [metadata, data];
-      [clientResources, solutionInventory, solutionScan] = [resources, scan.inventory ?? [], scan];
+      [clientResources, solutionInventory, solutionScan] = [resources, sources.solutionInventory, scan];
       ({ pcfLayers, pcfPlatform, codeComponents } = components);
     };
     const sources = {
@@ -1791,7 +1792,7 @@ async function startSimulator(options) {
       solutionMetadata: metadata,
       solutionData: data,
       clientResources: resources,
-      solutionInventory: scan.inventory ?? [],
+      solutionInventory: currentInventory(scan.inventory ?? []),
       solutionScan: scan,
     };
     return { data, sources, publish };
@@ -5591,7 +5592,7 @@ async function startSimulator(options) {
       ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
       // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
       ...loaderFindings(solutionScan).filter((item) => !isImported(cfg, item)),
-      ...packState.drift(),
+      ...packState.findings(),
       ...diagnostics.list(),
     ].map(withSeverity);
   // The startup profile's persona (found once, at startup), else the configured visitor; all null when anonymous.
@@ -6271,7 +6272,7 @@ async function startSimulator(options) {
       portal,
       diagnostics: [
         ...(activeProfiles.diagnostics ?? []),
-        ...packState.drift(),
+        ...packState.findings(),
         ...(organization?.unsetSecrets() ?? []),
       ],
       graph: buildSourceGraph({

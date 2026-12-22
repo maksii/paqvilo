@@ -26,6 +26,7 @@ import {
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
+import { RULE_OPERATORS } from './rule-keys.mjs';
 import { ruleApplies } from './rule-switches.mjs';
 import {
   builtinPresets,
@@ -1697,28 +1698,7 @@ function checkPluginExpression(expr) {
     return;
   }
   if (!expr || typeof expr !== 'object' || Array.isArray(expr) || own(expr, 'literal')) return;
-  if (
-    ![
-      'concat',
-      'coalesce',
-      'lower',
-      'upper',
-      'sum',
-      'multiply',
-      'uuid',
-      'sequence',
-      'now',
-      'split',
-      'join',
-      'length',
-      'lookup',
-      'find',
-      'findMany',
-      'related',
-      'reference',
-    ].includes(expr.op) &&
-    !expressionOperator(expr.op)
-  )
+  if (!RULE_OPERATORS.includes(expr.op) && !expressionOperator(expr.op))
     throw new DataError(`Unsupported plugin expression ${expr.op}`);
   if (expr.args && !Array.isArray(expr.args)) throw new DataError('Expression args must be an array');
   for (const arg of expr.args ?? []) checkPluginExpression(arg);

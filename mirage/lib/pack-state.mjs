@@ -5,8 +5,9 @@
 import { sameToken } from './admin-origin.mjs';
 import { STATE_ENTRY_CHECKS } from './data.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
-import { preparePackRules, refreshPackRules } from './pack-rules.mjs';
+import { preparePackRules, presetRules, refreshPackRules, stateRuleKeys } from './pack-rules.mjs';
 import { builtinPresets } from './presets.mjs';
+import { unknownRuleKeys } from './rule-keys.mjs';
 import { readStateFile } from './state-storage.mjs';
 
 const ROUTE = /^\/(?:_sim|__sim)\/api(\/(?:datasets|pack-rules)(?:\/.*)?)$/;
@@ -105,6 +106,8 @@ export function createPackState({
 
   return {
     drift,
+    /** What to report about the packs and the state: the open differences, and rule keys that nothing reads. */
+    findings: () => [...drift(), ...stateRuleKeys(state())],
     describe,
     /** `prepare` of DataStore.init(). */
     prepare(stored) {
@@ -206,7 +209,7 @@ const COMPARED = ['settings', 'simulator', 'presets', 'plugins', 'permissions', 
 
 /**
  * The findings a start with this saved state would report, without starting or changing anything (preflight). A state
- * that would be refused gives one error. Without a file there is nothing to compare.
+ * that would be refused gives one error. Without a file (or a `stateFile`) only the preset's own rules are checked.
  */
 export async function savedStateFindings({
   stateFile,
@@ -216,13 +219,17 @@ export async function savedStateFindings({
   datasets = [],
   sources,
 }) {
+  const installed = (state) => {
+    const { pack, rules } = preset ? presetRules(state, [library, builtinPresets], preset) : {};
+    return rules && unknownRuleKeys(rules, () => pack);
+  };
   let saved;
   try {
-    saved = await readStateFile(stateFile, { sections: COMPARED });
+    saved = stateFile ? await readStateFile(stateFile, { sections: COMPARED }) : null;
   } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
+    if (error.code !== 'ENOENT') throw error;
   }
+  if (!saved) return installed({}) ?? [];
   const findings = [];
   const applying = Boolean(preset && presetMode === 'always');
   const packState = createPackState({
@@ -242,5 +249,6 @@ export async function savedStateFindings({
     return [{ code: error.code, severity: 'error', ...error.details, message: error.message }];
   }
   if (!applying) await packState.compare(new Set(saved.provenance?.datasetSlices));
-  return [...findings, ...packState.drift()];
+  const replaced = applying ? installed(saved) : undefined;
+  return [...findings, ...(replaced ? [...packState.drift(), ...replaced] : packState.findings())];
 }

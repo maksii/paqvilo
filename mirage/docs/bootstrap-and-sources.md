@@ -180,7 +180,8 @@ Solution layers, tables, relationships, environment variables, plug-in assemblie
 ## Solution inventory
 
 Some Solution components are read and listed but never hosted or executed. `scanSolutionSources()` returns them as
-`scan.inventory`, and `loadOrganizationSources()` returns the same list as `inventory`. Each record has this shape:
+`scan.inventory`, one for each layer that has the component. `loadOrganizationSources()` returns as `inventory` the
+records in effect: one per component, from the later layer. Each record has this shape:
 `{ component, componentType, id, name, version, solution, layer, source, format, dependencies: [{ component, name }], level, reason }`.
 `level: 'inventory'` means the component is listed but nothing runs it. `level: 'behaviour'` means another importer
 executes the component and this record only lists it. Inventory never creates a Dataverse table or row. A strict Lense
@@ -221,7 +222,8 @@ not block reuse of an unchanged scan.
 
 The scan also merges each layer's records:
 
-- One record is kept per component and name. Customizations.xml, `.meta.xml` and `.msapp` describe the same canvas app.
+- One record is kept per component id, or per name when a source has no id. Customizations.xml, `.meta.xml` and `.msapp`
+  describe the same canvas app.
 - `Solution.xml` `RootComponents` mark records as `root: true`. A root component without a source file becomes a record
   with `sourceMissing: true`.
 - `MissingDependencies` add `{ missing: true }` dependencies to the dependent record.
@@ -252,6 +254,14 @@ and values are imported. A YAML file that yields no component is `SOLUTION_YAML_
 unparsable one `SOLUTION_YAML_INVALID`; a solution that loads nothing is `SOLUTION_YAML_EMPTY`. All three block strict
 preflight. Modern flows (`modernflows/`), canvas apps, connectors and connection references are listed as inventory;
 Learn does not describe the `modernflows/` file layout, so cloud flows from a YAML repository are not run.
+
+**A component in several layers.** It is one component, and the later layer's definition is in effect. This holds for
+tables and their columns, forms and views as well as for workflows and custom process actions, plug-in assemblies, types,
+steps and images, custom APIs, duplicate detection rules (a rule with all its conditions), environment variables,
+connection references, connectors, web resources, apps, security roles and field security profiles. Components are the
+same when their ids are equal, also when a later layer renames one. Choices are merged by option value, and columns,
+relationships and request parameters that only one layer has are kept. A later layer that has a workflow's definition
+without its `.xaml` or `.json` file keeps the file of the earlier layer.
 
 **Connection references from Solutions.** Customizations.xml `<connectionreferences>` and YAML `connectionreferences/`
 become `importSolutionData().connectionReferences`, as `{ logicalName, displayName, connectorId }`, where a later layer
