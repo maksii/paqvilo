@@ -1,26 +1,50 @@
 // @test-kind contract: a shutdown request that arrives while a runtime starts ends the start and what it launched.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
+import { json } from 'node:stream/consumers';
 import test from 'node:test';
 import { createSimulator } from '../mirage/api.mjs';
 import { parseSetting } from '../mirage/lib/config-keys.mjs';
 import { registerRuntimeShutdown, shutdownRequest } from '../mirage/lib/runtime-shutdown.mjs';
 import { isAlive } from '../lense/process-identity.mjs';
+import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { workspace } from './mirage-stop-workspace.mjs';
 
-// Asks the starting runtime to shut down and never answers a readiness request.
+// Tells the test which runtime is starting and never answers a readiness request. The test asks that runtime to shut
+// down: the shutdown ends this service, at any moment after the runtime accepted it, so the service could not reliably
+// report the answer.
 const service = `
-import fs from 'node:fs';
-const { MIRAGE_ORIGIN, MIRAGE_CSRF } = process.env;
-const answer = await fetch(MIRAGE_ORIGIN + '/_sim/api/shutdown', { method: 'POST', headers: { 'x-sim-csrf': MIRAGE_CSRF } });
-fs.writeFileSync('asked.txt', process.pid + ' ' + answer.status);
+const { MIRAGE_ORIGIN: origin, MIRAGE_CSRF: csrf } = process.env;
 setInterval(() => {}, 1000);
+await fetch(process.argv[2], { method: 'POST', body: JSON.stringify({ pid: process.pid, origin, csrf }) });
 `;
 const STOPPED = /Mirage was asked to stop while it was starting\./;
 
+/** Asks each runtime a service reports to shut down. `asked()` gives the service and the answer of the oldest request. */
+async function shutdownDesk(t) {
+  const requests = [];
+  // The service gets no answer: what it would do with one plays no part.
+  const server = http.createServer(async (request) => {
+    const { pid, origin, csrf } = await json(request);
+    const answer = fetch(origin + '/_sim/api/shutdown', { method: 'POST', headers: { 'x-sim-csrf': csrf } });
+    requests.push(answer.then(({ status }) => ({ pid, status })));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  ownedFixture(t).add(
+    () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
+  );
+  return { url: `http://127.0.0.1:${server.address().port}/`, asked: () => requests.shift() };
+}
+
 async function fixture(t) {
   const { directory, defaults, run } = await workspace(t);
+  const { url, asked } = await shutdownDesk(t);
   await fs.writeFile(path.join(directory, 'service.mjs'), service);
   await fs.mkdir(path.join(directory, 'solution/Other'), { recursive: true });
   await fs.writeFile(
@@ -30,12 +54,7 @@ async function fixture(t) {
   const second = path.join(directory, 'second');
   await fs.mkdir(second);
   await fs.writeFile(path.join(second, 'website.yml'), 'adx_websiteid: second\nadx_name: Second\n');
-  const worker = { name: 'worker', command: [process.execPath, 'service.mjs'], port: 0 };
-  const asked = async () => {
-    const [pid, status] = (await fs.readFile(path.join(directory, 'asked.txt'), 'utf8')).split(' ').map(Number);
-    await fs.rm(path.join(directory, 'asked.txt'));
-    return { pid, status };
-  };
+  const worker = { name: 'worker', command: [process.execPath, 'service.mjs', url], port: 0 };
   return { directory, sourceDir: path.join(defaults, 'portal'), second, run, worker, asked, defaults };
 }
 

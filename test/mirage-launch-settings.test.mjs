@@ -59,24 +59,30 @@ test('startupTimeout applies without the flag, per profile, and the flag overrid
     profiles: { slow: { startupTimeout: 1200 }, plain: {} },
   });
   await fs.writeFile(path.join(directory, 'silent.mjs'), 'setInterval(() => {}, 1000);');
-  // A runtime that never reports progress: the start fails after the silence it allows and names it.
+  // A runtime that never reports progress: the start fails after the silence it allows and names it. On a loaded computer
+  // the work before the launch can take that long already; that failure names the same limit.
   const { spawn } = await import('node:child_process');
   const host = {
     spawnRuntime: (file, args, options) => spawn(file, [path.join(directory, 'silent.mjs')], options),
   };
-  const limitOf = async (options) => {
-    const args = { config, site: 'portal', ...options };
+  const limitOf = async (options, startup) => {
+    const args = { config, site: 'portal', startup, ...options };
     const cfg = await loadConfig(catalogueOptions(args));
     const error = await mirage(cfg, args, ['start'], host).then(
       () => assert.fail('the silent runtime became ready'),
       (reason) => reason,
     );
-    return Number(/--startup-timeout (\d+) ms, or mirage\.startupTimeout/.exec(error.message)?.[1]);
+    const limit = /--startup-timeout (\d+) ms, or mirage\.startupTimeout/;
+    assert.match(error.message, limit);
+    return Number(limit.exec(error.message)[1]);
   };
   assert.equal(await limitOf({}), 1100);
   assert.equal(await limitOf({ profile: 'slow' }), 1200);
   assert.equal(await limitOf({ profile: 'plain' }), 1100);
   assert.equal(await limitOf({ profile: 'slow', 'startup-timeout': '1300' }), 1300);
+  // Source discovery that uses up the limit, as on a loaded computer.
+  const slowDiscovery = { elapsedMs: 1100, phase() {} };
+  assert.equal(await limitOf({}, slowDiscovery), 1100);
 });
 
 test('preStart runs before start and dev, stops them on failure and is skipped on request', async (t) => {

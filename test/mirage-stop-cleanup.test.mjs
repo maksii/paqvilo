@@ -33,6 +33,7 @@ import { processesNaming, stopRecordedRuntimes, trackedCliEnded } from './mirage
 import { captureConsoleOutput, readyRuntime } from './helpers/mirage-session-doubles.mjs';
 import { listenerBehindOpenHandles, portBinding } from './helpers/mirage-runtimes.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { isRunning } from './helpers/process-state.mjs';
 
 const standalone = (directory) => [
   'mirage',
@@ -185,7 +186,7 @@ test('the reaper ends a service that an abruptly ended test process had started'
   );
   const report = JSON.parse(output.split('\n').find((line) => line.startsWith('{')));
   assert.deepEqual(report, { reaped: [], strays: [pid], left: [] });
-  assert.equal(isAlive(pid), false, 'the service was ended');
+  assert.equal(await isRunning(pid), false, 'the service was ended');
   assert.equal(fs.existsSync(directory), false, 'the reaper removed the workspace');
 });
 
@@ -204,7 +205,7 @@ test(
     );
     assert.equal(isAlive(pid), true, 'the killed owner could not end its service');
     assert.deepEqual(await stopRecordedRuntimes(directory), []);
-    assert.equal(isAlive(pid), false, 'the service was ended');
+    assert.equal(await isRunning(pid), false, 'the service was ended');
   },
 );
 
