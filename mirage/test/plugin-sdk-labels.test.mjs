@@ -41,7 +41,7 @@ const source = `
       row = ((Microsoft.Xrm.Sdk.Messages.RetrieveResponse)svc.Execute(new Microsoft.Xrm.Sdk.Messages.RetrieveRequest { Target = new EntityReference("account", id), ColumnSet = columns, RelatedEntitiesQuery = kids })).Entity.RelatedEntities.Values.Single().Entities[0]; }
     if (mode == "linked") row = svc.RetrieveMultiple(new Microsoft.Xrm.Sdk.Query.FetchExpression("<fetch><entity name='contact'><attribute name='donotemail' alias='mail' /><link-entity name='account' from='accountid' to='parentcustomerid' alias='a'><attribute name='creditonhold' /><attribute name='industrycode' /><attribute name='name' /></link-entity></entity></fetch>")).Entities[0];
     if (mode == "groups") row = svc.RetrieveMultiple(new Microsoft.Xrm.Sdk.Query.FetchExpression("<fetch aggregate='true'><entity name='account'><attribute name='numberofemployees' aggregate='sum' alias='total' /><attribute name='lastonholdtime' groupby='true' dategrouping='year' alias='year' /></entity></fetch>")).Entities[0];
-    if (mode == "periods") throw new InvalidPluginExecutionException(string.Join("\\n", svc.RetrieveMultiple(new Microsoft.Xrm.Sdk.Query.FetchExpression("<fetch aggregate='true'><entity name='account'><attribute name='accountid' aggregate='count' alias='rows' /><attribute name='lastonholdtime' groupby='true' dategrouping='fiscal-period' alias='period' /><order alias='period' /></entity></fetch>")).Entities.Where(e => e.Contains("period")).Select(e => ((AliasedValue)e["period"]).Value + "=" + e.FormattedValues["period"])));
+    if (mode == "periods" || mode == "years") throw new InvalidPluginExecutionException(string.Join("\\n", svc.RetrieveMultiple(new Microsoft.Xrm.Sdk.Query.FetchExpression("<fetch aggregate='true'><entity name='account'><attribute name='accountid' aggregate='count' alias='rows' /><attribute name='lastonholdtime' groupby='true' dategrouping='" + (mode == "years" ? "fiscal-year" : "fiscal-period") + "' alias='period' /><order alias='period' /></entity></fetch>")).Entities.Where(e => e.Contains("period")).Select(e => ((AliasedValue)e["period"]).Value + "=" + e.FormattedValues["period"])));
     if (mode == "back") { row = svc.Retrieve("account", id, new Microsoft.Xrm.Sdk.Query.ColumnSet("industrycode", "creditonhold")); row.FormattedValues["industrycode"] = "Changed"; row["creditonhold"] = false; svc.Update(row); row = svc.Retrieve("account", id, new Microsoft.Xrm.Sdk.Query.ColumnSet("industrycode", "creditonhold")); }
     throw new InvalidPluginExecutionException(string.Join("\\n", row.FormattedValues.OrderBy(p => p.Key).Select(p => p.Key + "=" + p.Value)));
   } }`;
@@ -109,6 +109,7 @@ test('rows of an organization service carry the labels the Web API answers', { s
     { '2025-03': 'Quarter 3 FY2025', '2026-03': 'Quarter 3 FY2026' },
     'a fiscal period is grouped within its year',
   );
+  assert.deepEqual(await labels('years'), { 2025: 'FY2025', 2026: 'FY2026' }, 'a fiscal year is no plain number');
   assert.deepEqual(
     await labels('back'),
     { creditonhold: 'No', industrycode: 'Accounting' },

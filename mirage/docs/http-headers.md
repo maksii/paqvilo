@@ -111,6 +111,9 @@ Mirage caches web files as a hosted site does: `Cache-Control: public, max-age=3
 ordinary browser can therefore keep showing the old file for up to an hour after you edit it. `webFileCaching:
 revalidate` sends `no-cache` instead. The browser then asks on every reload and still gets 304 for an unchanged file.
 
+A `Range` header on a web file is ignored, as recorded for signed-in visitors: the answer is 200 with the whole file, and
+no `Accept-Ranges` or `Content-Range`. The download of a file column through `/_api` does take a range.
+
 `webFileCaching` belongs to the `settings` section of the local state. It is not a `mirage` configuration key or a site
 setting. Set it in one of these ways:
 

@@ -2,7 +2,7 @@ import { DataError } from './data-error.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { sdkValueToRecord as sdkRecordValue } from './local-organization-service.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
-import { fiscalPeriodName } from './fiscal-calendar.mjs';
+import { fiscalGroupLabel } from './fiscal-calendar.mjs';
 import { CRM_FUNCTIONS, nullMessage } from './dataverse-conditions.mjs';
 const sdkValueToRecord = (value) => {
   const decoded = sdkRecordValue(value);
@@ -314,11 +314,11 @@ function sdkAliasedValue(store, logical, attribute, { value, spec, convert }) {
     return { typed, text: String(typed) };
   }
   // The part of the date a query grouped by: an Int32 (Learn, "Aggregate data using FetchXML"), a fiscal period the text
-  // of its year and number, named as on the Web API.
+  // of its year and number; a fiscal period and a fiscal year are named as on the Web API.
   if (spec?.dategrouping)
     return {
       typed: value,
-      text: typeof value === 'string' ? fiscalPeriodName(store.querySettings(), value) : undefined,
+      text: fiscalGroupLabel(store, spec.dategrouping, value),
     };
   const converted = convert(store, logical, { [attribute]: value }, { allColumns: true });
   return { typed: converted.attributes[attribute], text: converted.formattedValues?.[attribute] };

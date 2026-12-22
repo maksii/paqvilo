@@ -290,6 +290,9 @@ const portalZones = new Map();
 // The comparable key of a provider row id (data.mjs providerOrder).
 const providerRowKey = (value) => guidKey(scalar(value)) ?? String(scalar(value) ?? '').toLowerCase();
 const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
+// Whether a negated text function takes the rows without a value: in every read of the Dataverse dialect and every portal
+// request (recorded 2026-12-22, two runs, for the Dataverse and the portal Web API). The extended dialect keeps them unknown.
+const negatedTextMatchesNull = (options) => options.portalRequest === true || options.dialect === 'dataverse';
 // A filter followed only by groupby or aggregate steps that aggregate (dec17-portal spare-more apply-groupby-aggregate
 // and apply-aggregate-sum, runs a and b); a filter before a plain groupby is not recorded.
 function filteredAggregate(steps) {
@@ -6200,6 +6203,8 @@ export class DataStore {
                 row[mapping.idColumn],
               ) !== false
           : undefined,
+      // A `not` of a text function takes the rows without a value (odata-query.mjs string).
+      negatedTextMatchesNull: negatedTextMatchesNull(options),
       // A portal Web API all lambda is false over an empty collection (odata-query.mjs lambda).
       lambdaAllNeedsRows: options.portalRequest === true,
       // The columns column security hides from the caller or the visitor: (row) => hidden?, or null. No condition matches one
@@ -6610,7 +6615,7 @@ export class DataStore {
     ) {
       const scalarParams = { ...p };
       delete scalarParams.$count;
-      const sdkQuery = odataToSdkQuery(mapping.logicalName, scalarParams, this);
+      const sdkQuery = odataToSdkQuery(mapping.logicalName, scalarParams, this, { nullsMatch: true });
       const answer = yield* awaitPluginIo(
         this.fetchXml(queryExpressionToFetch(sdkQuery, this), identity, {
           ...options,
@@ -6640,7 +6645,7 @@ export class DataStore {
     const original =
       options.sdkQuery ??
       odataToSdkQuery(mapping.logicalName, params, this, {
-        nullsMatch: options.nativeQuery === true,
+        nullsMatch: negatedTextMatchesNull(options),
       });
     // A Web API collection GET shows its steps the query as FetchXML (recorded native reads); an edited one is read back.
     const shown =

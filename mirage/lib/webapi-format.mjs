@@ -4,7 +4,7 @@
 // and fetchxml/select-columns).
 import { mappedODataPropertyOrder, orderODataProperties } from './odata-property-order.mjs';
 import { columnOptions } from './column-options.mjs';
-import { fiscalPeriodName } from './fiscal-calendar.mjs';
+import { fiscalGroupLabel } from './fiscal-calendar.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
@@ -392,11 +392,11 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
 
   const writeFetchAggregate = (out, key, value, source, column, authored) => {
     // A Dataverse caller's aggregate is written with the column's own format: a double average with its precision, a
-    // date as a date; a fiscal period as its name (live q17 p.aggregate.49, .53, .70, r.1.292).
+    // date as a date; a fiscal period or year as its name (live q17 p.aggregate.49, .53, .70, r.1.292).
     const ofColumn = !authored && source && /^(?:sum|avg|min|max)$/.test(column?.aggregate ?? '');
     const text = ofColumn && typeof value === 'string' && fieldKind(source) === 'datetime';
-    if (!authored && column?.dategrouping === 'fiscal-period' && typeof value === 'string')
-      out[`${key}${FORMATTED}`] = fiscalPeriodName(store.querySettings(), value);
+    const fiscal = authored ? undefined : fiscalGroupLabel(store, column?.dategrouping, value);
+    if (fiscal !== undefined) out[`${key}${FORMATTED}`] = fiscal;
     else if ((isExactNumeric(value) && source) || (ofColumn && typeof value === 'number') || text)
       out[`${key}${FORMATTED}`] = formattedValue(value, source, formatting);
     else if (typeof value === 'number')

@@ -693,6 +693,12 @@ function referenceOf(row, key, value) {
   };
 }
 
+// A count is a number whatever the column it counts; every other value keeps the type of its own column.
+function typedResult(s, logical, key, value, aliased) {
+  if (aliased?.aggregate?.startsWith('count') && typeof value === 'number') return typedNumber(value);
+  return typedValue(s, aliased?.entity ?? logical, aliased?.attribute ?? key, value);
+}
+
 // A Web API row (annotations requested) as an SDK Entity. `columns` are the column descriptors of a FetchXML page.
 function entityFrom(s, logical, row, columns) {
   const attributes = new Map();
@@ -702,24 +708,16 @@ function entityFrom(s, logical, row, columns) {
     // An SDK Entity holds no attribute for a column without a value (Learn "Null column values are not returned").
     if (key.includes('@') || value == null) continue;
     const reference = referenceOf(row, key, value);
-    const lookupName = reference?.lookupName ?? null;
-    const aliased = lookupName == null ? aliasedColumn(columns, key) : null;
-    const set = (typed) =>
-      attributes.set(
-        lookupName ?? key,
-        aliased && typed
-          ? { type: 'AliasedValue', entity: aliased.entity, attribute: aliased.attribute, value: typed }
-          : typed,
-      );
-    if (reference) {
-      set(reference.typed);
-      continue;
-    }
-    // A count is a number whatever the column it counts; every other value keeps the type of its own column.
-    const counted = Boolean(aliased?.aggregate?.startsWith('count')) && typeof value === 'number';
-    set(counted ? typedNumber(value) : typedValue(s, aliased?.entity ?? logical, aliased?.attribute ?? key, value));
+    const name = reference?.lookupName ?? key;
+    const aliased = name === key ? aliasedColumn(columns, key) : null;
+    const typed = reference ? reference.typed : typedResult(s, logical, key, value, aliased);
+    attributes.set(
+      name,
+      aliased ? { type: 'AliasedValue', entity: aliased.entity, attribute: aliased.attribute, value: typed } : typed,
+    );
+    // The label of a lookup is its row's name (recorded 2026-12-22, two runs).
     const text = row[`${key}${FORMATTED}`];
-    if (text !== undefined) formattedValues.set(key, text);
+    if (text != null) formattedValues.set(name, text);
   }
   return {
     type: 'Entity',

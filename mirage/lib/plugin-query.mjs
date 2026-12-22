@@ -151,8 +151,8 @@ function stringFilter(node, negate, variable, { literal, column, nullsMatch }) {
   else pattern = value;
   const attributeName = column(node.args[0], variable);
   const condition = { attributeName, operatorName, values: [pattern] };
-  // The negated operators take a row without a value. A direct Dataverse $filter does so too; the other OData reads keep
-  // it unknown, as the comparisons below do.
+  // The negated operators take a row without a value, as a $filter of the Dataverse dialect and a portal's do (nullsMatch);
+  // the extended dialect keeps it unknown, as the comparisons below do.
   const guard = negate && !nullsMatch ? [{ attributeName, operatorName: 'NotNull', values: [] }] : [];
   return { operatorName: 'And', filters: [], conditions: [...guard, condition] };
 }

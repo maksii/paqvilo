@@ -493,9 +493,14 @@ test('a comparison with a hidden column matches no row from either side', async 
   }
 });
 
-// @test-kind contract: a read observer must not change an OData answer, whose negated text functions keep a missing value unknown
+// @test-kind contract: a read observer must not change an OData answer, whose negated text functions keep a missing value unknown in the extended dialect only
 test('a negated OData text function keeps its answer when it becomes a query for read observers', async (t) => {
   const { store } = await organization(t);
+  store.state.settings.permissionMode = 'enforce';
+  store.state.permissions = [
+    { id: 'orders', entity: 'x_order', scope: 'global', roles: ['Reader'], operations: ['read'] },
+  ];
+  const visitor = { id: id(8), contactId: id(8), roles: ['Reader'] };
   for (const [filter, operatorName] of [
     ["not contains(x_name,'zzz')", 'NotLike'],
     ["not startswith(x_name,'zzz')", 'NotLike'],
@@ -507,14 +512,22 @@ test('a negated OData text function keeps its answer when it becomes a query for
       );
     assert.deepEqual(operators(), ['NotNull', operatorName], filter);
     assert.deepEqual(operators({ nullsMatch: true }), [operatorName], filter);
-    const read = () => codes(store.query('x_order', { $filter: filter }, { admin: true }).value);
-    const alone = read();
-    const pipeline = store.pluginPipeline;
-    store.setPluginPipeline(
-      () => {},
-      ({ operation }) => operation === 'retrievemultiple',
-    );
-    assert.equal(read(), alone, filter);
-    store.pluginPipeline = pipeline;
+    for (const [identity, options, expected] of [
+      [{ admin: true }, {}, 'named'],
+      [{ admin: true }, { dialect: 'dataverse' }, 'named,unnamed'],
+      [{ admin: true }, { portalRequest: true }, 'named,unnamed'],
+      [visitor, { portalRequest: true }, 'named,unnamed'],
+    ]) {
+      const read = () => codes(store.query('x_order', { $filter: filter }, identity, undefined, options).value);
+      const alone = read();
+      assert.equal(alone, expected, filter);
+      const pipeline = store.pluginPipeline;
+      store.setPluginPipeline(
+        () => {},
+        ({ operation }) => operation === 'retrievemultiple',
+      );
+      assert.equal(read(), alone, filter);
+      store.pluginPipeline = pipeline;
+    }
   }
 });

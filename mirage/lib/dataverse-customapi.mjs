@@ -586,7 +586,8 @@ function checkParameters(store, row, c) {
       // A function's URL must name every required parameter; without one native finds no resource (404 0x80060888).
       // Optional arguments are always present. Native value types receive
       // their CLR default; reference-based SDK types receive null. Input
-      // DateTime.MinValue has Unspecified Kind, independent of response defaults.
+      // DateTime.MinValue has Unspecified Kind, independent of response defaults
+      // (a custom API recorded 2026-12-22, two runs, through the Web API and SOAP).
       assignMissingParameter(typed, p, type, row, c, value, absent);
       continue;
     }
@@ -2240,11 +2241,11 @@ async function prepareRuntimesPass(api, options, refresh) {
 /**
  * Trusted pack handlers: a pack's `customApis` maps a custom API's unique name to `async (ctx) => ({ outputs })`, or to
  * { handler, pluginType } where pluginType is the full name of the provisioned plug-in type (named in plug-in messages;
- * the custom API name stands in when it is absent). ctx has name, inputs (typed by parameter, undefined when absent),
- * target ({ logicalName, id, row } when bound), caller, isPortalsClientCall, portalsContactId (empty GUID without
- * a signed-in visitor), origin, version, api and trace(text), which records a plug-in
- * trace line. Throw { pluginFault: 'InvalidPluginExecutionException', message, errorCode? } for a plug-in fault; any
- * other throw is unhandled. Returns Map(lowercase unique name -> { handler, pluginType }).
+ * the custom API name stands in when it is absent). ctx has name, inputs (typed by parameter; an optional one that the
+ * caller leaves out holds the default of its type or null), target ({ logicalName, id, row } when bound), caller,
+ * isPortalsClientCall, portalsContactId (empty GUID without a signed-in visitor), origin, version, api and trace(text),
+ * which records a plug-in trace line. Throw { pluginFault: 'InvalidPluginExecutionException', message, errorCode? } for a
+ * plug-in fault; any other throw is unhandled. Returns Map(lowercase unique name -> { handler, pluginType }).
  */
 export function customApiHandlers(packs = []) {
   return new Map(

@@ -157,11 +157,14 @@ key is the custom API's unique name. `pluginType` is the full name of the provis
 `Contoso.Plugins.Echo`) used in plug-in messages: the timeout message and the `Plugin.ExceptionFromPluginExecute` and
 trace annotations. Without it, the custom API name stands in.
 
-`ctx` has `name`, `inputs` (typed by parameter, `undefined` when absent), `target` (`{ logicalName, id, row }` for a
-bound call), `caller`, `origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as
-`ITracingService.Trace` does). The handler runs after parameter checks, as one store transaction. Its `outputs` fill the
-response properties by name; an output left out is the native default. State a row reference as `{ id, logical_name }`;
-callers get [the Web API's form](../mirage/docs/dataverse-api.md#custom-apis).
+`ctx` has `name`, `inputs` (typed by parameter), `target` (`{ logicalName, id, row }` for a bound call), `caller`,
+`origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as `ITracingService.Trace` does).
+`inputs` holds every declared parameter. An optional one that the caller leaves out has the default of its type: `0`,
+`false`, the empty GUID or `0001-01-01T00:00:00.0000000`, and `null` for `String`, `StringArray`, `Picklist`, `Money`,
+`Entity`, `EntityReference` and `EntityCollection`. Compare the value, not its presence. The handler runs after parameter
+checks, as one store transaction. Its `outputs` fill the response properties by name; an output left out is the native
+default. State a row reference as `{ id, logical_name }`; callers get
+[the Web API's form](../mirage/docs/dataverse-api.md#custom-apis).
 
 - Throw `{ pluginFault: 'InvalidPluginExecutionException', message, errorCode? }` for a plug-in fault: 400 `0x80040265`
   with its message. A named `errorCode` such as `0x8004F001` is not the top-level code: native carries it in

@@ -2039,7 +2039,7 @@ test("lookup names use the related table's primary name column, not a publisher 
   assert.equal(formatted[`_parentid_value${FORMATTED}`], 'Account name', 'standard tables use name');
 });
 
-test('$filter follows three-valued logic: not, and/or and functions over null are unknown', async (t) => {
+test('$filter follows three-valued logic: not and and/or over null are unknown, and a negated text function takes a null', async (t) => {
   const state = fixture();
   state.tables.account.push({
     accountid: G(4),
@@ -2074,7 +2074,13 @@ test('$filter follows three-valued logic: not, and/or and functions over null ar
     'Litware',
     'Northwind',
   ]);
-  assert.deepEqual(await names("/_api/accounts?$select=name&$filter=not (contains(description,'x'))"), []);
+  // Recorded 2026-12-22, two runs: a negated text function returns every other row, those without a value included.
+  assert.deepEqual(await names("/_api/accounts?$select=name&$filter=not (contains(description,'x'))"), [
+    'Contoso',
+    'Fabrikam',
+    'Litware',
+    'Northwind',
+  ]);
   // eq null and ne null are definite.
   assert.deepEqual(await names('/_api/accounts?$select=name&$filter=not (employees eq null)'), [
     'Contoso',

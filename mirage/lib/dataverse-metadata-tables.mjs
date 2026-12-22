@@ -532,7 +532,8 @@ function addColumn(
   if (!system && !exported && !SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Attribute');
   const name = schemaName.toLowerCase();
   const taken = nameTaken(api, table, mapping, system || imported || over);
-  if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
+  // The refusal repeats the name as it was sent (recorded 2026-12-22, two runs).
+  if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(schemaName, table);
   assertCalculatedFormula(attr, name);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
   if (!system && !imported) {

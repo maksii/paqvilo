@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSION, validateVirtualTableProviders } from '../lib/dataverse-virtual-providers.mjs';
+import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -163,6 +164,31 @@ test("api.virtualProviders.query returns the provider's rows and passes the quer
     diagnostics.filter((entry) => entry.code === 'VIRTUAL_PROVIDER_MISSING' && entry.table === 'x_bare').length,
     1,
   );
+});
+
+// @test-kind contract: a registered read step must not change the query a virtual table's provider receives
+test('a provider receives the same negated text function with and without a read step', async (t) => {
+  const filters = [];
+  const provider = fakeProvider({
+    retrieveMultipleSync(_context, query) {
+      filters.push(query.filter);
+      return [];
+    },
+  });
+  const { store } = await setup(t, { provider });
+  const service = localOrganizationService(store, {
+    userId: ROW,
+    evidence: 'Invented reader',
+    grants: [{ entity: 'x_thing', operations: ['read'] }],
+  });
+  const read = () => service.query('x_thing', { $filter: "not startswith(x_name,'A')" });
+  read();
+  store.setPluginPipeline(
+    () => {},
+    ({ operation }) => operation === 'retrievemultiple',
+  );
+  read();
+  assert.deepEqual(filters, ["not startswith(x_name,'A')", "(not (startswith(x_name,'A')))"]);
 });
 
 test('validateVirtualTableProviders accepts functions only and rejects unknown operations', () => {
