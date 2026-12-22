@@ -8,6 +8,7 @@ import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { organizationApiOf } from './plugin-sdk-messages.mjs';
+import { cloneStateData } from './state-clone.mjs';
 import { isDeepStrictEqual } from 'node:util';
 const emptyId = '00000000-0000-0000-0000-000000000000';
 const samePrimary = (target, primary) =>
@@ -629,21 +630,21 @@ function updateMoneyAttributes(row, target, previous, moneyColumn) {
   const moneyKeys = Object.keys(target.attributes).filter((name) => !name.endsWith('_base') && moneyColumn(name));
   for (const name of moneyKeys)
     if (Object.hasOwn(row, `${name}_base`) || Object.hasOwn(previous, `${name}_base`))
-      derived[`${name}_base`] = structuredClone(row[`${name}_base`] ?? null);
+      derived[`${name}_base`] = cloneStateData(row[`${name}_base`] ?? null);
   if (
     moneyKeys.length &&
     Object.hasOwn(row, 'exchangerate') &&
     !isDeepStrictEqual(row.exchangerate, previous.exchangerate)
   )
-    derived.exchangerate = structuredClone(row.exchangerate);
+    derived.exchangerate = cloneStateData(row.exchangerate);
   return derived;
 }
 
 function createMoneyAttributes(row, moneyColumn) {
   const derived = {};
   for (const name of Object.keys(row))
-    if (name.endsWith('_base') && moneyColumn(name.slice(0, -5))) derived[name] = structuredClone(row[name]);
-  if (Object.hasOwn(row, 'exchangerate')) derived.exchangerate = structuredClone(row.exchangerate);
+    if (name.endsWith('_base') && moneyColumn(name.slice(0, -5))) derived[name] = cloneStateData(row[name]);
+  if (Object.hasOwn(row, 'exchangerate')) derived.exchangerate = cloneStateData(row.exchangerate);
   return derived;
 }
 

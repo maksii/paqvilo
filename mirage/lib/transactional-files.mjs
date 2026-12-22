@@ -69,6 +69,8 @@ async function currentDigest(file, io) {
 }
 const failure = (message, code = 'PackDataConflict', status = 409) =>
   Object.assign(new DataError(message, status, code), { persistenceFailure: true });
+/** The journal of a write that covers a state file and its pack data files; it exists while that write is unfinished. */
+export const packJournalOf = (stateFile) => `${stateFile}.pack-transaction.json`;
 const companion = (file, token, suffix) => `${file}.paqvilo-${token}.${suffix}`;
 
 // ---- writer locks: `<file>.lock`, taken by pack publication here and by state file saves (data.mjs)

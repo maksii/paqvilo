@@ -10,6 +10,7 @@ import path from 'node:path';
 import { DataStore, validatePlugin } from './data.mjs';
 import { mergeDatasetPermissions } from './dataset-permissions.mjs';
 import { assertDatasetProfile, datasetApplied, datasetVersion, startupDataset } from './startup-dataset.mjs';
+import { finishRecordSources } from './record-sources.mjs';
 import { sliceDrift, sliceOptions, sliceRecorder } from './dataset-receipt.mjs';
 import { restoreReferencedRows, restoreRulePosition, retireDataset } from './dataset-refresh.mjs';
 import { DATASET_ERRORS, datasetError, nameList, withDatasetCode } from './dataset-error.mjs';
@@ -23,7 +24,7 @@ import { grantContactRoles } from './site-tables.mjs';
 import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
-import { pagedRecordsOf, readRecordValues } from './record-tables.mjs';
+import { appendStoredRecord, batchRecordEdits, pagedRecordsOf, readRecordValues } from './record-tables.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
 
 const clone = cloneStateData;
@@ -143,24 +144,27 @@ function existingKeys(target, idColumn, missing) {
   };
 }
 
-function rowAdder(target, idColumn) {
+// `append(index)` adds a supplied row to the table.
+function rowAdder(target, idColumn, append) {
   const existing = existingKeys(target, idColumn);
   const added = new Set();
-  return (id, row) => {
+  return (id, row, index) => {
     const key = rowKey(id);
     if (added.has(key) || existing.has(id)) return 'alreadyPresent';
-    target.push(clone(row));
+    append(index);
     added.add(key);
     return 'added';
   };
 }
 
 // Index positions only for opt-in patches. Never keep a mutable facade for every row of a paged table.
-function rowPatcher(target, idColumn) {
+function rowPatcher(target, idColumn, append) {
   let positions;
-  return (id, row) => {
+  // Rows this merge wrote: the key index follows at its end.
+  const written = new Map();
+  return (id, row, index) => {
     const key = rowKey(id);
-    let position = primaryPosition(target, idColumn, key);
+    let position = written.get(key) ?? primaryPosition(target, idColumn, key);
     if (position === undefined) {
       if (!positions) {
         positions = new Map();
@@ -170,38 +174,52 @@ function rowPatcher(target, idColumn) {
       position = positions.get(key);
     }
     if (position === undefined || position < 0) {
-      positions?.set(key, target.length);
-      target.push(clone(row));
+      written.set(key, target.length);
+      append(index);
       return 'added';
     }
+    written.set(key, position);
     const current = target[position];
     target[position] = { ...current, ...clone(row), [idColumn]: current[idColumn] };
     return 'patched';
   };
 }
 
+// The table that takes `rows`. Rows a pack streamed into paged storage (`records.table()`) keep the whole table there.
+function targetRows(state, table, rows, idColumn) {
+  const current = own(state.tables, table),
+    paged = pagedRecordsOf(rows);
+  if (current && (!paged || pagedRecordsOf(current))) return current;
+  const target = paged ? paged.session.from(current ?? [], { primaryKey: idColumn }) : [];
+  state.tables[table] = target;
+  return target;
+}
+
 /** Existing rows win unless a fragment explicitly patches the supplied fields. */
 function mergeRows(state, tables = {}, report, { patchRows = false, recorder } = {}) {
   for (const [table, rows] of Object.entries(tables)) {
     const idColumn = idColumnOf(state, table);
-    const target = own(state.tables, table) ?? (state.tables[table] = []);
-    const write = patchRows ? rowPatcher(target, idColumn) : rowAdder(target, idColumn);
+    const target = targetRows(state, table, rows, idColumn);
+    const append = (index) => appendStoredRecord(target, rows, index);
+    const write = (patchRows ? rowPatcher : rowAdder)(target, idColumn, append);
     const entry = own(report, table) ?? (report[table] = { added: 0, alreadyPresent: 0 });
     if (patchRows) entry.patched = 0;
-    let index = 0;
-    for (const row of readRecordValues(rows)) {
-      const id = own(row, idColumn);
-      if (id == null)
-        throw datasetError(
-          DATASET_ERRORS.keyMissing,
-          `Cannot merge ${table} row without ${idColumn} (row ${index} of the supplied rows).`,
-          { table, row: index, idColumn },
-        );
-      const outcome = write(id, row);
-      entry[outcome]++;
-      if (outcome === 'added') recorder?.row(table, rowKey(id));
-      index++;
-    }
+    batchRecordEdits(target, () => {
+      let index = 0;
+      for (const row of readRecordValues(rows)) {
+        const id = own(row, idColumn);
+        if (id == null)
+          throw datasetError(
+            DATASET_ERRORS.keyMissing,
+            `Cannot merge ${table} row without ${idColumn} (row ${index} of the supplied rows).`,
+            { table, row: index, idColumn },
+          );
+        const outcome = write(id, row, index);
+        entry[outcome]++;
+        if (outcome === 'added') recorder?.row(table, rowKey(id));
+        index++;
+      }
+    });
   }
 }
 
@@ -485,7 +503,8 @@ export async function applyStartupDatasets(state, datasets, sources) {
 }
 
 async function loadDataset(state, item, { packs, library, records, portal, metadata }) {
-  const { packId, fragment, version } = await startupDataset(packs, item, { portal, metadata });
+  const { packId, fragment: supplied, version } = await startupDataset(packs, item, { portal, metadata, ...records });
+  const fragment = finishRecordSources(supplied);
   withDatasetCode(() => validateDatasetBody(fragment, 'Dataset ' + item.id));
   const basePreset = fragment.base ? resolvePreset(state, fragment.base, library, records) : null;
   if (fragment.base && !basePreset)
@@ -803,7 +822,9 @@ async function generateDataCommand({
       lcid,
       dataModel,
     });
-    const fragment = await pack.dataset({ profile, seed, counts, portal, metadata });
+    const fragment = finishRecordSources(
+      await pack.dataset({ profile, seed, counts, portal, metadata, ...source.recordContext() }),
+    );
     withDatasetCode(() => validateDatasetBody(fragment, 'Dataset'));
     const library = presetLibrary({ packs: [pack] });
     const basePreset = fragment.base ? resolvePreset(input, fragment.base, library, source.recordContext()) : null;
@@ -865,7 +886,9 @@ function mergeScaffoldTables(output, scaffold, metadata) {
     const ids = existingKeys(existing, key, '');
     // Generated rows are tested against the table as it is before this merge.
     const fresh = generated.filter((row) => !ids.has(own(row, key)));
-    for (const row of fresh) existing.push(cloneStateData(row));
+    batchRecordEdits(existing, () => {
+      for (const row of fresh) existing.push(cloneStateData(row));
+    });
     rows[table] = { added: fresh.length, alreadyPresent: generated.length - fresh.length };
   }
   return rows;

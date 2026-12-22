@@ -28,6 +28,7 @@ import { stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock
 import { runTrackedFlow, triggerPrincipal } from './flow-runtime.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { flowVault } from './flow-vault.mjs';
+import { cloneStateData } from './state-clone.mjs';
 const OPEN = new Set(['Running', 'Waiting']);
 const TERMINAL = new Set(['Succeeded', 'Failed', 'Cancelled', 'TimedOut']);
 const ACTION_STATUSES = new Set(['Succeeded', 'Failed', 'Skipped', 'TimedOut']);
@@ -49,7 +50,8 @@ const childOutcome = ({ status, outputs, error }) =>
         },
       };
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
-const clone = (value) => (value === undefined ? null : structuredClone(value));
+// A trigger's row may come from a paged table, which native cloning refuses.
+const clone = (value) => (value === undefined ? null : cloneStateData(value));
 const timeOf = (value) => {
   if (value == null) return null;
   const ms = typeof value === 'number' ? value : Date.parse(value);

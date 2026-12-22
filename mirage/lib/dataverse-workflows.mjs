@@ -1,6 +1,7 @@
 import { organizationRecord } from './organization-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { createRequestContext, currentRequest, runWithRequest } from './request-context.mjs';
+import { cloneStateData } from './state-clone.mjs';
 // Workflows in the Dataverse API: workflow rows from the Solution's Workflows folder with their activation rows, the
 // activation rules on PATCH, ExecuteWorkflow, the run of a classic workflow and the classic triggers on writes (background
 // jobs from committed writes, real-time runs inside the write).
@@ -854,7 +855,7 @@ async function startChildWorkflow(api, config, run, context, { workflowId, table
         definitionId: bare(definition.workflowid),
         callerId,
         chain: store.flowChain ?? null,
-        event: { entity: mapping.logicalName, row: structuredClone(row), operation: 'execute' },
+        event: { entity: mapping.logicalName, row: cloneStateData(row), operation: 'execute' },
         columns: {
           name: definition.name,
           operationtype: JOB_TYPE,
@@ -1085,7 +1086,7 @@ function runCloudFlow(api, config, run) {
     return null;
   }
   if (flow.mode !== 'exported' || !flow.definition) throw canceled(PLACEHOLDER_CANCEL);
-  const input = { ...structuredClone(run.target.row), SdkMessage: 'Update' }; // the message the flow receives is a guess
+  const input = { ...cloneStateData(run.target.row), SdkMessage: 'Update' }; // the message the flow receives is a guess
   // Not isolated: each connector write is its own SDK boundary, so a later failed action keeps earlier completed writes
   // (the HTTP and trigger paths do the same; mirage/docs/operations.md).
   // Connector actions go through the host's connector runtime and the flow's own connection references. With the host's

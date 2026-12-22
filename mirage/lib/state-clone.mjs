@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
+import { materializeRecord, pagedRecordsOf, rawRecordOf, recordTablesCreated } from './record-tables.mjs';
 import { cloneRecordGraph } from './record-clone.mjs';
 import { untracked } from './state-tracking.mjs';
 
@@ -195,6 +195,8 @@ export const cloneStateData = (source, options) => {
   // A state whose containers a running transaction tracks is read without handing its members out.
   const value = untracked(source);
   if (recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))) return cloneRecordGraph(value, options);
+  // A row of a paged table is a facade over the stored values.
+  if (recordTablesCreated && rawRecordOf(value)) return materializeRecord(value);
   try {
     return bulkRows(value) || bulkMetadata(value) || bulkSourceComponents(value)
       ? copyPlainGraph(value)

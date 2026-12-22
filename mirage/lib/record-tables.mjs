@@ -912,6 +912,8 @@ class PagedRecords {
     /** @type {number | undefined} */
     this.versionHighWatermark = 0;
     this.looseBraceKeys = false;
+    // The record versions a running batch (batchIndex) takes out of the key index and adds to it.
+    this.indexBatch = null;
     this.target = [];
     const self = this, // NOSONAR: this is used inside a nested non-arrow function
       methods = new Map();
@@ -1112,8 +1114,36 @@ class PagedRecords {
       if (i < this.length) removed.delete(this.id(i));
     }
   }
+  /** Runs `edit`, whose changes reach the key index together at its end: one index is written, not one per change. */
+  batchIndex(edit) {
+    if (!this.keyTree || this.indexBatch) return edit();
+    const { removed, added } = (this.indexBatch = { removed: new Set(), added: new Set() });
+    try {
+      return edit();
+    } finally {
+      this.indexBatch = null;
+      this.finishBatch(removed, added);
+    }
+  }
+  /** The rows have changed already, so an index that cannot be written is given up: lookups then read the rows. */
+  finishBatch(removed, added) {
+    try {
+      this.keyTree = this.prepareIndex(removed, added);
+    } catch (error) {
+      this.keyTree = null;
+      throw error;
+    }
+  }
+  /** What a batch added and took out again never reaches the index. */
+  batchedIndex(removed, added) {
+    const batch = this.indexBatch;
+    for (const id of removed) if (!batch.added.delete(id)) batch.removed.add(id);
+    for (const id of added) if (!batch.removed.delete(id)) batch.added.add(id);
+    return this.keyTree;
+  }
   prepareIndex(removed, added) {
     if (!this.keyTree) return null;
+    if (this.indexBatch) return this.batchedIndex(removed, added);
     const removedSet = new Set(removed),
       addedSet = new Set(added);
     // Large truncations/splices are one sequential key pass, rather than one
@@ -1495,6 +1525,12 @@ class PagedRecords {
   push(items) {
     this.replace(this.length, 0, items);
     return this.length;
+  }
+  appendStored(id) {
+    const nextIndex = this.prepareIndex([], [id]);
+    this.retainVersion(Number(this.session.readRow(id).versionnumber));
+    this.appendIds([id]);
+    this.keyTree = nextIndex;
   }
   pop() {
     if (!this.length) return undefined;
@@ -1895,5 +1931,21 @@ export function assignRecordValues(row, values) {
     restoreProperties(state.raw, before);
     throw error;
   }
+}
+/**
+ * Many edits of one table, made synchronously by `edit`: a paged table brings its key index up to date once, at the end.
+ * Until then the index names the rows as they were before (primaryPositions).
+ */
+export const batchRecordEdits = (rows, edit) => {
+  const paged = tables.get(rows);
+  return paged ? paged.batchIndex(edit) : edit();
+};
+/** Appends row `index` of `source`. A paged table of the same record files takes the stored version, which never changes. */
+export function appendStoredRecord(rows, source, index) {
+  const table = tables.get(rows),
+    from = tables.get(source),
+    id = table && from?.session === table.session ? from.id(index) : 0;
+  if (id) table.appendStored(id);
+  else rows.push(materializeRecord(from ? from.raw(index, { borrow: true }) : source[index]));
 }
 export const materializeRecord = (value) => structuredClone(rawOf(value));

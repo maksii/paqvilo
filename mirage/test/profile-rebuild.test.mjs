@@ -219,6 +219,85 @@ test('in a shared organization every site keeps its datasets, whichever site app
     assert.deepEqual((await status(site)).startupPreset.appliedDatasets, []);
 });
 
+test('a reset keeps users and role links written while the datasets are read, and drops other writes without starting again', async (t) => {
+  const { portal, stateFile } = await folder(t);
+  let during = null;
+  const team = async () => {
+    await during?.();
+    return slice('b', 3);
+  };
+  const runtime = await start(t, {
+    sourceDir: portal,
+    stateFile,
+    packs: [packOf({ datasets: { team } })],
+    dataverse: { enabled: true, tls: false, tds: { enabled: false } },
+  });
+  const { store } = runtime;
+  // Registered applications and their users survive a reset, and so does every user beside them.
+  const registered = await fetch(`${runtime.url}/_sim/api/dataverse/applications`, {
+    method: 'POST',
+    headers: { 'x-sim-csrf': runtime.csrf, 'content-type': 'application/json' },
+    body: JSON.stringify({ displayName: 'Invented client' }),
+  });
+  assert.equal(registered.status, 201, await registered.text());
+  // As the Organization Web API and jobs write: outside the queue of the administration changes.
+  const insert = (table, row) => store.transact(() => store.insertRow(table, store.tableRows(table), row));
+  const ordinary = () =>
+    store.transact(() => {
+      store.state.tables.x_item[0].x_name = `Changed ${reads}`;
+      // What an audited update, an upload and a Solution export of ordinary rows leave there.
+      for (const part of ['auditDetails', 'files', 'exportJobs'])
+        store.state.dataverse[part] = { ...store.state.dataverse[part], [`invented-${reads}`]: { size: reads } };
+    });
+  let reads = 0;
+  const reset = async (write) => {
+    reads = 0;
+    during = async () => {
+      reads++;
+      await write(reads);
+    };
+    const answer = await post(runtime, '/reset');
+    during = null;
+    return answer;
+  };
+
+  let answer = await reset(ordinary);
+  assert.equal(answer.status, 200, await answer.clone().text());
+  assert.equal(reads, 1);
+  assert.equal(held(store.state), 'a5 b3');
+  assert.ok(itemsOf(store.state).every((row) => !row.x_name.startsWith('Changed')));
+
+  const systemuserid = 'e0000000-0000-4000-8000-000000000001',
+    { roleid } = store.state.tables.role[0];
+  const link = { systemuserroleid: 'e0000000-0000-4000-8000-000000000002', systemuserid, roleid };
+  // The ordinary writes go on beside the user and, during the second read, the role link.
+  answer = await reset(async (read) => {
+    await ordinary();
+    if (read === 1) await insert('systemuser', { systemuserid, fullname: 'Added meanwhile' });
+    if (read === 2) await insert('systemuserroles', link);
+  });
+  assert.equal(answer.status, 200, await answer.clone().text());
+  assert.equal(reads, 3);
+  assert.equal(held(store.state), 'a5 b3');
+  const kept = (state) => ({
+    users: ['SYSTEM', 'Invented client', 'Added meanwhile'].map(
+      (name) => state.tables.systemuser.filter((row) => row.fullname === name).length,
+    ),
+    links: state.tables.systemuserroles.filter((row) => row.systemuserroleid === link.systemuserroleid).length,
+  });
+  assert.deepEqual(kept(store.state), { users: [1, 1, 1], links: 1 });
+
+  // Users that never stop changing end the reset with a conflict instead of a loss.
+  answer = await reset((read) =>
+    store.transact(() => {
+      store.state.tables.systemuser.find((row) => row.systemuserid === systemuserid).fullname = `Renamed ${read}`;
+    }),
+  );
+  assert.equal(answer.status, 409);
+  assert.equal(reads, 3);
+  assert.equal(store.state.tables.systemuser.find((row) => row.systemuserid === systemuserid).fullname, 'Renamed 3');
+});
+
 test('the state file stays about the size of its content after a reset and restarts with datasets', async (t) => {
   const { root, portal, stateFile } = await folder(t);
   const solutionRoot = path.join(root, 'solution');

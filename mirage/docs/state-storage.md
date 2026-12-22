@@ -47,6 +47,49 @@ await store.compact(); // optional, during an idle period
 - To change a running runtime, use the administration API or a `DataStore` transaction in that process. Stop the runtime
   before replacing, restoring or migrating its state file.
 
+## Copy a state
+
+```js
+import { copyState, createSimulator, stateFileHolder } from 'paqvilo/mirage';
+const holder = await stateFileHolder('./baseline/state.json'); // { pid, url }, or null when nobody holds it
+if (!holder) await copyState('./baseline/state.json', './run-1/state.json');
+// Or copy at the start: only a stateFile that does not exist yet is made from seedState.
+const simulator = await createSimulator({
+  sourceDir,
+  seedState: './baseline/state.json',
+  stateFile: './run-2/state.json',
+});
+```
+
+- `copyState(from, to)` copies every format with what belongs to the state: `<state file>.records`, and from the folder of
+  the state file `blobs/` (file and note bytes), `azure-endpoints/`, `mirage-vault.key`, `cache/` and `assets/`. The copy
+  holds the same keys and data as the source: protect it the same way. It leaves out what a runtime makes again or what
+  describes one run: `dataverse-ca.pem`, `connector-scripts/`, `evidence/`, `traces/`, logs and discovery files.
+- **Storage roots.** A [`providers.storage.<id>.root`](storage-providers.md) lies in the folder of the state file, so
+  each runtime has its own. `seedState` copies the roots that the new runtime's settings name. `copyState` reads no
+  settings: pass them as `copyState(from, to, { storageRoots: ['files'] })`, relative to the folder of `from`. Bytes in
+  Azurite or in a pack's storage are not copied; both runtimes use them.
+- The source is only read. Several copies may run at once, and later writes to a copy never reach the source.
+- A state that a runtime holds, or may hold, is refused with 409 `StateFileInUse`: stop that runtime first. A source that
+  changes while it is copied is refused with `StateConflict`. A source with an unfinished write of
+  [pack data files](data-packs.md) (`<state file>.pack-transaction.json`) is refused with `PersistenceRecoveryRequired`:
+  start a Mirage on it once and stop it, then copy.
+- `to` must be new, and its folder must not be the folder of `from` or hold `blobs/`, `azure-endpoints/`,
+  `mirage-vault.key`, a storage root or `<to>.records` already (409 `StateFileExists`). Give each copy a folder of its
+  own: the state files of one folder share these files. Files that `cache/` and `assets/` of that folder have are kept.
+  Copies into one folder run one after the other.
+- The copy is synced to disk, and the state file is put in place last. An interrupted copy leaves no state at `to`, and
+  the next copy to `to` removes what it left. It keeps that data when another file of the folder changed since, because
+  another state may use the data by now; it then answers `StateFileExists`.
+- With `presetMode: 'bootstrap'` a runtime on the copy keeps the copied rows and does not apply its preset again.
+- `stateFileHolder(file)` returns no token. `url` is `null` while the runtime still starts. Both values are `null` for a
+  holder that does not say who it is, such as a runtime of another account. `null` instead of an object means that no
+  runtime on this computer holds the file and no discovery file names one elsewhere.
+- **Unknown is not free.** `{ pid: null, url: null, unknown: true }` means that Mirage could not tell: the holder did not
+  answer in time, or a discovery file says that a runtime on another host, such as a container, uses the state. Treat it
+  as held. A runtime on another host without a discovery file near the state cannot be seen.
+- A dry run reads no state file, so it ignores `seedState`.
+
 ## Write integrity
 
 - **Checkpoints** are written to an exclusive temporary file, synced, checked for external changes and renamed into
@@ -109,6 +152,10 @@ A reset (`POST /_sim/api/reset`) and a state import are one transaction: the new
 security rows reach readers and the state file together, in one checkpoint. One that fails, or a process killed meanwhile,
 leaves the previous state.
 
+Rows that flows, jobs or clients write while a reset runs are replaced like all others. When what the reset keeps (saved
+scenarios, Dataverse registrations, users and role assignments) changes while it reads its datasets, it starts again. It
+answers 409 `StateConflict` when these changed during each of three tries.
+
 A reset builds the state that a new start makes: the imported sources, the startup preset and the
 [datasets of the startup profile](data-packs.md#startup-profiles). It keeps saved scenarios, Dataverse registrations and
 users. The previous state stays in memory until the new one is saved. Both share their text, and only the startup preset's
@@ -155,6 +202,8 @@ createOwned({ records }) {
 }
 ```
 
+- A dataset function gets the same `records`. Rows it streams keep their table in paged storage, also when the table was an
+  ordinary array before. Added rows take about their own size: one merge writes the key index once.
 - The input is a synchronous iterable; each yielded row is serialized independently, so a source object can be reused.
   Schema defaults and deterministic autonumbers apply before storage. `primaryKey` builds a persistent string-key index
   with the store's GUID and text comparison; other key shapes use the ordinary query path.

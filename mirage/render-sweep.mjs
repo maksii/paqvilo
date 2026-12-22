@@ -14,9 +14,9 @@ import { reportCliError } from './cli-output.mjs';
  * directory (--source, Solution roots discovered next to it unless --solution-root is given) or
  * from a Mirage project (--project, --portal selects the project portal). The selected state
  * file (default for --site: .paqvilo/simulator/<site>/state.json; for --project: the project
- * state) is copied into a temporary directory together with its Solution cache, so the sweep
- * never changes the developer's state. --preset is applied to that copy only. The simulator runs
- * with watch:false and never connects to a live environment.
+ * state) is copied into a temporary directory together with its record pages, files and caches, so the
+ * sweep never changes the developer's state and may run beside the Mirage that holds it. --preset is applied
+ * to that copy only. The simulator runs with watch:false and never connects to a live environment.
  *
  * Personas change identity only, never the state's rows: `anonymous` sends Fetch Metadata without
  * a paqvilo-mirage-auth session; `configured` signs in as the state's or preset's configured contact;
@@ -44,6 +44,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from './server.mjs';
 import { catalogueStateFile, selectedPluginSettings } from './lib/source-state.mjs';
+import { copyLiveState } from './lib/state-copy.mjs';
 import { portalField } from './lib/importer.mjs';
 import { isHtmlDocument } from './lib/source-dependencies.mjs';
 import { retainedResponseBody } from './lib/render-sweep-body.mjs';
@@ -92,17 +93,19 @@ async function exists(file) {
   }
 }
 
-/** Copy the selected state (and its Solution cache) into a private temporary directory. */
+/** Copy the selected state and what belongs to it into a private temporary directory. */
 async function isolatedState(stateFile) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-render-sweep-'));
   const target = path.join(directory, 'state.json');
   const source = stateFile ? path.resolve(stateFile) : null;
-  if (source && (await exists(source))) {
-    await fs.copyFile(source, target);
-    const cache = path.join(path.dirname(source), 'cache');
-    if (await exists(cache)) await fs.cp(cache, path.join(directory, 'cache'), { recursive: true });
+  const copied = Boolean(source && (await exists(source)));
+  try {
+    if (copied) await copyLiveState(source, target);
+  } catch (error) {
+    await fs.rm(directory, { recursive: true, force: true });
+    throw error;
   }
-  return { directory, stateFile: target, copied: Boolean(source && (await exists(target))) };
+  return { directory, stateFile: target, copied };
 }
 
 /** The query-string record a form page needs, or null. */

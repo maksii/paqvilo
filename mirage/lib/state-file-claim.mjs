@@ -4,6 +4,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { usedOnOtherHost } from './offline-state.mjs';
+import { requiredArgument } from './required-argument.mjs';
 import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
 
 /*
@@ -86,7 +88,13 @@ const inUse = (stateFile, holder) =>
     { status: 409, code: 'StateFileInUse', holder: holder ?? null },
   );
 
-/** What the holder of `endpoint` says about itself, or `{}` when it says nothing readable; null when nobody holds it. */
+// How a connection fails when nobody listens. Any other failure (another account's socket) is somebody.
+const NOBODY = new Set(['ECONNREFUSED', 'ENOENT', 'ENOTSOCK']);
+
+/**
+ * What the holder of `endpoint` says about itself, or `{}` when it says nothing readable; null when nobody holds it, and
+ * `{ unknown: true }` when no connection came about in time, which a busy holder and a free name have in common.
+ */
 function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
   return new Promise((resolve) => {
     let text = '';
@@ -96,14 +104,14 @@ function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
       socket.destroy();
       resolve(value);
     };
-    socket.setTimeout(timeoutMs, () => finish(connected ? {} : null));
+    socket.setTimeout(timeoutMs, () => finish(connected ? {} : { unknown: true }));
     socket.on('connect', () => {
       connected = true;
     });
     socket.on('data', (chunk) => {
       text += chunk;
     });
-    socket.on('error', () => finish(connected ? {} : null));
+    socket.on('error', (error) => finish(connected || !NOBODY.has(error.code) ? {} : null));
     socket.on('close', () => {
       if (!connected) return resolve(null);
       try {
@@ -115,7 +123,22 @@ function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
   });
 }
 
-/** Whether nobody listens on the socket `address`. Any answer but a refusal (another account's socket) is somebody. */
+/**
+ * The running Mirage that holds `file`, as `{ pid, url }`, or null when none does. `url` is null while that runtime still
+ * starts or serves no address, and both are null for a holder that does not say who it is. `unknown: true` beside them
+ * means that this cannot be told: the holder's address did not answer in time, or a runtime on another host uses the file.
+ */
+export async function stateFileHolder(file = requiredArgument('stateFileHolder(file)', 'a state file path')) {
+  if (typeof file !== 'string' || !file) throw new TypeError('stateFileHolder(file) takes a state file path.');
+  for (const endpoint of await stateFileEndpoints(file)) {
+    const holder = await askHolder(endpoint);
+    if (holder)
+      return { pid: holder.pid ?? null, url: holder.url ?? null, ...(holder.unknown ? { unknown: true } : {}) };
+  }
+  return (await usedOnOtherHost(file)) ? { pid: null, url: null, unknown: true } : null;
+}
+
+/** Whether nobody listens on the socket `address`. */
 const abandoned = (address) =>
   new Promise((resolve) => {
     const socket = net.connect(address);
@@ -123,7 +146,7 @@ const abandoned = (address) =>
       socket.destroy();
       resolve(false);
     });
-    socket.once('error', (error) => resolve(['ECONNREFUSED', 'ENOENT', 'ENOTSOCK'].includes(error.code)));
+    socket.once('error', (error) => resolve(NOBODY.has(error.code)));
   });
 
 /**
@@ -219,15 +242,22 @@ export async function claimStateFile(stateFile) {
 
 /**
  * A claim on `stateFile` that is taken when the runtime first needs the file (`take()`), so a start refused for another
- * reason (an invalid option) says that reason; `describe` and `release` do nothing before it is taken.
+ * reason (an invalid option) says that reason; `describe` and `release` do nothing before it is taken. `prepare` runs
+ * under the new claim, before the runtime reads the file; when it fails, the claim is given back.
  */
-export function deferredStateClaim(stateFile) {
+export function deferredStateClaim(stateFile, { prepare } = {}) {
   let taking = null;
   let info = null;
   return {
     take: () =>
-      (taking ??= claimStateFile(stateFile).then((claim) => {
+      (taking ??= claimStateFile(stateFile).then(async (claim) => {
         if (info) claim.describe(info);
+        try {
+          await prepare?.();
+        } catch (error) {
+          await claim.release();
+          throw error;
+        }
         return claim;
       })),
     describe: (next) => {

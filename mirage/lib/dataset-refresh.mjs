@@ -4,7 +4,8 @@ import { guidKey } from './dataverse-values.mjs';
 import { isDatasetPermission } from './dataset-permissions.mjs';
 import { roleKey, sliceRows } from './dataset-receipt.mjs';
 import { configureContactRoles } from './site-tables.mjs';
-import { readRecordValues } from './record-tables.mjs';
+import { batchRecordEdits, readRecordValues } from './record-tables.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const own = (value, key) => (value != null && Object.hasOwn(value, key) ? value[key] : undefined);
 
@@ -20,7 +21,9 @@ function removeRows(table, drops) {
     }
     index++;
   }
-  for (const { start, count } of runs.toReversed()) table.splice(start, count);
+  batchRecordEdits(table, () => {
+    for (const { start, count } of runs.toReversed()) table.splice(start, count);
+  });
   return runs.reduce((total, { count }) => total + count, 0);
 }
 
@@ -52,8 +55,7 @@ function retireRows(state, receipt, context) {
       const key = rowKey(own(row, column));
       if (!keys.has(key)) return false;
       // Only a row that the new version no longer has can still be needed by other data.
-      if (!next.has(key))
-        dropped.set(`${table}\n${key}`, { table, key, id: row[column], row: structuredClone({ ...row }) });
+      if (!next.has(key)) dropped.set(`${table}\n${key}`, { table, key, id: row[column], row: cloneStateData(row) });
       return true;
     });
   }

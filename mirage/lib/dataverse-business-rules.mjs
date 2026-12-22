@@ -40,6 +40,7 @@ import { traceDecision } from './dataverse-security.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const CATEGORY_BUSINESS_RULE = 2;
 const TYPE_DEFINITION = 1;
@@ -297,7 +298,7 @@ function runRule(state, c, mapping, rule, { operation, data, merged, creating })
       table: mapping.logicalName,
       operation,
       rule: structuredClone(rule),
-      target: structuredClone(merged),
+      target: cloneStateData(merged),
       payload: structuredClone(data),
       userId: c.user?.systemuserid ?? null,
       initiatingUserId: c.caller?.systemuserid ?? c.user?.systemuserid ?? null,

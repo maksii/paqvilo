@@ -35,21 +35,21 @@ export default {
 
 `validatePack` (from `paqvilo/mirage/packs`) enforces the core shape when a pack loads:
 
-| Key                                               | Rule                                                                                                                                                                                             |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                                |
-| `name`, `description`                             | Required non-empty strings.                                                                                                                                                                      |
-| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called.                |
-| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                                       |
-| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                                   |
-| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                                              |
-| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                                            |
-| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                                      |
-| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                                         |
-| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                                             |
-| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                                  |
-| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts, portal, metadata })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures. |
-| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                                             |
+| Key                                               | Rule                                                                                                                                                                                                      |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                                         |
+| `name`, `description`                             | Required non-empty strings.                                                                                                                                                                               |
+| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called.                         |
+| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                                                |
+| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                                            |
+| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                                                       |
+| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                                                     |
+| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                                               |
+| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                                                  |
+| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                                                      |
+| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                                           |
+| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts, portal, metadata, records })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures. |
+| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                                                      |
 
 Every other key is a [recognized export](#recognized-exports) or produces a `PACK_EXPORT_UNKNOWN` diagnostic. A preset
 owns no file: where writes persist depends on the [simulation level](simulation-levels.md) and the pack's `dataFiles`.
@@ -193,8 +193,9 @@ Profiles and companion services can share operation modes and rule switches thro
 - Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Mirage applies datasets
   in order, with the slice ID as the default generator profile. A pack's `datasets[profile]` supplies a fragment or
   a function that returns one. When absent, Mirage uses the pack's `dataset` function. Both functions receive
-  `{ profile, seed, counts, portal, metadata }`. `portal` and `metadata` are the imported portal and Solution
+  `{ profile, seed, counts, portal, metadata, records }`. `portal` and `metadata` are the imported portal and Solution
   metadata that `presets()` gets, so a slice can read table columns from the import instead of a committed copy.
+  `records.table(rows, { primaryKey })` streams many rows into [paged record storage](state-storage.md#paged-record-storage).
   Rows merge by primary key, existing edits survive by default, and explicit dataset `personaRoles` add memberships.
   See [additive dataset fragments](#additive-dataset-fragments) for opt-in patches and group label changes.
   `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
@@ -559,7 +560,7 @@ or the catalogue site (`--site`, else the catalogue's default site); roots come 
 
 `data generate` loads packs from `--pack-module`, the `--project` file's `dataPacks` and, with `--config` or `--site`,
 the catalogue site's `dataPacks` (`--config` alone selects the default site). It calls the pack's
-`dataset({ profile, seed, counts, portal, metadata })` (`--profile` is optional and defaults to `deep`; a name outside
+`dataset({ profile, seed, counts, portal, metadata, records })` (`--profile` is optional and defaults to `deep`; a name outside
 the pack's `profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
 `scaffold` writes its state the same way. Repeatable `--count NAME=N` passes validated non-negative integers as
 `counts`, whose names and meaning belong to your pack. `--rows` belongs to `scaffold`; `--pack`, `--pack-module`,

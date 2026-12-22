@@ -8088,8 +8088,8 @@ export function createRecordHandlers({
       return drive(
         writeHooks('afterPreValidation', c, store.resolveMapping(entity), {
           operation,
-          data: structuredClone(target),
-          existing: previous ? structuredClone(previous) : null,
+          data: cloneStateData(target),
+          existing: previous ? cloneStateData(previous) : null,
         }),
         { sync: true },
       );

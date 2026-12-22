@@ -3355,14 +3355,8 @@ export async function startIsolatedMirage({
   let app = null;
   try {
     if (baselineState) {
-      await fs.copyFile(baselineState, stateFile);
-      try {
-        await fs.cp(path.join(path.dirname(path.resolve(baselineState)), 'assets'), path.join(workspace, 'assets'), {
-          recursive: true,
-        });
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
+      const { copyLiveState } = await import('./lib/state-copy.mjs');
+      await copyLiveState(baselineState, stateFile);
     }
     solutionRoots ??= await discoverSolutionRoots(sourceDir);
     // Catalogue (--site/--env) runs pass the site's mirage settings like `mirage/cli.mjs serve`

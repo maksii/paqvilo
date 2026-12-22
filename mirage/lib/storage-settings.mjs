@@ -101,6 +101,12 @@ function configureAzurite(entry, value, label, id) {
   return entry;
 }
 
+/** The configured local-disk roots of `providers`, relative to the state directory that anchors them. */
+export const localStorageRoots = (providers, stateDirectory) =>
+  Object.values(storageSettings(providers, 'providers', { stateDirectory }).storage)
+    .filter((entry) => entry.root)
+    .map((entry) => path.relative(stateDirectory, entry.root) || '.');
+
 /** Validates the `providers.storage` and `providers.routes` keys of a `providers` config object.
  * Other `providers` keys are returned unchanged for their own validators. `stateDirectory` anchors local-disk roots. */
 export function storageSettings(value, label = 'providers', { stateDirectory } = {}) {

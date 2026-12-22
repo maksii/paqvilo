@@ -13,6 +13,7 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 import { generatedProject, settled } from './support/generated-project.mjs';
 
 const CHILD = fileURLToPath(new URL('./support/reset-heap-child.mjs', import.meta.url));
+const SOLUTION_CHILD = fileURLToPath(new URL('./support/reset-solution-child.mjs', import.meta.url));
 
 const resetOf = (runtime) =>
   fetch(`${runtime.url}/_sim/api/reset`, { method: 'POST', headers: { 'x-sim-csrf': runtime.csrf } });
@@ -51,6 +52,21 @@ test('a reset of a large state fits the heap the runtime starts in', async (t) =
     stateFile,
   ]);
   assert.deepEqual(JSON.parse(stdout), { rows: 4000, status: 200 });
+});
+
+test('a reset with a large Solution fits twice the heap the runtime holds', async (t) => {
+  const { portal, stateFile } = await portalFolder(t);
+  const heapMb = 150;
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    '--expose-gc',
+    `--max-old-space-size=${heapMb}`,
+    SOLUTION_CHILD,
+    portal,
+    stateFile,
+  ]);
+  const { status, steadyMb } = JSON.parse(stdout);
+  assert.equal(status, 200);
+  assert.ok(heapMb < steadyMb * 2, `${steadyMb} MB held before the reset`);
 });
 
 test('a reset makes no preset body', async (t) => {

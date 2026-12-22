@@ -12,7 +12,7 @@ import { jsonChunks } from './state-stream.mjs';
 import { readStateFile } from './state-storage.mjs';
 import { INTERNAL_TABLES } from './dataverse-organization.mjs';
 import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
-import { publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
+import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
@@ -245,7 +245,7 @@ function updateChangedTable(table, state, ownerFor, newTablesOwner, documentOf, 
   const value = state.tables?.[table] ?? [];
   validateRows(table, value, owner, state);
   const document = documentOf(owner.entry);
-  documents.set(owner.entry, put(document, owner.path, structuredClone(value)));
+  documents.set(owner.entry, put(document, owner.path, cloneStateData(value)));
 }
 
 function assertInsidePack(root, file, message) {
@@ -362,7 +362,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   const runtimeFile = stateFile ? path.resolve(stateFile) : null;
   if (runtimeFile && descriptors.some((entry) => entry.file === runtimeFile))
     throw fail('Pack data and private runtime state must be different files.');
-  const journalFile = runtimeFile && `${runtimeFile}.pack-transaction.json`;
+  const journalFile = runtimeFile && packJournalOf(runtimeFile);
   const allFiles = [...descriptors.map((entry) => entry.file), ...(runtimeFile ? [runtimeFile] : [])];
   let active = false,
     blocked = null,
@@ -553,7 +553,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
           original = at(document, schemaOwner.schemaPath);
         documents.set(
           schemaOwner,
-          put(document, schemaOwner.schemaPath, { ...original, ...structuredClone(schemaOf(state)) }),
+          put(document, schemaOwner.schemaPath, { ...original, ...cloneStateData(schemaOf(state)) }),
         );
       }
       const entries = [...documents].map(([entry, value]) => ({
