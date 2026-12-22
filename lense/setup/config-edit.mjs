@@ -3,6 +3,7 @@
 // module does not handle refuses the save instead of changing another setting.
 import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
+import { savedText } from '../local-file.mjs';
 
 export const setupError = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -41,6 +42,11 @@ function startMapping(doc) {
 
 /** Parses a configuration text into its document and its data; `label` names it in errors. */
 export function configDocument(text, label) {
+  try {
+    savedText(text ?? '', label);
+  } catch (error) {
+    throw setupError(error.message);
+  }
   const doc = YAML.parseDocument(text ?? '{}\n', PARSING);
   if (doc.errors.length) throw setupError(`${label}: ${doc.errors[0].message}`);
   let raw = doc.toJS(ALIAS_LIMIT);

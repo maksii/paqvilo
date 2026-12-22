@@ -22,7 +22,10 @@ const plainName = (name) => name.replaceAll(/[.,()]/g, '').toLowerCase();
 const PLAIN_ZONES = new Map(Object.entries(WINDOWS_TIME_ZONES).map(([name, zone]) => [plainName(name), zone]));
 function offsetOf(name) {
   const zone = typeof name === 'string' ? (PLAIN_ZONES.get(plainName(name)) ?? name) : '';
-  if (!isTimeZoneName(zone)) fail(`The time zone '${name}' is neither a Windows time zone name nor an IANA time zone.`);
+  if (!isTimeZoneName(zone)) {
+    const message = (value) => `The time zone '${value}' is neither a Windows time zone name nor an IANA time zone.`;
+    throw Object.assign(new DataError(message(name), 400, 'LocalFlowExpression'), { sealed: message('(hidden)') });
+  }
   return zoneOffsetFunction(zone);
 }
 const shifted = (date, minutes, unspecified) =>

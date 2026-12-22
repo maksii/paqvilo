@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import YAML from 'yaml';
+import { configDocument } from '../lense/setup/config-edit.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
 
 const CATALOGUE = 'paqvilo.config.yml';
@@ -176,6 +177,15 @@ test('files and settings without a value are empty, not invalid', async (t) => {
     assert.equal(dataOf(text).sites.web.mirage.port, 8789);
     assert.match(text, /mirage:\s+# later\n/);
   }
+});
+
+test('a configuration saved as UTF-16 is refused by name', () => {
+  const text = Buffer.from('\uFEFF{"version":1}', 'utf16le').toString('utf8');
+  assert.throws(() => configDocument(text, 'Shared configuration'), {
+    status: 400,
+    message: 'Shared configuration is saved as UTF-16. Save it as UTF-8.',
+  });
+  assert.deepEqual(configDocument('\uFEFF{"version":1}', 'Shared configuration').raw, { version: 1 });
 });
 
 test('a template fills a settings file that holds comments only', async (t) => {

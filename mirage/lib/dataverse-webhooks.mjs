@@ -141,11 +141,19 @@ function fetchAtAddresses(url, init, addresses) {
           incoming.pipe(body);
         }
         if (empty) incoming.resume();
-        const response = new Response(empty ? null : Readable.toWeb(body), {
-          status: incoming.statusCode,
-          statusText: incoming.statusMessage,
-          headers,
-        });
+        let response;
+        try {
+          response = new Response(empty ? null : Readable.toWeb(body), {
+            status: incoming.statusCode,
+            statusText: incoming.statusMessage,
+            headers,
+          });
+        } catch (error) {
+          // A status outside 200 to 599, or a status text with a control character: thrown here, it would end the process.
+          incoming.destroy();
+          reject(error);
+          return;
+        }
         Object.defineProperty(response, 'url', { value: request.url });
         resolve(rememberHeaderNames(response, incoming.rawHeaders));
       },

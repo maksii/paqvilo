@@ -2517,7 +2517,7 @@ export function executeFlowDefinition({
   const delay = (inputs, name) => ({
     kind: 'delay',
     id: store?.ids?.uuid?.() ?? randomUUID(),
-    until: waitDue(inputs, runClock(), name),
+    until: waitDue(inputs, runClock(), name, { sealed: sealedRun() }),
   });
   const packActions = runtime.flowActions?.() ?? {};
   // An expression that fails while an action is evaluated fails that action as InvalidTemplate. The message around the reason

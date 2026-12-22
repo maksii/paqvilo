@@ -60,7 +60,7 @@ for (const step of steps) {
     { cwd: path.dirname(file), limitMs: step === 'stop' ? STOP_LIMIT_MS : null },
   );
   const json = commandReport(result);
-  if (result.status !== 0 || json?.ok === false) {
+  if (result.limitMs || result.status !== 0 || json?.ok === false) {
     record({ state: 'failed', step, message: failureReason(step, result) });
     process.exit(1);
   }
