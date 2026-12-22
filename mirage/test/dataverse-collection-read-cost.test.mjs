@@ -41,7 +41,7 @@ async function wideApi(t) {
     x_name: `Row ${n}`,
     x_parentid: PARENT,
   }));
-  const calls = { order: [], fields: 0 };
+  const calls = { order: [], fields: 0, scans: 0 };
   const signedIn = await signedInDataverse(t, {
     app: APP,
     secret: `PAQ_READ_COST_SECRET_${process.pid}_${++secrets}`,
@@ -52,7 +52,15 @@ async function wideApi(t) {
       return fields[logical];
     },
   });
-  const { metadata } = signedIn.api.organization;
+  const { metadata, store } = signedIn.api.organization;
+  // Every enumeration of the wide table's columns.
+  const stored = store.state.mappings.x_wide;
+  stored.fields = new Proxy(stored.fields, {
+    ownKeys: (target) => {
+      calls.scans++;
+      return Reflect.ownKeys(target);
+    },
+  });
   const { httpPropertyOrder } = metadata;
   metadata.httpPropertyOrder = (logical) => {
     calls.order.push(logical);
@@ -60,7 +68,7 @@ async function wideApi(t) {
   };
   const request = jsonRequests(signedIn);
   const measured = async (path) => {
-    Object.assign(calls, { order: [], fields: 0 });
+    Object.assign(calls, { order: [], fields: 0, scans: 0 });
     const answer = await request('GET', path);
     assert.equal(answer.status, 200, answer.text);
     return { rows: answer.json.value, json: answer.json, ...calls };
@@ -94,7 +102,7 @@ test('a collection read derives the property order of a table at most once per r
   assert.deepEqual(order.toSorted(), ['x_parent', 'x_wide']);
 });
 
-test('more rows of a collection read look up no more table metadata', async (t) => {
+test('more rows of a collection read look up no more table metadata and enumerate its columns no more often', async (t) => {
   const { measured } = await wideApi(t);
   for (const [name, path] of Object.entries(READS)) {
     await measured(path(2));
@@ -103,6 +111,8 @@ test('more rows of a collection read look up no more table metadata', async (t) 
     assert.equal(few.rows.length, 2, name);
     assert.equal(many.rows.length, ROWS, name);
     assert.equal(many.fields, few.fields, name);
+    assert.ok(few.scans > 0, name);
+    assert.equal(many.scans, few.scans, name);
   }
 });
 
