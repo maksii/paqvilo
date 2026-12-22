@@ -135,5 +135,5 @@ entities, messages and locks.
 ## Check with the SDKs
 
 `node --test mirage/test-sdk/azure-clients/gate.test.mjs` runs the .NET clients `Azure.Storage.Blobs`,
-`Azure.Data.Tables` and `Azure.Messaging.ServiceBus` against a real runtime, including a restart. It needs the .NET SDK.
-The Queue endpoint is checked with signed REST requests, not with an SDK client.
+`Azure.Storage.Queues`, `Azure.Data.Tables` and `Azure.Messaging.ServiceBus` against a real runtime, including a restart.
+It needs the .NET SDK.

@@ -1,5 +1,5 @@
-// SDK gate: unmodified Azure.Storage.Blobs, Azure.Data.Tables and Azure.Messaging.ServiceBus clients against the loopback
-// Azure endpoints of a local runtime. Prints one JSON line per step. Env: GATE_STORAGE and GATE_SERVICEBUS (connection
+// SDK gate: unmodified Azure.Storage.Blobs, Azure.Storage.Queues, Azure.Data.Tables and Azure.Messaging.ServiceBus clients
+// against the loopback Azure endpoints of a local runtime. Prints one JSON line per step. Env: GATE_STORAGE and GATE_SERVICEBUS (connection
 // strings), GATE_PHASE ("full", or "restart": only reads what "full" left behind). Exit 0 when every step is ok.
 using System.Text;
 using System.Text.Json;
@@ -10,6 +10,8 @@ using Azure.Messaging.ServiceBus;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
+using Azure.Storage.Queues;
+using Azure.Storage.Queues.Models;
 using Azure.Storage.Sas;
 
 string Env(string name) => Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException($"{name} is not set");
@@ -63,7 +65,14 @@ async Task<ServiceBusFailureReason> Failure(Func<Task> action)
     throw new InvalidOperationException("expected a ServiceBusException");
 }
 
+async Task<string> Peeked(QueueClient queue)
+{
+    var message = (await queue.PeekMessageAsync()).Value;
+    return $"{message.Body}|{message.DequeueCount}";
+}
+
 var blobs = new BlobServiceClient(storage);
+var queues = new QueueServiceClient(storage);
 var tables = new TableServiceClient(storage);
 await using var bus = new ServiceBusClient(serviceBus, new ServiceBusClientOptions
 {
@@ -77,6 +86,12 @@ if (phase == "restart")
         var blob = blobs.GetBlobContainerClient("reports").GetBlobClient("2026/summary.txt");
         Same("kept", (await blob.DownloadContentAsync()).Value.Content.ToString(), "content");
         Same("contoso", (await blob.GetTagsAsync()).Value.Tags["owner"], "tag");
+    });
+    await Step("restart.queue", async () =>
+    {
+        var queue = queues.GetQueueClient("kept-queue");
+        Same("contoso", (await queue.GetPropertiesAsync()).Value.Metadata["owner"], "metadata");
+        Same("survives", (await queue.ReceiveMessageAsync()).Value.Body.ToString(), "body");
     });
     await Step("restart.table", async () =>
     {
@@ -262,6 +277,92 @@ await Step("blob.sas", async () =>
     Check((await account.GetBlobContainerClient("reports").GetBlobClient("sas.txt").DeleteIfExistsAsync()).Value, "account SAS delete");
     var wrongKey = storage.Replace("AccountKey=", "AccountKey=AAAA");
     await Refused(() => new BlobServiceClient(wrongKey).GetBlobContainerClient("reports").GetPropertiesAsync(), 403, "AuthenticationFailed");
+});
+
+await Step("queue.lifecycle", async () =>
+{
+    var queue = queues.GetQueueClient("kept-queue");
+    Check(!(await queue.ExistsAsync()).Value, "the queue must not exist yet");
+    var metadata = new Dictionary<string, string> { ["owner"] = "gate" };
+    Same(201, (await queue.CreateAsync(metadata)).Status, "create");
+    Same(204, (await queue.CreateAsync(metadata)).Status, "a repeated create with the same metadata");
+    await Refused(() => queue.CreateAsync(new Dictionary<string, string> { ["owner"] = "other" }), 409, "QueueAlreadyExists");
+    await queue.SetMetadataAsync(new Dictionary<string, string> { ["owner"] = "contoso" });
+    await queue.SendMessageAsync("survives");
+    var properties = (await queue.GetPropertiesAsync()).Value;
+    Same("contoso|1", $"{properties.Metadata["owner"]}|{properties.ApproximateMessagesCount}", "properties");
+    var other = (await queues.CreateQueueAsync("kept-second")).Value;
+    var names = new List<string>();
+    await foreach (var page in queues.GetQueuesAsync(QueueTraits.Metadata, "kept-").AsPages(pageSizeHint: 1))
+        names.AddRange(page.Values.Select(item => $"{item.Name}:{item.Metadata?.Count ?? 0}"));
+    Same("kept-queue:1,kept-second:0", string.Join(",", names), "listing");
+    Same(204, (await other.DeleteAsync()).Status, "delete");
+    await Refused(() => other.DeleteAsync(), 404, "QueueNotFound");
+    await Refused(() => other.SendMessageAsync("x"), 404, "QueueNotFound");
+    Check(!(await other.DeleteIfExistsAsync()).Value, "already deleted");
+});
+
+await Step("queue.messages", async () =>
+{
+    var queue = (await queues.CreateQueueAsync("messages")).Value;
+    Same(0, (await queue.ReceiveMessagesAsync(5)).Value.Length, "an empty queue");
+    var sent = (await queue.SendMessageAsync("one <&> ü")).Value;
+    Same(TimeSpan.FromDays(7), sent.ExpirationTime - sent.InsertionTime, "default time to live");
+    Same("one <&> ü|0", await Peeked(queue), "peek");
+    var got = (await queue.ReceiveMessageAsync(TimeSpan.FromSeconds(30))).Value;
+    Same($"{sent.MessageId}|one <&> ü|1", $"{got.MessageId}|{got.Body}|{got.DequeueCount}", "receive");
+    Check(got.NextVisibleOn > DateTimeOffset.UtcNow.AddSeconds(5), "hidden for the visibility timeout");
+    Check((await queue.ReceiveMessageAsync()).Value is null, "a received message is hidden");
+    var updated = (await queue.UpdateMessageAsync(got.MessageId, got.PopReceipt, "two", TimeSpan.Zero)).Value;
+    Check(updated.PopReceipt != got.PopReceipt, "an update gives a new receipt");
+    await Refused(() => queue.DeleteMessageAsync(got.MessageId, got.PopReceipt), 404, "MessageNotFound");
+    await Refused(() => queue.UpdateMessageAsync(got.MessageId, got.PopReceipt, "late"), 404, "MessageNotFound");
+    await Refused(() => queue.DeleteMessageAsync(got.MessageId, "malformed"), 400, "PopReceiptMismatch");
+    Same("two|1", await Peeked(queue), "an update changes the text and not the dequeue count");
+    var again = (await queue.ReceiveMessageAsync(TimeSpan.FromSeconds(1))).Value;
+    Same("two|2", $"{again.Body}|{again.DequeueCount}", "visible again");
+    await Task.Delay(1200);
+    Same(204, (await queue.DeleteMessageAsync(again.MessageId, again.PopReceipt)).Status, "the last receipt deletes after the timeout");
+    Check((await queue.PeekMessageAsync()).Value is null, "the queue is empty");
+
+    foreach (var n in Enumerable.Range(0, 5)) await queue.SendMessageAsync($"m{n}");
+    var batch = (await queue.ReceiveMessagesAsync(3)).Value;
+    Same("m0,m1,m2", string.Join(",", batch.Select(item => item.Body.ToString())), "several messages");
+    await queue.ClearMessagesAsync();
+    Same(0, (await queue.GetPropertiesAsync()).Value.ApproximateMessagesCount, "cleared");
+    await Refused(() => queue.ReceiveMessagesAsync(33), 400, "OutOfRangeQueryParameterValue");
+    await queue.DeleteAsync();
+    Check(!(await queue.ExistsAsync()).Value, "the queue is gone");
+});
+
+await Step("queue.time", async () =>
+{
+    var queue = (await queues.CreateQueueAsync("timed")).Value;
+    await queue.SendMessageAsync("short", timeToLive: TimeSpan.FromSeconds(1));
+    await queue.SendMessageAsync("delayed", visibilityTimeout: TimeSpan.FromSeconds(1));
+    var forever = (await queue.SendMessageAsync("forever", timeToLive: TimeSpan.FromSeconds(-1))).Value;
+    Same(9999, forever.ExpirationTime.Year, "a message that never expires");
+    await Task.Delay(1500);
+    var left = (await queue.ReceiveMessagesAsync(10)).Value.Select(item => item.Body.ToString()).Order();
+    Same("delayed,forever", string.Join(",", left), "an expired message is gone and a delayed one is due");
+    var sas = new QueueClient(queue.GenerateSasUri(Azure.Storage.Sas.QueueSasPermissions.Add, DateTimeOffset.UtcNow.AddMinutes(10)));
+    await sas.SendMessageAsync("signed");
+    await Refused(() => sas.ReceiveMessageAsync(), 403, "AuthorizationPermissionMismatch");
+    var encoded = new QueueClient(storage, "timed", new QueueClientOptions { MessageEncoding = QueueMessageEncoding.Base64 });
+    await queue.ClearMessagesAsync();
+    await encoded.SendMessageAsync(BinaryData.FromBytes([0, 255]));
+    Same("AP8=", (await queue.PeekMessageAsync()).Value.Body.ToString(), "Base64 text stays as sent");
+    Same("0,255", string.Join(",", (await encoded.ReceiveMessageAsync()).Value.Body.ToArray()), "Base64 client");
+});
+
+// The flow Queues connector created this queue and its message, and reads the reply afterwards.
+await Step("queue.flow", async () =>
+{
+    var queue = queues.GetQueueClient("flow-orders");
+    var got = (await queue.ReceiveMessageAsync()).Value;
+    Same("from a flow", got.Body.ToString(), "a message of the connector");
+    await queue.DeleteMessageAsync(got.MessageId, got.PopReceipt);
+    await queue.SendMessageAsync("from a client");
 });
 
 await Step("table.lifecycle", async () =>
