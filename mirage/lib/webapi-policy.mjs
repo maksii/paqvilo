@@ -1091,39 +1091,44 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
  */
 export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetchNameAttributes === 'ignored';
 
-/** Validate every FetchXML table/column and project aliased output explicitly. */
-// A link-entity that selects no column joins a table the Web API need not enable: the portal answered such an outer link
-// into contact, which the site does not enable, with 200 (dec17-portal scope-item-contact-parent-ab-1797636566155, before
-// to parent.b expand-related-read-denied:contact-link-fetch; the read grant still applies, 403 90040120 in contactread).
-// Only a leaf link along a single-valued relationship of its parent qualifies; its join key is structural and any other
-// column it names is refused as on a table not enabled.
-function linkPolicy(portal, store, node, parent) {
+// Only a table whose columns a query uses must be enabled for the Web API: links into tables that are not enabled answered
+// 200 at any depth, and a selected column or a condition on one 403 90040101 naming the column and its table (recorded live
+// 2026-12-22, two runs; dec17-portal scope-item-contact-parent-ab-1797636566155 contact-link-fetch for an outer link). The
+// read grant on each table still applies. An order, an aggregate, all-attributes and a join on a column no relationship uses
+// (which compares its value as a condition does) were not recorded and are refused as a selected column is.
+function joinsByRelationship(store, mapping, column) {
+  const table = mapping.logicalName;
+  if (column === mapping.idColumn) return true;
+  if (Object.values(mapping.relationships ?? {}).some((rel) => rel.from === column)) return true;
+  return Object.values(store.state.mappings).some((other) =>
+    Object.values(other.relationships ?? {}).some(
+      (rel) =>
+        (rel.entity === table && !rel.intersect && rel.to === column) ||
+        (rel.intersect?.entity === table && [rel.intersect.from, rel.intersect.to].includes(column)),
+    ),
+  );
+}
+function linkPolicy(portal, store, node) {
   try {
     return webApiPolicy(portal, store, node.attrs.name);
   } catch (error) {
-    if (
-      node.name !== 'link-entity' ||
-      !parent ||
-      error?.code !== 'WebApiTableNotEnabled' ||
-      node.children.some((child) => ['attribute', 'all-attributes', 'link-entity'].includes(child.name)) ||
-      !Object.values(store.resolveMapping(parent.attrs.name).relationships ?? {}).some(
-        (rel) =>
-          rel.many === false &&
-          !rel.intersect &&
-          rel.entity === node.attrs.name &&
-          rel.from === node.attrs.to &&
-          rel.to === node.attrs.from,
-      )
-    )
-      throw error;
+    if (node.name !== 'link-entity' || error?.code !== 'WebApiTableNotEnabled') throw error;
     const mapping = store.resolveMapping(node.attrs.name);
-    const assert = (name) => {
-      if (name !== node.attrs.from) throw error;
+    const refuse = (name) => notEnabled(name, mapping.logicalName);
+    return {
+      mapping,
+      disabled: true,
+      allowedFetch: () => false,
+      assert: (name) => {
+        if (!joinsByRelationship(store, mapping, name)) refuse(name);
+      },
+      assertFetch: refuse,
+      assertAggregated: refuse,
     };
-    return { mapping, allowedFetch: () => false, assert, assertFetch: assert };
   }
 }
 
+/** Validate every FetchXML table/column and project aliased output explicitly. */
 export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJoinFields = false } = {}) {
   // Join keys need no Web API listing (also the native-classic lane); observed.webApiFetchJoinFields: listed checks them.
   structuralJoinFields ||= store.observed?.webApiFetchJoinFields !== 'listed';
@@ -1173,7 +1178,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         assertFetch: assert,
       };
     }
-    return linkPolicy(portal, store, node, parent);
+    return linkPolicy(portal, store, node);
   };
   function collect(node, parent) {
     if (['entity', 'link-entity'].includes(node.name)) {
@@ -1229,11 +1234,12 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         )
           policy.assertAggregated(child.attrs.name);
   }
+  const refusesAllColumns = (policy) =>
+    policy.disabled || (allAttributesRefused && policy.fields && !policy.fields.includes('*'));
   function walkEntityChildren(node, policy) {
     assertAggregatedChildren(node, policy);
     for (const child of node.children) {
-      if (child.name === 'all-attributes' && allAttributesRefused && policy.fields && !policy.fields.includes('*'))
-        allColumnsDenied(policy.mapping);
+      if (child.name === 'all-attributes' && refusesAllColumns(policy)) allColumnsDenied(policy.mapping);
       if (child.name === 'attribute') {
         if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) policy.assertFetch(child.attrs.name);
         else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
@@ -1248,6 +1254,11 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       walk(child, parent);
     }
   }
+  // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
+  // Dataverse column/type validation remains in the query executor.
+  function assertJoinKey(policy, name) {
+    if (name && policy && (!structuralJoinFields || policy.disabled)) policy.assert(name);
+  }
   function walkEntityNode(node, parent) {
     const policy = nodePolicies.get(node);
     if (!parent && policy.mapping.logicalName !== rootMapping.logicalName)
@@ -1259,10 +1270,8 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
         { innerCode: '0x80060888' },
       );
-    // The native lane permits relationship keys to join tables without enabling those keys for projected/filter/order API access.
-    // Dataverse column/type validation remains in the query executor.
-    if (!structuralJoinFields && node.attrs.from) policy.assert(node.attrs.from);
-    if (!structuralJoinFields && node.attrs.to && parent) parent.assert(node.attrs.to);
+    assertJoinKey(policy, node.attrs.from);
+    assertJoinKey(parent, node.attrs.to);
     walkEntityChildren(node, policy);
   }
   function walk(node, parent) {

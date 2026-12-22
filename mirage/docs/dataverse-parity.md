@@ -197,6 +197,13 @@ The portal Web API validates enabled fields, column permissions and authored lin
 FetchXML. Generated permission links inspect relationship rows without exposing their columns. Default execution retains
 authored-table row checks. An inactive exported parent permission disables its child chain.
 
+A `link-entity` to a table that is not enabled for the Web API is accepted at any depth while the query uses none of its
+columns. Such a link only connects two tables. A selected column of that table, or a condition on one, answers 403
+`90040101` "Attribute `<column>` in table `<table>` is not enabled for Web Api."; a column missing from the fields setting
+of an enabled table answers the same text. Table permissions still apply to the table in the middle. An order, an
+aggregate, `<all-attributes/>` and a join on a column no relationship uses were not recorded for such a table; Mirage
+refuses them the same way.
+
 ### Join budgets
 
 Backend retrieval and FetchXmlToQueryExpression controls distinguish two budgets: 15 ordinary joins and 27 ordinary
