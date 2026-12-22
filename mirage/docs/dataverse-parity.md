@@ -255,6 +255,22 @@ returned nulls for decimal, floating-point and money columns. Mirage applies thi
 `number` field type. A sparse mapping can identify a primary name or a many-to-one lookup without a separate
 field declaration. Portal OData retains its own null comparison behavior.
 
+`not-like`, `not-begin-with`, `not-end-with` and `not-in` match a row without a value as `ne` does. This was recorded for a
+text column in Liquid `fetchxml`, the portal Web API, the Dataverse Web API and plug-in queries (`FetchExpression` and
+`QueryExpression`). Add a `not-null` condition to leave these rows out. `DoesNotContain` in a `QueryExpression` fails with
+`0x80041120`.
+
+A FetchXML query that is not well-formed XML fails in every lane. Examples are a `<` in an attribute value (write `&lt;`), a
+quote that ends the value early, and an `&` that starts no entity:
+
+| Lane                           | Answer                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------- |
+| Liquid                         | `Liquid error:` with the text of the XML reader, its line and its position |
+| Portal Web API                 | 500 `9004010A`                                                             |
+| Dataverse Web API and plug-ins | 400 `0x80040201` "Invalid XML."                                            |
+
+All three texts were recorded for Liquid. The other lanes were recorded with the `<` only.
+
 #### Native-classic profile
 
 In the `tablePermissionQueryPipeline: "native-classic"` profile, Web API reads check authored table grants and expanded
@@ -436,7 +452,10 @@ Dataverse Web API gives a read without unmasked data. This applies to the portal
 `$apply`, `$expand` options and `fetchXml`), Liquid `fetchxml`, lists and search. The portal Web API answers it as 400
 `9004010D` with the Dataverse code in `innererror` when `Webapi/error/innererror` is on. A column security profile's
 Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A secured column
-the principal cannot read is evaluated as empty and is not refused. Notes and attachment listings read their annotation
+the principal cannot read is evaluated as empty and is not refused, so `null` and `not-in` conditions match it. This portal
+case was not recorded. In the Dataverse Web API's `fetchXml` and in plug-in queries, a FetchXML or `QueryExpression`
+condition on such a column matches no row, also with `null` and `not-null`; another branch of an `or` filter can still match
+(recorded). Notes and attachment listings read their annotation
 rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.
 

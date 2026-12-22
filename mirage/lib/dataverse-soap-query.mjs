@@ -129,11 +129,17 @@ const flag = (name, on) => (on ? ` ${name}="true"` : '');
 // Wildcard metacharacters are literal when bracketed, which is the documented form.
 const literal = (text) => text.replace(/[[%_]/g, (c) => `[${c}]`);
 
-function conditionOf(operator) {
+function conditionOf(operator, values) {
   const name = typeof operator === 'number' ? CONDITION_TABLE[operator]?.[0] : operator;
   const entry = CONDITIONS.get(name);
   if (!entry) throw invalid(`Unknown condition operator '${operator}'.`);
-  if (['Contains', 'DoesNotContain'].includes(name))
+  // The recorded refusal; without a value it ends in the reason (live 2026-12-22 and open11 qe.operator.DoesNotContain).
+  if (name === 'DoesNotContain')
+    throw invalid(
+      `Unknown Condition Operator: DoesNotContain${values?.length ? '' : '. FetchXml does not support it'}`,
+      '0x80041120',
+    );
+  if (name === 'Contains')
     throw new DataError(
       'SDK full-text conditions require a source-qualified full-text execution adapter.',
       501,
@@ -167,7 +173,7 @@ const scalar = (v) => {
 };
 
 function conditionXml(condition) {
-  const entry = conditionOf(condition.operator);
+  const entry = conditionOf(condition.operator, condition.values);
   const values = (condition.values ?? [])
     .map(scalar)
     .map((v) => (entry.wrap ? `${entry.wrap}${literal(String(v))}${entry.wrap}` : v));

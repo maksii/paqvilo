@@ -6082,7 +6082,11 @@ export class DataStore {
     )
       return this.queryCore(entity, params, identity, paging, options);
     if (options.skipPluginRead) return this.queryCore(entity, params, identity, paging, options);
-    const original = options.sdkQuery ?? odataToSdkQuery(mapping.logicalName, params, this);
+    const original =
+      options.sdkQuery ??
+      odataToSdkQuery(mapping.logicalName, params, this, {
+        nullsMatch: options.nativeQuery === true,
+      });
     // A Web API collection GET shows its steps the query as FetchXML (recorded native reads); an edited one is read back.
     const shown =
       (!options.sdkQuery &&
@@ -9323,6 +9327,8 @@ export class DataStore {
       (options.liquidTag === true || options.authoredPortalFetchXml === true) &&
       !plan.dataverseIdentity;
     const visibleRow = this.portalAuthorization?.rowReader?.(identity) ?? ((_logical, row) => row);
+    // The column security of the caller, which a Dataverse Web API or SDK read passes.
+    const callerMask = options.portalRequest === true ? null : (options.backendRowsMask ?? null);
     // A lookup's virtual name column (<lookup>name, <lookup>yominame) reads the referenced row's current name, in
     // conditions and orders as in the projection (contact ParentCustomerIdName is a readable column, Microsoft Learn contact
     // table reference): in authored portal FetchXML, through the visitor's column security, and in every query that is not a
@@ -9359,8 +9365,16 @@ export class DataStore {
       // A null that a computed column or Dataverse field security produced is not a stored null (fetchxml-engine.mjs ne).
       canMatchStoredNull: (mapping, row, attribute) =>
         !this.computedColumns(mapping.logicalName)?.has(attribute) &&
-        this.portalAuthorization?.canReadRawColumn(identity, mapping.logicalName, attribute, row[mapping.idColumn]) !==
-          false,
+        (callerMask !== null ||
+          this.portalAuthorization?.canReadRawColumn(
+            identity,
+            mapping.logicalName,
+            attribute,
+            row[mapping.idColumn],
+          ) !== false),
+      // Dataverse Web API and SDK queries. A portal query with a hidden column is not recorded: it keeps reading the column
+      // as empty, and only `null` and `not-in` match it.
+      hiddenColumn: (mapping, attribute) => callerMask?.(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null,
       permissionLink: (node) => permissionLinkNodes.has(node),
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:

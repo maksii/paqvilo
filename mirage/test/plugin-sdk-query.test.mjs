@@ -696,10 +696,14 @@ test('Original linked QueryBase reaches source observers and collection metadata
   assert.equal(answer.pagingCookie, '<cookie page="2"/>');
 });
 
+// @test-kind observation: a plug-in QueryExpression with DoesNotContain and a value answers 0x80041120 without the reason (recorded live 2026-12-22, two runs); Contains keeps it (live open11 qe.operator.Contains, 2026-12-17)
 test('Full-text SDK Contains cannot be silently executed as substring LIKE', () => {
   const store = data(),
     q = query();
-  for (const operatorName of ['Contains', 'DoesNotContain']) {
+  for (const [operatorName, reason] of [
+    ['Contains', '. FetchXml does not support it'],
+    ['DoesNotContain', ''],
+  ]) {
     q.linkEntities[0].linkCriteria.conditions = [{ attributeName: 'amount', operatorName, values: ['12'] }];
     assert.throws(
       () => run(store, q),
@@ -707,7 +711,7 @@ test('Full-text SDK Contains cannot be silently executed as substring LIKE', () 
       (error) =>
         error.status === 400 &&
         error.details?.innerCode === '0x80041120' &&
-        error.message === `Unknown Condition Operator: ${operatorName}. FetchXml does not support it`,
+        error.message === `Unknown Condition Operator: ${operatorName}${reason}`,
     );
   }
   q.linkEntities[0].linkCriteria.conditions = [{ attributeName: 'amount', operatorName: 'GreaterThan', values: [10] }];

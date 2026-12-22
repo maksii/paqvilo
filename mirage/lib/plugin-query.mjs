@@ -136,7 +136,7 @@ function collectionFilter(node, negate, logical, variable, context) {
   };
   return { operatorName: 'And', conditions: [], filters: [], anyAllFilterLinkEntity: root };
 }
-function stringFilter(node, negate, variable, { literal, column }) {
+function stringFilter(node, negate, variable, { literal, column, nullsMatch }) {
   const value = literal(node.args[1]);
   if (typeof value !== 'string') fail('SDK string filters require a string literal.');
   // SQL Like escaping preserves literal %, _ and [ characters in contains and startswith.
@@ -149,11 +149,12 @@ function stringFilter(node, negate, variable, { literal, column }) {
   if (node.name === 'contains') pattern = '%' + escaped + '%';
   else if (node.name === 'startswith') pattern = escaped + '%';
   else pattern = value;
-  return {
-    operatorName: 'And',
-    filters: [],
-    conditions: [{ attributeName: column(node.args[0], variable), operatorName, values: [pattern] }],
-  };
+  const attributeName = column(node.args[0], variable);
+  const condition = { attributeName, operatorName, values: [pattern] };
+  // The negated operators take a row without a value. A direct Dataverse $filter does so too; the other OData reads keep
+  // it unknown, as the comparisons below do.
+  const guard = negate && !nullsMatch ? [{ attributeName, operatorName: 'NotNull', values: [] }] : [];
+  return { operatorName: 'And', filters: [], conditions: [...guard, condition] };
 }
 function crmFilter(node, negate, logical, variable, context) {
   const { store, column } = context,
@@ -306,7 +307,7 @@ function crmFilter(node, negate, logical, variable, context) {
 }
 /** Source-preserving subset for local OData reads. This is not a claim about
  * the portal's proprietary OData-to-Dataverse query conversion. */
-export function odataToSdkQuery(entity, params = {}, store) {
+export function odataToSdkQuery(entity, params = {}, store, { nullsMatch = false } = {}) {
   const p = params instanceof URLSearchParams ? Object.fromEntries(params) : params;
   // Counts, expansion, aggregation and transport paging stay on the read route;
   // the typed query describes the root selection, rather than deleting those
@@ -327,7 +328,7 @@ export function odataToSdkQuery(entity, params = {}, store) {
     return name(node.segments[0]);
   };
   const filter = (node, negate = false, logical = entity, variable = null) =>
-    filterNode(node, negate, logical, variable, { store, literal, column });
+    filterNode(node, negate, logical, variable, { store, literal, column, nullsMatch });
   const top = p.$top === undefined ? null : Number(p.$top);
   if (top !== null && (!Number.isInteger(top) || top < 0)) fail('Invalid SDK query top count.');
   const orderLinks = [],

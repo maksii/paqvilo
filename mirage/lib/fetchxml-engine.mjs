@@ -1145,10 +1145,15 @@ function clusteredSumOrAverage(column, values) {
   return value;
 }
 
+// A row without a value meets these conditions in every query of the platform: Liquid, the portal and Dataverse Web APIs,
+// FetchExpression and QueryExpression (live 2026-12-22, a text column).
+const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not-begin-with', 'not-end-with']);
+
 /**
  * Execute a planned FetchXML query.
  * ctx: { mapping(name), readableRows(logical), tableRows(logical),
  *        canRead(logical,row), definition(logical, attribute), lookupName(ref),
+ *        hiddenColumn(mapping, attribute): (row) => whether column security hides it, or null,
  *        identity, settings, now, platformLanguageCode }
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export function executeFetch(plan, ctx) {
@@ -1435,6 +1440,16 @@ function clusteredSumOrAverage(column, values) {
       return source == null ? undefined : targetValue(source);
     };
     const qualified = `${mappingOf.get(targetNode).logicalName}.${attribute}`;
+    // A column that column security hides from the caller meets no condition, `null` and `not-null` included; another
+    // branch of an `or` filter still can (live 2026-12-22, Dataverse Web API and plug-in queries).
+    const unhidden = (predicate, alias, name) => {
+      const hidden = ctx.hiddenColumn?.(mappingOf.get(aliasNode(alias)), name);
+      if (!hidden) return predicate;
+      return (item) => {
+        const row = alias == null ? item.base : item.aliases[alias];
+        return !(row != null && hidden(row)) && predicate(item);
+      };
+    };
     if (condition.attrs.valueof != null) {
       const [otherAliasRaw, otherAttribute] = condition.attrs.valueof.includes('.')
         ? condition.attrs.valueof.split('.', 2)
@@ -1450,13 +1465,14 @@ function clusteredSumOrAverage(column, values) {
       // Over the Web API a not-equal comparison with another column takes the rows without the first one (live q17
       // condition.771: text ne memo).
       const nullsDiffer = plan.dataverseWebApi && ['ne', 'neq'].includes(condition.attrs.operator);
-      return (item) => {
+      const compared = (item) => {
         const other = otherAlias == null ? item.base : item.aliases[otherAlias];
         const left = read(item),
           right = other == null ? undefined : otherValue(other);
         if (nullsDiffer && left == null) return true;
         return compare(left, right);
       };
+      return unhidden(unhidden(compared, targetAlias, attribute), otherAlias, otherAttribute);
     }
     const values = valuesOf(condition);
     if (plan.profile === 'portal' && !plan.dataverseIdentity && !ctx.noBackendAdmission)
@@ -1473,12 +1489,10 @@ function clusteredSumOrAverage(column, values) {
     });
     if (
       ctx.canMatchStoredNull &&
-      (['ne', 'neq'].includes(condition.attrs.operator) ||
-        (plan.dataverseWebApi &&
-          ['not-in', 'not-like', 'not-begin-with', 'not-end-with'].includes(condition.attrs.operator))) &&
+      NULL_MATCHING_OPERATORS.has(condition.attrs.operator) &&
       matchesStoredNull(mappingOf.get(targetNode), attribute, columnDefinition)
-    )
-      return (item) => {
+    ) {
+      const matches = (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];
         const value = read(item);
         // A declared column a stored row never received is null in Dataverse (no unset state), as one nulled explicitly.
@@ -1487,7 +1501,9 @@ function clusteredSumOrAverage(column, values) {
           predicate(value)
         );
       };
-    return (item) => predicate(read(item));
+      return unhidden(matches, targetAlias, attribute);
+    }
+    return unhidden((item) => predicate(read(item)), targetAlias, attribute);
   };
   const compileFilterPart = (child, ownerAlias) => {
     if (child.name === 'filter') return compileFilter(child, ownerAlias);
