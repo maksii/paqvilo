@@ -8,6 +8,7 @@ import { isElastic, recordKey } from './dataverse-elastic.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
 import { sdkQueryParameters } from './plugin-clr.mjs';
 import { pluginStoreScope } from './plugin-execution-lifetime.mjs';
+import { assertParentCustomer, lookupReferenceTable, missingLookup } from './reference-target.mjs';
 
 const fail = (message, code = 'LocalOrganizationServiceUnsupported', status = 501) => {
   throw new DataError(message, status, code);
@@ -50,8 +51,11 @@ const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const own = (o, k) => o != null && Object.hasOwn(o, k);
 const RESERVED_NAMES = new Set(['constructor', 'prototype', '__proto__']);
 
-function validateGraphReference(key, value, values, { store, localIdentity, authorize }) {
+function validateGraphReference(key, value, entity, values, { store, localIdentity, authorize }) {
+  const mapping = store.resolveMapping(entity);
+  value.logical_name = lookupReferenceTable(store, mapping, key, value.logical_name);
   const target = store.resolveMapping(value.logical_name);
+  assertParentCustomer(mapping, key, target.logicalName);
   const partition = value.partitionid ?? values[`${key}pid`];
   const reference = storeKeyOf(store, value.logical_name, value, partition);
   const found = store.get(value.logical_name, reference, localIdentity, { skipPluginRead: true });
@@ -70,7 +74,7 @@ function validateGraphReference(key, value, values, { store, localIdentity, auth
     values[`${key}pid`] = null;
     return;
   }
-  fail('Record not found.', 'NotFound', 404);
+  throw missingLookup(mapping, key, target, value.id ?? reference);
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function validateGraphValue(
@@ -90,7 +94,7 @@ function validateGraphReference(key, value, values, { store, localIdentity, auth
     return;
   }
   if (value && typeof value === 'object' && value.logical_name && (value.id || value.keyAttributes)) {
-    validateGraphReference(key, value, values, { store, localIdentity, authorize });
+    validateGraphReference(key, value, entity, values, { store, localIdentity, authorize });
     return;
   }
   if (Array.isArray(value) && isChoiceList(entity, key)) {

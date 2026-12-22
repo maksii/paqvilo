@@ -408,6 +408,13 @@ dictionaries and `OrganizationRequest`/`Response` keep their SDK types; unknown 
 `LocalPluginValueAmbiguous`; accessor or prototype edits of JavaScript invocation state fail with
 `LocalPluginStateMutationUnsupported`.
 
+**Table names of references.** When a lookup has one target table, or a relationship is many-to-many, Mirage looks the ID up
+in that table and ignores the table name of the `EntityReference`, as Dataverse does. The value reads back with the real
+table. This covers Create, Update, CreateMultiple, UpdateMultiple, Associate and Disassociate from CLR plug-ins, JavaScript
+handlers and the SOAP endpoint. A name that is no table fails with `0x80041102`; an ID the real table does not have fails with
+`0x80040217` and names the real table. Lookups to several tables (Customer, Owner, regarding and other polymorphic lookups)
+and one-to-many associations use the name.
+
 **Portal context.** An explicit trusted portal transport supplies `IsPortalsClientCall` and `PortalsContactId` from the
 active local Contact; nested SDK operations clear both. A portal call (basic and multistep form writes, multistep
 session rows, Web API) reports `IsPortalsClientCall` true and `PortalsContactId` the signed-in contact, and its `UserId`
