@@ -57,28 +57,30 @@ async function fixture(t, { assembly = true, dataPacks = [], uploadedAssemblies 
 const unsupportedSteps = (diagnostics) =>
   diagnostics.filter((item) => item.code === UNSUPPORTED).map((item) => item.stepId);
 const report = async (project) => bootstrapReport(await resolveReportInputs({ project }), { noCache: true });
-async function inspect(project) {
+async function inspect(cwd, ...selection) {
   let stdout = '';
-  const status = await runMirageCommand(['inspect', '--project', project], {
+  const status = await runMirageCommand(['inspect', ...selection], {
     stdout: { write: (text) => (stdout += text) },
     stderr: { write: () => {} },
-    cwd: path.dirname(project),
+    cwd,
   });
   assert.equal(status, 0);
   return JSON.parse(stdout);
 }
 
 test('an image step an uploaded assembly runs has no finding; an unknown stage is one finding on every surface', async (t) => {
-  const { portal, solution, project, standalone } = await fixture(t);
+  const { dir, portal, solution, project, standalone } = await fixture(t);
   for (const file of [project, standalone]) {
     const result = await report(file);
     assert.deepEqual(unsupportedSteps(result.diagnostics), [UNKNOWN_STAGE_STEP], file);
     const step = result.pluginSteps.find((item) => item.id === IMAGE_STEP);
     assert.deepEqual([step.status, step.mode, step.message], ['satisfied', 'clr', null]);
-    const inspected = await inspect(file);
+    const inspected = await inspect(dir, '--project', file);
     const findings = [...inspected.diagnostics, ...inspected.portals.flatMap((item) => item.diagnostics)];
     assert.deepEqual(unsupportedSteps(findings), [UNKNOWN_STAGE_STEP], `inspect ${file}`);
   }
+  const exported = await inspect(dir, '--source', portal, '--solution-root', solution);
+  assert.deepEqual(unsupportedSteps(exported.diagnostics), [UNKNOWN_STAGE_STEP], 'inspect --source');
   for (const host of [{ sourceDir: portal }, { runtime: { kind: 'dataverse-api' } }]) {
     const options = { ...host, solutionRoots: [solution] };
     const offline = await preflight(options);

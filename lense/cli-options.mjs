@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { unknownNameError } from './cli-contract.mjs';
 
 /**
  * Refuses a string option that is given twice unless its table entry is `multiple: true`, so a duplicated
@@ -18,38 +19,78 @@ function refuseRepeatedOptions(tokens, options, allowOverrides) {
 }
 
 /**
- * A parseArgs refusal as one line that says what to do. Node's unknown-option text explains positional values with
- * an unbalanced quote, and an ambiguous value spans several lines.
+ * Refuses an empty or blank value, which a script with an unset variable passes: it would otherwise count as no option at
+ * all and other data would be used. An option whose table entry has `allowEmpty: true` is left to its command.
  */
-export function parseFailureMessage(error) {
-  const unknown = error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' && /^Unknown option '([^']*)'/.exec(error.message);
+function refuseEmptyValues(tokens, options) {
+  const empty = tokens.find(
+    (token) =>
+      token.kind === 'option' &&
+      options[token.name]?.type === 'string' &&
+      !options[token.name].allowEmpty &&
+      !token.value.trim(),
+  );
+  if (empty)
+    throw new Error(
+      `--${empty.name} must not be empty or whitespace: it requires a nonempty value. Check the script or variable that passes it.`,
+    );
+}
+
+/**
+ * A parseArgs refusal as one line that says what to do: an ambiguous value spans several lines. An unknown option is
+ * named by unknownOption, as Node's text about it explains positional values with an unbalanced quote.
+ */
+function parseFailureMessage(error) {
   // Lines are split and trimmed rather than matched with a whitespace-run pattern, which backtracks.
-  const what = unknown
-    ? `Unknown option '${unknown[1]}'.`
-    : error.message
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join(' ');
+  const what = error.message
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ');
   // Node ends some refusals without a full stop ("... argument missing", "... positional arguments").
   const sentence = /[.!?]$/.test(what) ? what : what + '.';
   return `${sentence} Run with --help to see supported options.`;
 }
 
-/** Only startup commands opt into script forwarding. parseArgs already keeps the last single value. */
-export function parseOptions(config, allowOverrides) {
+/**
+ * The refusal of an option no command of `config` has, with the closest option of the command it was given to:
+ * `accepted` returns that command's options from the positional arguments, or nothing when the command is unknown.
+ */
+function unknownOption(error, config, accepted) {
+  const named = /^Unknown option '([^']*)'/.exec(error.message);
+  if (!named) return error;
+  const option = named[1];
+  const { positionals } = parseArgs({ ...config, strict: false, allowPositionals: true });
+  const names = accepted?.(positionals) ?? Object.keys(config.options);
+  return unknownNameError(`Unknown option '${option}'.`, {
+    kind: 'option',
+    name: option.replace(/^-+/, ''),
+    names: ['help', ...names],
+    code: 'unsupported_option',
+    next: ' Run with --help to see supported options.',
+  });
+}
+
+/**
+ * node:util parseArgs with the refusals every command shares. Only startup commands opt into script forwarding with
+ * `allowOverrides`: parseArgs already keeps the last single value. `accepted` narrows the suggested option to those of
+ * the command the positional arguments name.
+ */
+export function parseOptions(config, { allowOverrides, accepted } = {}) {
   let parsed;
   try {
     parsed = parseArgs({ ...config, tokens: true });
   } catch (error) {
+    // Node's parse codes are not an output contract: an unknown option is `unsupported_option` in every command's
+    // JSON error, and any other argument mistake (a missing value, a stray positional) is `invalid_argument`.
+    if (error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') throw unknownOption(error, config, accepted);
     if (error.code?.startsWith('ERR_PARSE_ARGS_')) {
       error.message = parseFailureMessage(error);
-      // Node's parse codes are not an output contract: an unknown option is `unsupported_option` in every command's
-      // JSON error, and any other argument mistake (a missing value, a stray positional) is `invalid_argument`.
-      error.code = error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? 'unsupported_option' : 'invalid_argument';
+      error.code = 'invalid_argument';
     }
     throw error;
   }
+  refuseEmptyValues(parsed.tokens, config.options);
   refuseRepeatedOptions(parsed.tokens, config.options, allowOverrides?.(parsed.positionals));
   return parsed;
 }
@@ -90,7 +131,8 @@ export const LENSE_OPTIONS = {
   all: { type: 'boolean' },
   page: { type: 'string' },
   kind: { type: 'string', multiple: true },
-  search: { type: 'string' },
+  // An empty search means no filter.
+  search: { type: 'string', allowEmpty: true },
   changed: { type: 'boolean' },
   limit: { type: 'string' },
   offset: { type: 'string' },
@@ -115,7 +157,7 @@ export const LENSE_OPTIONS = {
   runtime: { type: 'string' },
   simulation: { type: 'string' },
   portal: { type: 'string' },
-  port: { type: 'string' },
+  port: { type: 'string', allowEmpty: true },
   state: { type: 'string' },
   'dataverse-enabled': { type: 'boolean' },
   'dataverse-port': { type: 'string' },
@@ -143,7 +185,7 @@ export const LENSE_OPTIONS = {
 
 /** Per-command operational options, shared by validation and command-specific help. */
 const selection = ['site', 'env', 'url', 'source', 'source-profile', 'repo', 'config', 'scope', 'baseline'];
-const browserSelection = ['browser', 'profile', 'browser-profile', 'user-data-dir', 'profile-directory'];
+const browserSelection = ['browser', 'browser-profile', 'profile', 'user-data-dir', 'profile-directory'];
 export const LENSE_COMMAND_OPTIONS = {
   dev: [
     ...selection,
@@ -440,52 +482,55 @@ export const MODEL_DRIVEN_INSPECT_OPTIONS = new Set([
   'include-event-parameters',
 ]);
 
-export function parseInitOptions(args) {
-  return parseOptions({
-    args,
-    allowPositionals: true,
-    options: {
-      name: { type: 'string' },
-      site: { type: 'string', multiple: true },
-      pack: { type: 'string', multiple: true },
-      'no-pack': { type: 'boolean' },
-      'default-env': { type: 'string' },
-      'source-root': { type: 'string' },
-      browser: { type: 'string' },
-      toolkit: { type: 'string' },
-      'no-vscode': { type: 'boolean' },
-      'into-existing': { type: 'boolean' },
-      interactive: { type: 'boolean' },
-      check: { type: 'boolean' },
-      ready: { type: 'boolean' },
-      'refresh-editor': { type: 'boolean' },
-      'workspace-only': { type: 'boolean' },
-      config: { type: 'string' },
-      json: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
-}
+const INIT_OPTIONS = {
+  name: { type: 'string' },
+  site: { type: 'string', multiple: true },
+  pack: { type: 'string', multiple: true },
+  'no-pack': { type: 'boolean' },
+  'default-env': { type: 'string' },
+  'source-root': { type: 'string' },
+  browser: { type: 'string' },
+  toolkit: { type: 'string' },
+  'no-vscode': { type: 'boolean' },
+  'into-existing': { type: 'boolean' },
+  interactive: { type: 'boolean' },
+  check: { type: 'boolean' },
+  ready: { type: 'boolean' },
+  'refresh-editor': { type: 'boolean' },
+  'workspace-only': { type: 'boolean' },
+  config: { type: 'string' },
+  json: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+};
 
-export function parseSetupOptions(args) {
-  return parseOptions({
-    args,
-    options: {
-      config: { type: 'string' },
-      project: { type: 'string' },
-      port: { type: 'string' },
-      open: { type: 'boolean' },
-      json: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
-}
+export const parseInitOptions = (args) => parseOptions({ args, allowPositionals: true, options: INIT_OPTIONS });
+
+const SETUP_OPTIONS = {
+  config: { type: 'string' },
+  project: { type: 'string' },
+  port: { type: 'string' },
+  open: { type: 'boolean' },
+  json: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+};
+
+export const parseSetupOptions = (args) => parseOptions({ args, options: SETUP_OPTIONS });
+
+export const DEMO_OPTIONS = {
+  dir: { type: 'string', default: './paqvilo-example' },
+  browser: { type: 'string' },
+  headless: { type: 'boolean' },
+  'debug-port': { type: 'string' },
+  scaffold: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+};
 
 export const SETUP_DOCTOR_OPTIONS = {
   setup: { type: 'boolean' },
   json: { type: 'boolean' },
   config: { type: 'string' },
-  browser: { type: 'string' },
+  // Its choice check refuses an empty value.
+  browser: { type: 'string', allowEmpty: true },
   help: { type: 'boolean', short: 'h' },
 };
 

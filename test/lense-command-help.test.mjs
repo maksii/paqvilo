@@ -99,15 +99,13 @@ test('public model-driven help describes dev session duration and JSON reports w
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`Usage: paqvilo lense model-driven ${action} \\[options\\]`));
     assert.match(result.stdout, /--project <file>\s+project file declaring the selected Solution sources/);
-    assert.match(
-      result.stdout,
-      /--timeout <ms>\s+dev: stop the session after 1\.\.3600000 milliseconds \(not supported by inspect\)/,
-    );
-    assert.match(
-      result.stdout,
-      /--output <file>\s+dev: write a JSON session report when the session stops \(not supported by inspect\)/,
-    );
-    assert.match(result.stdout, /--json\s+inspect: print its report as JSON/);
+    if (action === 'dev') {
+      assert.match(result.stdout, /--timeout <ms>\s+stop the session after 1\.\.3600000 milliseconds$/m);
+      assert.match(result.stdout, /--output <file>\s+write a JSON session report when the session stops$/m);
+    } else {
+      assert.doesNotMatch(result.stdout, /--timeout|--output/);
+      assert.match(result.stdout, /--json\s+print its report as JSON/);
+    }
     assert.doesNotMatch(result.stdout, /agent screenshot|PNG destination|agent operation/);
   }
   assert.deepEqual(fs.readdirSync(cwd), []);

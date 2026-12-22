@@ -51,6 +51,18 @@ const newerState = (format, file) =>
     400,
     'StateVersion',
   );
+/**
+ * The failure of a state file whose content cannot be parsed or fails its integrity check: the bare parser message names
+ * neither the file nor what to do, and V8's text about a damaged line quotes it. Any other failure (a lock, a
+ * permission, a newer format) explains itself.
+ */
+function unreadableState(file, cause) {
+  if (!(cause instanceof SyntaxError) && cause.code !== 'StateIntegrity') return cause;
+  const reason = cause.message.endsWith(' is not valid JSON') ? 'a line is not valid JSON' : cause.message;
+  const message = `The local state file ${file} cannot be read: ${reason}. It is left as it is. Move it aside to start from the sources and the preset, or pass --state <other file>; put a good copy back to keep its data.`;
+  const failure = cause.code ? new DataError(message, cause.status, cause.code) : new Error(message);
+  return Object.assign(failure, { cause });
+}
 /** Refuses a state of a later version than this release writes. A state without a version is an ordinary state. */
 export function assertStateVersion(state, file) {
   const version = state?.version;
@@ -353,7 +365,15 @@ export class StateStorage {
   noteSections(state) {
     this.sections = this.format === FORMAT ? new FileSections(state) : null;
   }
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ async load({
+  /** The state in the file, or its `sections`; content that cannot be read is refused by naming the file and what to do. */
+  async load(options) {
+    try {
+      return await this.readState(options);
+    } catch (error) {
+      throw unreadableState(this.file, error);
+    }
+  }
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ async readState({
     sections,
     // Keeps each paged table as its stored descriptor (record-state.mjs recordDescriptorOf): opens and claims no page file.
     describeRecords = false,

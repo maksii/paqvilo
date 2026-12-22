@@ -254,11 +254,45 @@ export async function importSolutionData(
 }
 
 /**
+ * Where the overriding environment variable values of a runtime come from, the winning layer first: each has the
+ * `where` a message names and the `values` it sets. `deployments` are the active deployment profiles.
+ */
+export const environmentVariableLayers = ({ local, startupProfile, configured, deployments = [] }) => [
+  { where: 'a local override of this state (/_sim/)', values: local },
+  { where: `startup profile '${startupProfile?.name}'`, values: startupProfile?.environmentVariables },
+  { where: 'environmentVariables of the project file', values: configured },
+  ...deployments.map((active) => ({
+    where: `deployment profile '${active?.profile}'`,
+    values: active?.environmentVariables,
+  })),
+];
+
+/** The refusal of a Secret variable with a plain value, naming what holds the value and never the value itself. */
+function literalSecret(variable, layers) {
+  const invalid = (value) => hasInvalidSecretValue(variable.type, value);
+  const sets = ({ values }) =>
+    Object.entries(values ?? {}).some(
+      ([name, value]) => name.toLowerCase() === variable.schemaName.toLowerCase() && invalid(value),
+    );
+  const inSolution = invalid(variable.defaultValue)
+    ? variable.source && `the Solution file ${variable.source} (default value)`
+    : invalid(variable.value) && variable.valueSource && `the Solution file ${variable.valueSource}`;
+  const where = inSolution || layers.find(sets)?.where || 'an override';
+  return new Error(
+    `Secret environment variable ${variable.schemaName} requires a Key Vault secret reference; ${where} holds a plain value. Replace it with a reference such as https://<vault>.vault.azure.net/secrets/<name>, or remove it.`,
+  );
+}
+
+/**
  * Rows that solution layers contribute to bootstrapped tables: environment variables and connection references. A
  * connection reference the Solution declares is seeded with `connectionid: null`; a deployment-profile entry of the
- * same logical name binds it (its ConnectionId and ConnectorId win), as PAC deployment settings do.
+ * same logical name binds it (its ConnectionId and ConnectorId win), as PAC deployment settings do. `variableLayers`
+ * (environmentVariableLayers) only names where a refused value of `environmentVariables` was set.
  */
-export function solutionSeedRows(metadata, { environmentVariables: overrides = {}, connectionReferences = [] } = {}) {
+export function solutionSeedRows(
+  metadata,
+  { environmentVariables: overrides = {}, connectionReferences = [], variableLayers = [] } = {},
+) {
   const definitions = [],
     values = [];
   const local = new Map(Object.entries(overrides ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
@@ -266,7 +300,7 @@ export function solutionSeedRows(metadata, { environmentVariables: overrides = {
     const definitionId = sourceRecordId(ENV_DEFINITION, variable.schemaName);
     const localValue = local.get(variable.schemaName.toLowerCase());
     if (hasInvalidSecretValue(variable.type, variable.defaultValue, variable.value, localValue))
-      throw new Error(`Secret environment variable ${variable.schemaName} requires a Key Vault secret reference.`);
+      throw literalSecret(variable, variableLayers);
     definitions.push(
       Object.fromEntries(
         Object.entries({
@@ -332,7 +366,7 @@ const fieldsWithoutProvenance = (schema, name) => tableFields(schema, name, { pr
 export function applySolutionData(
   state = requiredArgument('applySolutionData(state, metadata)', 'a runtime state'),
   metadata = requiredArgument('applySolutionData(state, metadata)', 'the importSolutionData result'),
-  { webApiTables, environmentVariables, connectionReferences, presetLibrary, owned = false } = {},
+  { webApiTables, environmentVariables, connectionReferences, variableLayers, presetLibrary, owned = false } = {},
 ) {
   const input = {
     ...state,
@@ -367,8 +401,7 @@ export function applySolutionData(
     result,
     metadata,
     previous,
-    environmentVariables,
-    connectionReferences,
+    { environmentVariables, connectionReferences, variableLayers },
     importDiagnostics,
   );
   // Imported table permissions in configured mode: resolve scopes from relationships.
@@ -505,9 +538,11 @@ function applyWebApiFieldMetadata(mappings, schema, webApiTables, imported) {
   }
 }
 
-function applySolutionSeeds(result, metadata, previous, environmentVariables, connectionReferences, diagnostics) {
-  const seeds = solutionSeedRows(metadata, { environmentVariables, connectionReferences });
-  const boundReferences = new Set((connectionReferences ?? []).map((reference) => reference.logicalName.toLowerCase()));
+function applySolutionSeeds(result, metadata, previous, bindings, diagnostics) {
+  const seeds = solutionSeedRows(metadata, bindings);
+  const boundReferences = new Set(
+    (bindings.connectionReferences ?? []).map((reference) => reference.logicalName.toLowerCase()),
+  );
   for (const reference of metadata.connectionReferences ?? [])
     if (!boundReferences.has(reference.logicalName.toLowerCase()))
       diagnostics.push({
@@ -529,9 +564,12 @@ function applySolutionSeeds(result, metadata, previous, environmentVariables, co
 
 // Portal settings are bound before full state compilation (they can affect which Web API columns are mapped).
 // Preview the same two environment tables on detached arrays, without publishing state or cloning business rows.
-export function solutionEnvironmentState(state, metadata, environmentVariables) {
+export function solutionEnvironmentState(state, metadata, environmentVariables, variableLayers) {
   const previous = state.simulator?.solutionData ?? {};
-  const seeds = solutionSeedRows({ environmentVariables: metadata.environmentVariables }, { environmentVariables });
+  const seeds = solutionSeedRows(
+    { environmentVariables: metadata.environmentVariables },
+    { environmentVariables, variableLayers },
+  );
   const preview = {
     mappings: state.mappings ?? {},
     tables: {

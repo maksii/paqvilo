@@ -129,7 +129,9 @@ Solution's other rows stay.
 
 `dry-run` neither loads nor saves the checkpoint and disables persistent source, asset, evidence and certificate caches;
 record edits, local registrations and password or secret hashes stay in memory, and `start` prints
-`State: not persisted (dry-run keeps state in memory)`. Configuration explicitly saved through Setup is still saved.
+`State: not persisted (dry-run keeps state in memory)`. The JSON reports of `serve`, `start`, `status` and `stop` then
+have `stateFile: null`; `stateKey` is the path that `--state` selects this runtime with, and no file exists there.
+Configuration explicitly saved through Setup is still saved.
 
 ## Publication, conflicts and recovery
 

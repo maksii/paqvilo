@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
 import { stripLastLineQuery } from './lib/strip-last-line-query.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 // Static inventory of portal Web API (/_api) request shapes and FetchXML
 // features, compared with what the local Dataverse implementation supports.
 // Reads exported sources only; never contacts a portal.
-import { assertToolPaths, parseToolArgs, toolOptionsHelp, inventoryInputs } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs, inventoryInputs } from './tool-options.mjs';
+import { mirageToolHelp } from './tool-registry.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -1072,7 +1072,7 @@ export async function inventoryWebApi(
 async function main(args) {
   const options = parseToolArgs('webapi-inventory', args);
   if (options.help) {
-    console.log(`Usage: paqvilo mirage webapi-inventory ${toolOptionsHelp('webapi-inventory')}`);
+    console.log(mirageToolHelp('webapi-inventory').trimEnd());
     return;
   }
   assertToolPaths('webapi-inventory', options);
@@ -1106,7 +1106,7 @@ async function main(args) {
     );
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main(process.argv.slice(2)).catch((error) => {
     reportCliError(error);
     process.exitCode = 1;

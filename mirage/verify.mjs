@@ -1,4 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import pathModule from 'node:path';
@@ -676,7 +676,7 @@ export async function verifyParity(
   return result;
 }
 
-if (process.argv[1] && isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
   try {
     const values = parseToolArgs('verify', toolArguments('verify'));

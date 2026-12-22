@@ -1,4 +1,4 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseToolArgs } from './tool-options.mjs';
@@ -120,7 +120,7 @@ export async function enrichReference({ store, origin, cdpUrl, plan, bridge: sup
   }
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   try {
     const values = parseToolArgs('enrich-reference', toolArguments('enrich-reference'));
     assertToolOptions('enrich-reference', values, ['origin', 'cdp']);

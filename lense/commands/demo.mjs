@@ -7,8 +7,8 @@ import { spawn } from 'node:child_process';
 import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
 import { followLauncher, ownedChildOptions } from '../launcher-link.mjs';
-import { forwardTerminationSignals } from '../signal-forwarding.mjs';
-import { parseOptions } from '../cli-options.mjs';
+import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
+import { DEMO_OPTIONS, parseOptions } from '../cli-options.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const STARTER = path.join(ROOT, 'examples/project');
@@ -215,11 +215,6 @@ async function reuseExistingDemo(target, existing) {
 }
 
 function validateDemoOptions(values) {
-  for (const [key, value] of Object.entries(values)) {
-    const entries = Array.isArray(value) ? value : [value];
-    if (entries.some((item) => typeof item === 'string' && !item.trim()))
-      throw new Error(`--${key} must not be empty or whitespace`);
-  }
   if (values.browser && !['msedge', 'chrome', 'chromium'].includes(values.browser))
     throw new Error('--browser must be msedge, chrome or chromium');
   if (
@@ -231,24 +226,20 @@ function validateDemoOptions(values) {
     throw new Error('--scaffold cannot be combined with browser, headless or debug-port options');
 }
 
-// Repeated string options keep their last value. parseOptions refuses repeats unless an option is `multiple`.
-const lastValue = (value) => (Array.isArray(value) ? value.at(-1) : value);
+const DEMO_HELP = `Usage: paqvilo mirage demo [options]
 
-export function parseDemoOptions(args) {
-  const { values, positionals } = parseOptions({
-    args,
-    options: {
-      dir: { type: 'string', multiple: true },
-      browser: { type: 'string', multiple: true },
-      headless: { type: 'boolean' },
-      'debug-port': { type: 'string', multiple: true },
-      scaffold: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
-  const chosen = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, lastValue(value)]));
-  return { values: { dir: './paqvilo-example', ...chosen }, positionals };
-}
+Copies a populated, editable sample project and opens it in the development browser.
+Uses a free loopback port. Re-running keeps source edits and restores the sample dataset.
+Close the browser or press Ctrl+C to stop.
+
+  --dir <path>           Folder of the project (default: ./paqvilo-example)
+  --browser <channel>    msedge, chrome or chromium
+  --headless             No browser window
+  --debug-port <n>       Debugger port of the launched browser
+  --scaffold             Prepare the project and VS Code workspace without starting a browser
+  --help, -h             Show this help`;
+
+export const parseDemoOptions = (args) => parseOptions({ args, options: DEMO_OPTIONS });
 
 // Every demo start resets the data to the sample; the catalogue's bootstrap mode keeps state for `npm run dev`.
 const DEMO_PRESET_ARGUMENTS = Object.freeze(['--preset', 'example-demo', '--preset-mode', 'always']);
@@ -257,12 +248,7 @@ async function runDemo() {
   const { values, positionals } = parseDemoOptions(process.argv.slice(2));
   if (positionals.length) throw new Error('demo accepts options only; use --dir <path> to choose its folder');
   if (values.help) {
-    console.log(`Usage: paqvilo mirage demo [--dir ./paqvilo-example] [--browser msedge|chrome|chromium]
-
-Copies a populated, editable sample project and opens it in the development browser.
-Uses a free loopback port. Re-running keeps source edits and restores the sample dataset.
-Close the browser or press Ctrl+C to stop. --headless and --debug-port are also supported.
-Use --scaffold to prepare the project and VS Code workspace without starting a browser.`);
+    console.log(DEMO_HELP);
     return;
   }
   validateDemoOptions(values);
@@ -320,6 +306,7 @@ Close the browser or press Ctrl+C to stop.\n`);
 
 if (isEntryPoint(import.meta.url)) {
   followLauncher();
+  endOnLostReader();
   /* NOSONAR: module-level promise chain must not block evaluation */ runDemo().catch((error) => {
     console.error(`Mirage demo: ${error.message}`);
     process.exitCode = 1;

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveReportInputs, bootstrapReport } from '../bootstrap-report.mjs';
 import { resolveTarget } from '../render-sweep.mjs';
 import { TOOL_OPTIONS, parseToolArgs } from '../tool-options.mjs';
-import { MIRAGE_TOOLS } from '../tool-registry.mjs';
+import { mirageToolHelp } from '../tool-registry.mjs';
 import { assertProjectOutput } from '../lib/project-output.mjs';
 import { withProcessSlot } from './process-slots.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
@@ -95,7 +95,7 @@ test('catalogue option tables produce registry help accepted by each parser and 
   const { root, config } = await fixture(t);
   const runs = [];
   for (const [name, definitions] of Object.entries(TOOL_OPTIONS)) {
-    const help = MIRAGE_TOOLS[name];
+    const help = mirageToolHelp(name);
     for (const [key, definition] of Object.entries(definitions)) {
       if (key === 'help') continue;
       assert.ok(help.includes(`--${key}`), `${name}: ${key}`);
@@ -161,9 +161,9 @@ test('catalogue option tables produce registry help accepted by each parser and 
 test('parity and conformance help name their real required plan options', async (t) => {
   const { root, config } = await fixture(t);
   const missing = path.join(root, 'missing-plan.json');
-  assert.ok(MIRAGE_TOOLS['parity-suite'].includes('--scenarios FILE'));
-  assert.ok(!MIRAGE_TOOLS['parity-suite'].includes('--plan'));
-  assert.ok(MIRAGE_TOOLS['liquid-conformance'].includes('--suite FILE'));
+  assert.ok(mirageToolHelp('parity-suite').includes('--scenarios FILE'));
+  assert.ok(!mirageToolHelp('parity-suite').includes('--plan'));
+  assert.ok(mirageToolHelp('liquid-conformance').includes('--suite FILE'));
   const results = await Promise.all(
     [
       [

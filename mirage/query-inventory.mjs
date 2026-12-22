@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createHash } from 'node:crypto';
@@ -134,7 +133,7 @@ async function main(args) {
   }
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main(toolArguments('query-inventory')).catch(
     (error) => {
       reportCliError(error);

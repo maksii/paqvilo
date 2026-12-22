@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 /**
  * Render sweep: request every exported page of a portal from an isolated, local-only Mirage
  * simulator and report Liquid diagnostics.
@@ -43,7 +42,8 @@ import { reportCliError } from './cli-output.mjs';
  * Optional retained body samples omit simulator-owned runtime scripts before the 20,000-character
  * limit; bodyTruncated and bodyOmittedRuntimeScripts describe that sample. Classification uses the full response.
  */
-import { assertToolPaths, parseToolArgs, toolOptionsHelp } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,6 +61,7 @@ import {
   unmetExpectations,
 } from './lib/render-sweep-outcomes.mjs';
 import { isPublishedPage } from './lib/page-access.mjs';
+import { unknownPortal } from './lib/close-matches.mjs';
 import { inventoryPortal } from './liquid-inventory.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
@@ -278,8 +279,7 @@ export async function resolveTarget(options) {
       await import('./lib/project-config.mjs');
     const project = await loadProjectConfig(options.project);
     const portal = project.portals.find((candidate) => candidate.id === (options.portal ?? project.defaultPortal));
-    if (!portal)
-      throw new Error(`Portal '${options.portal ?? project.defaultPortal}' is not configured in ${project.configFile}`);
+    if (!portal) throw unknownPortal(project, options.portal ?? project.defaultPortal);
     return {
       id: portal.id,
       env: null,
@@ -795,12 +795,11 @@ function appendRunSummary(lines, run) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
-  const usage = `Usage: paqvilo mirage render-sweep ${toolOptionsHelp('render-sweep')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('render-sweep').trimEnd());
     return 0;
   }
-  if (!options.site && !options.source && !options.project) throw new Error(usage);
+  if (!options.site && !options.source && !options.project) throw new Error(mirageToolUsage('render-sweep'));
   const report = await renderSweep(options);
   const summary = summarize(report);
   if (options.out) {
@@ -842,7 +841,7 @@ function sweepFailed(report, options) {
   );
 }
 
-if (isEntryPoint(import.meta.url))
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().then(
     (code) => {
       process.exitCode = code;

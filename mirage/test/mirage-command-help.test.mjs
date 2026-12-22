@@ -65,10 +65,15 @@ test('mirage data --help says what each data option does in generate and scaffol
     );
     assert.doesNotMatch(help.stdout, /Report file/);
     assert.match(help.stdout, /^ {2}--state FILE {2}Runtime state file \(data generate and scaffold read it/m);
-    for (const option of ['pack', 'count', 'materialize-persona-memberships'])
-      assert.match(help.stdout, new RegExp(`^  --${option}\\b.*\\(generate only`, 'm'), option);
-    assert.match(help.stdout, /^ {2}--rows N {2}.*\(scaffold only\)/m);
+    // Each action leaves out the options it refuses; mirage data --help marks them.
+    for (const option of ['pack', 'pack-module', 'count', 'materialize-persona-memberships'])
+      assert.equal(optionsIn(help.stdout).includes(option), action === 'generate', option);
+    assert.equal(optionsIn(help.stdout).includes('rows'), action === 'scaffold');
   }
+  const both = await mirage(['data', '--help']);
+  for (const option of ['pack', 'count', 'materialize-persona-memberships'])
+    assert.match(both.stdout, new RegExp(`^  --${option}\\b.*\\(generate only`, 'm'), option);
+  assert.match(both.stdout, /^ {2}--rows N {2}.*\(scaffold only\)/m);
 });
 
 test('mirage data --help marks --profile optional: both actions have a default profile', async () => {
@@ -80,7 +85,13 @@ test('mirage data --help marks --profile optional: both actions have a default p
 test('baseline-suite help names --live and --mirage values as capture labels, not directories', async () => {
   const { mirageToolHelp } = await import('../tool-registry.mjs');
   const help = mirageToolHelp('baseline-suite');
-  assert.match(help, /\[--live LABEL\] \[--mirage LABEL\]/);
   assert.doesNotMatch(help, /--(?:live|mirage) DIR/);
-  assert.match(help, /LABEL: the label a capture was saved under; compare reads live and mirage by default/);
+  for (const side of ['live', 'mirage'])
+    assert.match(
+      help,
+      new RegExp(
+        `^  --${side} LABEL  compare: the label a ${side} capture was saved under \\(default: ${side}\\)`,
+        'm',
+      ),
+    );
 });

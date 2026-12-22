@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { fileIdentity, sameFile } from '../lense/file-identity.mjs';
@@ -331,7 +330,7 @@ async function main(argv = toolArguments('liquid-conformance')) {
   return report;
 }
 
-if (isEntryPoint(import.meta.url))
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
     if (error.usage) console.error(error.message);
     else reportCliError(error);

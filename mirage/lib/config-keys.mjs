@@ -13,6 +13,7 @@ import {
   operationGroups,
   expandOperationGroups,
 } from './startup-profiles.mjs';
+import { unknownProfile } from './close-matches.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
@@ -844,8 +845,7 @@ function applyStartupOptions(options, args, profile) {
 
 function selectedProfile(args, catalogue) {
   if (args.profile === undefined) return null;
-  if (!Object.hasOwn(catalogue?.profiles ?? {}, args.profile))
-    throw new Error('Unknown Mirage startup profile ' + JSON.stringify(args.profile) + '.');
+  if (!Object.hasOwn(catalogue?.profiles ?? {}, args.profile)) throw unknownProfile(args.profile, catalogue?.profiles);
   return catalogue.profiles[args.profile];
 }
 

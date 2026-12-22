@@ -18,11 +18,14 @@ function openSetupUrl(url) {
 const SETUP_HELP = `Usage: paqvilo setup [--config FILE | --project FILE] [--port N] [--open] [--json]
 
 Serve the local /_setup/ configuration workspace, including incomplete projects.
-  --config   Shared catalogue (default: ./paqvilo.config.yml; no bundled fallback)
-  --project  Standalone Mirage project (YAML or JSON)
-  --port     Loopback port; 0 chooses a free port (default)
-  --open     Open the workspace in your system browser
-  --json     Print the setup URL and project scope as JSON
+
+  --config FILE   Shared catalogue (default: ./paqvilo.config.yml; no bundled fallback)
+  --project FILE  Standalone Mirage project (YAML or JSON)
+  --port N        Loopback port; 0 chooses a free port (default)
+  --open          Open the workspace in your system browser
+  --json          Print the setup URL and project scope as JSON
+  --help, -h      Show this help
+
 Ctrl+C stops only this setup server. Saves apply on the next preview start.
 `;
 
@@ -31,11 +34,6 @@ export async function runSetup(args) {
   if (values.help) {
     console.log(SETUP_HELP);
     return 0;
-  }
-  for (const [key, value] of Object.entries(values)) {
-    const entries = Array.isArray(value) ? value : [value];
-    if (entries.some((item) => typeof item === 'string' && !item.trim()))
-      throw new Error(`--${key} must not be empty or whitespace`);
   }
   if (values.config && values.project)
     throw new Error(

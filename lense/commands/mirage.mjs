@@ -3,6 +3,7 @@
 // identity), and it never contacts a portal environment.
 import fs from 'node:fs/promises';
 import { adminServes, appsPath } from '../../mirage/lib/admin-origin.mjs';
+import { unknownPortal, unknownProfile } from '../../mirage/lib/close-matches.mjs';
 import { renderSettings } from '../../mirage/lib/render-settings.mjs';
 import fsSync from 'node:fs';
 import net from 'node:net';
@@ -33,6 +34,7 @@ import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
 import { readLocalFile } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { stateReport, unknownNameError } from '../cli-contract.mjs';
 import { LENSE_OPTIONS, MIRAGE_ACTION_OPTIONS } from '../cli-options.mjs';
 import { persistCommandPayload, pruneCommandPayloads } from '../command-payload.mjs';
 import { withMirageDebugOutput } from '../mirage-debug-output-scope.mjs';
@@ -207,8 +209,14 @@ const STOP_DEADLINE = 5000;
 const ACTIONS = ['init', 'start', 'dev', 'status', 'whoami', 'inspect', 'stop'];
 export function validateMirageAction(action) {
   if (!ACTIONS.includes(action))
-    throw new Error(
-      `Unknown mirage action "${action}"; use ${ACTIONS.slice(0, -1).join(', ')} or ${ACTIONS.at(-1)}. Run ${paqviloCommand(['mirage', '--help'])} for options.`,
+    throw unknownNameError(
+      `Unknown mirage action "${action}"; use ${ACTIONS.slice(0, -1).join(', ')} or ${ACTIONS.at(-1)}.`,
+      {
+        kind: 'action',
+        name: action,
+        names: ACTIONS,
+        next: ` Run ${paqviloCommand(['mirage', '--help'])} for options.`,
+      },
     );
 }
 const PROJECT_ID = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -1231,7 +1239,7 @@ async function requestShutdown(url, { signal } = {}) {
     pid: entry.pid,
     url: entry.url ?? null,
     sourceDir: entry.sourceDir ?? null,
-    stateFile: entry.stateFile ?? null,
+    ...stateReport(entry.stateFile, entry.identity?.simulation?.level),
     project: entry.project ?? null,
     portal: entry.portal ?? null,
   });
@@ -1366,6 +1374,7 @@ export async function mirageStatus(
       ready: session.ready || (session.probe === PROBE_NO_ANSWER && isOwned && owner.ready === true),
       adminUrl: session.adminUrl ?? (session.url ? adminUrlOf(session.url) : null),
       owned: isOwned,
+      simulation: session.runtime?.simulation ?? owner?.identity?.simulation ?? null,
       project: session.project ?? owner?.project ?? null,
       portal: session.id ?? owner?.portal ?? null,
     });
@@ -1387,6 +1396,7 @@ export async function mirageStatus(
       sourceDir: entry.sourceDir ?? null,
       ...recordedSources(entry.identity, catalogueFile),
       stateFile: entry.stateFile ?? null,
+      simulation: entry.identity?.simulation ?? null,
       project: entry.project ?? null,
       portal: entry.portal ?? null,
       discovery: entry.discovery ?? null,
@@ -2522,7 +2532,7 @@ export async function start(
     );
   if (port !== '0' && !(await startup.available(Number(port))))
     throw new Error(
-      `Port ${port} is already in use by another process or Mirage session with different settings. Pass --port 0 (any free port) or another --port, or stop that session first.`,
+      `Port ${port} is already in use by another process or Mirage session with different settings. Pass --port 0 (any free port) or another --port, or stop that session first. paqvilo mirage whoami --url http://127.0.0.1:${port} shows whether a Mirage uses it.`,
     );
   const { cli, values } = cliArgs(cfg, 'serve', { ...args, port, state: identity.stateFile }, projectInfo);
   // On the command line, so the operating system can show which process was started with it.
@@ -2911,7 +2921,7 @@ async function ownedRuntime(session, owner, { started, timeout, startup }) {
 function validateProjectLaunchArguments(projectInfo, args) {
   if (args['solution-root']?.length) throw new Error('--solution-root is supplied by the project configuration.');
   if (args.portal && !projectInfo.portals.some((item) => item.id === args.portal))
-    throw new Error(`Unknown Mirage portal "${args.portal}" in ${projectInfo.configFile}`);
+    throw unknownPortal(projectInfo, args.portal);
 }
 
 function isReusableRuntimeCandidate(session, owned, identity) {
@@ -4024,6 +4034,18 @@ async function runPortals({ cfg, args, action, plans, paths, initialSite, host =
   }
 }
 
+const simulationLevel = (session) =>
+  (session.runtime?.simulation ?? session.simulation ?? session.launch?.simulation)?.level;
+
+/** The state file of a session as reports name it (stateReport). */
+const sessionState = (session) => stateReport(session.stateFile ?? session.launch?.stateFile, simulationLevel(session));
+
+/** The state of a session, or of its report, as text. */
+const stateText = (item) =>
+  item.stateKey || simulationLevel(item) === 'dry-run'
+    ? 'not persisted (dry-run keeps state in memory)'
+    : item.stateFile;
+
 function portalStartSummary(portal) {
   if (portal.session)
     return {
@@ -4031,7 +4053,7 @@ function portalStartSummary(portal) {
       url: portal.session.url,
       adminUrl: portal.session.adminUrl ?? adminUrlOf(portal.session.url),
       appsUrl: portal.session.appsUrl,
-      stateFile: portal.session.stateFile ?? portal.session.launch?.stateFile ?? null,
+      ...sessionState(portal.session),
       sourceDir: portal.session.sourceDir,
       ...startedProfile(portal.session),
       ...(portal.session.runtime?.startupPreset?.profile
@@ -4666,7 +4688,7 @@ function printSessions(sessions) {
     session.sourceSelection && launchedSources(session),
     session.project && `project ${session.project}`,
     session.portal && `portal ${session.portal}`,
-    session.stateFile && `state ${session.stateFile}`,
+    (session.stateFile || session.stateKey) && `state ${stateText(session)}`,
     `pid ${session.pid}`,
   ].filter(Boolean);
   console.log(`    ${details.join(' · ')}`);
@@ -4723,7 +4745,7 @@ function printStartedPortals(value) {
 function startedPortalSummary(portal) {
   if (portal.error) return `${portal.site.padEnd(8)} FAILED: ${portal.error}`;
   const status = portal.started ? 'started' : 'already running';
-  return `${portal.site.padEnd(8)} ${portal.url}  (${status}, pid ${portal.pid})  admin ${portal.adminUrl}  state ${portal.stateFile}  live writes ${portal.liveWrites ?? 'not reported'}`;
+  return `${portal.site.padEnd(8)} ${portal.url}  (${status}, pid ${portal.pid})  admin ${portal.adminUrl}  state ${stateText(portal)}  live writes ${portal.liveWrites ?? 'not reported'}`;
 }
 
 function printSkippedInit(value) {
@@ -4789,13 +4811,25 @@ function launchedSources(session) {
   return labels.join(' · ');
 }
 
+/** The report of one started runtime. Its launch settings and the portals of its organization name the state file too. */
+function startReport(session, details) {
+  const { portals, launch } = session;
+  const level = simulationLevel(session);
+  return {
+    action: 'start',
+    ...session,
+    ...(portals ? { portals: portals.map((portal) => ({ ...portal, ...stateReport(portal.stateFile, level) })) } : {}),
+    launch: { ...launch, ...stateReport(launch.stateFile, level) },
+    ...sessionState(session),
+    ...details,
+  };
+}
+
 function printStartedSession(value) {
-  const state =
-    value.runtime?.simulation?.level === 'dry-run' ? 'not persisted (dry-run keeps state in memory)' : value.stateFile;
   const kind = value.runtime?.runtime?.kind ?? value.launch?.runtime?.kind;
   console.log(`Mirage: ${value.url}${value.started === false ? '  (already running)' : ''}`);
   console.log(`Admin:     ${value.adminUrl}`);
-  console.log(`State:     ${state}`);
+  console.log(`State:     ${stateText(value)}`);
   if (value.sourceDir) console.log(`Source:    ${value.sourceDir}`);
   if (value.sourceSelection) console.log(launchedSources(value));
   console.log(`Live writes: ${liveWritesText(value.runtime?.liveWrites, kind)}`);
@@ -4881,7 +4915,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
     print(
       {
         action: 'status',
-        sessions,
+        sessions: sessions.map((session) => ({ ...session, ...sessionState(session) })),
         ...(others.length ? { others } : {}),
         ...(project?.missing ? { projectMissing: project.configFile } : {}),
       },
@@ -4892,10 +4926,10 @@ function validateAllowedOptions(args, action, allowedOptions) {
   if (action === 'stop' && !cfg) return stopRemovedCatalogue(args, paths, host);
   if (
     args.profile &&
-    (action === 'start' || cfg.mirageConfig?.profiles) &&
+    (action === 'start' || cfg.mirageConfig?.profiles || args['browser-profile']) &&
     !Object.hasOwn(cfg.mirageConfig?.profiles ?? {}, args.profile)
   )
-    throw new Error('Unknown Mirage startup profile ' + JSON.stringify(args.profile) + '.');
+    throw unknownProfile(args.profile, cfg.mirageConfig?.profiles);
   if (severalPortals(cfg, args, action)) return miragePortals(cfg, args, action, paths, host);
   if (action === 'init') {
     print(await initProject(cfg, args), args.json);
@@ -5042,7 +5076,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
     };
     console.log(`mirage   ${session.url}  (${session.started ? 'started' : 'already running'}, pid ${session.pid})`);
     console.log(`admin       ${adminUrl}`);
-    console.log(`state       ${stateFile}`);
+    console.log(`state       ${stateText({ ...session, stateFile })}`);
     console.log(`source      ${session.sourceDir}`);
     if (session.sourceSelection) console.log(launchedSources(session));
     console.log(`live writes ${liveWritesText(session.runtime?.liveWrites)}`);
@@ -5097,7 +5131,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
       );
     }
   }
-  print({ action: 'start', ...session, adminUrl, stateFile, stop }, args.json);
+  print(startReport(session, { adminUrl, stop }), args.json);
   args.startup?.complete('runtime listening; no browser application readiness was requested');
   return 0;
 }
@@ -5255,5 +5289,5 @@ function hasSeveralPowerPagesPortals(effective, project) {
 
 function validateSelectedProjectPortal(project, effective) {
   if (effective.portal && !project.portals.some((item) => item.id === effective.portal))
-    throw new Error(`Unknown Mirage portal "${effective.portal}" in ${project.configFile}`);
+    throw unknownPortal(project, effective.portal);
 }
