@@ -14,6 +14,7 @@ export async function launchRuntimeCompanions(
     portals,
     dataverse,
     applications,
+    managedIdentity: host.managedIdentity,
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {
