@@ -5,7 +5,7 @@ import { jsonChunks } from './state-stream.mjs';
 // Application users are created by the administration API and the Organization Web API, not by the settings.
 const USER_TABLES = ['systemuser', 'systemuserroles'];
 // Parts of `dataverse` that describe ordinary rows, which a reset replaces. A write of such a row changes them.
-const ROW_DETAILS = new Set(['files', 'auditDetails', 'exportJobs']);
+const ROW_DETAILS = new Set(['files', 'auditDetails', 'exportJobs', 'sharedLinks']);
 
 /**
  * What a reset carries over from the running `state`, as the sections of a state: the saved scenarios, the Dataverse

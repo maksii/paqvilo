@@ -20,7 +20,7 @@ const view = (table, id, name, columns, filter = '') =>
 
 async function searchSite(
   t,
-  { settings = [['Search/EnableAdditionalEntities', 'true']], markers = true, moreItems = 0 } = {},
+  { settings = [['Search/EnableAdditionalEntities', 'true']], markers = true, moreItems = 0, notes = [] } = {},
 ) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-search-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -94,6 +94,7 @@ async function searchSite(
           x_note: 'paging probe',
           x_kind: 'open',
         })),
+        ...notes.map((x_note, index) => ({ x_itemid: id(index + 80), x_name: 'Noted', x_note, x_kind: 'open' })),
       ],
       x_secret: [{ x_secretid: id(5), x_name: 'Invented lantern secret' }],
       x_plain: [{ x_plainid: id(6), x_name: 'Invented lantern plain' }],
@@ -306,6 +307,31 @@ test('searchindex omits highlighted fragments when a query uses wildcards', asyn
   const literal = await page({ q: '(lantern*' });
   assert.equal(literal.total, 2, 'the recovered word lantern finds Lanterns pack by its stem');
   assert.match(literal.items[0].fragment, /<em>lantern<\/em>/);
+});
+
+// @test-kind unproven: which part of a long value the hosted search shows around a late match is not captured
+test('searchindex shows the match in a fragment, wherever the value has it', async (t) => {
+  const filler = 'filler '.repeat(80);
+  const { page } = await searchSite(t, {
+    notes: [
+      `${filler}zebra & more ${filler}`,
+      `${'long'.repeat(70)} quagga`,
+      `early okapi ${filler}`,
+      `${'a'.repeat(194)} mule${'\u{1F434}'.repeat(4)} ${filler}`,
+    ],
+  });
+  const fragment = async (q) => (await page({ q })).items[0].fragment;
+  const text = (html) => html.replaceAll(/<\/?em>/g, '').replaceAll('&amp;', '&');
+  const late = await fragment('zebra');
+  assert.match(late, /^filler (?:filler )*<em>zebra<\/em> &amp; more filler/);
+  assert.equal(text(late).length, 200);
+  assert.match(await fragment('quagga'), /<em>quagga<\/em>$/);
+  const early = await fragment('okapi');
+  assert.match(early, /^early <em>okapi<\/em> filler/);
+  assert.equal(text(early), `early okapi ${filler}`.slice(0, 200));
+  // The cut takes no half of a character of two code units.
+  const cut = await fragment('mule');
+  assert.ok(cut.isWellFormed() && cut.includes('<em>mule</em>'), cut);
 });
 
 test('searchindex rejects an unsupported filter even when the visitor query recovers', async (t) => {

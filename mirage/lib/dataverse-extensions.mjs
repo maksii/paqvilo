@@ -51,6 +51,7 @@ import {
 } from './dataverse-security-messages.mjs';
 import {
   install as installSecurityMessages2,
+  reset as resetSecurityMessages2,
   describe as describeSecurityMessages2,
 } from './dataverse-security-messages2.mjs';
 import {
@@ -198,7 +199,12 @@ export const EXTENSIONS = [
     reset: resetSecurityMessages,
     describe: describeSecurityMessages,
   },
-  { name: 'dataverse-security-messages2', install: installSecurityMessages2, describe: describeSecurityMessages2 },
+  {
+    name: 'dataverse-security-messages2',
+    install: installSecurityMessages2,
+    reset: resetSecurityMessages2,
+    describe: describeSecurityMessages2,
+  },
   {
     name: 'dataverse-customization-messages',
     install: installCustomizationMessages,

@@ -3444,7 +3444,7 @@ export function createPortalRenderer(
           const payload = JSON.parse(
             await renderSource(notificationTemplate.source, context, null, 'webtemplate header notifications'),
           );
-          if (!Array.isArray(payload.notifications))
+          if (!Array.isArray(payload?.notifications))
             throw new Error('The exported header notification query did not return a notifications array.');
           const notifications = payload.notifications.filter(
             (row) =>

@@ -644,8 +644,9 @@ disposal, so use pack exports.
 
 `shell.headerNotificationQuery` names a web template that owns all audience and visibility rules and returns
 `{ "notifications": [{ "notificationText": "Local notice", "severity": "info", "visible": true }] }`. Severity is
-`success`, `danger`, `warning` or `info`; only visible rows count. Text is bounded plain text, HTML-escaped. Invalid
-rows produce `HEADER_NOTIFICATION_QUERY_INVALID` and are omitted. The query renders only for a signed-in visitor and
+`success`, `danger`, `warning` or `info`; only visible rows count. Text is bounded plain text, HTML-escaped. The page
+lists the first 100 visible rows and the badge counts all of them; `HEADER_NOTIFICATION_LIMIT` states how many are not
+listed. Invalid rows produce `HEADER_NOTIFICATION_QUERY_INVALID` and are omitted. The query renders only for a signed-in visitor and
 only when the site's shell profile (from `mirage capture-shell`) observed the header notifications; without a matching
 template in the export the page reports `HEADER_NOTIFICATION_QUERY_MISSING`.
 
