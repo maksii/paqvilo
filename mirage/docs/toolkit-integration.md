@@ -227,7 +227,8 @@ name the host.
 `the runtime did not answer this status in time, so its site, pages and preset are not shown; run the status again`.
 
 `paqvilo mirage portal-matrix --project <project.yml> --out .paqvilo/matrix` (or `--config <catalogue>`) reports
-import, bootstrap and render coverage for every declared portal, each runtime on its own temporary state. A successful
+import, bootstrap and render coverage for every declared portal, each runtime on its own temporary state. A `--preset`
+or `--env` for a portal or site that does not exist is refused before the first stage. A successful
 import or configured route is not proof of live navigation or parity. Embedding code binds the same per-site defaults
 with `createMirageContext({ config, site, env, repo })`. Project-specific acceptance tests belong in the project's own
 package.

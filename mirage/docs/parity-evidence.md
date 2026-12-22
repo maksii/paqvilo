@@ -43,6 +43,17 @@ the rendered `{{ user.roles }}` value from the probe element, segments it agains
 each access path, then signs the local contact in with those roles; the report's `persona` records the roles,
 `accessChecks`, `consistent` and the local session (`session: override`).
 
+A plan and its `defaults`, a scenario, its `probe`, `discover` and `expect`, and a classification rule take only the keys
+the suite reads; another key is refused before any request, with the closest known one. Every difference is classified and
+counted, and decides the verdict. A report stores at most `maxDeltas` (default 250) differences of one compared element
+and 60 of the page's requests, unexpected ones first; `truncatedDeltas` is the number left out. A scenario is `blocked`
+with a `reason`, not passed, when it compared nothing (no root selector matches an element on either side, no page gave
+a snapshot, or no web file was read) or when a page has more elements than one snapshot holds (25,000). Root selectors
+that match nothing beside others that do are listed in `unmatchedRoots`. A selector that is not valid CSS is an `error`
+that names it. `summary.md` lists all of this under `Not compared or not stored`. `--reclassify` with other rules cannot
+judge differences that the report does not store: such a scenario is `blocked` until it runs again, unless a stored
+difference already makes it a `delta`.
+
 | Command            | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `parity-suite`     | Route, persona and scenario comparison of a local runtime (`--local`, `--source` or `--site`) with the reference; writes reports under `--out`.                                                                                                                                                                                                                                                                                                                                                                                                              |

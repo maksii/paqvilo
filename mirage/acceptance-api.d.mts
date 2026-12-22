@@ -28,6 +28,12 @@ export const CHROMIUM_DEFAULT_DISABLED_FEATURES: string;
 
 export interface AcceptanceFlow extends JsonObject {
   name: string;
+  /** `local` (default) or `live`. */
+  mode?: string;
+  /** The steps, each with an `action` and only the keys that action takes. */
+  steps?: JsonObject[];
+  allowedHttpStatuses?: number[];
+  allowQuickViewReloads?: boolean;
 }
 export interface ExpectedConsoleMessage {
   message: string;

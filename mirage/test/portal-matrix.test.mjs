@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { text } from 'node:stream/consumers';
 import { importPortal, COMPONENT_KINDS } from '../lib/importer.mjs';
 import {
   COMPONENT_TYPES,
@@ -859,4 +862,55 @@ test('resolved duplicate copies and resolved URL claims are explained, not repor
     ],
   });
   assert.deepEqual(problems, []);
+});
+
+// @test-kind contract: a --strict run that checked no page must not report success
+test('--strict fails when a sweep selected no page in any portal, and every run says so', async (t) => {
+  const { project, out } = await matrixProject(t);
+  const run = async (...args) => {
+    const child = spawn(
+      process.execPath,
+      [
+        path.join(import.meta.dirname, '..', 'portal-matrix.mjs'),
+        ...['--project', project, '--portal', 'std', '--only', 'sweep', '--out', out, ...args],
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    const stderr = text(child.stderr);
+    const [code] = await once(child, 'close');
+    return { code, stderr: await stderr };
+  };
+  const strict = await run('--path', '/nowhere/', '--strict');
+  assert.equal(strict.code, 2, strict.stderr);
+  assert.match(strict.stderr, /portal-matrix --strict selected no page in sweep: check --path, --limit/);
+  assert.match(await fs.readFile(path.join(out, 'matrix.md'), 'utf8'), /sweep: no page was selected/);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(out, 'matrix.json'), 'utf8')).stagesWithoutPages, ['sweep']);
+  const lenient = await run('--path', '/nowhere/');
+  assert.equal(lenient.code, 0, lenient.stderr);
+  assert.match(lenient.stderr, /portal-matrix selected no page in sweep/);
+  const found = await run('--path', '/work', '--strict');
+  assert.equal(found.code, 0, found.stderr);
+  assert.doesNotMatch(found.stderr, /selected no page/);
+});
+
+// @test-kind contract: an assignment to a portal that does not exist must be refused, not ignored
+test('a preset or an environment for an unknown portal is refused before any stage runs', async (t) => {
+  const { project, out } = await matrixProject(t);
+  const stages = [];
+  const matrix = (options) => portalMatrix({ out, only: ['import'], log: (line) => stages.push(line), ...options });
+  await assert.rejects(matrix({ project, presets: { stdd: 'empty-local' } }), {
+    message: `Portal 'stdd' is not configured in ${project}. Close matches: std. Available portals: std, enh.`,
+  });
+  await assert.rejects(matrix({ project, env: { std: 'test' } }), /--env selects the environment of a catalogue site/);
+  const site = await presetSite(t, 'bootstrap');
+  await assert.rejects(matrix({ config: site.config, sites: ['site'], presets: { sitee: 'empty-local' } }), {
+    message: "--preset names the unknown site 'sitee'. Close matches: site. Available sites: site.",
+  });
+  await assert.rejects(matrix({ config: site.config, sites: ['site'], env: { nosuch: 'local' } }), {
+    message: "--env names the unknown site 'nosuch'. Available sites: site.",
+  });
+  assert.deepEqual(stages, []);
+  // A preset of a portal that this run leaves out is not a mistake: one command line can serve every selection.
+  const other = await matrix({ project, portals: ['std'], presets: { enh: 'empty-local' } });
+  assert.deepEqual(other.problems, []);
 });

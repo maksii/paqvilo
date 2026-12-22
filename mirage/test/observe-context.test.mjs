@@ -1,6 +1,7 @@
 // @test-kind contract: observeContext refuses unusable options before it observes and leaves no listener after close().
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import http from 'node:http';
 import test from 'node:test';
 import { observeContext } from '../acceptance-api.mjs';
 
@@ -98,5 +99,111 @@ test('requests of a window that never became a page fail the report', async () =
     assert.deepEqual(report.observationErrors, [
       'Requests of a new window were not observed: 1 request belongs to a window that was not reported as a page.',
     ]);
+  }
+});
+
+const VISITOR = { contactId: 'fixture-contact', roles: ['Reader'] };
+const SESSION_COOKIE = { name: 'paqvilo-mirage-auth', value: 'fixture-visitor' };
+
+/** A runtime that completed one read of VISITOR; it knows the visitor by the session cookie alone. */
+async function auditingRuntime(t, { exported = true } = {}) {
+  const server = http.createServer((req, res) => {
+    const { pathname } = new URL(req.url, ORIGIN);
+    res.setHeader('content-type', 'application/json');
+    if (pathname === '/__sim/api/session') {
+      const signedIn = req.headers.cookie === `${SESSION_COOKIE.name}=${SESSION_COOKIE.value}`;
+      return res.end(JSON.stringify(signedIn ? VISITOR : { contactId: null, roles: [] }));
+    }
+    if (pathname !== '/__sim/api/audit/export' || !exported) return res.writeHead(403).end('{}');
+    const read = { id: 'audit-1', method: 'GET', path: '/_api/x_orders', query: { $top: '1' }, identity: VISITOR };
+    const served = { startedAt: new Date().toISOString(), durationMs: 2, status: 200, outcome: 'success' };
+    res.end(JSON.stringify({ items: [{ ...read, ...served }] }));
+  });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await once(server.close(), 'close');
+  });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+/** A page double whose document was replaced while the browser never reported the end of one of its reads. */
+function pageWithAbandonedRead(origin, cookies) {
+  const disposable = async () => ({ dispose: async () => {} });
+  const frame = { url: () => `${origin}/orders`, isDetached: () => false, evaluate: async () => {} };
+  const cdp = Object.assign(new EventEmitter(), {
+    detach: async () => {},
+    send: async (method) =>
+      method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', loaderId: 'second' } } } : {},
+  });
+  const page = Object.assign(new EventEmitter(), {
+    url: frame.url,
+    isClosed: () => false,
+    mainFrame: () => frame,
+    frames: () => [frame],
+    evaluate: async () => {},
+    exposeBinding: disposable,
+    addInitScript: disposable,
+    context: () => context,
+  });
+  const context = Object.assign(emptyContext(), {
+    pages: () => [page],
+    newCDPSession: async () => cdp,
+    cookies: async () => cookies,
+  });
+  const send = (requestId, loaderId, type, path, timestamp) =>
+    cdp.emit('Network.requestWillBeSent', {
+      requestId,
+      loaderId,
+      frameId: 'main',
+      type,
+      timestamp,
+      wallTime: Date.now() / 1000,
+      request: { url: origin + path, method: 'GET', headers: {} },
+    });
+  const answer = (requestId, type, headers = {}) =>
+    cdp.emit('Network.responseReceived', { requestId, type, response: { status: 200, mimeType: '', headers } });
+  const browse = () => {
+    send('document-1', 'first', 'Document', '/orders', 1);
+    answer('document-1', 'Document');
+    cdp.emit('Network.loadingFinished', { requestId: 'document-1', timestamp: 1.1 });
+    page.emit('request', {
+      frame: () => Object.assign(frame, { page: () => page }),
+      method: () => 'GET',
+      url: () => `${origin}/_api/x_orders?$top=1`,
+      resourceType: () => 'fetch',
+      headers: () => ({}),
+    });
+    send('read-1', 'first', 'Fetch', '/_api/x_orders?$top=1', 2);
+    answer('read-1', 'Fetch', { 'X-Sim-Trace-Id': 'audit-1' });
+    send('document-2', 'second', 'Document', '/orders', 3);
+    answer('document-2', 'Document');
+    cdp.emit('Network.loadingFinished', { requestId: 'document-2', timestamp: 3.1 });
+  };
+  return { context, browse };
+}
+
+test('a read whose end the browser never reports is explained by the audit entry of the visitor of this context', async (t) => {
+  const report = async (cookies, runtime) => {
+    const origin = await auditingRuntime(t, runtime);
+    const { context, browse } = pageWithAbandonedRead(origin, cookies);
+    const observation = await observeContext(context, { origin });
+    browse();
+    const result = await observation.result();
+    await observation.close();
+    return result;
+  };
+  const explained = await report([SESSION_COOKIE]);
+  assert.equal(explained.passed, true, JSON.stringify(explained));
+  const [{ proof, serverAuditId, replacementDocument }] = explained.pages[0].supersededReads;
+  assert.deepEqual([proof, serverAuditId, replacementDocument], ['exact-server-audit', 'audit-1', '/orders']);
+  // The entry of another visitor, or no audit export, leaves the read open.
+  for (const [cookies, runtime] of [
+    [[], {}],
+    [[SESSION_COOKIE], { exported: false }],
+  ]) {
+    const open = await report(cookies, runtime);
+    assert.deepEqual(open.failures, ['pendingRequests']);
+    assert.deepEqual(open.pages[0].supersededReads, []);
   }
 });

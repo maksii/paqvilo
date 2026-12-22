@@ -5,6 +5,7 @@ import { auditText } from './audit-log.mjs';
 import { expectationReport, validateExpectedConsole, validateExpectedPageErrors } from './expected-diagnostics.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { createPageObserver, observedLists } from './page-observer.mjs';
+import { answerBy, pageAddress, UNANSWERED, watchPages } from './page-watch.mjs';
 import { requiredArgument } from './required-argument.mjs';
 
 const CALL = 'observeContext(context, options)';
@@ -20,39 +21,10 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 // The least time one check of a busy selector gets.
 const BUSY_CHECK_MS = 1000;
 const POLL_MS = 50;
-// The context reports the requests of a new window before it reports the window's page.
-const MAX_EARLY_EVENTS = 1000;
-const LOST_EVENTS = 'Requests of a new window were not observed: it sent too many before it was reported.';
-const unreported = (count) =>
-  `Requests of a new window were not observed: ${count} request${count === 1 ? ' belongs' : 's belong'} to a window ` +
-  'that was not reported as a page.';
-const REQUEST_EVENTS = ['request', 'response', 'requestfinished', 'requestfailed'];
 
 // A project's script runs with real sessions, so messages pass the audit log's redaction as well.
 const redacted = (value) => auditText(safeMessage(value));
-const pageOf = (request) => {
-  try {
-    return request.frame().page();
-  } catch {
-    return null;
-  }
-};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Resolves with { value } of `promise`, or with { late: true } when `deadline` comes first. */
-async function answerBy(promise, deadline) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise.then((value) => ({ value })),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ late: true }), Math.max(0, deadline - Date.now()));
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function portalOrigin(origin) {
   if (origin === undefined) requiredArgument(CALL, 'options.origin');
@@ -154,7 +126,8 @@ async function busyIn(page, frame, selector, deadline) {
 async function visibleBusy(entries, selectors, deadline) {
   const until = Math.max(deadline, Date.now() + BUSY_CHECK_MS);
   const checks = entries
-    .filter(({ page }) => !page.isClosed())
+    // A new window that only saved a file has no document, and so no address and no element.
+    .filter(({ page }) => !page.isClosed() && page.url() !== '')
     .flatMap(({ page }) =>
       page.frames().flatMap((frame) => selectors.map((selector) => busyIn(page, frame, selector, until))),
     );
@@ -172,6 +145,7 @@ function shownPath(value, { origin, isLive }) {
 const OPTIONAL_LISTS = [
   'expectedConsole',
   'expectedPageErrors',
+  'downloads',
   'navigationCancelledRequests',
   'noContentNavigations',
   'quickViewReplacements',
@@ -184,7 +158,7 @@ function pageReport({ page, observer }, target, { failures, requests, responses 
     ...Object.fromEntries(paths.filter((name) => proof[name]).map((name) => [name, shownPath(proof[name], settings)])),
   });
   return {
-    url: safeUrl(page.url()),
+    url: pageAddress(page, observer.observation),
     closed: page.isClosed(),
     crashed: observer.crashed(),
     failures: pendingRequests.length ? [...failures, 'pendingRequests'] : failures,
@@ -229,75 +203,40 @@ export async function observeContext(
 
   const { origin, isLive, busySelectors, allowedHttpStatuses, allowQuickViewReloads: pageReloads } = settings;
   const evidence = runtimeEvidence(context, origin);
-  const entries = new Map();
-  const attaching = new Set();
-  const observationErrors = [];
-  const listeners = [];
-  let early = [];
+  const downloads = new Set();
   let closing, final;
-
-  const attach = (page) => {
-    if (closing || entries.has(page)) return;
-    const observer = createPageObserver(page, {
-      origin,
-      isLive,
-      observation: { ...observedLists(), resources: [] },
-      text: redacted,
-      expectedText: redacted,
-      opened: true,
-      ...evidence,
-    });
-    entries.set(page, { page, observer });
-    const mine = early.filter(({ request }) => pageOf(request) === page);
-    early = early.filter((event) => !mine.includes(event));
-    for (const { event, value } of mine) observer.replay(event, value);
-    const attached = observer
-      .attach()
-      // A window that closed at once is still judged by the events it sent; without its browser evidence nothing is excused.
-      .catch((error) => {
-        if (!page.isClosed()) observationErrors.push(redacted(error.message));
-      })
-      .finally(() => attaching.delete(attached));
-    attaching.add(attached);
-  };
-  const on = (event, handler) => {
-    context.on(event, handler);
-    listeners.push([event, handler]);
-  };
-  for (const event of REQUEST_EVENTS)
-    on(event, (value) => {
-      const request = event === 'response' ? value.request() : value;
-      if (request.serviceWorker?.() || entries.has(pageOf(request))) return;
-      if (early.length < MAX_EARLY_EVENTS) early.push({ event, value, request });
-      else if (!observationErrors.includes(LOST_EVENTS)) observationErrors.push(LOST_EVENTS);
-    });
-  on('page', attach);
-  for (const page of context.pages()) attach(page);
-
-  const all = () => [...entries.values()];
-  // A closed or crashed page answers nothing any more.
-  const open = () => all().filter(({ page, observer }) => !page.isClosed() && !observer.crashed());
-  const attachedPages = async () => {
-    while (attaching.size) await Promise.all(attaching);
-  };
-  const activity = () =>
-    entries.size + early.length + all().reduce((sum, { observer }) => sum + observer.activity(), 0);
+  const watched = watchPages(context, {
+    text: redacted,
+    downloads,
+    admits: () => !closing,
+    observe: (page) =>
+      createPageObserver(page, {
+        origin,
+        isLive,
+        observation: { ...observedLists(), resources: [] },
+        text: redacted,
+        expectedText: redacted,
+        opened: true,
+        downloads,
+        ...evidence,
+      }),
+  });
 
   async function waitUntilSettled(timeout) {
     const started = Date.now();
     const deadline = started + timeout;
     for (;;) {
-      const before = activity();
-      await answerBy(attachedPages(), deadline);
-      const quiet = await Promise.all(open().map(({ observer }) => observer.quiet(deadline)));
-      const busy = await visibleBusy(open(), busySelectors, deadline);
-      const pending = all().flatMap(({ observer }) => observer.activePending());
+      const before = watched.activity();
+      await answerBy(watched.attached(), deadline);
+      const quiet = await Promise.all(watched.open().map(({ observer }) => observer.quiet(deadline)));
+      const busy = await visibleBusy(watched.open(), busySelectors, deadline);
+      const pending = watched.all().flatMap(({ observer }) => observer.activePending());
       // Work that started while another page or a busy element was awaited is waited for too.
       const settled =
         quiet.every(Boolean) &&
-        ![busy, pending, early].some((list) => list.length) &&
-        !attaching.size &&
-        activity() === before;
+        ![busy, pending].some((list) => list.length) &&
+        !watched.arriving() &&
+        watched.activity() === before;
       if (settled || closing || Date.now() >= deadline)
         return {
           settled,
@@ -320,19 +259,15 @@ export async function observeContext(
 
   async function report() {
     const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
-    const unattached = (await answerBy(attachedPages(), deadline)).late;
+    const unattached = (await answerBy(watched.attached(), deadline)).late;
     const expected = expectations(settings.expected);
     const pages = [];
     // One page after the other: the expected entries count their matches across the pages.
-    for (const entry of all()) pages.push(await reportPage(entry, expected, deadline));
+    for (const entry of watched.all()) pages.push(await reportPage(entry, expected, deadline));
     const summary = {
-      busy: await visibleBusy(open(), busySelectors, 0),
+      busy: await visibleBusy(watched.open(), busySelectors, 0),
       ...expectationReport(expected.expectedConsole, expected.expectedPageErrors),
-      observationErrors: [
-        ...observationErrors,
-        ...(early.length ? [unreported(new Set(early.map(({ request }) => request)).size)] : []),
-        ...(unattached ? ['A page could not be observed: the browser did not answer.'] : []),
-      ],
+      observationErrors: [...watched.errors(), ...watched.unreported(), ...(unattached ? [UNANSWERED] : [])],
     };
     const failures = [
       // A report about no page must not pass as a clean one.
@@ -348,26 +283,20 @@ export async function observeContext(
     try {
       final = await report();
     } finally {
-      for (const [event, handler] of listeners) context.off(event, handler);
-      early = [];
-      await Promise.allSettled(all().map(({ observer }) => observer.detach()));
-      // An attachment that was still running has added its own listeners and session meanwhile.
-      if (attaching.size) {
-        await attachedPages();
-        await Promise.allSettled(all().map(({ observer }) => observer.detach()));
-      }
+      await watched.stop();
     }
   }
 
-  await attachedPages();
-  if (observationErrors.length) {
+  await watched.attached();
+  const [unobserved] = watched.errors();
+  if (unobserved) {
     closing = stop();
     await closing.catch(() => {});
-    throw new Error(`${CALL} could not observe the open pages: ${observationErrors[0]}`);
+    throw new Error(`${CALL} could not observe the open pages: ${unobserved}`);
   }
   return {
     /** Resolves once every page opened so far is fully observed. Await it after opening a page, before driving it. */
-    ready: attachedPages,
+    ready: watched.attached,
     /** Waits until no request is open and no busy selector is visible; `settled` is false when `timeout` came first. */
     async settle(settleOptions) {
       assertKnownOptions('settle(options)', settleOptions, ['timeout']);

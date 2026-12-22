@@ -10,12 +10,14 @@ import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createCapabilityRegistry } from './lib/capability-registry.mjs';
 import { chromium } from 'playwright-core';
+import { assertAcceptanceStep, validateAcceptanceFlows } from './lib/acceptance-flows.mjs';
 import { failureUrl, loopback, LOOPBACK_HOSTS, safeMessage, safeUrl } from './lib/acceptance-evidence.mjs';
 import { BROWSER_HANG_GUARD_MS, windowsLaunchOptions } from './lib/browser-launch.mjs';
 import { editRichText, assertRichText } from './lib/richtext-actions.mjs';
 import { expectationReport, validateExpectedConsole, validateExpectedPageErrors } from './lib/expected-diagnostics.mjs';
 import { assertLocalRuntime } from './lib/local-runtime.mjs';
 import { navigationHolds } from './lib/navigation-holds.mjs';
+import { watchOpenedWindows } from './lib/opened-windows.mjs';
 import { createPageObserver, observedLists } from './lib/page-observer.mjs';
 import { answerRoute } from './lib/closed-route.mjs';
 import { openBrowserWriteNet, connectCdpTransport } from './lib/browser-write-net.mjs';
@@ -279,7 +281,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     (live.protocol !== 'https:' || live.pathname !== '/' || live.search || live.hash || live.username || live.password)
   )
     throw new Error('Live comparison requires a credential-free HTTPS origin.');
-  if (!Array.isArray(flows) || !flows.length) throw new Error('Provide explicit acceptance flows.');
+  validateAcceptanceFlows(flows);
   const expectedConsoleEntries = validateExpectedConsole(expectedConsole);
   const expectedPageErrorEntries = validateExpectedPageErrors(expectedPageErrors);
   const startedAt = new Date();
@@ -433,17 +435,19 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       const holds = isLive
         ? null
         : navigationHolds({ limits, commitReserveMs: navigationCommitReserveMs, onHold: onNavigationHold });
-      const observer = createPageObserver(page, {
+      const observerOptions = {
         origin,
         isLive,
         pathOrigin: local.origin,
-        observation,
         text: safeMessage,
         identity: () => observedIdentity,
         readAudit,
         policyBaseline: nativeBrowserDiagnosticBaseline,
-        holds,
-      });
+        downloads: new Set(),
+      };
+      const observer = createPageObserver(page, { ...observerOptions, observation, holds });
+      // A live flow refuses every window it opens (guardOpenedPages below); a local one may open windows on purpose.
+      const windows = isLive ? null : watchOpenedWindows(context, observerOptions);
       await observer.attach();
       // Live observations block every non-read request. Local flows are confined to loopback
       // by the owned browser's proxy (blocked requests are recorded when they fail).
@@ -501,6 +505,19 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           limits.settlementDeadline = Infinity;
         }
       };
+      // The flow ends when its page and every window it opened are quiet. A window and the page that opened it can start
+      // work in each other, so both are settled again until neither did.
+      const settleAll = async () => {
+        await settle();
+        const deadline = Date.now() + timeout;
+        const activity = () => observer.activity() + windows.activity();
+        for (let before; windows?.any() && before !== activity() && Date.now() < deadline;) {
+          before = activity();
+          await windows.quiet(deadline);
+          throwIfActiveRequests(windows.active);
+          await settle();
+        }
+      };
       try {
         for (const [stepIndex, definition] of flow.steps.entries()) {
           if (!isLive) requireLocal(await readState());
@@ -513,6 +530,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             passed: false,
           };
           observation.steps.push(entry);
+          // A variable can be empty; the expanded step must still check something.
+          assertAcceptanceStep(step, flow.name, stepIndex);
           limits.actionTimeout = step.timeout ?? timeout;
           if (
             !Number.isFinite(limits.actionTimeout) ||
@@ -699,7 +718,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         limits.actionTimeout = timeout;
         page.setDefaultTimeout(timeout);
         page.setDefaultNavigationTimeout(timeout);
-        await settle();
+        await settleAll();
         await capture('final');
         if (
           new URL(page.url()).origin !== origin ||
@@ -707,14 +726,26 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           (await page.locator('input[type=password]:visible').count())
         )
           throw new Error('Sign-in or origin redirect was observed.');
-        const { failures } = await observer.classify(observation, {
+        const rules = {
           expectedConsole: expectedConsoleEntries,
           expectedPageErrors: expectedPageErrorEntries,
           flow: flow.name,
           allowedHttpStatuses: flow.allowedHttpStatuses ?? [],
           networkBaseline: nativeNetworkBaseline,
           pageReloads: flow.allowQuickViewReloads === true,
-        });
+        };
+        const { failures } = await observer.classify(observation, rules);
+        if (windows?.any()) {
+          const opened = await windows.classify(rules);
+          observation.openedPages = opened.pages;
+          if (opened.errors.length) observation.openedPageErrors = opened.errors;
+          failures.push(
+            ...opened.pages
+              .filter((entry) => entry.failures.length)
+              .map((entry) => `${entry.failures.join(' and ')} of the opened page ${entry.url}`),
+            ...(opened.errors.length ? ['openedPageErrors'] : []),
+          );
+        }
         if (failures.length) throw new Error(`Runtime observations failed: ${failures.join(', ')}.`);
         observation.passed = true;
       } catch (error) {
@@ -729,6 +760,8 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         });
       } finally {
         await observer.responsesRead();
+        const openedPages = windows?.observed() ?? [];
+        if (openedPages.length) observation.openedPages ??= openedPages;
         observation.finalUrl = safeUrl(page.url());
         if (!isLive)
           try {
@@ -739,13 +772,21 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
               observation.auditFile = path.join(outputDir, `${index + 1}-request-audit.json`);
               await fs.writeFile(observation.auditFile, JSON.stringify(await response.json(), null, 2));
             }
+            const networkEvidence = {
+              ...observer.networkEvidence(),
+              ...(openedPages.length ? { openedPages: windows.networkEvidence() } : {}),
+            };
             observation.browserNetworkFile = path.join(outputDir, `${index + 1}-browser-network.json`);
-            await fs.writeFile(observation.browserNetworkFile, JSON.stringify(observer.networkEvidence(), null, 2));
+            await fs.writeFile(observation.browserNetworkFile, JSON.stringify(networkEvidence, null, 2));
           } catch (error) {
             observation.auditError = safeMessage(error.message);
           }
         await observer.disposePolicyObserver();
-        await endFlowPage(page, stopGuardingPages, flowWriteNet);
+        try {
+          await endFlowPage(page, stopGuardingPages, flowWriteNet);
+        } finally {
+          await windows?.close();
+        }
       }
     }
     const final = await readState();

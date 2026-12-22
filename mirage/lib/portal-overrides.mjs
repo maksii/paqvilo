@@ -88,28 +88,86 @@ export async function bindPortalEnvironment(
   return { ...source, settings, secretSettingNames: [...secretNames] };
 }
 
-function applyObjectOverrides(portal, source, overrides) {
-  for (const section of ['settings', 'snippets']) {
-    portal[section] = { ...source[section] };
-    for (const [name, value] of Object.entries(overrides[section] ?? {})) {
-      if (value === null) delete portal[section][name];
-      else
-        Object.defineProperty(portal[section], name, { value, enumerable: true, writable: true, configurable: true });
-    }
+// ---- names of site settings and content snippets
+// The portal reads both without regard to case, so an override in another spelling means the exported value.
+
+const fold = (name) => String(name).toLowerCase();
+const sameName = (a, b) => a === b || fold(a) === fold(b);
+const assign = (values, name, value) =>
+  Object.defineProperty(values, name, { value, enumerable: true, writable: true, configurable: true });
+
+/**
+ * Finds the stored override of an exported name: the exact spelling first, else the last one that differs in case only.
+ * It answers the stored name, or undefined.
+ */
+export function overrideLookup(entries = {}) {
+  const folded = new Map(Object.keys(entries).map((name) => [fold(name), name]));
+  return (name) => (Object.hasOwn(entries, name) ? name : folded.get(fold(name)));
+}
+
+/** The value of a listing (portalOverrideEntries) that `name` means: its exact ID first, else one in another case. */
+export const findPortalValue = (items, name) =>
+  items.find((item) => item.id === name) ??
+  (typeof name === 'string' ? items.find((item) => sameName(item.id, name)) : undefined);
+
+/** Removes the override of `name` in every spelling; false when there is none. */
+export function removePortalValue(entries, name) {
+  const stored = Object.keys(entries).filter((key) => sameName(key, name));
+  for (const key of stored) delete entries[key];
+  return stored.length > 0;
+}
+
+/** `entries` with those of `changes`, which replace an entry of the same name in any spelling. */
+export function mergePortalValues(entries, changes) {
+  const merged = { ...entries };
+  for (const [name, value] of Object.entries(changes ?? {})) {
+    removePortalValue(merged, name);
+    assign(merged, name, value);
   }
+  return merged;
+}
+
+/** The names of `section` that the export knows although they have no value there: settings bound to a variable. */
+const boundNames = (source, section) =>
+  section === 'settings' ? Object.keys(source.settingEnvironmentVariables ?? {}) : [];
+
+/** The stored overrides that mean no name of `values`, as [the name they create, the stored name]. */
+function addedNames(values, overrides, known) {
+  const exported = new Set(Object.keys(values).map(fold));
+  const spelled = new Map(known.map((name) => [fold(name), name]));
+  const lookup = overrideLookup(overrides);
+  return [...new Set(Object.keys(overrides).map(fold))]
+    .filter((name) => !exported.has(name))
+    .map((name) => [spelled.get(name) ?? lookup(name), lookup(name)]);
+}
+
+/** A copy of `values` with `overrides` applied under the exported spelling; `known` spells names without a value. */
+function overlay(values, overrides = {}, known = []) {
+  const result = { ...values };
+  if (!Object.keys(overrides).length) return result;
+  const lookup = overrideLookup(overrides);
+  const applied = [...Object.keys(result).map((name) => [name, lookup(name)]), ...addedNames(result, overrides, known)];
+  for (const [name, stored] of applied) {
+    if (stored === undefined) continue;
+    if (overrides[stored] === null) delete result[name];
+    else assign(result, name, overrides[stored]);
+  }
+  return result;
+}
+
+function applyObjectOverrides(portal, source, overrides) {
+  for (const section of ['settings', 'snippets'])
+    portal[section] = overlay(source[section], overrides[section], boundNames(source, section));
 }
 
 function applySnippetTranslations(portal, source, overrides) {
   if (!source.snippetTranslations) return;
+  const names = Object.keys(source.snippets ?? {});
   portal.snippetTranslations = Object.fromEntries(
-    Object.entries(source.snippetTranslations).map(([language, values]) => {
-      const copy = { ...values };
-      for (const [name, value] of Object.entries(overrides.snippets ?? {})) {
-        if (value === null) delete copy[name];
-        else copy[name] = value;
-      }
-      return [language, copy];
-    }),
+    Object.entries(source.snippetTranslations).map(([language, values]) => [
+      language,
+      overlay(values, overrides.snippets, names),
+    ]),
   );
 }
 
@@ -235,14 +293,16 @@ export function portalOverrideEntries(source, overrides = {}, section) {
         deleted: !effective.records.some((record) => record.kind === 'webrole' && record.id === id),
       }));
   }
-  return [...new Set([...Object.keys(source[section] ?? {}), ...Object.keys(overrides[section] ?? {})])]
-    .sort(/* NOSONAR: preserve default string coercion */)
-    .map((name) => ({
-      id: name,
-      name,
-      value: effective[section][name] ?? null,
-      sourceValue: source[section]?.[name] ?? null,
-      overridden: Object.hasOwn(overrides[section] ?? {}, name),
-      deleted: !Object.hasOwn(effective[section], name),
-    }));
+  const stored = overrides[section] ?? {};
+  const values = source[section] ?? {};
+  const lookup = overrideLookup(stored);
+  const added = addedNames(values, stored, boundNames(source, section)).map(([name]) => name);
+  return [...Object.keys(values), ...added].sort(/* NOSONAR: preserve default string coercion */).map((name) => ({
+    id: name,
+    name,
+    value: effective[section][name] ?? null,
+    sourceValue: values[name] ?? null,
+    overridden: lookup(name) !== undefined,
+    deleted: !Object.hasOwn(effective[section], name),
+  }));
 }

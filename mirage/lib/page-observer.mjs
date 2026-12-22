@@ -459,8 +459,10 @@ async function detach(state) {
 // ---- settling
 
 // Every task (and, in a visible document, animation frame) the page had queued has run. A hidden document runs no
-// animation frames, so it waits for a task only. `until` bounds the turn: a page that never answers ends at it.
+// animation frames, so it waits for a task only. `until` bounds the turn: a page that never answers ends at it. A new
+// window that only saved a file never gets a document: it has no address, runs nothing and would never answer.
 function pageTurn({ page }, until = Infinity) {
+  if (page.url() === '') return Promise.resolve();
   const turn = page.evaluate(
     () =>
       new Promise((resolve) =>
@@ -569,9 +571,23 @@ function releaseProvenReads({ observation, pending }, found) {
 
 // ---- classification
 
+const withoutFragment = (url) => url.split('#', 1)[0];
+/** The browser ends the request of a document that it saves as a file: its page keeps the document it shows. */
+const isDownload = (state, record, failure) =>
+  failure.errorText === ABORTED &&
+  record?.type === 'document' &&
+  [...state.downloads].some(
+    (url) => withoutFragment(url) === withoutFragment(new URL(record.path, state.pathOrigin).href),
+  );
+
 function unexplainedFailures(state, target) {
   const cancelled = target.navigationCancelledRequests ?? [];
+  const downloads = target.failedRequests.filter((failure) =>
+    isDownload(state, target.resources[Number(failure.requestKey) - 1], failure),
+  );
+  if (downloads.length) target.downloads = downloads.map(({ requestKey, url }) => ({ requestKey, url }));
   return target.failedRequests.filter((failure) => {
+    if (downloads.includes(failure)) return false;
     if (isLocalQuickView(state, target.resources[Number(failure.requestKey) - 1])) return true;
     if (simulatorBackgroundRequest(failure.url, state.origin)) return false;
     return !(failure.errorText === ABORTED && cancelled.some(({ requestKey }) => requestKey === failure.requestKey));
@@ -733,6 +749,7 @@ async function classify(
  * - `opened`: a page the project owns. It may show a document already, and it may close itself.
  * - `identity()`: the visitor at the time of a request; `currentIdentity()`: the visitor now; `readAudit()`: the
  *   simulator's audit export, or null.
+ * - `downloads`: the URLs of the files the browser context saved (page-watch.mjs collects them).
  * - `holds`: the runner's navigation holds (navigation-holds.mjs); an observer without them never pauses a request.
  */
 export function createPageObserver(
@@ -749,6 +766,7 @@ export function createPageObserver(
     currentIdentity = async () => identity(),
     readAudit,
     policyBaseline = null,
+    downloads = new Set(),
     holds = null,
   },
 ) {
@@ -765,6 +783,7 @@ export function createPageObserver(
     currentIdentity,
     readAudit,
     policyBaseline,
+    downloads,
     holds,
     cdp: null,
     quickViewCompatibility: null,

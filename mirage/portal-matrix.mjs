@@ -2,7 +2,7 @@
 import { reportResult } from '../lense/cli-contract.mjs';
 import { ownedChildOptions } from '../lense/launcher-link.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
-import { unknownPortal } from './lib/close-matches.mjs';
+import { nameChoices, unknownPortal } from './lib/close-matches.mjs';
 import { observeProcessReadiness } from './lib/process-readiness.mjs';
 import { orderedMap as mapLimit } from '../lense/async-map.mjs';
 import {
@@ -49,7 +49,9 @@ import { decodeXml } from './lib/xml-text.mjs';
  *   --strict                   exit 1 on stage errors, 5xx or request failures, local injection
  *                              into non-documents, URLs claimed by different records without a
  *                              resolution, malformed URLs, failed serve checks or unexplained
- *                              import differences
+ *                              import differences; exit 2 when a page sweep selected no page in any
+ *                              portal. Liquid errors of a page are listed and do not fail:
+ *                              render-sweep --strict fails on them
  *
  * Read-only for sources and developer state: nothing connects to a portal, PAC or a live
  * browser. Runtimes bind to loopback on free ports with temporary state that is removed
@@ -834,7 +836,8 @@ async function resolveSampleTargets(options) {
   for (const id of options.portals ?? [])
     if (!targets.some((target) => target.id === id))
       throw new Error(`Sample '${id}' is not present under ${path.resolve(options.samples)}`);
-  return { mode: 'samples', project: null, targets: selected, missing };
+  const known = [...targets, ...missing].map((target) => target.id);
+  return { mode: 'samples', project: null, targets: selected, missing, known };
 }
 
 async function resolveProjectTargets(options) {
@@ -845,6 +848,7 @@ async function resolveProjectTargets(options) {
   return {
     mode: 'project',
     project,
+    known: project.portals.map((portal) => portal.id),
     targets: project.portals
       .filter((portal) => selected.includes(portal.id))
       .map((portal) => ({
@@ -885,7 +889,7 @@ async function resolveProjectTargets(options) {
       (await (await import('../lense/config.mjs')).loadCatalogue({ config: options.config })).sites, // NOSONAR: await kept: the value may be a thenable and timing matters
     );
   if (!options.sites?.length) throw new Error('Select portals with --project FILE or --sites a,b');
-  const { loadConfig } = await import('../lense/config.mjs');
+  const { loadCatalogue, loadConfig } = await import('../lense/config.mjs');
   const { discoverSolutionRoots } = await import('./lib/solution-roots.mjs');
   const targets = [];
   for (const site of options.sites) {
@@ -936,7 +940,28 @@ async function resolveProjectTargets(options) {
       },
     });
   }
-  return { mode: 'sites', project: null, targets };
+  const { sites } = loadCatalogue({ config: options.config });
+  return { mode: 'sites', project: null, targets, known: Object.keys(sites) };
+}
+
+/**
+ * Refuses a preset or an environment given for a portal that does not exist: no stage would use it, so the run would
+ * report on other data than was asked for. One of a portal this run leaves out is allowed: a command line can serve
+ * several selections.
+ */
+function assertAssignedPortals(options, { mode, project, known }) {
+  const refuseUnknown = (flag, assigned) => {
+    for (const id of Object.keys(assigned ?? {})) {
+      if (known.includes(id)) continue;
+      if (project) throw unknownPortal(project, id);
+      const [kind, label] = mode === 'samples' ? ['sample', 'samples'] : ['site', 'sites'];
+      throw new Error(`${flag} names the unknown ${kind} '${id}'. ${nameChoices(id, known, label)}`);
+    }
+  };
+  refuseUnknown('--preset', options.presets);
+  if (mode === 'sites') refuseUnknown('--env', options.env);
+  else if (Object.keys(options.env ?? {}).length)
+    throw new Error('--env selects the environment of a catalogue site; a project or sample has none.');
 }
 
 export async function resolveTargets(options) {
@@ -1946,6 +1971,7 @@ function matrixInput(resolved, options) {
   const started = performance.now();
   const { stages, personas, scaffoldPersonas, scaffoldProfile } = selectMatrixStages(options);
   const resolved = await resolveTargets(options);
+  assertAssignedPortals(options, resolved);
   const out = options.out ? path.resolve(options.out) : null;
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-portal-matrix-'));
   const log = options.log ?? ((line) => process.stderr.write(`[portal-matrix] ${line}\n`));
@@ -2052,6 +2078,8 @@ function matrixInput(resolved, options) {
   }
   matrix.durationMs = elapsed(started);
   matrix.problems = matrixProblems(matrix);
+  const withoutPages = stagesWithoutPages(matrix);
+  if (withoutPages.length) matrix.stagesWithoutPages = withoutPages;
   if (out) {
     await fs.mkdir(out, { recursive: true });
     await fs.writeFile(path.join(out, 'matrix.json'), JSON.stringify(matrix, null, 2));
@@ -2113,6 +2141,18 @@ function addPortalProblems(portal, problems) {
       stage: 'scaffold',
       problem: `runtime on scaffolded state: ${portal.scaffold.runtimeError}`,
     });
+}
+
+/**
+ * The page sweeps that selected no page in any portal, so they checked nothing. A sweep that failed in a portal is a
+ * problem of its own and is not judged here.
+ */
+function stagesWithoutPages(matrix) {
+  return ['sweep', 'scaffold'].filter((stage) => {
+    if (!matrix.stages.includes(stage) || matrix.portals.some((portal) => portal[stage]?.error)) return false;
+    const runs = matrix.portals.flatMap((portal) => portal[stage]?.runs ?? []);
+    return runs.length > 0 && runs.every((run) => !run.pages);
+  });
 }
 
 /** Problems that fail --strict. */
@@ -2222,6 +2262,8 @@ function appendRunFindings(portal, run, findings) {
 
 function appendMatrixFindings(matrix, portals, lines) {
   const findings = [];
+  for (const stage of matrix.stagesWithoutPages ?? [])
+    findings.push(`- **every portal** ${stage}: no page was selected, so no page was checked`);
   for (const portal of portals) appendPortalFindings(portal, findings);
   for (const item of matrix.serve?.checks ?? [])
     if (!item.passed) {
@@ -2734,7 +2776,8 @@ async function main(argv = process.argv.slice(2)) {
   );
   assertProjectOutput(options.out);
   const matrix = await portalMatrix(options);
-  const exitCode = options.strict && matrix.problems.length ? 1 : 0;
+  const withoutPages = matrix.stagesWithoutPages ?? [];
+  const exitCode = matrixExitCode(matrix, options);
   console.log(
     options.json
       ? JSON.stringify(reportResult(matrix, exitCode === 0), null, 2)
@@ -2746,7 +2789,19 @@ async function main(argv = process.argv.slice(2)) {
         `${options.strict ? '' : ' (--strict exits 1 on them)'}:\n` +
         matrix.problems.map((item) => printable(`  ${item.portal} ${item.stage}: ${item.problem}`)).join('\n'),
     );
+  if (withoutPages.length)
+    console.error(
+      `portal-matrix${options.strict ? ' --strict' : ''} selected no page in ${withoutPages.join(' and ')}: ` +
+        'check --path, --limit and the site or source.',
+    );
   return exitCode;
+}
+
+/** With --strict 2 when a page sweep selected no page and 1 on problems, as render-sweep does; else 0. */
+function matrixExitCode(matrix, options) {
+  if (!options.strict) return 0;
+  if (matrix.stagesWithoutPages?.length) return 2;
+  return matrix.problems.length ? 1 : 0;
 }
 
 if (startedAsProgram(import.meta.url))

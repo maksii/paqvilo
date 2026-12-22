@@ -188,7 +188,10 @@ import { cloneStateData, copyStateGraph } from './lib/state-clone.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
+  findPortalValue,
+  mergePortalValues,
   portalOverrideEntries,
+  removePortalValue,
   validatePortalOverrides,
 } from './lib/portal-overrides.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './lib/platform-settings.mjs';
@@ -6911,8 +6914,12 @@ async function startSimulator(options) {
       const rawName = portalEntry[2] && decodeAdminIdentifier(portalEntry[2]);
       const name = section === 'accessRules' && rawName ? personaKey(rawName) : rawName;
       const items = (overrides = config().portalOverrides) => portalOverrideEntries(sourcePortal, overrides, section);
+      // Site settings and content snippets are one value in every letter case; roles and rules are found by their ID.
+      const anyCase = ['settings', 'snippets'].includes(section);
+      const itemOf = (id, overrides) =>
+        anyCase ? findPortalValue(items(overrides), id) : items(overrides).find((entry) => entry.id === id);
       if (method === 'GET') {
-        const item = name ? items().find((entry) => entry.id === name) : items();
+        const item = name ? itemOf(name) : items();
         if (!item) throw error('Portal value not found.', 404);
         return json(res, 200, item);
       }
@@ -6924,7 +6931,9 @@ async function startSimulator(options) {
           if (section === 'accessRules') return personaKey(body?.id ?? randomUUID());
           return body?.name;
         };
-        const key = name ?? generatedKey();
+        const requested = name ?? generatedKey();
+        const existing = itemOf(requested);
+        const key = existing?.id ?? requested;
         if (section === 'accessRules' && body?.value) {
           // Rules must target exported pages and effective web roles of this portal.
           const value = body.value;
@@ -6943,16 +6952,19 @@ async function startSimulator(options) {
           delete state.simulator.activeExperiment;
           const entries = (state.simulator.portalOverrides[section] ??= {});
           if (method === 'DELETE') {
-            if (!Object.hasOwn(entries, key)) throw error('Local override not found.', 404);
-            delete entries[key];
+            const removed = anyCase
+              ? removePortalValue(entries, key)
+              : Object.hasOwn(entries, key) && delete entries[key];
+            if (!removed) throw error('Local override not found.', 404);
             return;
           }
-          const existing = items(state.simulator.portalOverrides).find((entry) => entry.id === key);
-          if (method === 'POST' && existing && !existing.deleted) throw error('Portal value already exists.', 409);
-          if (method === 'PATCH' && !existing) throw error('Portal value not found.', 404);
+          const current = itemOf(key, state.simulator.portalOverrides);
+          if (method === 'POST' && current && !current.deleted) throw error('Portal value already exists.', 409);
+          if (method === 'PATCH' && !current) throw error('Portal value not found.', 404);
           if (typeof key !== 'string') throw error('Portal values require a name.');
           // Validate on a fresh dictionary before assigning untrusted identifiers.
           validatePortalOverrides({ [section]: Object.fromEntries([[key, body?.value]]) });
+          if (anyCase) removePortalValue(entries, key);
           Object.defineProperty(entries, key, {
             value: structuredClone(body.value),
             enumerable: true,
@@ -6960,7 +6972,7 @@ async function startSimulator(options) {
             configurable: true,
           });
         });
-        return json(res, method === 'POST' ? 201 : 200, items().find((entry) => entry.id === key) ?? { reset: key });
+        return json(res, method === 'POST' ? 201 : 200, itemOf(key) ?? { reset: key });
       });
     }
     if (relative === '/config' && method === 'PATCH')
@@ -11627,8 +11639,8 @@ async function startSimulator(options) {
     state.simulator.environmentVariables = variables;
     state.simulator.portalOverrides = {
       ...state.simulator.portalOverrides,
-      settings: { ...state.simulator.portalOverrides?.settings, ...personaInstance.portalOverrides?.settings },
-      snippets: { ...state.simulator.portalOverrides?.snippets, ...personaInstance.portalOverrides?.snippets },
+      settings: mergePortalValues(state.simulator.portalOverrides?.settings, personaInstance.portalOverrides?.settings),
+      snippets: mergePortalValues(state.simulator.portalOverrides?.snippets, personaInstance.portalOverrides?.snippets),
     };
     state.simulator.mode = 'local';
     state.simulator.pageMode = 'local';

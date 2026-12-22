@@ -10,6 +10,7 @@ import { runtimeTemplateFallback } from './liquid.mjs';
 import { rewritePageLayout } from './platform-manifest.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { authRoute } from './auth-session.mjs';
+import { overrideLookup } from './portal-overrides.mjs';
 import {
   deniedPageRoute,
   languageRoute,
@@ -2080,12 +2081,13 @@ function applyColumnInspection(report, solutionMetadata) {
 }
 
 function applySnippetInspection(report, portal, sourcePortal, overrides, languageId) {
+  const stored = overrideLookup(overrides.snippets);
   for (const snippet of report.snippets) {
     const name = snippet.name;
     const value = localizedSnippet(portal, name, languageId);
     snippet.value = preview(value);
     snippet.sourceValue = preview(localizedSnippet(sourcePortal, name, languageId));
-    snippet.overridden = Object.hasOwn(overrides.snippets ?? {}, name);
+    snippet.overridden = stored(name) !== undefined;
     snippet.deleted = value === undefined;
   }
 }
@@ -2093,13 +2095,14 @@ function applySnippetInspection(report, portal, sourcePortal, overrides, languag
 function applySettingInspection(report, portal, sourcePortal, overrides) {
   // A setting bound to a Secret environment variable is classified by name: inspection never prints the bound value.
   const secretNames = new Set(portal.secretSettingNames ?? []);
+  const stored = overrideLookup(overrides.settings);
   for (const setting of report.siteSettings) {
     const name = setting.name;
     const secret = secretNames.has(name);
     setting.value = secret ? '[secret]' : preview(portal.settings?.[name], 400);
     setting.sourceValue = secret ? '[secret]' : preview(sourcePortal.settings?.[name], 400);
     if (secret) setting.secret = true;
-    setting.overridden = Object.hasOwn(overrides.settings ?? {}, name);
+    setting.overridden = stored(name) !== undefined;
     setting.deleted = !Object.hasOwn(portal.settings ?? {}, name);
   }
 }

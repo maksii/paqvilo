@@ -28,6 +28,7 @@ const PAGES = {
   '/busy': '<p class="loading">Loading</p>',
   '/not-busy': '<p class="loading" hidden>Loading</p>',
   '/held-read': "<script>fetch('/rows').catch(() => {})</script>",
+  '/files': '<a href="/orders.csv" target="_blank">Orders</a>',
   '/opener': '<a href="/page-error" target="_blank">Details</a>',
   '/secrets': `<script>
     console.error('Request refused: Bearer invented-bearer-token');
@@ -44,6 +45,8 @@ async function portal(t) {
     if (pathname === '/rows') return rows.resolve();
     if (pathname === '/reset.js') return req.socket.destroy();
     if (pathname === '/favicon.ico') return res.writeHead(204).end();
+    if (pathname === '/orders.csv')
+      return res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment' }).end('id');
     const body = PAGES[pathname];
     if (body === undefined) return res.writeHead(404, { 'content-type': 'text/plain' }).end('absent');
     res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Sample</title>' + body);
@@ -157,6 +160,25 @@ test('a read the next page supersedes does not fail, and one that is still open 
   // Which browser event ends the read depends on timing; it is explained by either one.
   const [{ navigationCancelledRequests, supersededReads }] = result.pages;
   assert.equal(navigationCancelledRequests.length + supersededReads.length, 1);
+});
+
+test('a file saved from a new window is listed and does not fail, and its empty window is never busy', async (t) => {
+  const { origin } = await portal(t);
+  const { context, observation } = await observed(t, origin, { busySelectors: ['.loading'] });
+  const page = await openPage(context, observation, origin + '/files');
+  const opened = context.waitForEvent('page', { timeout: 0 });
+  await page.getByRole('link', { name: 'Orders' }).click();
+  await opened;
+  assert.equal((await observation.settle(settling)).settled, true);
+  const result = await observation.result();
+  assert.equal(result.passed, true, JSON.stringify(result));
+  assert.deepEqual(
+    result.pages.map(({ url, downloads }) => [url, downloads.length]),
+    [
+      [origin + '/files', 0],
+      [origin + '/orders.csv', 1],
+    ],
+  );
 });
 
 test('a page whose renderer crashed fails, and the observation still settles and closes', async (t) => {
