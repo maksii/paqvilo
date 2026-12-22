@@ -1,7 +1,7 @@
 // @test-kind security: Local masked-column confidentiality: TDS applies the Web API operand rule (0x80041155); no native parity claim.
-// A column the caller reads masked (column security with a masking rule, no CanReadUnmasked) is never a filter, join,
-// grouping, distinct, order or aggregate operand on either endpoint, so a right and a wrong guess of the clear value answer
-// alike. COUNT only counts presence; the select list shows the masked value. Invented schema, loopback only.
+// A column the caller reads masked (column security with a masking rule, no CanReadUnmasked) is never a filter operand on
+// either endpoint, nor a join, grouping, distinct, order or aggregate operand in SQL, so a right and a wrong guess of the
+// clear value answer alike. The order and the groups of the Web API are recorded: masking-recorded.test.mjs. COUNT only counts presence; the select list shows the masked value. Invented schema, loopback only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeBatch } from '../lib/dataverse-tds-sql-eval.mjs';
@@ -132,8 +132,6 @@ test('a masked column is refused as an operand alike on the Web API and TDS; a r
     for (const query of [
       (guess) => `x_items?$filter=x_secret eq '${guess}'`,
       (guess) => `x_items?$filter=startswith(x_secret,'${guess.slice(0, 3)}')`,
-      () => 'x_items?$orderby=x_secret',
-      () => 'x_items?$apply=groupby((x_secret))',
     ]) {
       const right = await call('customizer', 'GET', query(SECRET));
       const wrong = await call('customizer', 'GET', query('WRONG-GUESS-00'));
@@ -167,7 +165,8 @@ test('a masked column is refused as an operand alike on the Web API and TDS; a r
   }
 });
 
-// A masking rule applies to text and numbers (Microsoft Learn, "Create and manage masking rules").
+// The caller may read the columns, not their unmasked values: an administrator reads stored values through SQL. The links of
+// x_rate and x_total come from data that no write checked, because Dataverse links no rule to a decimal or money column.
 test('a masked number is masked text on the Web API and TDS, also beside a value of another type', async () => {
   const certificate = createSelfSignedCertificate();
   const id = (n) => `77777777-7777-4777-8777-00000000000${n}`;
@@ -181,7 +180,7 @@ test('a masked number is masked text on the Web API and TDS, also beside a value
   const MASKED = { x_qty: '***45', x_rate: '***.45', x_total: '***.65', x_big: '****56' };
   const harness = await startSecuredOrganization({
     envPrefix: 'PAQ_TDS_MASKED_NUMBERS',
-    apps: { admin: APPS.admin },
+    apps: { admin: APPS.admin, customizer: APPS.customizer },
     tls: certificate,
     mappings: {
       x_bill: {
@@ -212,13 +211,35 @@ test('a masked number is masked text on the Web API and TDS, also beside a value
         attributelogicalname,
         maskingruleid: { id: id(2), logical_name: 'maskingrule' },
       }));
+      const reader = tables.systemuser.find(
+        (row) => String(row.applicationid ?? '').toLowerCase() === APPS.customizer.appId,
+      );
+      const profile = { id: id(7) };
+      tables.fieldsecurityprofile.push({ fieldsecurityprofileid: profile.id, name: 'Invented' });
+      tables.systemuserprofiles.push({
+        systemuserprofileid: id(8),
+        systemuserid: { id: reader.systemuserid },
+        fieldsecurityprofileid: profile,
+      });
+      for (const [n, attributelogicalname] of Object.keys(fields).entries())
+        tables.fieldpermission.push({
+          fieldpermissionid: `77777777-7777-4777-8777-00000000001${n}`,
+          fieldsecurityprofileid: profile,
+          entityname: 'x_bill',
+          attributelogicalname,
+          canread: 4,
+          cancreate: 0,
+          canupdate: 0,
+          canreadunmasked: 0,
+        });
     });
-    const read = async (query) => (await harness.call('admin', 'GET', `x_bills?${query}`)).body.value[0];
+    const read = async (query, who = 'admin') => (await harness.call(who, 'GET', `x_bills?${query}`)).body.value[0];
     const shown = await read(`$select=${Object.keys(fields)}`);
+    assert.deepEqual(await read(`$select=${Object.keys(fields)}`, 'customizer'), shown);
     for (const [name, masked] of Object.entries(MASKED)) assert.equal(shown[name], masked, name);
     assert.equal((await read('$select=x_total&UnMaskedData=true')).x_total, 987.65);
 
-    ({ client } = await tdsLogin(harness.transport.tdsPort, harness.tokens.admin, certificate.cert));
+    ({ client } = await tdsLogin(harness.transport.tdsPort, harness.tokens.customizer, certificate.cert));
     for (const [name, masked] of Object.entries(MASKED))
       for (const expression of [name, `ISNULL(${name}, 0)`, `COALESCE(${name}, 0)`, `IIF(1 = 1, ${name}, 0)`]) {
         const reply = await tdsQuery(client, `SELECT ${expression} AS v FROM x_bill UNION ALL SELECT 5`);

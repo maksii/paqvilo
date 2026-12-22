@@ -245,14 +245,18 @@ test('a masked column on any of those paths, an order or an aggregate answers 40
   for (const [name, right, build] of GUESSES)
     assert.equal(await refused(build(right), right), await refused(build(WRONG), WRONG), name);
   await refused(linkOrder(false));
-  // Only filtering is documented; min/max/groupby over the clear value are assumed to be the same order and equality oracle.
+  // The minimum and maximum of a text are not recorded; they are assumed to be the same order oracle.
   for (const apply of [
     'aggregate(x_secret with max as m)',
     'aggregate(x_secret with min as m)',
-    'groupby((x_secret))',
     'groupby((x_name),aggregate(x_secret with max as m))',
   ])
     await refused(`/x_items?$apply=${q(apply)}`);
+  // Groups are answered with masked keys (recorded 2026-12-22, two runs: masking-recorded.test.mjs).
+  const grouped = await f.answer(`/x_items?$apply=${q('groupby((x_secret))')}`);
+  assert.equal(grouped.status, 200, grouped.body);
+  assert.match(grouped.body, /"x_secret":"\*+"/);
+  assert.equal(grouped.body.includes(SECRET), false);
   await refused(`/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`);
   await refused(`/x_items?$select=x_name&$expand=${q('x_item_children($select=x_name;$orderby=x_csecret)')}`);
   for (const xml of [

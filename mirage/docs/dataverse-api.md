@@ -1064,24 +1064,43 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     `api.records.projectRow(context, logical, row, { select, unmask, single })` applies the same projection outside the
     Web API.
   - **Masking.** A secured column with an `attributemaskingrule` reads masked for every principal, System Administrators
-    included: each match of the rule's regular expression becomes one `maskedcharacter`. The case-sensitive
+    included: each match of the rule's regular expression becomes one `maskedcharacter`. A masked whole number is a JSON
+    string, also when the rule matches nothing, and the Web API gives the same text as its formatted value (`1234` is
+    `"****"`, `-12` is `"-**"`). Null stays null. The case-sensitive
     `UnMaskedData=true` query option (SOAP: the `UnMaskedData` parameter) returns clear values when `CanReadUnmasked`
     allows it: All Records (3) on every read, One Record (1) on single-record reads. Other casings answer 400
     `0x80060888`; without the permission the read answers 200 masked. Rules run as JavaScript regular expressions; one
     that cannot compile reads null with `MASKING_RULE_UNSUPPORTED`. Audit details show masked values; unmasked reads
     write no audit row.
+  - **Linking a rule.** Text, multi-line text and whole number columns take a masking rule. A link to a money, decimal or
+    float column, or to another type, answers 400 `0x80040203`. A link of that kind that comes with data keeps the column
+    masked and is reported as `MASKING_RULE_COLUMN_TYPE`. In Dataverse, masking needs a
+    [managed environment](https://learn.microsoft.com/power-platform/admin/managed-environment-overview); any other
+    environment refuses every link with 400 `0x80048076`. Mirage does not simulate whether an environment is managed, so
+    check that before you deploy. Mirage does not import the masking rules of a Solution: it reports them as
+    `SOLUTION_MASKING_RULE_INVENTORY`. Add the `maskingrule` and `attributemaskingrule` rows as data.
+  - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
+    `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
   - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`
     with navigation paths and lambdas, `$expand` options, `$apply`, FetchXML conditions). Orders and joins read it as
     null, so a right and a wrong guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
     keep working.
-  - **Masked columns in queries.** A masked column the read does not unmask cannot be a filter, order, `groupby`,
-    `distinct` or aggregate operand (FetchXML `count`/`countcolumn` excepted) on any route: Web API, FetchXML, the local
-    organization service (`query()`, `fetch()`, connector List rows), `ExportRetainedData` and `ExecuteCosmosSqlQuery`
-    on `c.props.<column>`. These answer 400 `0x80041155` "Filtering on masked attributes without the read unmasked
-    column permission is not allowed." TDS applies the same rule and answers error 50000 with that message for a masked
-    column in `WHERE`, `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`,
-    `UNION` without `ALL`, or as an aggregate argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not).
-    The select list and `UNION ALL` show the masked value; a masked number is text (`nvarchar`) in TDS. A scalar
+  - **Masked columns in queries.** In the Web API, `$filter` on a masked column of the table needs `CanReadUnmasked` All
+    Records, with or without `UnMaskedData`, also beside `fetchXml`. It compares stored values, and the rows still show
+    masked ones. Without the permission it answers 400 `0x80041155` "Filtering on masked attributes without the read
+    unmasked column permission is not allowed."
+    `$orderby` on a column of the table sorts by stored values for every caller, so the order of masked rows tells
+    something about them. `$apply` groups by stored values and shows masked keys; `sum` and `max` of a whole number are
+    computed on stored values and masked as text, without a formatted value.
+  - Every other use of a masked column that the read does not unmask is refused with the same error: another aggregate
+    (`count` excepted), a filter, order or group through a navigation, an `$expand` option, a FetchXML condition, order,
+    group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows), `ExportRetainedData` and
+    `ExecuteCosmosSqlQuery` on `c.props.<column>`. How Dataverse answers these is not recorded.
+  - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
+    columns anywhere. How Dataverse answers other callers is not recorded. Mirage shows them the masked value, as text
+    (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,
+    `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`, `UNION` without `ALL`, or
+    as an aggregate argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not). A scalar
     subquery that returns a masked column compares the masked text, so a guess of the clear value matches no row.
   - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
     columns as null and masked columns masked.

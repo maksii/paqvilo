@@ -234,6 +234,27 @@ test('inventory folders are classified, existing kinds keep precedence and web r
     assert.ok(row.componentType === null || Number.isInteger(row.componentType), row.component);
 });
 
+test('masking rules of a Solution, also a link to a money column, are reported as not imported', async (t) => {
+  const root = await tempDir(t);
+  await writeTree(root, {
+    ...CLASSIC,
+    'maskingrules/x_Digits/maskingrule.xml':
+      '<maskingrule name="x_Digits"><maskedcharacter>*</maskedcharacter><regularexpression>[0-9]</regularexpression></maskingrule>',
+    'attributemaskingrules/x_amountrule/attributemaskingrule.xml':
+      '<attributemaskingrule uniquename="x_amountrule"><attributelogicalname>x_amount</attributelogicalname><entityname>x_item</entityname></attributemaskingrule>',
+  });
+  const scan = await scanSolutionSources([root]);
+  const found = scan.diagnostics.filter((item) => item.code === 'SOLUTION_MASKING_RULE_INVENTORY');
+  assert.deepEqual(found.map(({ component, names }) => [component, names]).sort(), [
+    ['attributemaskingrule', ['x_amountrule']],
+    ['maskingrule', ['x_Digits']],
+  ]);
+  for (const { message } of found)
+    assert.match(message, /reads its stored value here until the rows are added as data\.$/);
+  const data = await importSolutionData([root], { scan });
+  assert.equal(Object.hasOwn(data.mappings, 'attributemaskingrule'), false);
+});
+
 test('an unpacked classic Solution lists every inventory component with dependencies and never materialises rows', async (t) => {
   const root = await tempDir(t);
   await writeTree(root, CLASSIC);

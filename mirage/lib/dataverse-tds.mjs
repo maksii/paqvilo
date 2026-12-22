@@ -101,7 +101,9 @@ export function queryLimitMs(sql) {
   return hasLongRunShape(statements) ? TWO_MINUTES_MS : FIVE_MINUTES_MS;
 }
 
-async function readTdsRoute(url, { records, origin, user, identity }) {
+async function readTdsRoute(url, { records, origin, user, identity, readsClear }) {
+  // A System Administrator reads stored values through SQL, without asking (recorded 2026-12-22, two runs).
+  if (readsClear) url.searchParams.set('UnMaskedData', 'true');
   const route = parseDataverseRoute(url.pathname);
   if (!route || route.kind === 'unknown' || route.kind === 'invalid')
     throw new DataError(`Invalid object name '${url.pathname}'.`, 400, 'InvalidRoute');
@@ -139,15 +141,20 @@ async function scanTdsTable(catalog, logical, { columns, pushdown } = {}, contex
   return rows.map((formatted) => sqlRow(table, projectRow(table, null, formatted)));
 }
 
-// Column security as the Web API applies it to operands (api.fieldSecurity.maskedFor; TDS has no UnMaskedData): per table,
-// the catalog columns the caller reads masked or may not see, which the evaluator refuses as operands (0x80041155).
+const readsStoredValues = (fieldSecurity, user) => fieldSecurity?.isAdministrator?.(user) === true;
+
+// Column security as FetchXML applies it to operands (api.fieldSecurity.maskedFor): per table, the catalog columns the caller
+// reads masked or may not see, which the evaluator refuses as operands (0x80041155). An administrator reads none masked.
 function maskedColumnsOf(catalog, fieldSecurity, user) {
   const cache = new Map();
+  const view = { unmask: readsStoredValues(fieldSecurity, user), single: false };
   return (logical) => {
     if (!fieldSecurity?.maskedFor) return null;
     if (!cache.has(logical)) {
       const table = catalog.tables.get(logical);
-      const masked = table.columns.filter((c) => fieldSecurity.maskedFor(user, table.logicalName, attributeOf(c)));
+      const masked = table.columns.filter((c) =>
+        fieldSecurity.maskedFor(user, table.logicalName, attributeOf(c), view),
+      );
       cache.set(logical, new Set(masked.map((c) => c.name)));
     }
     return cache.get(logical);
@@ -288,7 +295,8 @@ export async function startDataverseTds({
     const identity = identityOf(user, appId);
 
     // One GET of an entity set as the caller; the record handlers apply every security rule.
-    const readContext = { records, origin, user, identity, apiVersion, controller };
+    const readsClear = readsStoredValues(fieldSecurity?.(), user);
+    const readContext = { records, origin, user, identity, apiVersion, controller, readsClear };
 
     // Tracing (D-R3-8): each statement is a root `http` span on host `tds`, named by its text with literals redacted; the
     // entity reads it makes are its children. At full the span keeps the text, the parameters and the result shape.

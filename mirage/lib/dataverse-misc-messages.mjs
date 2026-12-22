@@ -518,7 +518,8 @@ function readRows(api, ctx, logical) {
   api.principals.authorize({ user: ctx.user, entity: logical, operation: 'read', mapping });
   const readable = api.principals.readFilter({ user: ctx.user, entity: logical, mapping });
   const rows = api.store.rows(logical, ctx.identity).filter((row) => !readable || readable(row));
-  return api.fieldSecurity?.maskAll ? api.fieldSecurity.maskAll(ctx.user, logical, rows) : rows;
+  const view = { unmask: false, single: false };
+  return api.fieldSecurity?.maskAll ? api.fieldSecurity.maskAll(ctx.user, logical, rows, { view }) : rows;
 }
 
 // A subject given as a GUID or as an object (or JSON text) with subjectid.

@@ -534,8 +534,9 @@ secured file or image column's file (`<column>_name`; `<column>id`, `<column>_ur
 column security.
 
 A portal read that filters, orders, groups, aggregates or asks distinct rows over a secured column the reading principal
-reads masked is refused with the Dataverse error `0x80041155` (filtering on masked attributes), the refusal Mirage's
-Dataverse Web API gives a read without unmasked data. This applies to the portal Web API (`$filter`, `$orderby`,
+reads masked is refused with the Dataverse error `0x80041155` (filtering on masked attributes). The Dataverse Web API
+itself answers `$orderby` and some `$apply` queries over such a column
+([masked columns in queries](dataverse-api.md)); the portal's answers are not recorded. This applies to the portal Web API (`$filter`, `$orderby`,
 `$apply`, `$expand` options and `fetchXml`), Liquid `fetchxml`, lists and search. The portal Web API answers it as 400
 `9004010D` with the Dataverse code in `innererror` when `Webapi/error/innererror` is on. A column security profile's
 Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A condition or an
