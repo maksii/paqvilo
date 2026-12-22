@@ -176,6 +176,16 @@ export function fieldKind(definition) {
   if (kind === 'number' && Array.isArray(definition.options)) return 'choice';
   return kind;
 }
+/**
+ * Whether the Web API reads a column as the lookup property `_name_value`: a lookup, or a column without a type that a
+ * single-valued relationship reads. A uniqueidentifier column keeps its own name whatever relationship reads it (Learn,
+ * Web API appointment EntityType: seriesid and stageid are Edm.Guid properties, not lookup properties).
+ */
+export function isLookupProperty(mapping, name, definition) {
+  const kind = fieldKind(definition);
+  if (kind === 'lookup' || kind === 'guid') return kind === 'lookup';
+  return Object.values(mapping.relationships ?? {}).some((rel) => rel.many === false && rel.from === name);
+}
 /** The type of a managed property column, and the types of its members. */
 export const MANAGED_TYPE = 'Microsoft.Dynamics.CRM.BooleanManagedProperty';
 export const MANAGED_MEMBERS = new Map([

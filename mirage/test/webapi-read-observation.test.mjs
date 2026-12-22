@@ -23,7 +23,7 @@ function fixture() {
   });
   return store;
 }
-async function request(store, path, headers = {}, observed) {
+async function request(store, path, headers = {}, observed, settings = {}) {
   const events = [],
     res = {
       headersSent: false,
@@ -39,7 +39,7 @@ async function request(store, path, headers = {}, observed) {
   await handleWebApi({ method: 'GET', headers }, res, url, {
     store,
     identity: { contactId: recordId, roles: ['Reader'] },
-    portal: { observed, settings: { 'Webapi/widget/enabled': 'true', 'Webapi/widget/fields': 'title' } },
+    portal: { observed, settings: { 'Webapi/widget/enabled': 'true', 'Webapi/widget/fields': 'title', ...settings } },
     origin: url.origin,
     origins: [url.origin],
     json(out, status, body, headers) {
@@ -415,4 +415,53 @@ test('observed FetchXML applies structural order to the row and omits empty cont
   const count = await read('<attribute name="title" alias="n" aggregate="countcolumn"/>', true);
   assert.equal(count.value[0].n, 1);
   assert.equal(count['@odata.context'], root);
+});
+
+// @test-kind compatibility: Microsoft Learn, Web API entity types: a uniqueidentifier column with a relationship (stageid) is an Edm.Guid property, not a lookup property
+test('the portal Web API names a uniqueidentifier column the same in every read, whatever relationship reads it', async () => {
+  const store = fixture();
+  const parent = '20000000-0000-0000-0000-000000000001';
+  Object.assign(store.state.mappings.widget, {
+    fields: { title: { type: 'string' }, groupkey: { dataverseType: 'uniqueidentifier' } },
+    relationships: { group_nav: { entity: 'group', from: 'groupkey', to: 'groupid', many: false } },
+  });
+  store.state.mappings.group = {
+    entitySet: 'groups',
+    idColumn: 'groupid',
+    nameColumn: 'title',
+    fields: { title: { type: 'string' } },
+    relationships: { group_widgets: { entity: 'widget', from: 'groupid', to: 'groupkey', many: true } },
+  };
+  store.state.tables.group = [{ groupid: parent, title: 'Contoso', versionnumber: 1 }];
+  store.state.tables.widget = [
+    { widgetid: recordId, title: 'First', groupkey: parent, versionnumber: 1 },
+    { widgetid: recordId.replace(/1$/, '2'), title: 'Second', versionnumber: 1 },
+  ];
+  store.state.permissions.push({ entity: 'group', scope: 'global', operations: ['read'], roles: ['Reader'] });
+  const settings = {
+    'Webapi/widget/fields': 'title,groupkey',
+    'Webapi/group/enabled': 'true',
+    'Webapi/group/fields': 'title',
+  };
+  const xml =
+    '<fetch><entity name="widget"><attribute name="title"/><attribute name="groupkey"/><order attribute="title"/></entity></fetch>';
+  for (const query of [
+    'widgets?$select=title,groupkey&$orderby=title',
+    'widgets?$orderby=title',
+    `widgets?fetchXml=${encodeURIComponent(xml)}`,
+  ]) {
+    const [response, { body }] = await request(store, `/_api/${query}`, {}, undefined, settings);
+    assert.equal(response.status, 200, `${query}: ${JSON.stringify(body)}`);
+    assert.deepEqual(
+      body.value.map((row) => row.groupkey ?? null),
+      [parent, null],
+      query,
+    );
+    assert.doesNotMatch(JSON.stringify(body), /_groupkey_value/, query);
+  }
+  const expand = 'groups?$select=title&$expand=group_widgets($select=title;$top=1;$orderby=title)';
+  const [response, { body }] = await request(store, `/_api/${expand}`, {}, undefined, settings);
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.value[0].group_widgets[0].title, 'First');
+  assert.doesNotMatch(JSON.stringify(body), /_groupkey_value/);
 });

@@ -47,7 +47,7 @@ import {
   webApiFetchPolicy,
   webApiPolicy,
 } from './webapi-policy.mjs';
-import { entitySetOwner, fieldKind, GUID_PATTERN, own } from './dataverse-values.mjs';
+import { entitySetOwner, fieldKind, GUID_PATTERN, isLookupProperty, own } from './dataverse-values.mjs';
 import {
   contentDisposition,
   fileColumnDisposition,
@@ -2085,10 +2085,7 @@ function fillDeclaredColumns(t, out, policy, mapping) {
     if ((rel && !(rel.many === false && rel.from === physical)) || physical === mapping.idColumn) continue;
     const definition = t.store.fieldDefinition(mapping.logicalName, physical, t.deps.metadata);
     if (!definition) continue;
-    const lookup =
-      lookupName ||
-      fieldKind(definition) === 'lookup' ||
-      Object.values(mapping.relationships ?? {}).some((rel) => rel.many === false && rel.from === physical);
+    const lookup = lookupName || isLookupProperty(mapping, physical, definition);
     const key = lookup ? `_${physical}_value` : physical;
     if (own(out, key) || own(out, physical) || !policy.allowed(key)) continue;
     out[key] = null;
@@ -2225,10 +2222,7 @@ export function collectionBody(t, mapping, params, result, value, paging) {
 /** Web API property name of a table column: lookups read as _x_value. */
 function propertyName(mapping, name, definition) {
   if (/^_.+_value$/.test(name)) return name;
-  const lookup =
-    fieldKind(definition) === 'lookup' ||
-    Object.values(mapping.relationships ?? {}).some((rel) => rel.many === false && rel.from === name);
-  return lookup ? `_${name}_value` : name;
+  return isLookupProperty(mapping, name, definition) ? `_${name}_value` : name;
 }
 /**
  * A select-less collection read reads the configured columns in list order and is refused at the first one the list
@@ -2575,6 +2569,28 @@ function applyContextParams(policy, result) {
 }
 
 /**
+ * A child row's lookup to the parent it is expanded from, with its annotations; a uniqueidentifier column that names the
+ * parent is a plain property without them. Answers the property's name and what the child carries.
+ */
+async function parentReference(t, mapping, target, rel, parentId) {
+  if (fieldKind(t.store.fieldDefinition(target.logicalName, rel.to, t.deps.metadata)) === 'guid')
+    return { name: rel.to, values: { [rel.to]: parentId } };
+  const relationships = Object.entries(target.relationships ?? {});
+  const navigation = relationships.find(([, item]) => item.many === false && item.from === rel.to)?.[0] ?? rel.to;
+  const parent = mapping.nameColumn
+    ? await t.store.get(mapping.logicalName, parentId, { admin: true }, { awaitIo: true })
+    : null;
+  const name = `_${rel.to}_value`;
+  const values = {
+    [`${name}@OData.Community.Display.V1.FormattedValue`]: parent?.[mapping.nameColumn] ?? null,
+    [`${name}@Microsoft.Dynamics.CRM.associatednavigationproperty`]: navigation,
+    [`${name}@Microsoft.Dynamics.CRM.lookuplogicalname`]: mapping.logicalName,
+    [name]: parentId,
+  };
+  return { name, values };
+}
+
+/**
  * A collection read's expanded collection-valued navigation, as Dataverse answers it: each child row carries the parent
  * lookup with its formatted value, navigation and table annotations, and the expansion carries
  * <navigation>@odata.nextLink to the navigation of that parent (hosted session F1, API-02b, two runs, with and without
@@ -2588,20 +2604,11 @@ async function linkExpandedCollections(t, mapping, row, specs) {
     if (!rel || rel.many === false || rel.intersect || !rel.to || !Array.isArray(children)) continue;
     const target = t.store.resolveMapping(rel.entity);
     const parentId = row[mapping.idColumn];
-    const navigation =
-      Object.entries(target.relationships ?? {}).find(([, item]) => item.many === false && item.from === rel.to)?.[0] ??
-      rel.to;
-    const parent = mapping.nameColumn
-      ? await t.store.get(mapping.logicalName, parentId, { admin: true }, { awaitIo: true })
-      : null;
-    const lookup = `_${rel.to}_value`;
+    const { name, values } = await parentReference(t, mapping, target, rel, parentId);
     for (const [index, child] of children.entries()) {
       if (!child || typeof child !== 'object') continue;
-      delete child[lookup];
-      child[`${lookup}@OData.Community.Display.V1.FormattedValue`] = parent?.[mapping.nameColumn] ?? null;
-      child[`${lookup}@Microsoft.Dynamics.CRM.associatednavigationproperty`] = navigation;
-      child[`${lookup}@Microsoft.Dynamics.CRM.lookuplogicalname`] = mapping.logicalName;
-      child[lookup] = parentId;
+      delete child[name];
+      Object.assign(child, values);
       children[index] = t.formatter.orderEntity(child, target);
     }
     // In the request's order (dec17-portal r10-spare-expand-ab-1797681411644 and r10-spare-expand-enabled-ab-1797681833660

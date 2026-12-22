@@ -462,7 +462,8 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   `OrganizationDetail`, `RolePrivilege` and `RetrieveMetadataChanges` and a single `ownerid` navigation typed
   `principal`. `ownerid` and customer columns are `LookupAttributeMetadata` with `AttributeType` `Owner` or `Customer`.
   The default HTTP `$metadata` response includes alternate keys declared by the model. A lookup in a key uses
-  its `_<column>_value` property path. File and image properties use `Edm.Binary`. A user-local timestamp
+  its `_<column>_value` property path. A `uniqueidentifier` column with a relationship, such as `seriesid` or `stageid`,
+  is a plain `Edm.Guid` property and keeps its name in every read, also in the portal Web API. File and image properties use `Edm.Binary`. A user-local timestamp
   displayed as a date still uses `Edm.DateTimeOffset`.
   `OwnershipType` is `UserOwned`, `OrganizationOwned` or `BusinessOwned` (the security tables).
 - `EntityDefinitions` carries `Privileges` (`SecurityPrivilegeMetadata`: the table's rights as the seeded `privilege`
@@ -736,18 +737,42 @@ else the default refusal. Several response shapes and error codes are local choi
 ### Scheduling
 
 `Book`, `Reschedule`, `Validate`, `AddRecurrence`, `CreateInstance`, `CreateException`, `DeleteOpenInstances`,
-`QuerySchedule`, `Search` and `ExpandCalendar` work on the stored appointments, series and calendars. The platform's own
-answers for most of them are not recorded; these rules are local choices:
+`QuerySchedule`, `Search` and `ExpandCalendar` work on the stored appointments, series and calendars.
+
+These answers are as recorded on an organization without the Dynamics 365 scheduling apps:
+
+- `Book` answers `ValidationSuccess` true, the ID and a null `TraceInfo`. An appointment without times is refused with
+  400 `0x80040275`, one that ends before it starts with 400 `0x80040203`. Without an end it ends at its start.
+- `Book` finds no conflicts, not even for a required attendee who is busy at that time.
+- `Reschedule` of a series with new times or a new pattern makes its instances again, with new IDs:
+  - When the whole series lies ahead, every instance is deleted, moved, completed and canceled ones too.
+  - When the series has begun, its finished instances keep their ID, times and state and move to a second series, which
+    is canceled. Every other instance is deleted. The original series then gets instances from its first day, past days
+    included.
+- `Reschedule` of a series with only a new subject or other text writes it to the series and its plain instances. An
+  exception, such as an instance that was moved on its own, keeps its own.
+- `DeleteOpenInstances` keeps an instance only when it ends at or before `SeriesEndDate` and deletes every other one,
+  whatever its state. `StateOfPastInstances` 1 completes the open and Busy instances that stay, 2 cancels them, and any
+  other number leaves them as they are. The series is canceled, and its `effectiveenddate` is the end of the last
+  instance that stays.
+
+These rules are local choices, because the platform's answers are not recorded:
 
 - A person is busy at each open or scheduled appointment and series that names them as attendee, organizer or resource.
   The owner and the regarding record of an appointment do not attend it. A series is checked at its first occurrence.
-- `Book` and `Reschedule` read the `Target`: its columns, its times and its parties (`appointment_activity_parties`). A
-  conflict answers 200 with `ValidationSuccess` false and writes nothing; `Book` with an ID in use answers 412. Over
-  SOAP the parties are the SDK's party lists (`requiredattendees`, `optionalattendees`, `organizer`, `resources`); a list
-  replaces the parties of its own type only.
-- `Reschedule` of a series (`starttime`, `endtime`) moves its open instances with it. An instance that was moved on its
-  own, is an exception or is closed keeps its time.
+- `Reschedule` and `Validate` find no conflicts either. An organization with the `commitment` table (the scheduling apps)
+  has them: `Book` and `Reschedule` then answer 200 with `ValidationSuccess` false and write nothing, and `Validate`
+  reports them.
+- `Book` and `Reschedule` read the `Target`: its columns, its times and its parties (`appointment_activity_parties`).
+  `Book` with an ID in use answers 412. Over SOAP the parties are the SDK's party lists (`requiredattendees`,
+  `optionalattendees`, `organizer`, `resources`); a list replaces the parties of its own type only.
+- A new series has no instances until `CreateInstance`, `Reschedule` or `DeleteOpenInstances` makes them. `Reschedule`
+  makes those of the last `pastexpansionwindow` months (3 when the organization row has no value) and the next
+  `recurrenceexpansionsynchcreatemax` ones (15). `CreateInstance` makes later ones, and none for a canceled series.
+- An occurrence that `CreateException` deleted (`IsDeleted` true) is not made again. A `DELETE` of the instance leaves no
+  mark on the series, so the occurrence can be made again.
 - A message changes only rows its caller could change directly. One refused instance leaves the whole series unchanged.
+- A plug-in cannot send these messages through `IOrganizationService.Execute`; the call fails with an explicit error.
 - Calendar rules repeat daily or weekly. Their hours follow the clock of the rule's time zone, and a night shift that
   began before the requested window is included.
 

@@ -275,7 +275,8 @@ test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, Cr
   );
 });
 
-test('Book refuses a conflicting appointment without writing it, and an invalid time with 0x80060914', async () => {
+// @test-kind observation: the reversed time's error is recorded 2026-12-22, two runs; the conflict is Paqvilo's own model of the scheduling apps
+test('Book refuses a conflicting appointment without writing it, and a reversed time with 0x80040203', async () => {
   const t = await setup();
   const first = await action(t.api, 'Book', {
     user: t.admin,
@@ -319,8 +320,20 @@ test('Book refuses a conflicting appointment without writing it, and an invalid 
       user: t.admin,
       body: { subject: 'Reversed', scheduledstart: '2026-11-21T11:00:00Z', scheduledend: '2026-11-21T10:00:00Z' },
     }),
-    scheduling,
+    (e) =>
+      e.status === 400 &&
+      e.details?.innerCode === '0x80040203' &&
+      e.message === 'scheduled start must be less than or equal to scheduled end',
   );
+  // A series without times keeps the documented scheduling error.
+  const Target = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.recurringappointmentmaster',
+    subject: 'No times',
+    recurrencepatterntype: 0,
+    interval: 1,
+    patternendtype: 1,
+  };
+  await assert.rejects(action(t.api, 'Book', { user: t.admin, body: { Target } }), scheduling);
 });
 
 test('Book keeps the parties of a same-ID email out of appointment scheduling', async () => {
