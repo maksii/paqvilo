@@ -8,11 +8,9 @@ import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs'
 import { requestChunks } from './http-body.mjs';
 import { releaseBody } from './storage-provider.mjs';
 
-export const xmlText = (value) =>
-  String(value).replace(
-    /[&<>"]/g,
-    (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[character],
-  );
+// A parser reads a raw carriage return as a line feed, so one that belongs to the text is a character reference (XML 1.0, 2.11).
+const REFERENCES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\r': '&#xD;' };
+export const xmlText = (value) => String(value).replace(/[&<>"\r]/g, (character) => REFERENCES[character]);
 /** `<name>text</name>`; children (already XML) come from an array. */
 export function xml(name, content) {
   const inner = Array.isArray(content) ? content.join('') : xmlText(content ?? '');
@@ -103,6 +101,15 @@ async function stream(res, body) {
   }
   res.end();
 }
+/**
+ * A header value Node can send: it writes one byte per character, so a text with a character above U+00FF goes out as UTF-8.
+ * Other text, in Latin-1 or already encoded, keeps its bytes.
+ */
+export const headerText = (value) =>
+  /[\u0100-\uffff]/.test(String(value)) ? Buffer.from(String(value), 'utf8').toString('latin1') : value;
+// Released Azure clients for Node.js do not decode character references (azure-sdk-for-js issue 40799): the text would hold
+// `&#xD;` itself. They get the raw character, which they read as a line feed.
+const readsReferences = (req) => !/\bazsdk-js-/i.test(req.headers['user-agent'] ?? '');
 async function writeReply(req, res, reply) {
   try {
     await write(req, res, reply);
@@ -111,9 +118,10 @@ async function writeReply(req, res, reply) {
   }
 }
 async function write(req, res, { status, headers = {}, body = null, reason }) {
-  for (const [name, value] of Object.entries(headers)) if (value != null) res.setHeader(name, value);
+  for (const [name, value] of Object.entries(headers)) if (value != null) res.setHeader(name, headerText(value));
   res.statusCode = status;
   if (reason) res.statusMessage = reason.replace(/[^\x20-\x7e]/g, ' ');
+  if (typeof body === 'string' && !readsReferences(req)) body = body.replaceAll(REFERENCES['\r'], '\r');
   if (typeof body === 'string' || Buffer.isBuffer(body)) {
     res.setHeader('content-length', Buffer.byteLength(body));
     return void res.end(body);

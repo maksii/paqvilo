@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runStorageContract } from '../testing.mjs';
-import { ProviderError, assertProvider } from '../lib/storage-provider.mjs';
+import { ProviderError, assertProvider, guardProvider } from '../lib/storage-provider.mjs';
 import { createLocalDiskStorage } from '../lib/storage-local-disk.mjs';
 import { createMemoryStorage } from '../lib/storage-memory.mjs';
 import { fixedClock } from '../lib/runtime-clock.mjs';
@@ -111,4 +111,39 @@ test('local-disk enforces maxBytes as TooLarge without publishing a partial obje
   );
   assert.equal(await storage.head('x/big'), null);
   assert.deepEqual(await fs.readdir(path.join(root, 'tmp')), []);
+});
+
+test('deleteMany removes keys with one index write, keeps shared bytes and is tracked until close', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'storage-local-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const storage = createLocalDiskStorage({ root });
+  ownedFixture(t).add(() => storage.close());
+  const deletes = [];
+  const counters = { increment: (name, by) => name.endsWith('.deletes') && deletes.push(by) };
+  const guarded = guardProvider(storage, { counters: () => counters });
+  for (const [key, body] of Object.entries({ 'x/1': 'same', 'x/2': 'same', 'x/3': 'own', 'y/1': 'same' }))
+    await guarded.put(key, Buffer.from(body));
+  await guarded.put('x/4', Buffer.from('staged'), { blockId: 'a' });
+  const items = (...keys) => keys.map((key) => ({ key }));
+  await assert.rejects(guarded.deleteMany(items('x/1', '../x')), { code: 'InvalidKey' });
+  assert.ok(await guarded.head('x/1'), 'a refused key deletes nothing');
+  assert.deepEqual(await guarded.deleteMany(items('x/1', 'x/2', 'x/3', 'x/4', 'x/none')), ['x/1', 'x/2', 'x/3']);
+  assert.deepEqual(deletes, [3]);
+  assert.deepEqual(
+    (await guarded.list('')).items.map(({ key }) => key),
+    ['y/1'],
+  );
+  assert.equal((await fs.readdir(path.join(root, 'objects'))).length, 1);
+  assert.deepEqual(await fs.readdir(path.join(root, 'staging')), [], 'uncommitted blocks go too');
+  await storage.put('y/2', Buffer.from('staged'), { blockId: 'a' });
+  assert.deepEqual(await guarded.deleteMany([{ key: 'y/2', ifMatch: '"other"' }]), []);
+  assert.equal((await fs.readdir(path.join(root, 'staging'))).length, 1, 'a failed condition deletes nothing');
+  const last = storage.deleteMany(items('y/1', 'y/2'));
+  await storage.close();
+  assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(path.join(root, 'index.json'), 'utf8')).entries), []);
+  assert.deepEqual(await last, ['y/1']);
+  assert.deepEqual(await fs.readdir(path.join(root, 'staging')), []);
+  assert.equal(guardProvider(createMemoryStorage()).deleteMany, undefined, 'optional: callers fall back to delete');
+  assert.throws(() => assertProvider({ ...storage, deleteMany: true }), /deleteMany must be a function/);
+  assert.throws(() => assertProvider({ ...storage, putMany: true }), /putMany must be a function/);
 });

@@ -55,8 +55,21 @@ Mirage does not send replies automatically. The connector has no topic actions, 
 
 The local bus retains the fields across retries and dead-lettering. The administration preview masks credential text
 in these fields. The emulator uses the corresponding [AMQP properties](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messages-payloads),
-including the subject for `label`. Supply printable ASCII for `contentType`. The connector passes `ContentData` through
-as supplied, without base64 conversion.
+including the subject for `label`. Supply printable ASCII for `contentType`.
+
+The connector uses the local bus, also when another provider is configured. Its `ContentData` is base64, as in Power
+Automate:
+
+- A flow reads the base64 of the exact body bytes, whoever sent the message. Use `base64ToString()` or `base64ToBinary()`.
+- A flow writes base64, for example with `base64()`. Receivers get the decoded bytes.
+- A file that another action answered, `{ "$content-type", "$content" }`, is sent as its bytes. Its content type is not
+  taken over: set `ContentType`.
+- Text that is not valid base64 is sent as it is. This keeps flows working that send plain text.
+- Some plain text is also valid base64, for example `test`. With a text, JSON or XML `ContentType` it stays text when its
+  decoded bytes are not UTF-8. Use `base64()` to be certain.
+
+Names of declared queues, topics and subscriptions are found in any letter case. Names that are not declared are kept as
+written.
 
 ## Service Bus emulator
 

@@ -81,6 +81,9 @@ export function assertProvider(provider) {
     fail('preflight must be a function when present');
   if (provider.readSync !== undefined && typeof provider.readSync !== 'function')
     fail('readSync must be a function when present');
+  for (const batch of ['putMany', 'deleteMany'])
+    if (provider[batch] !== undefined && typeof provider[batch] !== 'function')
+      fail(`${batch} must be a function when present`);
 }
 
 /** The default idle bound of a readiness probe: a provider that makes no progress for this long has given no answer. */
@@ -243,9 +246,9 @@ function mapError(error, id) {
 export function guardProvider(provider, { counters = () => null } = {}) {
   assertProvider(provider);
   const { id, operations } = provider.descriptor;
-  const call = async (operation, args) => {
-    if (!operations.includes(operation))
-      throw new ProviderError('Unsupported', `Storage provider '${id}' does not support ${operation}.`, {
+  const call = async (operation, args, declared = operation) => {
+    if (!operations.includes(declared))
+      throw new ProviderError('Unsupported', `Storage provider '${id}' does not support ${declared}.`, {
         provider: id,
       });
     try {
@@ -289,22 +292,15 @@ export function guardProvider(provider, { counters = () => null } = {}) {
   function* checkedKeys(items) {
     for (const item of items) yield { ...item, key: validateKey(item.key, id) };
   }
-  const batch = async (operation, items) => {
-    try {
-      return await provider[operation](items);
-    } catch (error) {
-      throw mapError(error, id);
-    }
-  };
   if (typeof provider.putMany === 'function')
     guarded.putMany = async (objects) => {
-      const stored = await batch('putMany', checkedKeys(objects));
+      const stored = await call('putMany', [checkedKeys(objects)], 'put');
       for (const { size } of stored) written(size);
       return stored;
     };
   if (typeof provider.deleteMany === 'function')
     guarded.deleteMany = async (items) => {
-      const deleted = await batch('deleteMany', [...checkedKeys(items)]);
+      const deleted = await call('deleteMany', [[...checkedKeys(items)]], 'delete');
       count('deletes', deleted.length);
       return deleted;
     };

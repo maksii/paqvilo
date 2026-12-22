@@ -162,7 +162,8 @@ function requestOf(args, defaultProtocol) {
   const port = options.port ? `:${options.port}` : '';
   const proxied = proxiedAddress(options);
   const url = new URL(`${protocol}//${host}${port}${proxied ? '/' : options.path || '/'}`);
-  return { url, proxied, options, callback: rest[0] };
+  // Options that are undefined or null still have their place before the callback.
+  return { url, proxied, options, callback: rest.find((item) => typeof item === 'function') };
 }
 
 const requests = { 'http:': http.request, 'https:': https.request };

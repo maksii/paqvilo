@@ -248,6 +248,7 @@ function attachFields({ value, raw }) {
     optional = (item) => (item ? encoded(item) : null);
   const [name, handle, role, sendSettle, receiveSettle, source, target] = value;
   const address = (terminus) => (terminus?.value?.[0] == null ? null : String(terminus.value[0]));
+  const filters = source?.value?.[7]; // a filter's value can be null, so its name decides
   return {
     name,
     handle,
@@ -261,6 +262,8 @@ function attachFields({ value, raw }) {
       settled: sendSettle === 1,
       source: address(source),
       target: address(target),
+      filters: filters && typeof filters === 'object' ? Object.keys(filters) : [],
+      coordinator: target?.descriptor === CODE.coordinator,
     },
   };
 }
@@ -385,7 +388,8 @@ class Connection {
 
 /**
  * Listens on a loopback address. mechanisms: SASL names; authenticate(mechanism, response) returns the connection's identity
- * or null; attach({ connection, sending, settled, source, target }) returns the link's handlers or throws an error of service-bus-errors.mjs:
+ * or null; attach({ connection, sending, settled, source, target, filters, coordinator }) returns the link's handlers or
+ * throws an error of service-bus-errors.mjs. filters are the names of the source's filters; coordinator marks a transaction controller.
  *   peer sends:    { maxMessageSize, receive(payload, format) → outcome or nothing (accepted) }
  *   peer receives: { settled, credit(drain), settle(context, state, rawState) → outcome }
  *   either:        { attached(link), close() }

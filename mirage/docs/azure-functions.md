@@ -100,8 +100,8 @@ In `runtime` mode, triggers receive what any part of the runtime sends, and outp
 start with the name of the function. The declaration owns filters, delivery counts and lock times, so `--to` and
 `--max-delivery-count` are refused. Messages survive a restart when the runtime has a state file.
 
-A flow's `ContentData` arrives as the flow sends it. The local connector does not decode base64, which Azure does. A plug-in's
-post arrives as the JSON execution context.
+A flow's `ContentData` arrives as the bytes that its base64 stands for, see
+[queue message fields](messaging-and-outbox.md#queue-message-fields). A plug-in's post arrives as the JSON execution context.
 
 The host renews message locks while a function runs, up to `maxAutoLockRenewalDuration` in `host.json` (5 minutes by
 default). At a stop, functions get 2 seconds to finish. The messages of functions that are still running then return to

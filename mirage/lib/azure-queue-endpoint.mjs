@@ -62,6 +62,18 @@ export function queueRoutes({ store, origin }) {
       { incremental: true, nested: true },
     );
   const stateOf = (section) => store.state.simulator?.[section] ?? {};
+  // Whether a request has anything to write. While a transaction is queued or running, a flow's for example, the answer can
+  // still change, so the look takes its place behind it. It commits nothing.
+  const look = async (fn) => {
+    const answer = () => fn(stateOf('azureQueues'), stateOf('azureQueueMetadata'));
+    if (!store.transactionPending()) return answer();
+    return store.transact(answer, {
+      nested: true,
+      skipSaveIfUnchanged: true,
+      cloneResult: false,
+      lazyReadSnapshot: true,
+    });
+  };
   const withMessages = (key, fn) =>
     change((queues) => {
       const now = store.clock.now();
@@ -113,7 +125,7 @@ export function queueRoutes({ store, origin }) {
       `<EnumerationResults ServiceEndpoint="${xmlText(origin())}/${account}/">${content.join('')}</EnumerationResults>`,
     );
   }
-  const create = (_request, key, req) => {
+  const create = async (_request, key, req) => {
     const metadata = metadataOf(req);
     const held = (queues, all) => {
       if (!Object.hasOwn(queues, key)) return null;
@@ -122,7 +134,7 @@ export function queueRoutes({ store, origin }) {
     };
     // Clients repeat this before they send; a queue that is there is not written again.
     return (
-      held(stateOf('azureQueues'), stateOf('azureQueueMetadata')) ??
+      (await look(held)) ??
       change((queues, all) => {
         const found = held(queues, all);
         if (found) return found;
@@ -168,7 +180,7 @@ export function queueRoutes({ store, origin }) {
       return messageList(201, [messageXml(row, { receipt, text: false })]);
     });
   }
-  function get({ query }, key) {
+  async function get({ query }, key) {
     const count = integerParameter(query, 'numofmessages', { min: 1, max: 32, fallback: 1 });
     if (query.get('peekonly') === 'true') {
       const now = store.clock.now();
@@ -180,7 +192,7 @@ export function queueRoutes({ store, origin }) {
     }
     const visibilitySeconds = seconds(query, 'visibilitytimeout', 30, 1);
     // An idle worker polls all the time: only a receive that changes something is a commit.
-    if (!receivable(existing(stateOf('azureQueues'), key), store.clock.now())) return messageList(200, []);
+    if (!(await look((queues) => receivable(existing(queues, key), store.clock.now())))) return messageList(200, []);
     return withMessages(key, (messages, now) =>
       messageList(
         200,
@@ -190,8 +202,8 @@ export function queueRoutes({ store, origin }) {
       ),
     );
   }
-  const clear = (_request, key) =>
-    existing(stateOf('azureQueues'), key).length
+  const clear = async (_request, key) =>
+    (await look((queues) => existing(queues, key).length))
       ? withMessages(key, (messages) => {
           messages.length = 0;
           return { status: 204 };

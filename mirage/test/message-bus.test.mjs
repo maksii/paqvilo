@@ -223,6 +223,40 @@ test('a receive that finds nothing to do commits nothing, however often it looks
   );
 });
 
+test('a receive behind a running transaction commits nothing when it finds nothing', async () => {
+  const { store, bus } = busFixture();
+  let commits = 0;
+  bus.onChange(() => (commits += 1));
+  const finish = Promise.withResolvers();
+  const running = store.transact(() => finish.promise);
+  const { revision } = store;
+  const waiting = [bus.receive('fx-orders'), bus.receive('fx-orders/$deadletterqueue')];
+  finish.resolve();
+  await running;
+  assert.deepEqual(await Promise.all(waiting), [[], []]);
+  assert.deepEqual([store.revision - revision, commits], [1, 0], 'the transaction itself only');
+});
+
+test('an expired message that was stored under another spelling of its queue leaves with the next receive', async () => {
+  const { store, bus, clock } = busFixture({
+    topology: messagingTopology({
+      local: { kind: 'local-queue', queues: { 'fx-kept': { deadLetterOnExpiration: true } } },
+    }),
+  });
+  await bus.send('fx-kept', { n: 1 }, { timeToLiveMs: 1000 });
+  const [first] = await bus.receive('fx-kept');
+  await bus.defer(first.lockToken);
+  await store.transact(() => {
+    store.state.tables[QUEUE_MESSAGE_TABLE][0].entity = 'FX-Kept';
+  });
+  clock.advance(1001);
+  assert.deepEqual(await bus.receive('fx-kept'), []);
+  assert.deepEqual(
+    bus.peek('fx-kept/$deadletterqueue').map(({ body }) => body.n),
+    [1],
+  );
+});
+
 test('a message that expired before its topic could pass it on is received from the dead-letter queue', async () => {
   const subscriptions = { kept: { deadLetterOnExpiration: true } };
   const { bus, clock } = busFixture({

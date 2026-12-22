@@ -105,7 +105,7 @@ export function createMessagingRoutes({ api, csrf }) {
         // ponytail: purge edits the local bus table directly; a pack bus without rows in this store needs its own purge operation.
         await api.store.transact(
           () => {
-            purged = removeMessageRows(api, deletion.entity);
+            purged = removeMessageRows(api, deletion.entity, messaging.bus.nameOf);
           },
           { incremental: true },
         );
@@ -167,7 +167,8 @@ async function handleMessagesGet(api, res, url, messaging) {
       provider = slash < 0 ? defaultId : path.slice(0, slash),
       queue = path.slice(slash + 1);
     const targetBus = Object.hasOwn(messaging.buses, provider) ? messaging.buses[provider] : null;
-    if (provider === defaultId || targetBus?.descriptor === localMessageBusDescriptor) names.add(queue);
+    if (provider === defaultId || targetBus?.descriptor === localMessageBusDescriptor)
+      names.add(bus.nameOf?.(queue) ?? queue);
     else external.set(path, { entity: queue, provider, management: 'external', stats: null });
   }
   const snapshot = bus.statsByEntity?.(names);
@@ -199,11 +200,12 @@ function prepareMessageDeletion(req, res, rest, messaging, csrf) {
   return { entity: segments.join('/') };
 }
 
-function removeMessageRows(api, entity) {
+// nameOf: the bus's spelling of an entity name, which it compares without case where the entity is declared.
+function removeMessageRows(api, entity, nameOf = String) {
   let purged = 0;
   const rows = api.store.state.tables?.[QUEUE_MESSAGE_TABLE] ?? [];
   for (let index = rows.length - 1; index >= 0; index -= 1)
-    if (rows[index].entity === entity) {
+    if (nameOf(rows[index].entity) === nameOf(entity)) {
       api.store.removeRow(QUEUE_MESSAGE_TABLE, rows, index);
       purged += 1;
     }

@@ -71,11 +71,18 @@ test('a refused checksum range of a blob leaves no open file', async (t) => {
 });
 
 test('a blob download whose header cannot be written leaves no open file', async (t) => {
-  const { blob } = await blobEndpoint(t);
+  const { blob, account, store } = await blobEndpoint(t);
   const closed = followHandles(t);
-  const name = encodeURIComponent('attachment; filename="Żółć.pdf"');
-  assert.notEqual((await blob('GET', `/docs/report.pdf?rscd=${name}`)).status, 200);
+  // No request can store a line break in a header, but a state file can hold one, and Node refuses to send it.
+  const entry = store.state.simulator.azureBlobs[`${account}/docs`].blobs['report.pdf'];
+  entry.metadata = { note: 'a\nb' };
+  assert.equal((await blob('GET', '/docs/report.pdf')).status, 500);
+  entry.metadata = {};
   assert.equal((await blob('GET', '/docs/report.pdf')).bytes.length, 5 * MB, 'the endpoint keeps serving');
+  // A header that the link sets is checked before the blob is opened. A name in any language is sent.
+  const link = (name) => blob('GET', `/docs/report.pdf?rscd=${encodeURIComponent(`attachment; filename="${name}"`)}`);
+  assert.equal((await link('a\nb.pdf')).status, 400);
+  assert.equal((await link('Żółć.pdf')).bytes.length, 5 * MB);
   await closed();
 });
 

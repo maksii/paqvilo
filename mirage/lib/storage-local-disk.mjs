@@ -429,7 +429,12 @@ export function createLocalDiskStorage({
           index.has(key) && (ifMatch === undefined || ifMatch === '*' || ifMatch === index.get(key).etag);
         const keys = [...new Set(wanted.filter(matches).map(({ key }) => key))];
         if (keys.length) await update(new Map(keys.map((key) => [key, null])));
-        for (const key of keys) await fs.rm(stagingDir(key), { recursive: true, force: true });
+        // As for delete(): uncommitted blocks go with or without a committed object, unless its condition failed.
+        const discarded = new Set([
+          ...keys,
+          ...wanted.filter((item) => item.ifMatch === undefined).map(({ key }) => key),
+        ]);
+        for (const key of discarded) await fs.rm(stagingDir(key), { recursive: true, force: true });
         return keys;
       });
     },

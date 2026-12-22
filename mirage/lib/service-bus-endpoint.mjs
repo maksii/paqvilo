@@ -24,6 +24,7 @@ export const SERVICE_BUS_KEY_NAME = 'RootManageSharedAccessKey';
 const MAX_MESSAGE_SIZE = 256 * 1024;
 const MAX_REQUEST_SIZE = 1024 * 1024; // a management request may carry a batch of scheduled messages
 const BATCH_FORMAT = 0x80013700; // one transfer whose data sections each hold a message
+const SESSION_FILTER = 'com.microsoft:session-filter';
 const CBS = '$cbs';
 const MANAGEMENT = '/$management';
 /** A management operation of this endpoint only: whether the entities named in the request have work left, in one reading. */
@@ -36,6 +37,8 @@ const missing = (path) =>
     'EntityNotFound',
     `The messaging entity '${path.slice(0, 200)}' could not be found. Declare it under providers.messaging.<id>.queues or .topics.`,
   );
+const unsupported = (feature) =>
+  new ServiceBusError('NotImplemented', `The local Service Bus endpoint does not support ${feature}.`);
 const invalid = (message) => new ServiceBusError('InvalidRequest', message);
 function sameText(a, b) {
   const left = Buffer.from(String(a)),
@@ -136,13 +139,15 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
       throw unauthorized('Unauthorized access. A token for this entity is required ($cbs put-token).');
   }
 
-  function attach({ connection, sending, settled, source, target }) {
+  function attach({ connection, sending, settled, source, target, filters, coordinator }) {
+    if (coordinator) throw unsupported('transactions');
     const { identity } = connection;
     const address = String((sending ? target : source) ?? '');
     const lower = resourcePath(address);
     if (lower === CBS || lower.endsWith(MANAGEMENT)) return requestLink({ identity, address: lower, sending, target });
     const entity = resolved(identity, address);
     if (sending) return senderLink(entity);
+    if (filters.includes(SESSION_FILTER)) throw unsupported('sessions');
     return receiverLink(entity, settled);
   }
   function resolved(identity, address) {
@@ -305,8 +310,7 @@ export async function startServiceBusEndpoint({ broker, key, clock = { now: Date
     });
     try {
       const operation = Object.hasOwn(OPERATIONS, request.operation) ? OPERATIONS[request.operation] : null;
-      if (!operation)
-        throw new ServiceBusError('NotImplemented', `The local endpoint does not support ${request.operation}.`);
+      if (!operation) throw unsupported(request.operation);
       const body = await operation(resolved(identity, path), request.body ?? {}, { ...request, identity });
       return answer(200, body);
     } catch (error) {

@@ -9,12 +9,15 @@ import { startEndpoints } from './azure-endpoints.mjs';
 const directory = await mkdtemp(path.join(os.tmpdir(), 'unread-body-child-'));
 const cleanups = [];
 const context = { after: (fn) => cleanups.push(fn) };
-const { blob } = await startEndpoints(context, { stateDirectory: directory });
+const { blob, account, store } = await startEndpoints(context, { stateDirectory: directory });
 await blob('PUT', '/docs?restype=container');
 await blob('PUT', '/docs/a.bin', { headers: { 'x-ms-blob-type': 'BlockBlob' }, body: Buffer.alloc(5 * 1024 * 1024) });
 const checked = { 'x-ms-range': 'bytes=0-5242879', 'x-ms-range-get-content-md5': 'true' };
 const refused = (await blob('GET', '/docs/a.bin', { headers: checked })).status;
-const unwritable = (await blob('GET', `/docs/a.bin?rscd=${encodeURIComponent('attachment; filename="Żółć"')}`)).status;
+const entry = store.state.simulator.azureBlobs[`${account}/docs`].blobs['a.bin'];
+entry.metadata = { note: 'a\nb' }; // Node refuses to send a header with a line break
+const unwritable = (await blob('GET', '/docs/a.bin')).status;
+entry.metadata = {};
 for (let i = 0; i < 20; i++) {
   globalThis.gc();
   await delay(20);

@@ -22,12 +22,16 @@ export function messagingTopology(settings = {}) {
         policies.set(`${name}/subscriptions/${id}`, { ...subscription, topic: name });
     }
   }
+  const declared = [...policies.keys(), ...topics.keys()];
+  const spelling = new Map(declared.map((name) => [name.toLowerCase(), name]));
   return {
     topics,
+    /** The declared spelling of a name, which Service Bus compares without case; an undeclared name as it is. */
+    nameOf: (entity) => spelling.get(entity.toLowerCase()) ?? entity,
     /** { maxDeliveryCount, lockDurationMs?, deadLetterOnExpiration?, duplicateDetection?, topic? } of a declared queue or subscription, else null. */
     policyOf: (entity) => policies.get(entity) ?? null,
     /** Declared queue, topic and subscription names. */
-    names: () => [...policies.keys(), ...topics.keys()],
+    names: () => declared,
   };
 }
 

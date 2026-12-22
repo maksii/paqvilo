@@ -1,6 +1,7 @@
 // AMQP 1.0 encoding of one Service Bus message, as the .NET SDK reads and writes it: a function parameter of type
 // ServiceBusReceivedMessage arrives as these bytes, and the local ServiceBusClient sends its messages as these bytes.
 // A decoded value keeps its AMQP type ({ type, value }), so an int property is still an int after a round trip.
+import { decimalText } from './amqp-client.mjs';
 
 const SECTIONS = { header: 0x70, deliveryAnnotations: 0x71, messageAnnotations: 0x72, properties: 0x73 };
 const APPLICATION_PROPERTIES = 0x74;
@@ -177,25 +178,16 @@ function timeSpanText(value) {
   const fractionPart = fraction ? '.' + String(fraction).padStart(7, '0') : '';
   return sign + dayPart + time + fractionPart;
 }
-/** decimal128 with a binary integer coefficient (IEEE 754), which the .NET client writes; null for NaN and infinity. */
-function decimalText(bytes) {
-  const bits = BigInt('0x' + bytes.toString('hex'));
-  const exponent = Number((bits >> 113n) & 0x3fffn) - 6176;
-  if (((bits >> 125n) & 3n) === 3n) return null;
-  const digits = String(bits & ((1n << 113n) - 1n));
-  const sign = bits >> 127n ? '-' : '';
-  if (exponent > 0) return `${sign}${digits}e${exponent}`;
-  const padded = digits.padStart(1 - exponent, '0');
-  const point = padded.length + exponent;
-  return sign + padded.slice(0, point) + (exponent ? '.' + padded.slice(point) : '');
+function decimalJson(bytes) {
+  const text = decimalText(bytes);
+  return /\d$/.test(text) ? JSON.rawJSON(text) : text;
 }
-// The constructors that are kept as bytes: char, decimal128 and uuid.
+// The constructors that are kept as bytes: char, the decimals and uuid.
 const RAW_JSON = {
   0x73: (bytes) => String.fromCodePoint(bytes.readUInt32BE(0)),
-  0x94: (bytes) => {
-    const text = decimalText(bytes);
-    return text === null ? 'NaN' : JSON.rawJSON(text);
-  },
+  0x74: decimalJson,
+  0x84: decimalJson,
+  0x94: decimalJson,
   0x98: (bytes) => bytes.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'),
 };
 // .NET types without an AMQP type of their own, as Azure.Messaging.ServiceBus describes them.

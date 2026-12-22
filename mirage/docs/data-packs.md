@@ -350,7 +350,8 @@ profiles:
   that ends in `.log` selects another file there. Each start begins a new file, and a file that reaches 10 MB starts
   again. `mirage start` and `mirage status` print the path, and `--json` has it in `startupPreset.companionLogs`.
   Declared and forwarded values, runtime credentials, keys of connection strings and common credential patterns are
-  masked. The addresses and IDs that Mirage assigns stay readable. A service may still print other private data, so check a
+  masked. The addresses and IDs that Mirage assigns stay readable, and so do declared and forwarded values of one or two
+  characters, such as `1`. A service may still print other private data, so check a
   log before you share it.
 - For startup troubleshooting, `captureStderr: true` includes up to
   five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
