@@ -56,6 +56,7 @@ import {
   fetchResultToSdkCollection,
   sdkReadColumns,
 } from './plugin-sdk-query.mjs';
+import { labelledSdkAnswer } from './plugin-sdk-labels.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { dateTimeBehavior } from './dataverse-values.mjs';
 import {
@@ -437,16 +438,47 @@ export async function readClrDependency(root, relative) {
   }
 }
 function readClrFileSync(file) {
+  return withClrFileSync(file, readClrBytesSync);
+}
+function withClrFileSync(file, use) {
   const fd = syncFs.openSync(file, 'r');
   try {
     const stat = syncFs.fstatSync(fd, { bigint: true }),
       named = syncFs.lstatSync(file, { bigint: true });
     if (named.isSymbolicLink() || !stat.isFile() || stat.size > CLR_FILE_LIMIT || !sameFile(stat, named))
       fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
-    return readClrBytesSync(fd);
+    return use(fd, stat);
   } finally {
     syncFs.closeSync(fd);
   }
+}
+const FILE_STATE = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
+const sameFileState = (a, b) => FILE_STATE.every((name) => a[name] === b[name]);
+// The coarsest file time in use (FAT) is 2 s: a file written that shortly before it was read can change again with the
+// same times.
+const FILE_TIME_STEP_NS = 2_000_000_000n;
+// A file system that reports no identity or change time cannot say that a file is unchanged.
+const isSettledFile = (stat, readAtNs) =>
+  stat.ino > 0n &&
+  stat.ctimeNs > 0n &&
+  [stat.mtimeNs, stat.ctimeNs].every((time) => time < readAtNs - FILE_TIME_STEP_NS);
+// The digests read for one owner (a runtime's file list, a pooled session), by path, with the file's state at that time.
+const clrDigests = new WeakMap();
+/** The SHA-256 of a file, read again only when the file system reports another state than when it was last read here. The
+ * change time is part of it, so a rewrite that restores the size and the modification time is read again. */
+function clrDigestSync(owner, file) {
+  if (!clrDigests.has(owner)) clrDigests.set(owner, new Map());
+  const known = clrDigests.get(owner);
+  return withClrFileSync(file, (fd, stat) => {
+    const last = known.get(file);
+    if (last && sameFileState(last.stat, stat)) return last.sha256;
+    const readAtNs = BigInt(Date.now()) * 1_000_000n,
+      sha256 = sha(readClrBytesSync(fd));
+    known.delete(file);
+    if (isSettledFile(stat, readAtNs) && sameFileState(stat, syncFs.fstatSync(fd, { bigint: true })))
+      known.set(file, { stat, sha256 });
+    return sha256;
+  });
 }
 // A snapshot whose host is not verified stopped is kept, and this note names it.
 function snapshotKeptNote(directory) {
@@ -2063,6 +2095,12 @@ function withRelatedEntities(method, captured, results) {
   return { ...results, BusinessEntity: { ...results.BusinessEntity, relatedEntities: related } };
 }
 
+const SDK_ROW_RESULTS = { Retrieve: 'BusinessEntity', RetrieveMultiple: 'BusinessEntityCollection' };
+function labelledResults(store, method, results) {
+  const key = SDK_ROW_RESULTS[method];
+  return key && results[key] ? { ...results, [key]: labelledSdkAnswer(store, results[key]) } : results;
+}
+
 function* sdkMethodSteps({ store, service, message, awaitIo }, namedResponse) {
   const args = message.arguments ?? [],
     method = message.method;
@@ -2074,7 +2112,7 @@ function* sdkMethodSteps({ store, service, message, awaitIo }, namedResponse) {
     ? yield captureSdkResponseAsync(store, method.toLowerCase(), entity, execute)
     : captureSdkResponse(store, method.toLowerCase(), entity, execute);
   const defaults = sdkMethodDefaults(method, captured.value),
-    results = withRelatedEntities(method, captured, captured.results ?? defaults);
+    results = labelledResults(store, method, withRelatedEntities(method, captured, captured.results ?? defaults));
   if (namedResponse) return sdkNamedResponse(method, results);
   // These defaults mirror the installed SDK response getters; original-DLL tests
   // qualify the missing-key behavior separately from native organization faults.
@@ -2367,7 +2405,11 @@ export function executeSdkFetch(store, xml, execute) {
   return answer;
 }
 
-function verifyClrRuntimeFiles(runtime) {
+/** Checks the prepared files, their sources and the host source. `read` answers the bytes too and hashes every file again,
+ * as a host start needs; a call in a running host hashes only a file whose state changed (clrDigestSync). */
+function verifyClrRuntimeFiles(runtime, { read }) {
+  const changed = () => fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
+  const digest = (file) => (read ? sha(readClrFileSync(file)) : clrDigestSync(runtime.files, file));
   if (
     path.relative(canonicalClrDirectorySync(runtime.directory), path.resolve(runtime.directory)) !== '' ||
     syncFs.readdirSync(runtime.directory).some((name) => !runtime.allowedFiles.includes(name))
@@ -2376,17 +2418,15 @@ function verifyClrRuntimeFiles(runtime) {
   const verified = [];
   for (const file of runtime.files) {
     canonicalClrDirectorySync(path.dirname(file.path));
-    const bytes = readClrFileSync(file.path);
-    if (sha(bytes) !== file.sha256)
-      fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
+    const bytes = read ? readClrFileSync(file.path) : null;
+    if ((bytes ? sha(bytes) : digest(file.path)) !== file.sha256) changed();
     if (file.sourcePath) {
       canonicalClrDirectorySync(path.dirname(file.sourcePath));
-      if (sha(readClrFileSync(file.sourcePath)) !== file.sha256)
-        fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
+      if (digest(file.sourcePath) !== file.sha256) changed();
     }
     verified.push({ name: path.basename(file.path), bytes, sha256: file.sha256, toolchain: file.toolchain === true });
   }
-  if (sha(readClrFileSync(hostSource)) !== runtime.provenance.hostSourceSha256)
+  if (digest(hostSource) !== runtime.provenance.hostSourceSha256)
     fail('CLR host source changed; restart to prepare the new host.', 'LocalPluginSourceChanged', 409);
   return verified;
 }
@@ -2399,7 +2439,8 @@ function* clrSteps(runtime, input, options) {
   const { diagnostic = () => {} } = options;
   options = { hostExitGuardMs: CLR_HOST_EXIT_GUARD_MS, ...options, diagnostic };
   clrTimeout(runtime.descriptor);
-  const verified = verifyClrRuntimeFiles(runtime);
+  const pooled = runtime.descriptor.persistentHost === true,
+    verified = verifyClrRuntimeFiles(runtime, { read: !pooled });
   const contextBytes = Buffer.byteLength(JSON.stringify(input));
   if (contextBytes > SANDBOX_MESSAGE_LIMIT)
     throw new DataError(
@@ -2408,7 +2449,7 @@ function* clrSteps(runtime, input, options) {
       'LocalPluginInputLimit',
       { innerCode: '0x80040216' },
     );
-  if (runtime.descriptor.persistentHost === true) return yield* executePooledClr(runtime, input, options, verified);
+  if (pooled) return yield* executePooledClr(runtime, input, options, verified);
   // The host starts from the runtime's own executable, verified above: a newly written executable image costs its first
   // execution (an on-access scan) on every call. The plug-in assembly loads from the call's snapshot. The SDK, which the
   // host itself loads from that runtime directory before any plug-in, is not copied; dependencies are, as a dependency
@@ -2513,7 +2554,7 @@ function pooledSnapshotIntact(session, verified) {
   try {
     return (
       syncFs.readdirSync(session.snapshot.directory).length === verified.length &&
-      verified.every((file) => sha(readClrFileSync(path.join(session.snapshot.directory, file.name))) === file.sha256)
+      verified.every((file) => clrDigestSync(session, path.join(session.snapshot.directory, file.name)) === file.sha256)
     );
   } catch {
     /* Best-effort diagnostics and teardown must not mask the primary plugin result. */
@@ -2540,7 +2581,8 @@ export function closeClrHostPool({ runtime, diagnostic = () => {}, hostExitGuard
  * A directory any of them shares (a shared preparer returns copies of one runtime) is kept, and its hosts with it, until
  * the last of them is released. A directory is removed only when it is a clr- child of the canonical cache root, and only
  * when its pooled hosts are verified stopped: otherwise the directory is kept and PLUGIN_CLR_CLEANUP is reported.
- * The hosts stop before this returns (a busy host throws); the returned promise settles once the directory is removed or
+ * The hosts stop before this returns (a busy host throws, unless `owner` is given: it then finishes the steps it runs and
+ * stops after the last one, and only then is the directory removed); the returned promise settles once the directory is removed or
  * its removal failed (reported as PLUGIN_CLR_CLEANUP), and never rejects. A removal a held file refuses is retried while
  * other work runs; refusals lasting CLR_RELEASE_HELD_NOTICE_MS are reported once as PLUGIN_CLR_CLEANUP_HELD. A caller that
  * must not wait (a request) passes `owner`, the runtime map the runtime left; the owner's close awaits settleClrReleases.
@@ -2557,7 +2599,7 @@ export function releaseClrRuntime(
     owner,
   } = {},
 ) {
-  const release = startRelease(runtime, { liveRuntimes, diagnostic, closeHostPool, removeDirectory, now });
+  const release = startRelease(runtime, { liveRuntimes, diagnostic, closeHostPool, removeDirectory, now, owner });
   if (owner) {
     if (!ownedReleases.has(owner)) ownedReleases.set(owner, new Set());
     const pending = ownedReleases.get(owner);
@@ -2566,10 +2608,37 @@ export function releaseClrRuntime(
   }
   return release;
 }
-function startRelease(runtime, { liveRuntimes, diagnostic, closeHostPool, removeDirectory, now }) {
-  if (liveRuntimes.some((other) => other.directory === runtime.directory)) return Promise.resolve();
+function startRelease(runtime, { liveRuntimes, owner, ...options }) {
   const directory = runtime.directory;
+  if (liveRuntimes.some((other) => other.directory === directory)) return Promise.resolve();
   if (releasedDirectories.has(directory)) return releasedDirectories.get(directory);
+  if (!owner || !pooledHosts.get(directory)?.active) return closeAndRemove(runtime, options);
+  // A step still runs in the host: it keeps its version, as natively, and the last one to return closes the host. Until
+  // then the directory is listed as released, so a new registration of the same bytes prepares its own.
+  const { promise, resolve } = Promise.withResolvers();
+  releasedDirectories.set(directory, promise);
+  const closeWhenIdle = () => {
+    const host = pooledHosts.get(directory);
+    if (host?.active) {
+      host.onIdle = closeWhenIdle;
+      return;
+    }
+    releasedDirectories.delete(directory);
+    try {
+      resolve(closeAndRemove(runtime, options));
+    } catch (error) {
+      reportSafely(options.diagnostic, {
+        code: 'PLUGIN_CLR_CLEANUP',
+        message: 'CLR host of a released runtime was not closed: ' + error.message,
+      });
+      resolve();
+    }
+  };
+  closeWhenIdle();
+  return promise;
+}
+function closeAndRemove(runtime, { diagnostic, closeHostPool, removeDirectory, now }) {
+  const directory = runtime.directory;
   const { allAbsenceVerified } = closeHostPool({ runtime, diagnostic });
   if (!allAbsenceVerified) {
     diagnostic({
@@ -2703,6 +2772,7 @@ function* executePooledClr(runtime, input, options, verified) {
   drainPooledSessions(options.diagnostic);
   let session = pooledHosts.get(key);
   if (!session) {
+    verified = verifyClrRuntimeFiles(runtime, { read: true });
     // ponytail: past 32 hosts an idle one is replaced; active hosts are bounded by the depth cap, so none waits.
     if (pooledHosts.size >= 32) {
       const idle = [...pooledHosts.values()].find((host) => !host.active);
@@ -3038,6 +3108,7 @@ function* executePooledClr(runtime, input, options, verified) {
       if (!session.active) worker.unref();
       session.backlog.delete(invocationId);
       if (!completed && !answered && !session.dead) stopClrHost(session, diagnostic, { failed: true });
+      if (!session.active) session.onIdle?.();
     } else {
       // The worker kills its host through the process handle it holds, as for a pooled host.
       port1.postMessage({ kind: 'cancel' });

@@ -426,7 +426,16 @@ values carry their storage scale; references carry no resolved names.
 currency symbol at column precision), decimals, numbers and dates (ISO text in the calling user's time zone, from
 `usersettings.timezonecode`, else UTC). A Create Target carries them from PreOperation; an Update Target only when the
 request entered as UpdateMultiple or UpsertMultiple. Native recordings came from one UTC en-US user; other time zones
-and cultures are local models.
+and cultures are local models. Rows a plug-in reads (Retrieve, RetrieveMultiple, related and linked rows) carry the texts
+the Web API answers for the same columns, dates included. A label that a mock or a step set stays; an Update ignores the
+labels of its Target.
+
+**Generated classes.** In a plug-in assembly with `[assembly: ProxyTypesAssembly]` (the output of `pac modelbuilder`), the
+rows its organization services answer are instances of its table classes, so LINQ through `OrganizationServiceContext` and
+casts work. `IProxyTypesAssemblyProvider.ProxyTypesAssembly` on the service factory names another assembly for the services
+created after it is set. A table without a class stays `Entity`, and so do the Target and images of the context
+(`ToEntity<T>()` converts them). `SaveChanges` takes the id of a new row from Windows; on macOS and Linux Mirage gives the
+SDK a source of its own, which needs an SDK with that hook (the current ones have it), else set `Id` on the row yourself.
 
 **Values.** `multiselectpicklist` columns use `OptionSetValueCollection`; Float/Double columns stay `System.Double`;
 lookups with exactly one target table become `EntityReference` (a raw GUID with several targets fails with
@@ -617,8 +626,8 @@ as a custom API without a plug-in type: its registered steps run and it returns 
 On first run Mirage writes the stored bytes, with the package's other `lib/` assemblies of the same target framework,
 into an owned directory under the project's ignored `.paqvilo/plugin-assemblies`, and compiles the host there. Steps on
 the same content share it; changed content is prepared again; a deleted step, assembly or package closes its runtime and
-removes the directory. Only the stored bytes (with the package's assemblies) and the SDK are loaded, and every run
-re-checks the prepared files' hashes.
+removes the directory. A step that runs at that moment ends in the version it started in; new calls run the new one. Only
+the stored bytes (with the package's assemblies) and the SDK are loaded, and every run checks the prepared files again.
 
 A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
 `owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
@@ -777,8 +786,9 @@ named "CustomApi '<name>' implementation". A caught fault from a main operation 
   per-execution copy of the assembly.
 - The host runs in en-US and UTC, as recorded natively. The protocol is UTF-8. SDK, trace and context calls
   from threads the plug-in starts are served; a handle used after its invocation returned has expired.
-- Preparation confines and hashes the assembly, SDK, host source and generated host, and re-checks them before every
-  start and call. No SDK download runs at startup.
+- Preparation confines and hashes the assembly, SDK, host source and generated host, and hashes them again before
+  every start. A call in a running host hashes a file again when its size, times or identity changed. No SDK download runs
+  at startup.
 - Limits: Depth 12; the deadline (at most 2 minutes); a context over 116.85 MB (measured as the local JSON context)
   fails with 400 `0x80040216` (-2147220970) "Message size exceeded when sending context to Sandbox. Message size: <n>
   Mb". A host that exits mid-invocation fails it with
@@ -926,7 +936,9 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   the SDK `Execute`. Its parameters and response properties are the arguments declared in its XAML; without XAML it has
   none. The designer steps in the XAML are the main operation. They run as the calling user, inside the transaction,
   when every step is in the interpreted subset of classic workflows and none waits; steps read and set the arguments by
-  name. When one step is outside the subset, such as the designer's Assign Value step, no step runs and the call reports
+  name. An `EntityReference` argument takes the row as the Web API names it (`@odata.type` with its key column or an
+  alternate key, or `@odata.id`) and answers `@odata.type` with the key column. When one step is outside the subset, such
+  as the designer's Assign Value step, no step runs and the call reports
   `CUSTOM_PROCESS_ACTION_STEPS_SKIPPED` with the reason. The same holds for a step that uses an `Entity` or
   `EntityCollection` argument, and for a custom workflow activity in an unbound action. A pack `customApis` handler of the
   message name replaces the main operation. An SDK call that runs synchronously, such as one from a plug-in on a
@@ -999,7 +1011,7 @@ On Windows x64 it runs on the .NET Framework; Microsoft's
 ```
 
 `symbols` lists PDBs relative to the assembly's trusted root (dependencies may add theirs); `debug: true` requires the
-assembly's PDB. They are snapshotted and hash-checked with the DLL on every execution. Descriptors naming the same files
+assembly's PDB. They are snapshotted and checked with the DLL on every execution. Descriptors naming the same files
 share one symbol set and host.
 
 1. Start Mirage with the project's `mirage dev` command. `defaultMode: 'clr'` selects original execution for that step

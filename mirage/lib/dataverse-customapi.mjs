@@ -144,7 +144,8 @@ const httpOutputDefault = (type) => (type === 'StringArray' || type === 'EntityC
 // SDK DateTime roundtrip strings retain Kind/ticks internally. Native declared
 // DateTime HTTP outputs omit fractional seconds, unlike String outputs of the
 // same CLR value; never round the input or the internal SDK representation.
-function httpOutputValue(type, value, scales) {
+function httpOutputValue(store, type, value, scales) {
+  if (type === 'EntityReference') return httpReference(store, value);
   if ((type === 'Decimal' || type === 'Money') && scales?.has(value)) return lexicalNumeric(value, scales.get(value));
   if (type !== 'DateTime' || typeof value !== 'string') return value;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z)?$/.exec(value);
@@ -619,8 +620,20 @@ const structuralFirst = (properties) => [
   ...properties.filter((p) => NAVIGATION_TYPES.has(typeOf(p.type))),
 ];
 
+// An EntityReference property is an entity of its table with the key column (Learn, Use Web API actions: the Web API
+// has no EntityReference type). `id`, `logical_name` and `name` are the names earlier versions answered.
+function httpReference(store, value) {
+  if (!value?.id || !value.logical_name) return value;
+  const mapping = store.state.mappings[value.logical_name];
+  return {
+    '@odata.type': `#Microsoft.Dynamics.CRM.${value.logical_name}`,
+    [mapping?.idColumn ?? `${value.logical_name}id`]: value.id,
+    ...value,
+  };
+}
+
 // Response values come from the handler's outputs; an output it leaves out is the native default.
-function responseBody(c, row, properties, outputs = {}) {
+function responseBody(store, c, row, properties, outputs = {}) {
   const single = properties.length === 1 && SINGLE.has(typeOf(properties[0].type)) ? properties[0] : null;
   if (single) {
     // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
@@ -638,7 +651,7 @@ function responseBody(c, row, properties, outputs = {}) {
       structuralFirst(properties).map((p) => [
         p.uniquename,
         outputs[p.uniquename] !== undefined
-          ? httpOutputValue(typeOf(p.type), outputs[p.uniquename], c.decimalScales)
+          ? httpOutputValue(store, typeOf(p.type), outputs[p.uniquename], c.decimalScales)
           : httpOutputDefault(typeOf(p.type)),
       ]),
     ),
@@ -1166,7 +1179,7 @@ function finalizeCustomApiResponse({
     });
   span?.output(() => ({ inputs: ctx.inputs, outputs }));
   // Assumed: an action with no response properties returns 204.
-  const body = properties.length ? responseBody(c, row, properties, outputs) : null;
+  const body = properties.length ? responseBody(store, c, row, properties, outputs) : null;
   const response = body ? { status: 200, body } : { status: 204 };
   Object.defineProperty(response, 'sdkOutputs', { value: sdkOutputs });
   return response;

@@ -125,12 +125,13 @@ export function bearerCall(origin, token) {
 /** Sign an invented application in with client credentials and return `call(method, suffix, body)`. */
 export async function clientCredentialsCall(api, appId, secret) {
   const token = await clientCredentialsToken(api, appId, secret);
-  return (method, suffix, body) =>
+  return (method, suffix, body, headers = {}) =>
     fetch(`${api.origin}/api/data/v9.2/${suffix}`, {
       method,
       headers: {
         authorization: `Bearer ${token}`,
         ...(body ? { 'content-type': 'application/json' } : {}),
+        ...headers,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
