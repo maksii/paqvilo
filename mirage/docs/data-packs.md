@@ -162,6 +162,21 @@ paqvilo mirage start --site portal --profile team-b --dataverse-enabled --datave
 paqvilo mirage stop --site portal
 ```
 
+A profile can build on another one with `extends`:
+
+```yaml
+profiles:
+  base: { preset: core, startPath: /review/, environmentVariables: { sample_Region: north } }
+  api:
+    extends: base
+    environmentVariables: { sample_ServiceUrl: 'http://127.0.0.1:41234/' }
+```
+
+`api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
+`environmentVariables`, `operations` and `dataverse` merge by name. A profile extends one profile, which can extend
+another; an unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
+in catalogue and project files. They copy the anchor's settings and merge nothing by name.
+
 - `start`, `dev` and `serve` accept `--profile`, `--dataverse-enabled` and `--dataverse-port N`. Either Dataverse flag
   enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
   win. For `dev` on sites without startup profiles, `--profile` keeps selecting a browser profile. With startup

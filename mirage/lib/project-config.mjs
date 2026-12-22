@@ -996,7 +996,7 @@ export async function loadProjectConfig(configFile) {
   const json = /\.json$/i.test(absoluteConfig);
   let raw;
   try {
-    raw = json ? JSON.parse(source) : YAML.parse(source);
+    raw = json ? JSON.parse(source) : YAML.parse(source, { merge: true });
   } catch (error) {
     // Parser messages quote file contents (a value may be a token): only the reason code and position are shown, in
     // the message and in the cause.

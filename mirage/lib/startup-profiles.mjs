@@ -188,12 +188,36 @@ function validateDataverse(value, at) {
     throw new Error(at + '.port must be an integer from 0 to 65535.');
 }
 
+// Settings a profile adds to by name; its other settings replace those of the profile it extends.
+const MERGED_SETTINGS = ['environmentVariables', 'operations', 'dataverse'];
+const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** One declared profile with the settings of the profiles it `extends`. */
+export function inheritProfile(profiles, name, label, chain = [name]) {
+  const at = label + '.' + name;
+  map(profiles[name], at);
+  const { extends: parent, ...own } = profiles[name];
+  if (parent === undefined) return own;
+  if (!id(parent)) throw new Error(at + '.extends must be the ID of another profile.');
+  if (!Object.hasOwn(profiles, parent))
+    throw new Error(
+      `${at}.extends names the unknown profile '${parent}'. Profiles: ${Object.keys(profiles).join(', ')}.`,
+    );
+  if (chain.includes(parent)) throw new Error(`${at}.extends forms a cycle: ${[...chain, parent].join(' -> ')}.`);
+  const inherited = inheritProfile(profiles, parent, label, [...chain, parent]);
+  const merged = { ...inherited, ...own };
+  for (const key of MERGED_SETTINGS)
+    if (isMap(inherited[key]) && isMap(own[key])) merged[key] = { ...inherited[key], ...own[key] };
+  return merged;
+}
+
 export function startupProfiles(value, label, base, outbound) {
   map(value, label);
   return Object.fromEntries(
-    Object.entries(value).map(([name, profile]) => {
+    Object.keys(value).map((name) => {
       const at = label + '.' + name;
       if (!id(name)) throw new Error(label + ' requires profile IDs.');
+      const profile = inheritProfile(value, name, label);
       map(profile, at, [
         'preset',
         'datasets',
