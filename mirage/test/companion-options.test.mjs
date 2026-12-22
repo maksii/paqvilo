@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
+import { startCompanions } from '../lib/companion-services.mjs';
 import { parseSetting } from '../lib/config-keys.mjs';
 import { companionOptions } from '../lib/companion-options.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -14,6 +15,7 @@ const FILES = {
   'worker.mjs': `import fs from 'node:fs';
 import http from 'node:http';
 console.log('token', process.env.TOKEN);
+fs.writeFileSync('api.txt', process.env.API_URL ?? '');
 http
   .createServer((request, response) => {
     response.statusCode = request.url === '/ready' ? 200 : 404;
@@ -83,6 +85,89 @@ test('the companion log of a project file lies beside its stateFile, with values
   while (!(await fs.readFile(file, 'utf8'))) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(await fs.readFile(file, 'utf8'), 'token [redacted]\n');
   await assert.rejects(fs.stat(path.join(root, 's.json')), { code: 'ENOENT' });
+});
+
+const API_URL = '${dataverseOrigin}/api/data/v9.2/';
+const calling = { ...worker, env: { API_URL } };
+
+test('${dataverseOrigin} gives a service the address of the Dataverse API, in every kind of runtime', async (t) => {
+  const kinds = {
+    standalone: { ...standalone, companionServices: [calling] },
+    portal: {
+      sourceDir: 'portal',
+      watch: false,
+      dataverse: standalone.dataverse,
+      startupProfile: { companionServices: [calling] },
+    },
+    project: { projectFile: 'mirage.project.yml' },
+  };
+  for (const [kind, { sourceDir, projectFile, ...options }] of Object.entries(kinds)) {
+    const root = await workspace(t);
+    const file = path.join(root, 'mirage.project.yml');
+    await fs.writeFile(file, JSON.stringify({ version: 2, ...kinds.standalone }));
+    const sim = await createSimulator({
+      ...options,
+      ...(sourceDir && { sourceDir: path.join(root, sourceDir) }),
+      ...(projectFile ? { projectFile: file } : { projectRoot: root }),
+    });
+    ownedFixture(t).add(() => sim.close());
+    const address = await fs.readFile(path.join(root, 'api.txt'), 'utf8');
+    assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/api\/data\/v9\.2\/$/, kind);
+    // The API answers there: a request without a token is refused by it.
+    assert.equal((await fetch(address + 'WhoAmI')).status, 401, kind);
+  }
+});
+
+test('${dataverseOrigin} is accepted where a service sets variables, rewrites and operations, and refused by name without the API', async (t) => {
+  const root = await workspace(t);
+  const [service] = parseSetting(
+    'companionServices',
+    [
+      {
+        ...worker,
+        environmentVariables: { x_Api: API_URL },
+        pluginOutbound: { rewrites: [{ from: 'https://contoso.example.test/api/', to: API_URL }] },
+        operations: { 'cloud-flow:x_Orders': { mode: 'mock', response: { url: API_URL } } },
+      },
+    ],
+    { base: root },
+  );
+  const origin = 'http://127.0.0.1:43210';
+  const start = async (services, dataverse) => {
+    let attached;
+    const companions = await startCompanions(services, {
+      dataverse,
+      attach: async (plan) => {
+        attached = plan;
+      },
+      onFailure() {},
+      onRestoreFailure() {},
+    });
+    await companions.close();
+    return attached;
+  };
+  const address = origin + '/api/data/v9.2/';
+  const { values, rewrites, operations } = await start([service], { origin });
+  assert.equal(values.x_Api, address);
+  assert.deepEqual(rewrites, [{ from: 'https://contoso.example.test/api/', to: address }]);
+  assert.equal(Object.values(operations)[0].response.url, address);
+  const only = (field) => ({
+    ...parseSetting('companionServices', [worker], { base: root })[0],
+    [field]: service[field],
+  });
+  for (const field of ['environmentVariables', 'rewrites', 'operations'])
+    await assert.rejects(start([only(field)], undefined), {
+      message: 'Unavailable companion identity in service worker: dataverseOrigin',
+    });
+  await assert.rejects(
+    createSimulator({
+      sourceDir: path.join(root, 'portal'),
+      projectRoot: root,
+      watch: false,
+      startupProfile: { companionServices: [calling] },
+    }),
+    { message: /Unavailable companion identity in service worker: dataverseOrigin/ },
+  );
 });
 
 test('a malformed companion is refused by name before anything starts', async (t) => {

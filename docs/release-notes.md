@@ -457,6 +457,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   byte order mark, and `mirage whoami --url` accepts an address without a scheme.
 - Ctrl+C, a closed terminal or a killed command ends the runtime cleanly with its companion services and dev servers. A
   slow stop says what it waits for, and the next start cleans up after a killed runtime.
+- On macOS and Linux, companion services, `preStart` commands and Code App dev servers end within a few seconds when the
+  runtime itself is killed.
 - A runtime that runs out of heap memory at start reports advice and its log file.
 - Printed commands can be pasted into Command Prompt, PowerShell, Git Bash and POSIX shells, whatever characters a folder
   or file name has.
@@ -674,6 +676,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Portal profiles and [standalone projects](../mirage/docs/standalone-organization.md#companion-services) can start
   trusted [companions](../mirage/docs/data-packs.md#companion-services) with a local managed identity, a masked log file,
   a standard input that closes with the runtime and an [outbound guard](../mirage/docs/data-packs.md#outbound-guard).
+  Their settings accept `${dataverseOrigin}`, the address of the running Dataverse API. Logs keep numbers and plain words
+  readable; name a secret so that its name says so.
 - Background jobs, restarts and uploads append to the
   [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file.
   `persistence.compactionIdleMs` sets when it is compacted.

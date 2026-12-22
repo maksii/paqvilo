@@ -364,6 +364,7 @@ test('release requires the public Code Apps integration and workbench assets', (
     'mirage/lib/code-apps-workbench.css',
     'lense/code-app-dev-servers.mjs',
     'lense/code-app-dev-wrapper.mjs',
+    'lense/child-groups-watchdog.mjs',
   ]) {
     assert.ok(REQUIRED_RELEASE_FILES.includes(path));
     assert.throws(() => validateReleaseFiles(required.filter((file) => file.path !== path)), /Required release file/);

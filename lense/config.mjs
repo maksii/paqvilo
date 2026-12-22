@@ -237,6 +237,7 @@ function readYamlFile(file, readText, cwd) {
 // Functions hosts). Such a process may read the catalogue or run the CLI with the environment it got.
 export const CHILD_VARIABLES = [
   'PAQVILO_PROCESS_MARKER',
+  'PAQVILO_LEFT_GROUPS',
   'PAQVILO_STAGE_MARKER',
   'PAQVILO_LAUNCHER',
   'PAQVILO_OUTBOUND_REWRITES',

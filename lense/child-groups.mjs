@@ -1,14 +1,17 @@
-// Records of the process trees a command or runtime starts (companion services and Code App dev servers), so that a
-// later stop or start can end the ones a killed owner left behind.
+// The process trees a command or runtime starts (companion services, Code App dev servers, preStart commands and bounded
+// stages) end with their owner, also when it is killed. On Windows the launch wrapper ends its own tree. On POSIX a
+// watchdog outside the owner does (groupWatchdog). The trees are also recorded in the state folder, so that a later stop
+// or start ends what a watchdog could not.
 //
 // Every tree gets a random marker. On POSIX it is in the environment of the tree, whose first process leads its own
 // process group; on Windows it is a start token on the command line of the wrapper that owns the tree. A PID or group
-// number alone never justifies a signal: the first process must still have its recorded start time, or a member of the
-// group must carry the marker.
+// number alone never justifies a signal: the first process must still have its recorded start time, a member of the group
+// must carry the marker, or a member was already there when the group was identified.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   endRecordedWindowsProcess,
   isAlive,
@@ -26,24 +29,62 @@ const GRACE_MS = 5000;
 // A hang guard: a killed group ends at once unless the system cannot end one of its processes.
 const KILL_HANG_GUARD_MS = 10_000;
 const POLL_MS = 50;
+// The trees of a killed owner are gone within three seconds. A service that reads the end of its standard input ends by
+// itself first; the others get SIGTERM and, after the grace, SIGKILL.
+const ORPHAN_SELF_END_MS = 500;
+const ORPHAN_GRACE_MS = 1500;
 
 const recordFolder = (stateDir) => path.join(stateDir, 'mirage', 'children');
 
+const WATCHDOG = fileURLToPath(new URL('./child-groups-watchdog.mjs', import.meta.url));
+/** The environment variable that hands the trees of an owner that is gone to the watchdog. */
+export const LEFT_GROUPS_ENV = 'PAQVILO_LEFT_GROUPS';
+// A shell waits, because it needs far less memory than Node. Each line it reads replaces the trees to end; an empty one
+// means none. Its input ends with the owner, however that ends.
+const WAIT_FOR_OWNER = `trap '' HUP INT TERM; while IFS= read -r line; do ${LEFT_GROUPS_ENV}=$line; done; \
+[ -z "$${LEFT_GROUPS_ENV}" ] || { export ${LEFT_GROUPS_ENV}; exec "$@"; }`;
+
 /**
- * Records the trees one owner starts in `stateDir`. `launch()` gives a new tree its marker (`env` and wrapper `args`),
- * `add` records it once its first process runs and `remove` forgets it once it has ended. The records lie in `folder`.
+ * Starts a watchdog that ends the groups of the last `watch({ file, groups })` once this process is gone. It leads its own
+ * session, so neither a closing terminal nor a signal to the group of this process ends it too. It holds no file, port or
+ * folder of this process and does not keep it running; `release()` ends it. Where it cannot start, the records remain.
+ */
+function groupWatchdog() {
+  const shell = spawn('/bin/sh', ['-c', WAIT_FOR_OWNER, 'paqvilo-watchdog', process.execPath, WATCHDOG], {
+    cwd: '/',
+    detached: true,
+    env: process.env.PATH === undefined ? {} : { PATH: process.env.PATH },
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  shell.on('error', () => {});
+  shell.stdin?.on('error', () => {});
+  shell.unref();
+  shell.stdin?.unref();
+  return {
+    watch: (trees) => shell.stdin?.write(JSON.stringify(trees) + '\n'),
+    release: () => shell.stdin?.end('\n'),
+  };
+}
+
+/**
+ * Keeps the trees one owner starts: `launch()` gives a new tree its marker (`env` and wrapper `args`), `add` protects it
+ * once its first process runs and `remove` forgets it once it has ended. With a `stateDir` they are also recorded there,
+ * in `folder`.
  */
 export function childGroupRecorder(
   stateDir,
-  { platform = process.platform, pid = process.pid, identityOf = processIdentity } = {},
+  { platform = process.platform, pid = process.pid, identityOf = processIdentity, watchdog = groupWatchdog } = {},
 ) {
-  const file = path.join(recordFolder(stateDir), `${pid}-${crypto.randomBytes(4).toString('hex')}.json`);
+  const file = stateDir
+    ? path.join(recordFolder(stateDir), `${pid}-${crypto.randomBytes(4).toString('hex')}.json`)
+    : null;
   // Windows reads a start time through PowerShell (about a second), and there a wrapper ends its own tree when its owner
   // is gone, so the records are only a second line of defence: the owner's PID alone is kept.
   const startOf = (id) => (platform === 'win32' ? null : identityOf(id));
   const groups = new Map();
   let owner;
   const write = () => {
+    if (!file) return;
     if (!groups.size) return fs.rmSync(file, { force: true });
     owner ??= { host: lockHost(), pid, identity: startOf(pid) };
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -58,8 +99,19 @@ export function childGroupRecorder(
       /* unrecorded */
     }
   };
+  let watching = null;
+  const watch = () => {
+    if (platform === 'win32') return;
+    if (groups.size) {
+      watching ??= watchdog();
+      watching.watch({ file, groups: [...groups.values()] });
+    } else {
+      watching.release();
+      watching = null;
+    }
+  };
   return {
-    folder: path.dirname(file),
+    folder: file && path.dirname(file),
     launch() {
       const marker = crypto.randomBytes(16).toString('hex');
       return platform === 'win32'
@@ -67,11 +119,18 @@ export function childGroupRecorder(
         : { marker, env: { [MARKER_ENV]: marker }, args: [] };
     },
     add(child, name, { marker }) {
-      groups.set(child, { name, pid: child.pid, identity: startOf(child.pid), marker });
+      const group = { name, pid: child.pid, identity: null, marker };
+      groups.set(child, group);
+      // Reading the start time takes a moment. Until then the marker alone identifies the tree.
+      watch();
+      group.identity = startOf(child.pid);
       save();
+      watch();
     },
     remove(child) {
-      if (groups.delete(child)) save();
+      if (!groups.delete(child)) return;
+      save();
+      watch();
     },
   };
 }
@@ -94,6 +153,8 @@ export async function groupMembers(group) {
     if (error.code === 'ESRCH') return [];
   }
   const table = await processTable();
+  // The table always lists this process, so an empty one was not read, and the group must not pass as ended.
+  if (!table.length) return [group];
   return table.filter(({ pgid, ended }) => pgid === group && !ended).map(({ pid }) => pid);
 }
 
@@ -137,49 +198,77 @@ const systemProcesses = {
 /**
  * What the recorded group number names now: 'gone' (nothing runs in it), 'ours', 'other' (the number was reused) or
  * 'unknown' (it cannot be told, so it is left alone). A system never gives a new process the number of a group that
- * still exists, so a first process with another start time proves that the recorded group has ended.
+ * still exists, so a first process with another start time proves that the recorded group has ended. macOS hides the
+ * environment, and so the marker, of its own programs. `seen` therefore keeps the start times of the members of a group
+ * that was identified: one of them that still runs identifies it after its first process has ended.
  */
-async function groupState(group, processes) {
+async function groupState(group, processes, seen) {
   const members = await processes.members(group.pid);
   if (!members.length) return 'gone';
-  if (members.includes(group.pid)) {
-    const identity = await processes.identityOf(group.pid);
-    if (identity !== null && group.identity) return identity === group.identity ? 'ours' : 'other';
-  }
-  return (await processes.carriesMarker(members, group.marker)) ? 'ours' : 'unknown';
+  const started = new Map(await Promise.all(members.map(async (pid) => [pid, await processes.identityOf(pid)])));
+  const first = started.get(group.pid);
+  if (first && group.identity && first !== group.identity) return 'other';
+  const known = members.some((pid) => started.get(pid) && started.get(pid) === seen.get(pid));
+  const ours = (first && group.identity) || known || (await processes.carriesMarker(members, group.marker));
+  if (!ours) return 'unknown';
+  for (const [pid, identity] of started) seen.set(pid, identity);
+  return 'ours';
+}
+
+/** Waits at most `ms` for a group to end and tells whether it has. */
+async function endsWithin(ms, group, processes) {
+  for (const end = processes.now() + ms; processes.now() < end; await processes.sleep(POLL_MS))
+    if (!(await processes.members(group.pid)).length) return true;
+  return false;
 }
 
 /** Signals a group while it is still the recorded one, then waits for it to end; returns its last state. */
-async function signalGroup(group, signal, ms, processes) {
-  const state = await groupState(group, processes);
+async function signalGroup(group, signal, ms, processes, seen) {
+  const state = await groupState(group, processes, seen);
   if (state !== 'ours') return state;
   try {
     processes.kill(-group.pid, signal);
   } catch (error) {
     if (error.code !== 'ESRCH') return 'unknown';
   }
-  for (const end = processes.now() + ms; processes.now() < end; await processes.sleep(POLL_MS))
-    if (!(await processes.members(group.pid)).length) return 'gone';
-  return 'ours';
+  return (await endsWithin(ms, group, processes)) ? 'gone' : 'ours';
 }
 
 /** Ends one recorded tree: 'ended', 'gone' (nothing of it was running) or 'kept' (it could not be identified or ended). */
-async function endGroup(group, processes) {
+async function endGroup(group, processes, { graceMs = GRACE_MS, seen = new Map() } = {}) {
   if (processes.platform === 'win32') {
     if (!processes.alive(group.pid)) return 'gone';
     const answer = await processes.endWindowsTree(group.pid, group.marker);
     if (answer === 'ended') return 'ended';
     return answer === 'gone' || answer === 'other' ? 'gone' : 'kept';
   }
-  const before = await groupState(group, processes);
+  const before = await groupState(group, processes, seen);
   if (before !== 'ours') return before === 'unknown' ? 'kept' : 'gone';
-  let state = await signalGroup(group, 'SIGTERM', GRACE_MS, processes);
-  if (state === 'ours') state = await signalGroup(group, 'SIGKILL', KILL_HANG_GUARD_MS, processes);
+  let state = await signalGroup(group, 'SIGTERM', graceMs, processes, seen);
+  if (state === 'ours') state = await signalGroup(group, 'SIGKILL', KILL_HANG_GUARD_MS, processes, seen);
   return state === 'gone' || state === 'other' ? 'ended' : 'kept';
 }
 
 const validGroup = (group) =>
   Number.isInteger(group?.pid) && group.pid > 1 && typeof group.name === 'string' && MARKER.test(group.marker);
+
+/**
+ * The work of a watchdog whose owner is gone: ends the `groups` that still run, each only while it is identified as the
+ * recorded one, and removes their record `file` unless one of them had to be left alone.
+ */
+export async function endOrphanedGroups({ file, groups }, overrides = {}) {
+  const processes = { ...systemProcesses, ...overrides };
+  const outcomes = await Promise.all(
+    groups.filter(validGroup).map(async (group) => {
+      // Its first process can end by itself and leave others running.
+      const seen = new Map();
+      await groupState(group, processes, seen);
+      await endsWithin(ORPHAN_SELF_END_MS, group, processes);
+      return endGroup(group, processes, { graceMs: ORPHAN_GRACE_MS, seen });
+    }),
+  );
+  if (file && !outcomes.includes('kept')) fs.rmSync(file, { force: true });
+}
 
 function readRecord(file) {
   try {

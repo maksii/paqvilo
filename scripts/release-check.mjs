@@ -460,6 +460,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/code-apps-workbench.css',
   'lense/code-app-dev-servers.mjs',
   'lense/code-app-dev-wrapper.mjs',
+  'lense/child-groups-watchdog.mjs',
   ...CODE_APP_EXAMPLE_FILES,
   'examples/project/AGENTS.md',
   'examples/project/test/portal.test.mjs',

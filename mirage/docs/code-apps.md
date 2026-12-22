@@ -235,8 +235,8 @@ starts. A .NET build in such a server starts no shared build server, unless your
 URL that already answers is reused and stays user-owned, as do entries without `devServer`. The session waits for its
 servers before opening the browser, prefixes their bounded logs with the app name (Vite's "points to missing source
 files" warnings for `node_modules` are hidden), and on exit stops only the servers it started and its owned browser. If
-the session itself is killed, its runtime ends these servers and stops; on Windows they end with the session. On macOS
-and Linux, if the runtime is killed too, the next `mirage start`, `mirage dev` or `mirage stop` ends them. `mirage stop`
+the session itself is killed, these servers end with it, on macOS and Linux [within about three
+seconds](data-packs.md#companion-services), and its runtime stops. `mirage stop`
 for the project ends the session the same way and exits 0; an attached browser keeps running and only the page the
 command opened is closed. A server that fails readiness or exits fails the start and owned resources are cleaned up.
 Shutdown waits for each owned server's stdout and stderr to close; if it reports streams that did not close, look for

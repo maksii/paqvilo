@@ -1,19 +1,133 @@
+// Which texts to mask in what a started process prints: companion services, Code App dev servers and the Functions host.
+
 // A client can quote the key of a connection string without the rest of it.
 const CONNECTION_KEY = /(?:^|;)\s*(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*([^;\r\n]+)/gi;
 const withConnectionKeys = (raw) =>
   raw ? [raw, ...Array.from(String(raw).matchAll(CONNECTION_KEY), ([, key]) => key.trim())] : [];
 
 // Both child diagnostics and plug-in traces can quote a value as plain text, JSON, a URL or a form field.
-export function companionRedactions(inputs, { lines = false } = {}) {
+export function companionRedactions(inputs) {
   const values = new Set();
   for (const raw of [...inputs].flatMap(withConnectionKeys)) {
     const value = String(raw).toWellFormed();
-    if (lines) {
-      for (const line of value.split(/[\r\n]/)) if (line) values.add(line);
-    } else values.add(value);
+    values.add(value);
     values.add(encodeURIComponent(value));
     values.add(new URLSearchParams({ v: value }).toString().slice(2));
     values.add(JSON.stringify(value).slice(1, -1));
   }
   return [...values].sort((a, b) => b.length - a.length);
+}
+
+// A shorter value occurs inside ordinary words and numbers.
+const SHORT = 8;
+const SECRET_NAME =
+  /key|secret|token|pass(?:word|wd|phrase|code)|pwd|credential|connection|signature|csrf|cookie|authorization|identity_?header/i;
+const ENDS_IN_PASS = /pass(?![a-z])/i; // as in DBPASS
+// Parts of ordinary words, so only a whole word of the name counts.
+const SECRET_WORDS = new Set([
+  'sas',
+  'sig',
+  'pin',
+  'otp',
+  'pat',
+  'pass',
+  'auth',
+  'bearer',
+  'jwt',
+  'pem',
+  'pfx',
+  'cert',
+  'conn',
+  'dsn',
+  'salt',
+]);
+const wordsOf = (name) =>
+  name
+    .replace(/([a-z\d])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z]+/);
+const namesSecret = (name) =>
+  SECRET_NAME.test(name) ||
+  ENDS_IN_PASS.test(name) ||
+  /^code$/i.test(name) ||
+  wordsOf(name).some((word) => SECRET_WORDS.has(word));
+
+const CREDENTIAL_TEXT = /(?:AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd)\s*=/i;
+// Long and random, as generated keys are.
+const GENERATED = /^(?!\/)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[\w+/=~-]{20,}$/;
+// Settings that are no secrets: a word, a number with its parts (a version, an IP address, a time) and a date.
+const PLAIN = [/^\p{L}{1,19}$/u, /^\d{1,12}(?:[.:]\d{1,12}){0,5}$/, /^\d{4}-\d\d-\d\d$/];
+const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\]|[*+])(?::\d{1,5})?$/i;
+const PLAIN_SEGMENT = /^(?:[a-z]{0,19}|v?\d{1,4}(?:\.\d{1,4})?)$/i;
+/** An address of this machine with nothing but words and versions in its path. */
+function isLocalAddress(value) {
+  const [host, ...segments] = value.replace(/^https?:\/\//i, '').split('/');
+  return LOCAL_HOST.test(host) && segments.every((segment) => PLAIN_SEGMENT.test(segment));
+}
+// Such a value protects nothing and occurs in every address and time.
+const isSymbol = (value) => /^[^\p{L}\p{N}]{1,2}$/u.test(value);
+const isPlain = (value) => value.length < SHORT || PLAIN.some((form) => form.test(value)) || isLocalAddress(value);
+
+/**
+ * How to mask the value of the setting `name`: 'text' wherever it occurs, 'word' only where it stands alone, 'declared'
+ * wherever it occurs when the setting was made for this process, or null: it is no secret.
+ */
+export function maskingOf(name, value) {
+  if (!value || /^(?:true|false)$/i.test(value) || isSymbol(value)) return null;
+  if (namesSecret(name) || CREDENTIAL_TEXT.test(value)) return value.length < SHORT ? 'word' : 'text';
+  if (GENERATED.test(value)) return 'text';
+  return isPlain(value) ? null : 'declared';
+}
+
+const WORD = String.raw`[\p{L}\p{N}_]`;
+// An encoded or escaped character, which is no part of the word beside it: %3D, \n, \u0027.
+const ESCAPED = String.raw`%[\dA-Fa-f]{2}|\\[nrt]|\\u[\dA-Fa-f]{4}`;
+const ENDS_ESCAPED = new RegExp(`(?:${ESCAPED})$`);
+/** Matches `value` where it stands alone: not inside a word or a number, nor as one part of 127.0.0.1 or 1.5. */
+function standingAlone(value) {
+  const before = /^[\p{L}\p{N}_]/u.test(value) ? `(?:(?<=${ESCAPED})|(?<!${WORD}))` : '';
+  const after = /[\p{L}\p{N}_]$/u.test(value) && !ENDS_ESCAPED.test(value) ? `(?!${WORD})` : '';
+  const partBefore = /^\p{N}/u.test(value) ? String.raw`(?<!\p{N}\.)` : '';
+  const partAfter = after && /\p{N}$/u.test(value) ? String.raw`(?!\.\p{N})` : '';
+  return before + partBefore + value.replaceAll(/[.*+?^${}()|[\]\\/]/g, String.raw`\$&`) + partAfter + after;
+}
+
+/** The lines of the values that have several. */
+const linesOf = (values) =>
+  values
+    .filter((value) => /[\r\n]/.test(value))
+    .flatMap((value) => value.split(/[\r\n]+/))
+    .filter((line) => /[\p{L}\p{N}]/u.test(line));
+
+/**
+ * Masks `texts` wherever they occur in a line of output and `words` only where they stand alone. A text of several lines
+ * is masked line by line, a short line of it as a word. `found(line)` tells whether a value occurs, and `apply(line)` gives
+ * the line without them.
+ */
+export function valueMask(texts, words = []) {
+  const lines = linesOf(texts);
+  const values = companionRedactions([...texts, ...lines.filter((line) => line.length >= SHORT)]);
+  const alone = companionRedactions([...words, ...lines.filter((line) => line.length < SHORT)]).map(standingAlone);
+  const pattern = alone.length ? new RegExp(alone.join('|'), 'gu') : null;
+  // NUL cannot occur in a process environment value. Use it until all replacements are done so
+  // a short value cannot match the replacement text and repeatedly expand the diagnostic.
+  const replaced = (input) => {
+    let line = input;
+    for (const value of values) line = line.replaceAll(value, '\0');
+    return pattern ? line.replace(pattern, '\0') : line;
+  };
+  return {
+    found: (line) => replaced(line) !== line,
+    apply: (line) => replaced(line).replaceAll('\0', '[redacted]'),
+  };
+}
+
+/** The mask of declared settings, an iterable of [name, value]; `texts` are masked as well, whatever their name. */
+export function settingsMask(settings, texts = []) {
+  const found = { text: [...texts], word: [] };
+  for (const [name, value] of settings) {
+    const kind = maskingOf(name, value);
+    if (kind) found[kind === 'word' ? 'word' : 'text'].push(value);
+  }
+  return valueMask(found.text, found.word);
 }

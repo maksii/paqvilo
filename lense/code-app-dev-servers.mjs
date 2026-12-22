@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { stopCodeAppDevServer } from './code-app-dev-stop.mjs';
 import { environmentValue, mergeEnvironments } from './environment-names.mjs';
 import { codeAppLocalUrl, pinnedLocalFetch } from '../mirage/lib/code-apps-config.mjs';
+import { settingsMask } from '../mirage/lib/companion-redaction.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,8 +177,9 @@ function exitedError(app, status, tail) {
 function logOutput(app, stream, output, tail) {
   let buffer = '';
   let remaining = 8192;
-  const emit = (line) => {
-    for (const value of Object.values(app.devServer.env ?? {})) if (value) line = line.replaceAll(value, '[redacted]');
+  const mask = settingsMask(Object.entries(app.devServer.env ?? {}));
+  const emit = (text) => {
+    const line = mask.apply(text);
     tail.add(line);
     output(`[code app ${app.name}] ${line}`);
   };

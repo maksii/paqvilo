@@ -37,8 +37,9 @@ Settings come from the environment, then from `Values` in `local.settings.json`.
 `host.json` and `local.settings.json`, as the project templates do. `Host.CORS` and `Host.CORSCredentials` apply. A
 request body over 100 MB gets 413. Set `FUNCTIONS_REQUEST_BODY_SIZE_LIMIT` to another number of bytes to change that.
 
-The output shows `[redacted]` in place of connection strings, their keys and settings whose name sounds secret, such as
-`ApiKey`.
+The output shows `[redacted]` in place of connection strings, their keys, settings whose
+[name sounds secret](data-packs.md#masked-values), such as `ApiKey`, and values that look like a generated key. A value of
+fewer than eight characters is masked only as a whole word, and only when `local.settings.json` names the setting.
 
 ## Run it with Mirage
 
@@ -84,8 +85,7 @@ companionServices:
   or a tool calls the functions directly.
 - `environmentVariables` sets a variable that plug-ins and flows read. A selected Solution must contain the definition of
   `sample_OrdersUrl`, otherwise the start stops and names it. Leave the line out when nothing reads the address.
-- `stdin: pipe` ends the host and its worker when the runtime is killed. Without it, the next start or stop of the runtime
-  ends them on macOS and Linux; on Windows they end with the runtime either way.
+- `stdin: pipe` lets the host stop its worker in order when the runtime is killed. Both end with the runtime either way.
 - `env` replaces settings of `local.settings.json`, here with the local [storage endpoints](azure-sdk-endpoints.md).
 
 ## Service Bus

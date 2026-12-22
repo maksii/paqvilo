@@ -1,12 +1,12 @@
 // @test-kind contract: the process trees a killed owner left behind are ended only when they are proved to be its own.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { childGroupRecorder, endLeftoverGroups } from '../lense/child-groups.mjs';
+import { childGroupRecorder, endLeftoverGroups, endOrphanedGroups } from '../lense/child-groups.mjs';
 import { isAlive, lockHost, START_TOKEN_OPTION } from '../lense/process-identity.mjs';
 import { answersSignals, isRunning, SKIP_UNCOLLECTED, uncollectedProcess } from './helpers/process-state.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
@@ -37,6 +37,8 @@ function processTable(running, { platform = 'linux', ends = ['SIGTERM', 'SIGKILL
   let now = 0;
   return {
     signals,
+    endOne: async (pid) => table.delete(pid),
+    add: (pid, entry) => table.set(pid, entry),
     overrides: {
       platform,
       host: OWNER.host,
@@ -102,6 +104,140 @@ test('a group that cannot be identified is kept, reported and never signalled', 
   assert.deepEqual(await endLeftoverGroups(stateDir, overrides), { ended: [], kept: [{ name: 'worker', pid: 200 }] });
   assert.deepEqual(signals, []);
   assert.equal(files(stateDir).length, 1, 'the record stays for a later attempt');
+});
+
+test('the trees of a killed owner end by themselves, or are ended within three seconds', async () => {
+  const cases = [
+    // [when the service ends by itself, the signals that end it, the signals it gets, the longest time it may take]
+    [200, [], [], 500],
+    [Infinity, ['SIGTERM', 'SIGKILL'], ['SIGTERM'], 1000],
+    [Infinity, ['SIGKILL'], ['SIGTERM', 'SIGKILL'], 3000],
+  ];
+  for (const [selfEnd, ends, expected, limit] of cases) {
+    const { signals, overrides } = processTable({ 200: { group: 200, start: 'worker-start' } }, { ends });
+    const members = async (group) => (overrides.now() >= selfEnd ? [] : overrides.members(group));
+    await endOrphanedGroups({ file: null, groups: [GROUP] }, { ...overrides, members });
+    assert.deepEqual(
+      signals,
+      expected.map((signal) => [-200, signal]),
+    );
+    assert.ok(overrides.now() < limit, `took ${overrides.now()} ms`);
+  }
+});
+
+test('the rest of an identified group is ended after its first process, also when the system hides the marker', async (t) => {
+  const running = () => ({ 200: { group: 200, start: 'worker-start' }, 201: { group: 200, start: 'later' } });
+  const endsFirst = (processes) => ({
+    ...processes.overrides,
+    // Only the first process ends at SIGTERM.
+    async kill(pid, signal) {
+      if (signal === 'SIGTERM') await processes.endOne(200);
+      processes.overrides.kill(pid, signal);
+    },
+  });
+  const both = [
+    [-200, 'SIGTERM'],
+    [-200, 'SIGKILL'],
+  ];
+  const later = processTable(running(), { ends: ['SIGKILL'] });
+  const stateDir = await recorded(t);
+  assert.equal((await endLeftoverGroups(stateDir, endsFirst(later))).ended.length, 1);
+  assert.deepEqual(later.signals, both);
+  const orphaned = processTable(running(), { ends: ['SIGKILL'] });
+  await endOrphanedGroups({ file: null, groups: [GROUP] }, endsFirst(orphaned));
+  assert.deepEqual(orphaned.signals, both);
+  // The first process ends by itself, before any signal.
+  const selfEnded = processTable(running(), { ends: ['SIGKILL'] });
+  const sleep = async (ms) => {
+    await selfEnded.endOne(200);
+    return selfEnded.overrides.sleep(ms);
+  };
+  await endOrphanedGroups({ file: null, groups: [GROUP] }, { ...selfEnded.overrides, sleep });
+  assert.deepEqual(selfEnded.signals, both);
+});
+
+// @test-kind security: a number that another group took over during the grace gets no further signal.
+test('a group number that was reused after the first signal is left alone', async () => {
+  const processes = processTable({ 200: { group: 200, start: 'worker-start' }, 201: { group: 200, start: 'later' } });
+  const kill = (pid, signal) => {
+    processes.overrides.kill(pid, signal);
+    processes.add(201, { group: 200, start: 'another' });
+  };
+  await endOrphanedGroups({ file: null, groups: [GROUP] }, { ...processes.overrides, kill });
+  assert.deepEqual(processes.signals, [[-200, 'SIGTERM']]);
+});
+
+test(
+  'a group is not taken for ended when the processes cannot be listed',
+  { skip: process.platform === 'win32' },
+  () => {
+    const module = new URL('../lense/child-groups.mjs', import.meta.url).href;
+    const script = `const { groupMembers } = await import(${JSON.stringify(module)}); console.log(await groupMembers(+process.argv[1]));`;
+    const group = spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+    const listed = spawnSync(process.execPath, ['--input-type=module', '-e', script, group], {
+      encoding: 'utf8',
+      env: { PATH: '/nonexistent' },
+    });
+    assert.match(listed.stdout, new RegExp(String.raw`\b${group}\b`), listed.stderr);
+  },
+);
+
+// @test-kind security: the watchdog, like a later stop, signals only a group that is proved to be the recorded one.
+test('the watchdog leaves a reused or unidentified group alone and keeps the record of the latter', async (t) => {
+  const cases = [
+    [{ 200: { group: 200, start: 'another-start' } }, GROUP, 0],
+    [{ 201: { group: 200, start: 'later', marker: 'b'.repeat(32) } }, GROUP, 1],
+    [{ 200: { group: 200, start: 'worker-start', marker: 'b'.repeat(32) } }, { ...GROUP, identity: null }, 1],
+    [{ 1: { group: 1, start: 'worker-start' } }, { ...GROUP, pid: 1 }, 0],
+  ];
+  for (const [running, group, left] of cases) {
+    const stateDir = await recorded(t);
+    const [name] = files(stateDir);
+    const { signals, overrides } = processTable(running);
+    await endOrphanedGroups({ file: path.join(folder(stateDir), name), groups: [group] }, overrides);
+    assert.deepEqual(signals, []);
+    assert.equal(files(stateDir).length, left);
+  }
+});
+
+test('a watchdog knows a tree before its start time is read, and is released with the last tree', async (t) => {
+  const calls = [];
+  const watchdog = () => {
+    calls.push('started');
+    return {
+      watch: ({ groups }) => calls.push(groups.map(({ pid, identity }) => [pid, identity])),
+      release: () => calls.push('released'),
+    };
+  };
+  const first = { pid: 300 };
+  const second = { pid: 301 };
+  for (const stateDir of [await stateFolder(t), null]) {
+    calls.length = 0;
+    const recorder = childGroupRecorder(stateDir, { platform: 'linux', identityOf: () => 'start', watchdog });
+    recorder.add(first, 'worker', recorder.launch());
+    recorder.add(second, 'other', recorder.launch());
+    recorder.remove(first);
+    recorder.remove(first);
+    recorder.remove(second);
+    assert.deepEqual(calls, [
+      'started',
+      [[300, null]],
+      [[300, 'start']],
+      [
+        [300, 'start'],
+        [301, null],
+      ],
+      [
+        [300, 'start'],
+        [301, 'start'],
+      ],
+      [[301, 'start']],
+      'released',
+    ]);
+  }
+  const windows = childGroupRecorder(null, { platform: 'win32', watchdog: () => assert.fail('the wrapper does it') });
+  windows.add(first, 'worker', windows.launch());
+  windows.remove(first);
 });
 
 test('the groups of a running owner are left alone, also when its start time cannot be read', async (t) => {
@@ -241,7 +377,11 @@ test('a recorder marks a Windows tree on the command line and a POSIX tree in it
 test('a state folder that cannot be written neither fails a launch nor a stop', async (t) => {
   const stateDir = path.join(await stateFolder(t), 'blocked');
   fs.writeFileSync(stateDir, 'not a folder');
-  const recorder = childGroupRecorder(stateDir, { platform: 'linux', identityOf: () => 'start' });
+  const recorder = childGroupRecorder(stateDir, {
+    platform: 'linux',
+    identityOf: () => 'start',
+    watchdog: () => ({ watch() {}, release() {} }),
+  });
   const child = { pid: 300 };
   recorder.add(child, 'worker', recorder.launch());
   recorder.remove(child);

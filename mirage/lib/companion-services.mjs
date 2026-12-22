@@ -70,7 +70,7 @@ async function reserve(signal) {
 function interpolate(value, urls, name, identity) {
   // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
   return value.replace(
-    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl|storageConnectionString|serviceBusConnectionString)\}/g,
+    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl|dataverseOrigin|storageConnectionString|serviceBusConnectionString)\}/g,
     (_, key, field) => {
       if (field !== 'origin') {
         if (key || !identity?.[field])
@@ -110,13 +110,15 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
   const { devServer, name } = service;
   const url = urls.get(name);
   const credentials = companionCredentials(service, context, revocations);
-  const resolve = (value) => resolveTemplate(value, urls, name);
+  const dataverseOrigin = context.dataverse?.origin;
+  const resolve = (value) => resolveTemplate(value, urls, name, { dataverseOrigin });
   const environment = (value) =>
     resolveTemplate(value, urls, name, {
       clientId: credentials.MIRAGE_CLIENT_ID,
       clientSecret: credentials.MIRAGE_CLIENT_SECRET,
       tenantId: context.dataverse?.tenantId,
       authorityUrl: context.dataverse?.authority,
+      dataverseOrigin,
       storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
       serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
     });
@@ -226,7 +228,7 @@ function guardOutbound(plan, context) {
 // A start that fails takes the folder of the records away again.
 function recordedGroups(stateDir) {
   const groups = childGroupRecorder(stateDir);
-  keepFolder(groups.folder);
+  if (groups.folder) keepFolder(groups.folder);
   return groups;
 }
 
@@ -282,7 +284,7 @@ export async function startCompanions(services, context) {
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
         captureOutput: logs.capture,
-        groups: context.stateDir ? recordedGroups(context.stateDir) : undefined,
+        groups: recordedGroups(context.stateDir),
         captureStderr: (app, stream) => captureCompanionStderr(app, stream, plan.apps, context.portals ?? [context]),
         onFailure: unexpectedExit,
       });

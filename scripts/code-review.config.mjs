@@ -52,6 +52,7 @@ export const runtimeEntries = [
   'mirage/lib/code-apps-vite.mjs',
   'mirage/lib/code-apps-workbench.js',
   'mirage/lib/client-telemetry-compat.js',
+  'lense/child-groups-watchdog.mjs',
   'lense/code-app-dev-wrapper.mjs',
   'mirage/lib/bootstrap-plugins-compat.js',
   'mirage/lib/model-driven/app.mjs',

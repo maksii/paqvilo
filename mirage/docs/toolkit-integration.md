@@ -181,9 +181,10 @@ together with the command, without that order: its services then end by themselv
 state file. A runtime of `mirage start`, or one that another program started with
 `mirage/cli.mjs`, has no such owner and keeps running.
 
-`stop` also ends the [companion services](data-packs.md#companion-services) and Code App dev servers that a killed
-runtime left in the state folder. `--json` lists them under `endedServices`. A process group that cannot be identified
-as the recorded one, or does not end, is left alone and listed under `keptServices`. The next `start` does the same.
+The services and dev servers of a killed runtime [end with it](data-packs.md#companion-services). `stop` also ends those
+that are left in the state folder, for example because their watchdog was killed too. `--json` lists them under
+`endedServices`. A process group that cannot be identified as the recorded one, or does not end, is left alone and listed
+under `keptServices`. The next `start` does the same.
 
 A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
 and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,

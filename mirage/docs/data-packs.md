@@ -304,6 +304,8 @@ profiles:
 - In a service's `env`, `environmentVariables`, operation responses and rewrite destinations, `${origin}` names its origin.
   `${relay.origin}` names the service called `relay`. Each `rewriteFrom` prefix routes CLR HTTP to the service's
   loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
+- `${dataverseOrigin}` names the origin of the running Dataverse API in the same settings, such as
+  `env: { API_URL: '${dataverseOrigin}/api/data/v9.2/' }`. Startup fails and names the service when the API is disabled.
 - The child gets its declared string `env` and a limited system environment: command paths, the home, temporary and
   program folders, `DOTNET_ROOT`, `NUGET_PACKAGES`, the names of the system and processor, language and time zone.
   `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf` header, `MIRAGE_PORTAL_ORIGIN`
@@ -356,14 +358,12 @@ profiles:
   standard output and error to `mirage/companions/<site>/<name>.log` in the state directory (`.paqvilo`). A relative path
   that ends in `.log` selects another file there. Each start begins a new file, and a file that reaches 10 MB starts
   again. `mirage start` and `mirage status` print the path, and `--json` has it in `startupPreset.companionLogs`.
-  Declared and forwarded values, runtime credentials, keys of connection strings and common credential patterns are
-  masked. The addresses and IDs that Mirage assigns stay readable, and so do declared and forwarded values of one or two
-  characters, such as `1`. A service may still print other private data, so check a
-  log before you share it.
+  Mirage masks [secrets](#masked-values) in it. The addresses and IDs that Mirage assigns stay readable. A service may
+  still print other private data, so check a log before you share it.
 - For startup troubleshooting, `captureStderr: true` includes up to
   five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
-  Mirage masks declared and forwarded values, runtime credentials and common credential patterns. The service
-  may still print other private data, so enable capture only for a trusted service with safe diagnostics.
+  Mirage masks [secrets](#masked-values) and the addresses and IDs it assigns. The service may still print other private
+  data, so enable capture only for a trusted service with safe diagnostics.
   Standard output stays private. Capture stops once the group is ready.
 - After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
   together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
@@ -376,17 +376,43 @@ profiles:
   reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
 - Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
   (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. Windows gives `mirage serve` only about
-  five seconds after its window is closed. Work that needs longer is cut off, so stop it with **Ctrl+C**. If the runtime
-  is killed, its services end with it on Windows. On macOS and Linux, the next `mirage start`, `mirage dev` or
-  `mirage stop` in the same state folder ends the services it left behind. Paqvilo ends a process group only when its
-  start time or its private marker matches the record. Otherwise it leaves the group running and reports it.
+  five seconds after its window is closed. Work that needs longer is cut off, so stop it with **Ctrl+C**.
+- If the runtime itself is killed (`kill -9`), its services end with it, whatever program they are and whether or not they
+  read their standard input. On macOS and Linux this takes at most about three seconds. A small watchdog process waits
+  beside the runtime (`paqvilo-watchdog` in the process list, about 2 MB). It gives the services half a second to end by
+  themselves, then sends `SIGTERM` to the process group of each and, 1.5 seconds later, `SIGKILL`. It ends with the
+  runtime. If the watchdog is killed too, the next `mirage start`, `mirage dev` or `mirage stop` in the same state folder
+  ends the services. Paqvilo ends a process group only when its start time or its private marker matches the record.
+  Otherwise it leaves the group running, and the next start or stop reports it.
 - `outbound: loopback-only` refuses calls of a service, and of the Node.js and .NET processes it starts, to other hosts.
   See [Outbound guard](#outbound-guard).
-- `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,
-  until the runtime has ended. The default is `stdin: ignore`.
+- `stdin: pipe` tells a service at once that the runtime was killed, so that it can clean up first: its standard input
+  stays open, without data, until the runtime has ended. The default is `stdin: ignore`.
 - If your own code calls `createSimulator`, service processes are recorded, and `logFile` is written, in the folder of
   its state file. Pass `stateDir` to select another folder; without a state file or a configuration `logFile` needs it.
   `mirage serve`, `start` and `dev` use `.paqvilo`.
+
+#### Masked values
+
+`[redacted]` takes the place of secrets in the log file and the captured error output of a service. Always masked are the
+credentials Mirage issues, connection strings and their keys, and common forms of credentials, such as `Bearer` tokens and
+passwords in URLs. For a value in `env` or `passEnv`, its name and its text decide. The same table applies to the
+`devServer.env` of a [Code App](code-apps.md), whose output Mirage prints:
+
+| Value                                                                                                                                           | Masked                         |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Eight or more characters under a name that sounds secret                                                                                        | Wherever it occurs             |
+| Fewer characters under such a name                                                                                                              | Only as a whole word or number |
+| `true`, `false`, or one or two characters without a letter or digit                                                                             | Never                          |
+| Under another name: fewer than eight characters, one word of up to 19 letters, a number, a version, a date or a local address with a plain path | Never                          |
+| Any other value                                                                                                                                 | Wherever it occurs             |
+
+- A name sounds secret when it contains `key`, `secret`, `token`, `password`, `passphrase`, `pwd`, `credential`,
+  `connection`, `signature`, `csrf`, `cookie` or `authorization`, ends in `pass`, or has a word such as `sas`, `sig`, `auth`,
+  `pin`, `otp`, `pat`, `pem` or `cert`, as in `BLOB_SAS`. The name `CODE` counts too.
+- With `MODE: local` and `RETRIES: '1'`, `http://127.0.0.1:43210 on localhost, attempt 1 of 3` stays as it is. With
+  `PIN: '4711'`, `pin 4711` is masked and port `14711` is not.
+- Give a short or simple secret a name that sounds secret. Under a name such as `LOGIN` it stays readable.
 
 #### Outbound guard
 
