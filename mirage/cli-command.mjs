@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertPortalSource } from './lib/source-dialect.mjs';
-import { shareSolutionParses } from './lib/solution-cache.mjs';
+import { SolutionFileCache, shareSolutionParses } from './lib/solution-cache.mjs';
 import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
 import { additionalPortalOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
@@ -420,10 +420,11 @@ function verifyChildBinding(args, cfg, roots) {
     throw new Error('The selected sources changed while Mirage was starting. Check the catalogue and start again.');
 }
 
-/** The runtime options, solution roots and startup-preset catalogue that preflight checks, resolved as serve resolves them. */
+/** The runtime options, solution roots, startup-preset catalogue and site that preflight checks, resolved as serve resolves them. */
 async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
   let options;
   let presetCatalogue = profileMirage;
+  let site;
   if (runtime.kind !== 'power-pages') {
     if (args.source || args.portal)
       throw new Error('Standalone runtimes select a project or solution roots without a portal or source.');
@@ -443,8 +444,8 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       dataModel: portal.dataModel ?? undefined,
     };
   } else {
-    const { loadConfig } = await import('../lense/config.mjs');
-    const cfg = args.source && !args.site ? null : await loadConfig(sourceOptionsFor(args, cwd));
+    const cfg = await selectedSite(args, cwd);
+    site = cfg;
     // args.source is already an absolute, normalised path: the parser resolves every path argument against cwd.
     const sourceDir = args.source ?? cfg.sourceDir,
       siteMirage = cfg?.mirageConfig ?? null;
@@ -464,7 +465,7 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
     };
     presetCatalogue = siteMirage;
   }
-  return { options, presetCatalogue };
+  return { options, presetCatalogue, site };
 }
 
 /** The scenario of preflight, named as the invocation spelled it in the report; null without --scenario. */
@@ -558,7 +559,14 @@ function preflightStateFile(args, { stateDir, project, siteSettings, runtime, ro
   if (project) return projectStateFile(project, args.portal ?? project.defaultPortal, path.join(simulator, 'projects'));
   if (siteSettings?.sourceSelection || siteSettings?.site?.organization)
     return catalogueStateFile(simulator, siteSettings, roots);
-  return path.join(simulator, args.site ?? 'default', 'state.json');
+  return path.join(simulator, args.site ?? siteSettings?.siteName ?? 'default', 'state.json');
+}
+
+/** The catalogue site serve selects for these arguments: --site, or the default site without --source. null when none. */
+async function selectedSite(args, cwd) {
+  if (args.source && !args.site) return null;
+  const { loadConfig } = await import('../lense/config.mjs');
+  return effectiveSelection(await loadConfig(sourceOptionsFor(args, cwd)), args);
 }
 
 /**
@@ -570,6 +578,21 @@ function portalStateFile(file, project, portal) {
   if (project.portals.length === 1) return path.resolve(file);
   const state = path.parse(path.resolve(file));
   return path.join(state.dir, portal.id, state.base);
+}
+
+/**
+ * Lets everything inspect and preflight read parse each Solution file once, and not at all when a start of the same site
+ * or project has stored its parsed result beside its state. The stored file is only read. The caller closes the share.
+ */
+async function shareStoredParses(args, context) {
+  const { cwd, project, runtime } = context;
+  const site = project || runtime.kind !== 'power-pages' ? context.siteSettings : await selectedSite(args, cwd);
+  const roots = project?.solutionRoots ?? args['solution-root'] ?? site?.mirageConfig?.solutionRoots ?? [];
+  // A start that searches for the Solutions stores what it parsed under the site, before it knows which sources it binds.
+  const siteSettings = roots.length || runtime.kind !== 'power-pages' ? site : site && { siteName: site.siteName };
+  const folder = path.dirname(preflightStateFile(args, { ...context, siteSettings, roots }));
+  const file = path.join(folder, 'cache', 'solution-sources.json');
+  return shareSolutionParses(await SolutionFileCache.open(file, { readOnly: true }));
 }
 
 /** The one-time refreshes a serve was asked for (createSimulator refreshDatasets and refreshRules). */
@@ -588,7 +611,11 @@ async function configurationCheckFor(command, args, cwd, site) {
 /** The options of the configuration that preflight and inspect check, resolved as serve resolves them. */
 async function checkedOptions(args, context) {
   const { cwd, project, profileMirage, runtime, simulation } = context;
-  const { options, presetCatalogue } = await preflightScope(args, { cwd, project, profileMirage, runtime });
+  const {
+    options,
+    presetCatalogue,
+    site: siteSettings = context.siteSettings,
+  } = await preflightScope(args, { cwd, project, profileMirage, runtime });
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
   return {
     ...options,
@@ -599,7 +626,7 @@ async function checkedOptions(args, context) {
     dataPacks: [...(options.dataPacks ?? []), ...(args['pack-module'] ?? []).map((module) => ({ module }))],
     preset: startup.preset,
     presetMode: startup.presetMode,
-    stateFile: preflightStateFile(args, { ...context, roots: options.solutionRoots }),
+    stateFile: preflightStateFile(args, { ...context, siteSettings, roots: options.solutionRoots }),
   };
 }
 
@@ -656,13 +683,19 @@ async function runPreflight(args, context) {
   const { givenScenario, runtime, out } = context;
   // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
   const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
-  const options = await checkedOptions(args, context);
-  const scenario = await readScenario(args, givenScenario);
-  const report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
-    ...options,
-    scenario,
-    strict: args.strict === true,
-  });
+  const parses = await shareStoredParses(args, context);
+  let report;
+  try {
+    const options = await checkedOptions(args, context);
+    const scenario = await readScenario(args, givenScenario);
+    report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
+      ...options,
+      scenario,
+      strict: args.strict === true,
+    });
+  } finally {
+    parses.close();
+  }
   const exitCode = preflightExitCode(report);
   printPreflight(report, { json: args.json, summary: args.summary, ok: exitCode === 0 }, out);
   return exitCode;
@@ -697,6 +730,8 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   // it, to that command (lense/start-channel.mjs).
   const announceStartup = processEntry ? startChannelReporter() : () => {};
   let heldSignals = null;
+  // Open while an inspect reads its sources (shareStoredParses).
+  let parses = null;
   const shutdown = shutdownRequest();
   const reportStartup = (event) => {
     // From here on an interrupted start would leave companion services behind.
@@ -928,6 +963,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         if (processEntry && command === 'serve') verifyChildBinding(args, siteSettings, roots);
         const order = project?.solutionOrder ?? args['solution-order'] ?? profileMirage?.solutionOrder;
         if (command === 'inspect') {
+          parses = await shareStoredParses(args, context);
           await checkInspected(args, context);
           // The same Dataverse API validation as serve's startup (lib/standalone-runtime.mjs).
           const { standaloneDataverseSettings } = await import('./lib/dataverse-settings.mjs');
@@ -1096,6 +1132,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           }
         }
       } else if (project && command === 'inspect') {
+        parses = await shareStoredParses(args, context);
         await checkInspected(args, context);
         const selected = args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals;
         const bootstrapped = await bootstrapProject({ ...project, portals: selected });
@@ -1349,6 +1386,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         const dataModel =
           args['data-model'] ?? (project ? configuredPortal?.dataModel : siteMirage?.dataModel) ?? undefined;
         if (command === 'inspect') {
+          parses = await shareStoredParses(args, context);
           await checkInspected(args, context);
           const profileConfig = resolveDeploymentProfiles(siteMirage?.deploymentProfiles);
           const loaded = await loadInspectedPortal(sourceDir, {
@@ -1667,6 +1705,8 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
     heldSignals?.release();
     invocationError(error);
     exitCode = command === 'preflight' ? 2 : 1;
+  } finally {
+    parses?.close();
   }
   return command === 'serve' && exitCode === 0 ? null : exitCode;
 }

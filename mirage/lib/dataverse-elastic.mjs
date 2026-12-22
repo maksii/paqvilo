@@ -4,6 +4,7 @@
 // Every rule keys on mapping.tableType === "Elastic", so portal and Solution mappings are unaffected.
 // The restrictions are documented without error codes: each refusal is a guessed 400 InvalidRequest.
 import { DataError } from './data-error.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import { createHash } from 'node:crypto';
 import { contextUrl } from './dataverse-url.mjs';
 import { compileCosmosQuery, cosmosParameters } from './dataverse-cosmos-query.mjs';
@@ -166,7 +167,9 @@ function liveRows(rows, now) {
 }
 
 const elasticTables = (store) =>
-  Object.keys(store.state.mappings).filter((logical) => isElastic(store.state.mappings[logical]));
+  untrackedEntries(store.state.mappings)
+    .filter(([, mapping]) => isElastic(mapping))
+    .map(([logical]) => logical);
 const hasExpired = (store, now) =>
   elasticTables(store).some((logical) => (store.state.tables[logical] ?? []).some((row) => isExpired(row, now)));
 

@@ -10,6 +10,7 @@ import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { powerPagesFlowAnswer } from '../lib/exported-operations.mjs';
 import { flowRunsOf } from '../lib/flow-runs.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 
 const g = (n) => `f8000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = 'F8000000-0000-4000-8000-0000000000AA';
@@ -249,6 +250,22 @@ test('an eventData string runs the flow with siteId, siteUrl and userId, unvalid
     [FLOWS.echo.id, 'v2.0'],
   ])
     assert.equal((await post(id, event({ text: 'invented' }), { version })).status, 200, `${version} ${id}`);
+});
+
+// @test-kind contract: Paqvilo's own cost of a flow run: it does not grow with the rows it does not touch. Counted, never timed.
+test('a flow run started by the portal copies no state, and a failed one keeps its history', async (t) => {
+  const { app, post, runs } = await hostedSite(t);
+  assert.equal((await post(FLOWS.text.id, event({ text: 'first' }))).status, 200);
+  await app.settle();
+  const before = workOf(app.store).stateCopies;
+  assert.equal((await post(FLOWS.text.id, event({ text: 'x' }))).status, 200);
+  assert.equal((await post(FLOWS.failing.id, event({ text: 'x' }))).status, 400);
+  await app.settle();
+  assert.equal(workOf(app.store).stateCopies, before);
+  assert.deepEqual(
+    runs(FLOWS.failing).map((run) => run.status),
+    ['Failed'],
+  );
 });
 
 // @test-kind contract: Mirage's default (Paqvilo design, kept fail-closed) refuses a Power Pages trigger input that its declared schema refuses and reports FLOW_TRIGGER_SCHEMA_ENFORCED, naming the hosted behaviour (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3: the flow runs with what was sent) and observed.powerPagesFlowTriggerSchema, which reproduces it

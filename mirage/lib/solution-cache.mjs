@@ -193,10 +193,11 @@ let processEntries = null;
 /**
  * Share parsed results between caches until `close()`; nested shares use the outer one.
  * Outside a share every cache parses for itself, so no parsed copy outlives startup.
+ * A new share starts with the results `stored` (a SolutionFileCache) holds.
  */
-export function shareSolutionParses() {
+export function shareSolutionParses(stored = null) {
   const opened = !processEntries;
-  if (opened) processEntries = new Map();
+  if (opened) processEntries = new Map(stored?.entries);
   return {
     close() {
       if (opened) processEntries = null;
@@ -255,12 +256,13 @@ export class SolutionFileCache {
     // Hits served from another cache of this process (shareSolutionParses).
     this.processHits = 0;
   }
-  static async open(file) {
-    const cache = new SolutionFileCache(file);
-    if (!cache.file) return cache;
+  /** With `readOnly` the stored results are used, and `file` is never written. */
+  static async open(file, { readOnly = false } = {}) {
+    const cache = new SolutionFileCache(readOnly ? null : file);
+    if (!file) return cache;
     try {
       const retainText = createJsonTextCoalescer();
-      for await (const line of cacheLines(cache.file)) {
+      for await (const line of cacheLines(path.resolve(file))) {
         if (line.startsWith(DERIVED)) {
           const tab = line.indexOf('\t');
           if (tab < 0) throw new SyntaxError('Invalid derived cache line');
@@ -285,7 +287,7 @@ export class SolutionFileCache {
   }
   /**
    * Parse `file` with `parser(text, file)` unless this cache has a matching stamp
-   * or content hash, or another cache has a matching stamp during shareSolutionParses:
+   * or content hash, or another cache has one during shareSolutionParses:
    * the portals of `serve --project` parse a common file once. A shared result is handed
    * out as a copy, so no consumer sees another's changes. Returns { value, hash, cached }.
    * The SHA-256 covers the file bytes.
@@ -302,19 +304,8 @@ export class SolutionFileCache {
       return { value: entry.results[parserId], hash: entry.hash, cached: true };
     }
     const shared = processEntries?.get(file);
-    if (shared?.stamp === stamp && Object.hasOwn(shared.results, parserId)) {
-      this.stats.hits++;
-      this.processHits++;
-      const value = structuredClone(shared.results[parserId]);
-      this.entries.set(
-        file,
-        entry?.stamp === stamp && entry.hash === shared.hash
-          ? { ...entry, results: { ...entry.results, [parserId]: value } }
-          : { stamp, hash: shared.hash, results: { [parserId]: value } },
-      );
-      this.dirty = true;
-      return { value, hash: shared.hash, cached: true };
-    }
+    const isShared = shared !== undefined && Object.hasOwn(shared.results, parserId);
+    if (isShared && shared.stamp === stamp) return this.#takeShared(file, parserId, stamp, shared);
     const { bytes, hash } = await readHashed(file, size);
     const matchesContent = entry?.hash === hash;
     if (matchesContent && Object.hasOwn(entry.results, parserId)) {
@@ -325,6 +316,12 @@ export class SolutionFileCache {
       this.stats.hits++;
       return { value: current.results[parserId], hash, cached: true };
     }
+    // A stored result carries the stamp of its own time: the same bytes written again, or read just after they were written.
+    if (isShared && shared.hash === hash) {
+      const taken = this.#takeShared(file, parserId, stamp, shared);
+      shareEntry(file, this.entries.get(file), parserId);
+      return taken;
+    }
     this.stats.misses++;
     const value = await parser(binary ? bytes : bytes.toString('utf8'), file);
     const next = { stamp, hash, results: { ...(matchesContent ? entry.results : {}), [parserId]: value } };
@@ -333,6 +330,20 @@ export class SolutionFileCache {
     shareEntry(file, next, parserId);
     this.dirty = true;
     return { value, hash, cached: false };
+  }
+  /** Takes over a copy of the result another cache of this process shares for the same content. */
+  #takeShared(file, parserId, stamp, { hash, results }) {
+    const entry = this.entries.get(file),
+      value = structuredClone(results[parserId]);
+    this.stats.hits++;
+    this.processHits++;
+    this.entries.set(file, {
+      stamp,
+      hash,
+      results: { ...(entry?.hash === hash ? entry.results : {}), [parserId]: value },
+    });
+    this.dirty = true;
+    return { value, hash, cached: true };
   }
   /**
    * A value derived from `file` by `compute()` (for example its last commit time), cached

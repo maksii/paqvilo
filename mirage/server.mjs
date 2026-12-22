@@ -2010,10 +2010,14 @@ async function startSimulator(options) {
     };
     return state;
   };
-  const solutionMetadataOverlay = createSolutionMetadataOverlay({ appsOf: solutionApps });
+  const solutionMetadataOverlay = createSolutionMetadataOverlay({
+    appsOf: solutionApps,
+    tracker: () => store.stateTracker,
+  });
   const mappedTables = createMappedTables({
     revision: () => (store.inTransaction() && !store.isUnmodifiedRead() ? null : store.dataRevision()),
     readEpoch: () => solutionMetadataOverlay.readEpochToken(),
+    tracker: () => store.stateTracker,
   });
   const modelMetadata = () =>
     mappedTables(solutionMetadataOverlay(sources().solutionMetadata, store.state), store.state);
@@ -3484,14 +3488,17 @@ async function startSimulator(options) {
       };
     if (item.mode === 'exported') {
       let failure;
-      const value = await store.transact(async () => {
-        try {
-          return await runExportedCloudFlow(context);
-        } catch (error) {
-          failure = error;
-          return null;
-        }
-      });
+      const value = await store.transact(
+        async () => {
+          try {
+            return await runExportedCloudFlow(context);
+          } catch (error) {
+            failure = error;
+            return null;
+          }
+        },
+        { tracked: true },
+      );
       if (failure) throw failure;
       // A run that waited before its Response: the request waits for it outside the transaction.
       return awaitPortalFlowResponse(store, value, { requestedAt });

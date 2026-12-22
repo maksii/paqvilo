@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
 import { builtInKey } from './dataverse-elastic.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
@@ -802,7 +803,7 @@ function standardNavsOf(store, name) {
   }
   const hit = byName.get(name);
   if (hit?.count === count) return hit.value;
-  const value = standardRelationshipsFor(name, (other) => Boolean(mappings[other]));
+  const value = standardRelationshipsFor(name, (other) => Boolean(untrackedMember(mappings, other)));
   byName.set(name, { count, value });
   return value;
 }
@@ -815,7 +816,7 @@ function standardNavsOf(store, name) {
 export function relationshipsOf(
   store,
   logical,
-  own = store.state.mappings?.[String(logical ?? '').toLowerCase()]?.relationships,
+  own = untrackedMember(store.state.mappings, String(logical ?? '').toLowerCase())?.relationships,
   dataverse = true,
 ) {
   const base = own ?? {};

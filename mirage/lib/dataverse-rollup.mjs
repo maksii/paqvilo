@@ -933,7 +933,10 @@ function rollupColumnsOf(api, logical, metadata = api.metadataSnapshot?.()) {
   const memo = memoOf(api, metadata);
   if (memo.columns.has(logical)) return memo.columns.get(logical);
   const definitions =
-    api.store.fieldDefinitions(logical, metadata ? (name) => metadata[name]?.fields : api.metadataFields) ?? {};
+    // The catalogue reads the columns of every table: no transaction takes their mappings for it.
+    api.store.fieldDefinitions(logical, metadata ? (name) => metadata[name]?.fields : api.metadataFields, {
+      readOnly: true,
+    }) ?? {};
   const result = {};
   for (const [name, definition] of Object.entries(definitions)) {
     const column = facts(definition);
@@ -1046,7 +1049,7 @@ function competingSourcesOf(api, state, table) {
   if (!memo.competingTargets) {
     memo.competingTargets = new Map();
     for (const parent of polymorphicTargets(api, state)) {
-      if (!api.store.state.mappings?.[parent]) continue;
+      if (!Object.hasOwn(api.store.state.mappings ?? {}, parent)) continue;
       for (const [column, formula] of Object.entries(rollupColumnsOf(api, parent, metadata)))
         addCompetingSources(memo.competingTargets, parent, rollupDetail(api.store, state, parent, column, formula));
     }

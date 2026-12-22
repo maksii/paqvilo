@@ -254,7 +254,7 @@ function storeKeyOf(store, entity, target, partitionId) {
   const key = sdkRecordKey(store, entity, target, partitionId);
   if (!Object.keys(target?.keyAttributes ?? {}).length) return key;
   const mapping = store.resolveMapping(entity);
-  const row = store.findByKey(mapping, key);
+  const row = store.findByKey(mapping, key, { readOnly: true });
   if (!row) notFound(store, entity, key);
   return sdkRecordKey(store, entity, row[mapping.idColumn], row.partitionid);
 }

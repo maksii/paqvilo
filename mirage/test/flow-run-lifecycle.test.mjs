@@ -1,6 +1,7 @@
 // Flow run lifecycle (flow-runtime.mjs runTrackedFlow, flow-runs.mjs createHostFlowRuns): approval waits answered through
 // /_sim/api/flow-waits on a standalone runtime, delay and timeout waits on a manual scheduler, restart re-arming from the state
 // file, secure outputs, connector retry policies, child flows and CancelAllCloudFlowRuns.
+// @test-kind unproven: local model of waits, retries, child flows and cancellation of a run; no recording of a live run backs these statuses.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { createScheduler, fixedClock, sequentialIds } from '../lib/runtime-clock
 import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { createHostFlowRuns, flowRunsOf } from '../lib/flow-runs.mjs';
 import { runTrackedFlow } from '../lib/flow-runtime.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { whenScheduled } from './support/scheduler-gates.mjs';
 
@@ -559,6 +561,8 @@ async function standalone(t) {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   const item = await json(await api('POST', '/x_items', { x_name: 'Invented item' }), 201);
+  await sim.settle();
+  const copies = workOf(sim.store).stateCopies;
   await json(
     await api('POST', `/workflows(${FLOW})/Microsoft.Dynamics.CRM.ExecuteWorkflow`, { EntityId: item.x_itemid }),
     200,
@@ -567,7 +571,7 @@ async function standalone(t) {
   await sim.settle();
   const waits = await json(await simApi('GET', '/flow-waits'), 200);
   assert.equal(waits.length, 1, JSON.stringify(waits));
-  return { sim, json, api, simApi, wait: waits[0] };
+  return { sim, json, api, simApi, wait: waits[0], startCopies: workOf(sim.store).stateCopies - copies };
 }
 
 test('standalone: ExecuteWorkflow waits for an approval, the flow-waits answer resumes it and the run succeeds', async (t) => {
@@ -589,6 +593,20 @@ test('standalone: ExecuteWorkflow waits for an approval, the flow-waits answer r
   assert.equal(run.status, 'Succeeded', JSON.stringify(run));
   assert.equal(run.journal.approve.outputs.body.outcome, 'Approve');
   assert.equal(run.journal.approve.outputs.body.responses[0].comments, 'Invented');
+});
+
+// @test-kind contract: Paqvilo's own cost of a flow run: it does not grow with the rows it does not touch. Counted, never timed.
+test('standalone: a run that ExecuteWorkflow starts, its approval and its resume copy no state', async (t) => {
+  const { sim, json, simApi, wait, startCopies } = await standalone(t);
+  assert.equal(startCopies, 0, 'ExecuteWorkflow and the run up to its wait');
+  const before = workOf(sim.store).stateCopies;
+  await json(
+    await simApi('POST', `/flow-waits/${wait.id}`, { outcome: 'Approve', responder: 'approver@example.test' }),
+    202,
+  );
+  await sim.settle();
+  assert.equal((await json(await simApi('GET', `/flow-runs/${wait.runId}`), 200)).status, 'Succeeded');
+  assert.equal(workOf(sim.store).stateCopies, before, 'the answer and the resumed run');
 });
 
 test('standalone: CancelAllCloudFlowRuns cancels the waiting run and removes its wait', async (t) => {

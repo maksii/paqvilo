@@ -107,8 +107,9 @@ export function createFlowRunStore({
   // start() appends each run, so table order is start order: newest first is that order reversed. starttime is for display
   // only, so a wall clock stepped back (an NTP or WSL time resync) cannot reorder runs or make pruning drop the newest one.
   const newestFirst = (rows) => rows.toReversed();
-  // Joins the caller's transaction (a flow run inside a committed write) or runs its own.
-  const write = (fn) => store.transact(fn, { nested: true });
+  // Joins the caller's transaction (a flow run inside a committed write) or runs its own. Every callback takes its rows and
+  // entries again, so its rollback copies only the tables it reaches (DataStore#transact `tracked`).
+  const write = (fn) => store.transact(fn, { nested: true, tracked: true });
   const notFound = () => new DataError('The flow run does not exist.', 404, 'FlowRunNotFound');
   const entryOf = (id) => {
     const index = indexOf(id),
@@ -699,7 +700,7 @@ export function createHostFlowRuns({
         resume: { runId, outcome },
         processId: run?.processId,
         name: flow?.name ?? null,
-        wrap: (fn) => change(() => store.transact(fn, { cloneResult: false })),
+        wrap: (fn) => change(() => store.transact(fn, { cloneResult: false, tracked: true })),
         definition: flow?.definition,
         store,
         serviceProfile:

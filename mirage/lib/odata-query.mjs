@@ -1353,7 +1353,17 @@ function joinedGroupRows(rows, properties, ctx) {
 }
 
 /** Apply $apply group/aggregate steps over already permission-filtered rows. */
-export function evaluateApply(steps, rows, ctx) {
+export function evaluateApply(steps, rows, context) {
+  // A column's definition is the same for every row and group of one evaluation, and building it reads the whole table's.
+  const definitions = new Map();
+  const ctx = {
+    ...context,
+    pathDefinition(segments) {
+      const key = segments.join('/');
+      if (!definitions.has(key)) definitions.set(key, context.pathDefinition(segments));
+      return definitions.get(key);
+    },
+  };
   let current = rows;
   let grouped = false;
   // Of consecutive filter steps, the platform keeps only the last one.

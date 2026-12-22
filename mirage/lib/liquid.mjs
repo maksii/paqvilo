@@ -2569,10 +2569,23 @@ export function createPortalRenderer(
   };
   engine.portalHost = portalHost;
 
+  // Every page of the site refers to its parent page in each render, so the pages are looked up by their position.
+  let pagePositions = { pages: null };
+  function pageById(id) {
+    const { pages } = portal;
+    if (pagePositions.pages !== pages || pagePositions.length !== pages.length) {
+      const byId = new Map();
+      for (const [position, page] of pages.entries()) if (!byId.has(page.id)) byId.set(page.id, position);
+      pagePositions = { pages, length: pages.length, byId };
+    }
+    const known = pages[pagePositions.byId.get(id)];
+    return known?.id === id ? known : pages.find((page) => page.id === id);
+  }
+
   function pageEntityReference(id, logicalName) {
     const lower = String(id).toLowerCase();
     let name;
-    if (logicalName === 'adx_webpage') name = portal.pages.find((p) => p.id === lower)?.name;
+    if (logicalName === 'adx_webpage') name = pageById(lower)?.name;
     else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
@@ -2602,7 +2615,9 @@ export function createPortalRenderer(
     // A code site's landing page as the copy (lib/code-site.mjs codeSiteUploadPages) is the compiled build's bytes, as
     // the platform serves them: its scripts get no source debugging annotation.
     const landingCopy = Boolean(copy?.file) && copy.file === portal.codeSite?.entryFile;
-    const copyTarget = landingCopy ? null : exportFieldFile(p.metadata, 'copy.html');
+    // Only a copy with a script is annotated; the file of any other copy is not looked for.
+    const scripted = !landingCopy && /<script\b/i.test(String(p.html ?? ''));
+    const debuggedCopy = debugTemplate(p.html, copy, scripted ? exportFieldFile(p.metadata, 'copy.html') : null);
     const node = {
       ...attributes,
       ...p,
@@ -2612,14 +2627,12 @@ export function createPortalRenderer(
       adx_webpageid: p.id,
       adx_name: p.name,
       adx_title: p.title,
-      adx_copy: debugMarkup(p.html, copyTarget),
+      adx_copy: debuggedCopy.text,
       adx_summary: p.summary,
       adx_entityform: p.formId ? pageEntityReference(p.formId, 'adx_entityform') : null,
       adx_entitylist: p.listId ? pageEntityReference(p.listId, 'adx_entitylist') : null,
       adx_webform: p.advancedFormId ? pageEntityReference(p.advancedFormId, 'adx_webform') : null,
     };
-    const debuggedCopy = debugTemplate(p.html, copy, copyTarget);
-    node.adx_copy = debuggedCopy.text;
     setObjectSource(node, ['html', 'mspp_copy', 'copy'], copy);
     setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
     setRecordSources(node, [recordRef(p.metadata?.id ?? p.id, languageId)]);

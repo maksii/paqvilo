@@ -982,7 +982,7 @@ export function pluginRuntimeDescriptors(packs = []) {
 const typed = (type, value) => ({ $type: type, value });
 // The stored row of a mapping whose primary key is `id` (case- and brace-insensitive), through the store's row index.
 const storedRowById = (store, mapping, id, partitionId) => {
-  const rows = store.tableRows(mapping.logicalName);
+  const rows = store.tableRows(mapping.logicalName, { readOnly: true });
   return rows[store.rowIndex(mapping, rows, canon(id), { partitionId })];
 };
 /* NOSONAR */ export function recordToSdkEntity(store, entity, row, columns) {

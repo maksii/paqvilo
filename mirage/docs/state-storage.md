@@ -140,7 +140,7 @@ grants no permission to read or write a reference environment.
 | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | Core CRUD, deep inserts, associations, cascades, declarative secondary effects, native form and multistep saves | journaled row transaction with undo entries        |
 | A plug-in SDK call                                                                                              | its own savepoint inside the caller's journal      |
-| Background jobs, change sets and other `transact` calls with `tracked` or `isolated`                            | journaled difference                               |
+| Background jobs, cloud flow runs, change sets and other `transact` calls with `tracked` or `isolated`           | journaled difference                               |
 | A trusted handler or CLR step that actually executes, also while it waits for a service                         | journaled difference                               |
 | What a failed transaction keeps (elastic rows, independent PreValidation writes, plug-in traces)                | journaled difference                               |
 | A start                                                                                                         | journaled difference; nothing when nothing changed |
@@ -150,7 +150,9 @@ grants no permission to read or write a reference environment.
 A journaled difference compares the tables and sections the transaction took with the durable state, and writes the rows
 that differ. Its size does not depend on unrelated rows. The transaction copies a table or mapping when it first takes
 it, never the whole state. Only a `transact` callback without one of these options still copies the whole state first,
-because it may change anything: prefer `tracked` for frequent writes. Rows written to `store.state` outside a
+because it may change anything: prefer `tracked` for frequent writes. A callback with `tracked`, and a flow or connector
+handler of a data pack, takes its rows from the store again in every run: a change to a row kept from an earlier run is
+not rolled back and not journaled. Rows written to `store.state` outside a
 transaction are not part of a difference. `store.save()` writes them, and so does `transact` with an empty callback: both
 write a checkpoint.
 

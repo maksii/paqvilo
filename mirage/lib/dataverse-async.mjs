@@ -738,9 +738,10 @@ export async function install(
   // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
   const stamp = () => new Date(stampMs(store, api.clock)).toISOString();
   const uuid = () => (api.ids ?? systemIds).uuid();
+  // The callbacks reach the state through the store only, so a job step backs up the tables it touches, not the whole state.
   // Every write of the module settles the waiters of the jobs it completes, once the write has committed.
   const write = async (fn) => {
-    const result = await api.change(() => store.transact(fn));
+    const result = await api.change(() => store.transact(fn, { tracked: true }));
     settleAfterCommit(store);
     return result;
   };

@@ -1390,6 +1390,31 @@ test('while a share is open several caches of one process parse a Solution root 
   assert.equal(alone.cache.processHits, 0);
 });
 
+// @test-kind contract: Paqvilo's own parse cache: the content decides, not the time a file was written.
+test('a share started with stored results reuses them for the same bytes written again, not for others', async (t) => {
+  settleFileTimes(t);
+  const root = await tree(t, {
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),
+    'Entities/sample_other/Entity.xml': entityXml('sample_other', { set: 'sample_others', full: true }),
+  });
+  const stored = (await scanSolutionSources([root], { cache: new SolutionFileCache() })).cache;
+  const item = path.join(root, 'Entities/sample_item/Entity.xml'),
+    other = path.join(root, 'Entities/sample_other/Entity.xml');
+  await fs.utimes(item, new Date(0), new Date(0));
+  await fs.writeFile(other, (await fs.readFile(other, 'utf8')).replace('sample_others', 'sample_renamed'));
+  const share = shareSolutionParses(stored);
+  try {
+    const read = await scanSolutionSources([root], { cache: new SolutionFileCache() });
+    assert.deepEqual(read.cache.stats, { hits: 1, misses: 1 });
+    const { tables } = buildSolutionSchema(read);
+    assert.deepEqual([tables.sample_item.entitySet, tables.sample_other.entitySet], ['sample_items', 'sample_renamed']);
+    const again = await scanSolutionSources([root], { cache: new SolutionFileCache() });
+    assert.deepEqual(again.cache.stats, { hits: 2, misses: 0 });
+  } finally {
+    share.close();
+  }
+});
+
 test("one-to-many relationships keep the Solution's cascade configuration on the relationship, both navigation sides and the bootstrap report", async (t) => {
   // Other/Relationships XML states one CascadeType per kind (CascadeConfiguration).
   const cascading = (schema, lookup, values) =>

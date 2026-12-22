@@ -1,6 +1,7 @@
 import { ownsChange, runOwned } from './dataverse-transaction-context.mjs';
 import { QUERY_FAULTS } from './dataverse-condition-checks.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { pluginExecutionLifetime, pluginInvocationDepth } from './plugin-execution-lifetime.mjs';
 import { globalMetadataVersion } from './metadata-version.mjs';
@@ -2260,7 +2261,7 @@ export function createRecordHandlers({
           stored.some((row) => row.transactioncurrencyid != null),
         );
       else {
-        const rows = store.state.tables[mapping.logicalName] ?? [];
+        const rows = untrackedMember(store.state.tables, mapping.logicalName) ?? [];
         table.all = new Set(
           rows.filter((row) => row.transactioncurrencyid != null).map((row) => keyOfId(row[mapping.idColumn])),
         );
@@ -2537,7 +2538,7 @@ export function createRecordHandlers({
     resolvesLink(link) {
       if (/^[a-z][a-z\d+.-]*:/i.test(link)) return undefined;
       const set = /^\/?([^(/?]+)\(.+\)$/.exec(link)?.[1];
-      return set !== undefined && Object.values(store.state.mappings).some((item) => item.entitySet === set);
+      return set !== undefined && entitySetOwner(store.state.mappings, set) !== undefined;
     },
   };
   const readerOf = (c) =>
@@ -2550,7 +2551,7 @@ export function createRecordHandlers({
   function assertOwnLink(link) {
     if (typeof link !== 'string' || /^https?:\/\//i.test(link)) return;
     const segment = /^[^(/?]*/.exec(link.replace(/^\//, ''))[0];
-    if (segment && !Object.values(store.state.mappings).some((item) => item.entitySet === segment))
+    if (segment && entitySetOwner(store.state.mappings, segment) === undefined)
       throw new DataError(`Resource not found for the segment '${segment}'.`, 404, 'UnknownEntity', {
         httpStatus: 404,
         innerCode: '0x80060888',
@@ -3234,7 +3235,10 @@ export function createRecordHandlers({
   function storedRowOf(c, mapping, projected) {
     const tables = (c.storedRows ??= new Map());
     if (!tables.has(mapping.logicalName))
-      tables.set(mapping.logicalName, rowsById(store.tableRows(mapping.logicalName), mapping.idColumn));
+      tables.set(
+        mapping.logicalName,
+        rowsById(store.tableRows(mapping.logicalName, { readOnly: true }), mapping.idColumn),
+      );
     const candidates = tables.get(mapping.logicalName).get(idKey(projected[mapping.idColumn])) ?? [];
     return candidates.find((row) => !isElastic(mapping) || samePartition(row.partitionid, c.partitionId));
   }
@@ -4920,8 +4924,8 @@ export function createRecordHandlers({
         fieldKind(output.definition) === 'double' && !isExactNumeric(item) ? jsonNumber(item, output.definition) : item;
     };
     const query = nativeApplyQuery(params, projected);
-    let rows = (await store.query(mapping.logicalName, query, c.identity, undefined, secured(c, ids ? { ids } : {})))
-      .value;
+    const read = secured(c, ids ? { ids } : {});
+    let rows = (await projectPage(() => store.query(mapping.logicalName, query, c.identity, undefined, read))).value;
     const top = params.get('$top');
     const total = rows.length;
     if (top != null) rows = rows.slice(0, Number(top));
@@ -4989,7 +4993,7 @@ export function createRecordHandlers({
     assertQueryMembers(c, mapping, params);
     assertApply(c, mapping, params);
     params.delete('tag');
-    const result = await store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
+    const result = await projectPage(() => store.query(mapping.logicalName, params, c.identity, undefined, secured(c)));
     const value = result.value.map((row) =>
       keepAnnotations(aggregateValues(mapping, row, formatRow(c, mapping, row, { etag: false })), c.include),
     );
@@ -6248,6 +6252,7 @@ export function createRecordHandlers({
     // constructs an SDK Target. Invalid Double/choice inputs otherwise escape
     // as unsupported SDK values instead of the native payload validation fault.
     const validation = structuredClone(input);
+    const upsertReadSteps = store.pluginPipelineActive({ entity: mapping.logicalName, operation: 'retrievemultiple' });
     applyStateStatus(mapping, validation, key.row);
     store.coerceRecord(
       mapping,
@@ -6255,7 +6260,7 @@ export function createRecordHandlers({
       writeOptions({
         dataverseHttpReader: c.dataverseHttpReader,
         preValidationSourceOperation: 'upsert',
-        upsertReadSteps: store.pluginPipelineActive({ entity: mapping.logicalName, operation: 'retrievemultiple' }),
+        upsertReadSteps,
         sqlParameter: key.row ? 3 : 12,
       }),
     );
@@ -6264,9 +6269,12 @@ export function createRecordHandlers({
       submitted: true,
       target: true,
     });
+    // A read step may change the query, so its rows are filtered as any read's; without one the key finds the row.
+    const keyed = !upsertReadSteps && !key.alternate;
     target.id = key.alternate ? empty : key.id;
     if (key.alternate) target.keyAttributes = { ...key.alternate };
     return store.query(mapping.logicalName, params, c.identity, null, {
+      ...(keyed ? { ids: [key.id] } : {}),
       awaitIo: true,
       sdkQuery,
       bypassCustomPlugins: c.bypassCustomPlugins === true,
@@ -6498,7 +6506,8 @@ export function createRecordHandlers({
         if (!PARTY_BIND.test(key) || typeof value !== 'string') continue;
         const reference = refOf(value);
         const target = partyTable(reference.set);
-        if (!target || reference.id.includes('=') || store.findByKey(target, reference.id)) continue;
+        if (!target || reference.id.includes('=') || store.findByKey(target, reference.id, { readOnly: true }))
+          continue;
         const named = standardTableDef(target.logicalName)?.schemaName ?? target.schemaName ?? target.logicalName;
         throw new DataError(`Entity '${named}' With Id = ${reference.id} Does Not Exist`, 404, 'NotFound', {
           innerCode: '0x80040217',
@@ -7258,8 +7267,7 @@ export function createRecordHandlers({
       throw invalid(`The URI '${link}' is not valid because it is not based on '${serviceRoot(c)}/'.`, '0x80060888');
     if (keyed) return;
     const segment = /(?:^|\/)([^/()?#]+)$/.exec(link)?.[1];
-    if (segment && !Object.values(store.state.mappings).some((item) => item.entitySet === segment))
-      throw unrecognizedSegment(segment);
+    if (segment && entitySetOwner(store.state.mappings, segment) === undefined) throw unrecognizedSegment(segment);
   }
   function writeRef(c) {
     const rel = requiredNavigation(c, '$ref');
@@ -8137,7 +8145,9 @@ export function createRecordHandlers({
     const keyed = typeof value.id === 'string' ? store.primaryKeySubset(target, [value.id]) : null;
     const row = keyed
       ? keyed[0]
-      : store.tableRows(target.logicalName).find((r) => guidKey(r[target.idColumn]) === guidKey(value.id));
+      : store
+          .tableRows(target.logicalName, { readOnly: true })
+          .find((r) => guidKey(r[target.idColumn]) === guidKey(value.id));
     authorize(c, target.logicalName, 'appendto', target, row);
   }
   // append on the table and appendTo on each looked-up row of { id, logical_name } lookups (system lookups excluded).

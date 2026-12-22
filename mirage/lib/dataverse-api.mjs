@@ -5,7 +5,8 @@ import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
-import { entitySetMapping } from './dataverse-values.mjs';
+import { entitySetMapping, entitySetOwner } from './dataverse-values.mjs';
+import { untrackedValues } from './state-tracking.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
 import { assertQueryNames } from './dataverse-query-names.mjs';
 import { assertBesideStoredQuery, assertMetadataOptions } from './dataverse-route-options.mjs';
@@ -1013,7 +1014,7 @@ function entityParameter(d, value) {
   // A reference is also read from the text of its link (live open6 share.targetText).
   const text = typeof value === 'string' ? value : value?.['@odata.id'];
   const link = text == null ? null : parseEntityReference(text);
-  const named = link && Object.values(d.store.state.mappings).find(({ entitySet }) => entitySet === link.set);
+  const named = link && untrackedValues(d.store.state.mappings).find(({ entitySet }) => entitySet === link.set);
   const logical = named?.logicalName ?? CRM_TYPE.exec(String(value?.['@odata.type'] ?? ''))?.[1];
   if (!logical) throw invalidArgument();
   let mapping;
@@ -2452,7 +2453,7 @@ const namesNothing = (d, route) =>
   Boolean(route.set) &&
   !METADATA_SETS.has(route.set) &&
   !(route.candidate && d.operations.has(route.candidate.name)) &&
-  !Object.values(d.store.state.mappings).some((mapping) => mapping.entitySet === route.set);
+  entitySetOwner(d.store.state.mappings, route.set) === undefined;
 
 // A boolean request header's value, lowercased; one that is no boolean (1 and 0 included) is refused before any write
 // (live cov-writes writes.bypass-plugins-invalid, cov-writes-defs writes.mergelabels-temp-column.invalid, cov2-writes
@@ -2626,8 +2627,7 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
 // Extension operations (dataverse-operations.mjs) answer before the built-in functions and actions. Returns null on a miss so
 // the built-ins run. A name registered under another verb, binding or entity is a 404, as a wrong verb is for built-ins.
 const entitySetNamed = (store, name) =>
-  Object.values(store.state.mappings ?? {}).some((mapping) => mapping?.entitySet === name) ||
-  store.virtualTable?.(name)?.mapping?.entitySet === name;
+  entitySetOwner(store.state.mappings, name) !== undefined || store.virtualTable?.(name)?.mapping?.entitySet === name;
 
 // A platform operation's names and values are read before its row is looked up or its message runs.
 function assertPlatformCall(d, route, common) {
@@ -2686,8 +2686,7 @@ const boundOperationKnown = (d, name, binding, entity) =>
 // older one still names a valid segment: the message is refused for the newer table's type (live cov2-operations-defs
 // 1797636574826 temp-custom-api-bound-function and .missing-row, 400 0x80040800 naming the table created later).
 function assertSharedSetBinding(d, route, entity) {
-  const mappings = d.store.state.mappings ?? {};
-  const shadowed = Object.values(mappings).some(
+  const shadowed = untrackedValues(d.store.state.mappings ?? {}).some(
     (other) =>
       other?.entitySet === route.set &&
       other.logicalName !== entity &&
@@ -2845,7 +2844,7 @@ function operationTarget(d, op, { binding, entity, id, mapping, keyAttributes },
 function idByKey(d, mapping, keyText) {
   let keyed;
   try {
-    keyed = d.store.findByKey(mapping, keyText);
+    keyed = d.store.findByKey(mapping, keyText, { readOnly: true });
   } catch {
     keyed = null; // an undeclared key names no row
   }

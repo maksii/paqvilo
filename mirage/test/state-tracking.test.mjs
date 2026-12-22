@@ -137,6 +137,33 @@ test('members replaced, removed and assigned again are restored, and reading cod
   assert.deepEqual(backup.restore(), before);
 });
 
+test('a tracking names every member that can differ since it began, and nothing after its state was restored in place', () => {
+  const state = { mappings: {}, tables: { a: [{ aid: 1 }], b: [], c: [], d: [] } },
+    { tracker } = trackerOf(state),
+    reached = () => [...tracker.reached('tables')].sort(),
+    { id } = tracker;
+  untrackedEntries(state.tables);
+  assert.deepEqual(reached(), []);
+  void state.tables.a;
+  assert.deepEqual(reached(), ['a'], 'handed out');
+  state.tables.b = [{ bid: 1 }];
+  assert.deepEqual(reached(), ['a', 'b'], 'replaced');
+  state.tables.e = [];
+  assert.deepEqual(reached(), ['a', 'b', 'e'], 'added');
+  delete state.tables.c;
+  assert.deepEqual(reached(), ['a', 'b', 'c', 'e'], 'as many members as before, one of them another');
+  delete state.tables.d;
+  state.tables.d = [];
+  assert.deepEqual(reached(), ['a', 'b', 'c', 'd', 'e'], 'removed and added again');
+  assert.equal(tracker.id, id);
+  tracker.restored();
+  assert.notEqual(tracker.id, id);
+  state.tables = {};
+  assert.equal(tracker.reached('tables'), null, 'another container');
+  tracker.release();
+  assert.equal(tracker.reached('mappings'), null);
+});
+
 test('a state whose containers cannot be tracked is left alone', () => {
   const tables = {};
   Object.defineProperty(tables, 'a', { enumerable: true, configurable: true, get: () => [] });
