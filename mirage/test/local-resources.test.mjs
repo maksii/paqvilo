@@ -211,7 +211,11 @@ test('a page without mapped resources is served unchanged', async (t) => {
 test('requests cannot reach a file the setting does not name', async (t) => {
   const { app, root } = await site(t, [{ url: 'https://cdn.contoso.test/lib.js', file: 'local/linked.js' }]);
   await fs.writeFile(path.join(root, 'secret.txt'), 'secret text');
-  await fs.symlink(path.join(root, 'secret.txt'), path.join(root, 'local/linked.js'));
+  await fs.symlink(path.join(root, 'secret.txt'), path.join(root, 'local/linked.js')).catch((error) => {
+    // Windows lets only some users make a link to a file; the names are checked without it.
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    t.diagnostic('the link was not made: this user may not create one');
+  });
   for (const name of ['0/script', '1/script', '0/other', '0/script/..%2f..%2fsecret.txt', '..%2fsecret.txt']) {
     const response = await fetch(`${app.url}/_sim-local/resources/${name}`);
     assert.ok([400, 404].includes(response.status), `${name}: ${response.status}`);

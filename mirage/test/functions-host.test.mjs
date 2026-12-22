@@ -388,7 +388,8 @@ test('a worker that is killed ends its host, which names that cause even when th
   });
   t.after(() => host.close().catch(() => {}));
   process.kill(worker.pid, 'SIGKILL');
-  assert.match((await ended.promise).message, /exited \(SIGKILL\)/);
+  // Windows has no signals: a killed process ends with code 1 there.
+  assert.match((await ended.promise).message, process.platform === 'win32' ? /exited \(1\)/ : /exited \(SIGKILL\)/);
   await assert.rejects(fetch(host.origin), (error) => error.cause?.code === 'ECONNREFUSED');
   const left = (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith(`paqvilo-functions-${process.pid}-`));
   assert.deepEqual(left, []);
