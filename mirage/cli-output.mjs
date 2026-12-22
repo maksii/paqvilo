@@ -34,8 +34,8 @@ function mirageFailureMessage(error, args) {
 }
 
 /** The JSON document of a failed Mirage command; its `error.message` is the line printed without --json. */
-export const failedMirageCommand = (error, args) =>
-  failedResult(error, mirageFailureCode(error), mirageFailureMessage(error, args));
+export const failedMirageCommand = (error, args, code = mirageFailureCode(error)) =>
+  failedResult(error, code, mirageFailureMessage(error, args));
 
 /**
  * Report invocation failures as a single JSON value when requested. `args` are the invocation's arguments (its

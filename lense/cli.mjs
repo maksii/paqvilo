@@ -181,7 +181,7 @@ try {
       options,
     },
     {
-      allowOverrides: ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
+      scriptDefaults: ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
       accepted: ([command, action]) =>
         Object.hasOwn(allowed, command ?? '') ? invocationOptions(command, action) : null,
     },
@@ -325,6 +325,8 @@ try {
     throw new Error('model-driven accepts one action: inspect or dev');
   if (command === 'use' && positionals.length > 3) throw new Error('use accepts only a site and an environment');
   if (command === 'agent' && positionals.length > 2) throw new Error('agent accepts only one action');
+  if (command === 'mirage' && positionals.length > 2 && positionals[1] === 'inspect')
+    throw new Error(`Unexpected positional argument: ${positionals[2]}`);
   if (command === 'mirage' && positionals.length > 2)
     throw new Error('mirage accepts one action: init, start, dev, status, whoami, inspect or stop');
   for (const option of Object.keys(values))
@@ -363,7 +365,9 @@ try {
       throw new Error('--path must be an origin-relative path');
   }
 
-  if (values.project && values['source-profile'] && values['source-profile'] !== 'default')
+  // mirage inspect refuses it in the words of its direct form (validateMirageArguments).
+  const inspects = command === 'mirage' && positionals[1] === 'inspect';
+  if (!inspects && values.project && values['source-profile'] && values['source-profile'] !== 'default')
     throw new Error(
       'Choose --project for project-file paths or --source-profile for a catalogue site. They cannot be combined.',
     );

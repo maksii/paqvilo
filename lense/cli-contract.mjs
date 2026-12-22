@@ -31,6 +31,13 @@ export const errorDetails = (error, code = error.code, message = error.message ?
   ...(error.suggestion ? { suggestion: error.suggestion } : {}),
 });
 
+/** The code of a failure: its own, else one for the phase it failed in, the arguments, the configuration or the run. */
+export function failureCode(error, phase) {
+  if (error.code != null) return error.code;
+  if (phase === 'arguments') return 'invalid_argument';
+  return phase === 'configuration' ? 'configuration_error' : 'command_failed';
+}
+
 /** The document of a failed command. */
 export const failedResult = (error, code, message) => ({
   schemaVersion: SCHEMA_VERSION,

@@ -36,6 +36,7 @@ import {
 import { nodeHeapOption } from '../../mirage/lib/launch-settings.mjs';
 import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
+import { assertInputPaths, assertSourceSelection, assertValueChoices } from '../../mirage/cli-options.mjs';
 import { RUNTIME_KINDS } from '../../mirage/lib/runtime-config.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { RUNTIME_ALIVE, RUNTIME_READY, runtimeStartupEvent } from '../startup-progress.mjs';
@@ -1899,12 +1900,15 @@ function commonCliArguments(cfg, action, args) {
 
 /**
  * What only this invocation's options say. The catalogue's own values are left to the runtime, which reads them itself
- * and reports where each came from.
+ * and reports where each came from. A source beside a project or a standalone runtime is passed on to be refused there.
  */
 function inspectArguments(args, given) {
   const named = ['preset', 'preset-mode', 'solution-order', 'data-model', 'deployment-profile']
     .filter((option) => args[option] !== undefined && !given.includes(`--${option}`))
     .flatMap((option) => [`--${option}`, args[option]]);
+  for (const option of ['source', 'solution-root'])
+    if (!given.includes(`--${option}`))
+      named.push(...[args[option] ?? []].flat().flatMap((value) => [`--${option}`, path.resolve(value)]));
   return args['apply-configuration'] ? [...named, '--apply-configuration'] : named;
 }
 
@@ -1950,9 +1954,10 @@ function portalSourceCliArgs(cli, cfg, action, args, common) {
 
 function projectCliArgs(cli, cfg, action, args, project, common) {
   const powerPages = (args.runtime ?? project.runtime?.kind ?? 'power-pages') === 'power-pages';
-  if (!powerPages && args.portal) throw new Error('A standalone runtime does not select a portal.');
-  let portal = null;
-  if (powerPages) portal = args.portal ?? (action === 'serve' ? project.defaultPortal : null);
+  // inspect refuses it itself, in the words of its direct form.
+  if (!powerPages && args.portal && action !== 'inspect')
+    throw new Error('A standalone runtime does not select a portal.');
+  const portal = args.portal ?? (powerPages && action === 'serve' ? project.defaultPortal : null);
   const catalogueSite = projectCatalogueSite(cfg, args, project);
   return {
     cli,
@@ -4868,7 +4873,11 @@ export function inspectProcessResult(result) {
     const exit = result.signal ? 'was terminated by ' + result.signal : 'exited with ' + result.status;
     // With --json the runtime CLI reports its own failure on stdout ({ ok: false, error: { message } }).
     const reported = typeof report?.error?.message === 'string' ? report.error.message.trim() : '';
-    return new Error(String(result.stderr ?? '').trim() || reported || `Mirage inspect ${exit}`);
+    const { code, suggestion } = report?.error ?? {};
+    const error = new Error(String(result.stderr ?? '').trim() || reported || `Mirage inspect ${exit}`);
+    if (typeof code === 'string') error.code = code;
+    if (typeof suggestion === 'string') error.suggestion = suggestion;
+    return error;
   };
   try {
     report = JSON.parse(result.stdout);
@@ -5205,13 +5214,11 @@ export function validateMirageArguments(args, action = 'status') {
     throw new Error('--allow-live-writes applies only to mirage dev and start');
   validateAllowedOptions(args, action, MIRAGE_ACTION_OPTIONS[action]);
   validateOptionValues(args);
+  if (action !== 'inspect') return;
+  // The checks of the direct form, in the same words: `paqvilo mirage inspect` runs them before it reads anything.
+  assertSourceSelection(args);
+  assertInputPaths(args);
 }
-
-const VALUE_CHOICES = {
-  runtime: RUNTIME_KINDS,
-  simulation: ['dry-run', 'simulation', 'deep'],
-  'preset-mode': ['bootstrap', 'always'],
-};
 
 /** The values of every action's options, checked before an action reads or writes anything. */
 function validateOptionValues(args) {
@@ -5222,9 +5229,7 @@ function validateOptionValues(args) {
     (!/^\d+$/.test(args['dataverse-port']) || Number(args['dataverse-port']) > 65535)
   )
     throw new Error('--dataverse-port must be an integer from 0 to 65535.');
-  for (const [option, choices] of Object.entries(VALUE_CHOICES))
-    if (args[option] !== undefined && !choices.includes(args[option]))
-      throw new Error(`--${option} must be ${choices.slice(0, -1).join(', ')} or ${choices.at(-1)}`);
+  assertValueChoices(args);
   if (args['startup-timeout'] === undefined) return;
   const timeout = Number(args['startup-timeout']);
   if (!/^\d+$/.test(args['startup-timeout']) || !Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 600000)
@@ -5319,9 +5324,10 @@ function validateAllowedOptions(args, action, allowedOptions) {
     let project = null;
     if (effective.project) {
       project = await loadProject(effective.project);
-      validateSelectedProjectPortal(project, effective);
     }
-    const { cli, values } = cliArgs(cfg, 'inspect', effective, project);
+    // The Solution folders of the catalogue are left to the runtime, which reports them as its direct form does.
+    const given = { ...effective, 'solution-root': args['solution-root'] };
+    const { cli, values } = cliArgs(cfg, 'inspect', given, project);
     const result = spawnSync(process.execPath, [cli, ...values, ...inspectArguments(args, values), '--json'], {
       cwd: TOOL_ROOT,
       ...(cfg.customOrigin
@@ -5637,9 +5643,4 @@ function assignCatalogueSites(sessions, sites, owned = []) {
 
 function hasSeveralPowerPagesPortals(effective, project) {
   return (effective.runtime ?? project.runtime.kind) === 'power-pages' && project.portals.length > 1;
-}
-
-function validateSelectedProjectPortal(project, effective) {
-  if (effective.portal && !project.portals.some((item) => item.id === effective.portal))
-    throw unknownPortal(project, effective.portal);
 }

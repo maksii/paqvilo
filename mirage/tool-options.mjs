@@ -324,7 +324,10 @@ function assertPathOption(option, kind, value) {
   try {
     stats = fs.statSync(resolved);
   } catch {
-    throw new Error(`--${option} ${NOUN[kind]} not found: ${resolved}. Pass an existing ${NOUN[kind]}.`);
+    throw Object.assign(
+      new Error(`--${option} ${NOUN[kind]} not found: ${resolved}. Pass an existing ${NOUN[kind]}.`),
+      option === 'config' ? { code: 'CONFIG_NOT_FOUND' } : {},
+    );
   }
   if (kind === 'dir' ? !stats.isDirectory() : !stats.isFile())
     throw new Error(

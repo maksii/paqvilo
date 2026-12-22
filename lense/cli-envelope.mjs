@@ -2,7 +2,7 @@
 // and the in-process runner of the Mirage tests (test/helpers/mirage-in-process.mjs) both use them, so a result
 // read in-process has the same fields as the one a command line prints.
 
-import { errorDetails } from './cli-contract.mjs';
+import { errorDetails, failureCode } from './cli-contract.mjs';
 
 /**
  * Returns the text a command prints in JSON mode with the envelope fields added: `schemaVersion`, `command`,
@@ -67,17 +67,11 @@ export function jsonEnvelope(text, { command, positionals }) {
  * failed in: the arguments, the configuration or the execution of the command.
  */
 export function failureDocument(error, { command, phase }) {
-  let errorCode = error.code;
-  if (errorCode == null) {
-    if (phase === 'arguments') errorCode = 'invalid_argument';
-    else if (phase === 'configuration') errorCode = 'configuration_error';
-    else errorCode = 'command_failed';
-  }
   return {
     schemaVersion: 1,
     command,
     ok: false,
     writesFiles: error.writesFiles ?? [],
-    error: { ...errorDetails(error, errorCode), ...(error.status ? { status: error.status } : {}) },
+    error: { ...errorDetails(error, failureCode(error, phase)), ...(error.status ? { status: error.status } : {}) },
   };
 }
