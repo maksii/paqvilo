@@ -15,6 +15,7 @@ import { createRequestContext, currentRequest, runWithRequest } from './request-
 //    row's statecode, which workflowsWithActivation copies onto the exported flow map (the portal trigger path reads that map).
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
@@ -270,16 +271,29 @@ function rowsOfFacts(facts, organizationId) {
   return rows;
 }
 
-function removeWorkflowRows(store, table, ids, gone, counts) {
+// The rows a seed still has to insert, by id. A stored row that equals one of them stays where it is.
+class PendingRows {
+  constructor(rows) {
+    this.rows = new Set(rows);
+    this.byId = Map.groupBy(rows, (row) => bare(row.workflowid));
+  }
+  keeps(id, stored) {
+    const same = this.byId.get(id)?.find((row) => this.rows.has(row) && isDeepStrictEqual(row, stored));
+    return same !== undefined && this.rows.delete(same);
+  }
+}
+
+// `replaced` collects the ids of the definitions that lost a row to a differing one.
+function removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts) {
   for (let index = table.length - 1; index >= 0; index -= 1) {
     const row = table[index],
       id = bare(row.workflowid),
-      parent = Number(row.type) === TYPE.activation ? lookupId(row.parentworkflowid) : null;
-    if (ids.has(id) || (parent && ids.has(parent))) store.removeRow('workflow', table, index);
-    else if (gone.has(id) || (parent && gone.has(parent))) {
-      store.removeRow('workflow', table, index);
-      if (!parent) counts.removed += 1;
-    }
+      parent = Number(row.type) === TYPE.activation ? lookupId(row.parentworkflowid) : null,
+      seeded = [id, parent].find((value) => ids.has(value));
+    if (seeded ? pending.keeps(id, row) : !gone.has(id) && !gone.has(parent)) continue;
+    store.removeRow('workflow', table, index);
+    if (seeded) replaced.add(seeded);
+    else if (!parent) counts.removed += 1;
   }
 }
 
@@ -299,7 +313,8 @@ function activationRowOf(definition, id, activationId) {
   };
 }
 
-// Solution rows win on reseed: a Solution definition's row, and the activation rows of a Solution definition, are replaced.
+// Solution rows win on reseed: a Solution definition's row, and the activation rows of a Solution definition, are replaced
+// when they differ. An unchanged row is not written, so a restart without source changes leaves the table as it is.
 // A definition an earlier seed wrote (state.dataverse.sourceSeeded.workflow) that is gone from the sources is removed with its
 // activation rows, as a Solution upgrade removes absent components. Returns { added, changed, removed }.
 function seedWorkflows(store, facts) {
@@ -322,11 +337,19 @@ function seedWorkflows(store, facts) {
   const present = new Set(
     table.filter((row) => Number(row.type) !== TYPE.activation).map((row) => bare(row.workflowid)),
   );
-  removeWorkflowRows(store, table, ids, gone, counts);
+  const pending = new PendingRows(rowsOfFacts(facts, organizationId)),
+    replaced = new Set();
+  removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts);
   // A gone definition whose row the Solution data import already dropped still counts once (its activation was removed above).
   countMissingWorkflows(gone, present, counts);
-  for (const fact of facts) counts[present.has(fact.id) ? 'changed' : 'added'] += 1;
-  for (const row of rowsOfFacts(facts, organizationId)) store.insertRow('workflow', table, structuredClone(row));
+  for (const row of pending.rows) {
+    replaced.add(lookupId(row.parentworkflowid) || bare(row.workflowid));
+    store.insertRow('workflow', table, structuredClone(row));
+  }
+  for (const id of ids) {
+    if (!present.has(id)) counts.added += 1;
+    else if (replaced.has(id)) counts.changed += 1;
+  }
   seeded.workflow = [...ids];
   return counts;
 }
@@ -1881,9 +1904,12 @@ export function workflowExtension(config = {}) {
     return facts;
   };
   const factsOf = (store, facts = solutionFacts()) => withInvitationProcesses(store, facts);
+  // Workflow rows change no column metadata: one metadata projection serves every row the seed removes and inserts.
+  const seedRows = (api, facts) =>
+    (api.readMetadata ?? ((fn) => fn()))(() => seedWorkflows(api.store, indexBypass(api, facts)));
   const seed = (api) =>
     api.store.transact(() => {
-      seedWorkflows(api.store, indexBypass(api, factsOf(api.store)));
+      seedRows(api, factsOf(api.store));
     });
   return {
     name: 'dataverse-workflows',
@@ -1907,7 +1933,7 @@ export function workflowExtension(config = {}) {
     },
     /** Reseeds definitions and activations from facts inside the caller's transaction; returns { workflow: { added, changed, removed } }. */
     sync(api, facts = solutionFacts()) {
-      return { workflow: seedWorkflows(api.store, indexBypass(api, factsOf(api.store, facts))) };
+      return { workflow: seedRows(api, factsOf(api.store, facts)) };
     },
     /** Indexes the current facts again: a transaction that held a sync rolled back. */
     index: (api) => void indexBypass(api, factsOf(api.store)),

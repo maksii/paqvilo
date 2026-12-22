@@ -1,0 +1,87 @@
+// @test-kind contract: Paqvilo's own start (docs/state-storage.md): what a restart on unchanged sources writes to the state file
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { DataStore } from '../lib/data.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
+import { generatedProject, persistence, settled } from './support/generated-project.mjs';
+
+for (const host of ['startPortal', 'startStandalone'])
+  test(`${host}: restarts without source changes write nothing to the state file`, async (t) => {
+    const app = await generatedProject(t);
+    await settled(await app[host]());
+    const bytes = await fs.readFile(app.stateFile),
+      { mtimeNs } = await fs.stat(app.stateFile, { bigint: true });
+    for (let restart = 1; restart <= 2; restart++) {
+      const runtime = await app[host]();
+      assert.ok(runtime.store.state.tables.systemform.length > 0);
+      await settled(runtime);
+      assert.ok(bytes.equals(await fs.readFile(app.stateFile)), `restart ${restart} appended to the file`);
+      assert.equal((await fs.stat(app.stateFile, { bigint: true })).mtimeNs, mtimeNs);
+    }
+  });
+
+test('a restart copies no row of a table the start does not write', async (t) => {
+  const app = await generatedProject(t);
+  const first = await app.startPortal();
+  await first.store.transact(
+    () => {
+      for (let index = 0; index < 500; index++)
+        first.store.insertRow('x_item1', first.store.tableRows('x_item1'), {
+          x_item1id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+          x_name: `Row ${index}`,
+        });
+    },
+    { incremental: true },
+  );
+  await settled(first);
+  const bytes = (await fs.stat(app.stateFile)).size,
+    copied = [];
+  t.mock.method(DataStore.prototype, 'countBackupCopy', (kind, value) => {
+    if (Array.isArray(value) && value[0]?.x_item1id) copied.push(value.length);
+  });
+  const second = await app.startPortal();
+  assert.equal(second.store.state.tables.x_item1.length, 500);
+  await settled(second);
+  assert.deepEqual(copied, []);
+  assert.equal((await fs.stat(app.stateFile)).size, bytes);
+});
+
+test('findings about the sources are reported at every start and are not part of the state file', async (t) => {
+  const app = await generatedProject(t);
+  await fs.writeFile(
+    path.join(app.portal, 'sitesetting.yml'),
+    '- adx_sitesettingid: s1\n  adx_name: Webapi/x_missing/enabled\n  adx_value: true\n',
+  );
+  const finding = async (runtime) => {
+    const { diagnostics } = await (await fetch(`${runtime.url}/_sim/api/diagnostics`)).json();
+    return diagnostics.filter((item) => item.code === 'TABLE_METADATA_MISSING' && item.entity === 'x_missing').length;
+  };
+  const first = await app.startPortal();
+  assert.equal(await finding(first), 1);
+  assert.equal(first.store.state.simulator.importDiagnostics.length, 1);
+  await settled(first);
+  assert.deepEqual((await readStateFile(app.stateFile)).simulator.importDiagnostics, []);
+
+  // A state written by an earlier release holds the findings of its own start.
+  const older = await new DataStore({ file: app.stateFile, persistence }).init();
+  older.close();
+  const state = await readStateFile(app.stateFile);
+  state.simulator.importDiagnostics = [{ code: 'INVENTED_STALE_FINDING', message: 'An earlier source had this.' }];
+  await fs.writeFile(app.stateFile, JSON.stringify(state));
+  const second = await app.startPortal();
+  assert.equal(await finding(second), 1);
+  assert.deepEqual(
+    second.store.state.simulator.importDiagnostics.map((item) => item.code),
+    ['TABLE_METADATA_MISSING'],
+  );
+  await second.store.transact(() => (second.store.state.settings.invented = 1));
+  await settled(second);
+  assert.ok(!(await fs.readFile(app.stateFile, 'utf8')).includes('INVENTED_STALE_FINDING'));
+
+  await fs.writeFile(path.join(app.portal, 'sitesetting.yml'), '[]\n');
+  const third = await app.startPortal();
+  assert.equal(await finding(third), 0, 'a corrected source leaves no finding behind');
+  await settled(third);
+});
