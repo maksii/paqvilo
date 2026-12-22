@@ -1,3 +1,4 @@
+import { cloneJson, parseJson, stringifyJson } from './exact-json.mjs';
 import { personaHtml as h, renderPersonaPicker } from './persona-picker-view.mjs';
 import { mountPersonaPicker, rememberPersona, setPersonaFilterParams } from './persona-picker.mjs';
 import {
@@ -179,7 +180,7 @@ function maps(value = {}) {
   return Object.entries(value)
     .map(
       ([name, value]) =>
-        `<div class="persona-map-row"><label>Name<input data-map-name value="${h(name)}" required></label><label>JSON value<textarea data-map-value rows="2" spellcheck="false" required>${h(JSON.stringify(value))}</textarea></label><button type="button" class="button" data-remove-row aria-label="Remove value">Remove</button></div>`,
+        `<div class="persona-map-row"><label>Name<input data-map-name value="${h(name)}" required></label><label>JSON value<textarea data-map-value rows="2" spellcheck="false" required>${h(stringifyJson(value))}</textarea></label><button type="button" class="button" data-remove-row aria-label="Remove value">Remove</button></div>`,
     )
     .join('');
 }
@@ -192,7 +193,7 @@ function readMapField(form, name, row) {
     if (Object.hasOwn(map, key)) throw new Error('Duplicate override: ' + key);
     let value;
     try {
-      value = JSON.parse(node.querySelector('[data-map-value]').value);
+      value = parseJson(node.querySelector('[data-map-value]').value);
     } catch {
       throw new Error(`Enter valid JSON for the override “${key}”.`);
     }
@@ -233,7 +234,7 @@ function readEditorField(form, data, row, name, kind) {
           () => kind === 'json',
           () => {
             try {
-              return JSON.parse(value);
+              return parseJson(value);
             } catch {
               throw new Error('Enter valid JSON for namespaced extensions.');
             }
@@ -304,7 +305,7 @@ function textControlMarkup(name, label, kind, value) {
   return `<label>${h(label)}<textarea name="${name}" rows="${kind === 'json' ? 3 : 4}">${h(
     chooseLazily(
       () => kind === 'json',
-      () => (value ? JSON.stringify(value, null, 2) : ''),
+      () => (value ? stringifyJson(value, 2) : ''),
       () => value ?? '',
     ),
   )}</textarea></label>`;
@@ -449,7 +450,7 @@ export function mountPersonaAdministration(
     const save = async (catalog, onSaved) => {
       await request('/persona-catalog', {
         method: 'PUT',
-        body: JSON.stringify({ catalog, expectedDigest: report.catalogDigest }),
+        body: stringifyJson({ catalog, expectedDigest: report.catalogDigest }),
       });
       onSaved?.();
       await updateAfterWrite('Local catalogue saved.');
@@ -509,8 +510,8 @@ export function mountPersonaAdministration(
         base[kind] ??= [];
         const id = rowId(kind, item),
           at = base[kind].findIndex((value) => rowId(kind, value) === id);
-        if (at < 0) base[kind].push(structuredClone(item));
-        else base[kind][at] = structuredClone(item);
+        if (at < 0) base[kind].push(cloneJson(item));
+        else base[kind][at] = cloneJson(item);
       };
       const ensure = (kind, id) => {
         if (!id || (base[kind] ?? []).some((item) => rowId(kind, item) === id)) return;
@@ -550,8 +551,7 @@ export function mountPersonaAdministration(
       const button = event.target.closest('button');
       if (!button) return;
       const { type } = selection;
-      const editorSave = (row) =>
-        save(withDependencies(structuredClone(report.stateCatalog ?? emptyCatalog()), type, row));
+      const editorSave = (row) => save(withDependencies(cloneJson(report.stateCatalog ?? emptyCatalog()), type, row));
       try {
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-prev')) {
           selection.page--;
@@ -575,7 +575,7 @@ export function mountPersonaAdministration(
             `Remove the override for ${id}?`,
             'The data pack version will be used if there is one. Otherwise, this entry will be removed.',
             async () => {
-              const base = structuredClone(report.stateCatalog);
+              const base = cloneJson(report.stateCatalog);
               base[type] = base[type].filter((row) => rowId(type, row) !== id);
               await save(base);
             },
@@ -583,7 +583,7 @@ export function mountPersonaAdministration(
           );
         }
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-export')) {
-          const blob = new Blob([JSON.stringify(report.catalog, null, 2) + '\n'], { type: 'application/json' }),
+          const blob = new Blob([stringifyJson(report.catalog, 2) + '\n'], { type: 'application/json' }),
             url = URL.createObjectURL(blob),
             a = document.createElement('a');
           a.href = url;
@@ -595,7 +595,7 @@ export function mountPersonaAdministration(
           const input = container.querySelector('[data-import]');
           let catalog;
           try {
-            catalog = JSON.parse(input.value);
+            catalog = parseJson(input.value);
           } catch {
             container.querySelector('[data-import-error]').textContent =
               'Enter a valid JSON catalogue before replacing it.';

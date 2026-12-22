@@ -97,6 +97,13 @@ test('audit isolates concurrent actors and freezes sequence windows without hidi
   assert.equal(page.latestSequence, 4);
   assert.deepEqual(audit.export(filters).items, page.items);
   assert.equal(audit.export().latestSequence, 4);
+  for (const paging of [{ page: 0 }, { pageSize: 'x' }, { pageSize: 101 }])
+    for (const read of ['list', 'export'])
+      assert.throws(() => audit[read](new URLSearchParams(paging)), {
+        code: 'InvalidAuditFilter',
+        parameter: Object.keys(paging)[0],
+      });
+  assert.deepEqual(audit.export({ ...filters, page: 7, pageSize: 1 }).items, page.items, 'an export has no pages');
   for (const invalid of [-1, 1.5, '1suffix', Number.MAX_SAFE_INTEGER + 1])
     assert.throws(
       () => audit.list({ afterSequence: invalid }),

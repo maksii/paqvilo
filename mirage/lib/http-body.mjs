@@ -23,6 +23,23 @@ export async function* requestChunks(request) {
   }
 }
 
+/**
+ * A change that needs the request body: `work(readBody)` runs in the queue `change` once `read()` has settled, so a
+ * client that stops sending holds its own request and never the queue. `readBody()` answers what `read` answered or
+ * throws its refusal, so `work` still decides which refusal comes first.
+ */
+export async function changeWithBody(change, read, work) {
+  const readBody = await Promise.resolve()
+    .then(read)
+    .then(
+      (value) => () => value,
+      (error) => () => {
+        throw error;
+      },
+    );
+  return change(() => work(readBody));
+}
+
 /** Collect unchanged request bytes. Decoding and protocol error policy belong to the caller. */
 export async function readRawBody(request, { maximum, tooLarge }) {
   const chunks = [];

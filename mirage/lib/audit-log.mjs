@@ -322,6 +322,13 @@ const pageNumber = (key, value, fallback, max) => {
     parameter: key,
   });
 };
+const pageOf = (filters) => {
+  const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
+  return {
+    pageSize: pageNumber('pageSize', get('pageSize'), 25, 100),
+    page: pageNumber('page', get('page'), 1, Number.MAX_SAFE_INTEGER),
+  };
+};
 // The trace ids one traceId filter may list (a page of Activities joins its audit entries in one call).
 const MAX_TRACE_IDS = 200;
 const AUDIT_KINDS = new Set(['api', 'liquid-fetchxml', 'form', 'page', 'entity-read', 'entity-query']);
@@ -574,11 +581,10 @@ export class AuditLog {
   }
 
   list(filters = {}) {
-    const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
     const rows = this.filtered(filters),
-      pageSize = pageNumber('pageSize', get('pageSize'), 25, 100);
+      { page: wanted, pageSize } = pageOf(filters);
     const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-    const page = Math.min(pageCount, pageNumber('page', get('page'), 1, Number.MAX_SAFE_INTEGER));
+    const page = Math.min(pageCount, wanted);
     const summary = { success: 0, error: 0, denied: 0, pending: 0 };
     for (const row of this.entries) summary[row.outcome]++;
     return {
@@ -597,6 +603,7 @@ export class AuditLog {
   }
 
   export(filters = {}) {
+    pageOf(filters); // an export has no pages, but refuses the values the list refuses
     return {
       generatedAt: new Date().toISOString(),
       // Read while serving: a client that reads hostMonotonicMs before and after its request and finds this between the

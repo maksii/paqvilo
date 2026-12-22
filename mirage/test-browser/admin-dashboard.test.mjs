@@ -478,3 +478,52 @@ test('the phone shell keeps the view URL, accessible menus, and readable help', 
   assert.equal(await help.evaluate((button) => button === document.activeElement), true);
   assert.deepEqual(errors, []);
 });
+
+test('a poll keeps the focused control and the scroll position of an open drawer, also when its facts changed', async (t) => {
+  // The portal's facts change with every third answer; the answers between leave them as they are.
+  const { origin, calls } = await host(t, {
+    dashboard: (res, count) => {
+      const body = payload(count);
+      const detail = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`fact${index}`, index]));
+      body.nodes = nodes.map((node) =>
+        node.id === 'host:portal' ? { ...node, detail: { ...detail, served: Math.floor(count / 3) } } : node,
+      );
+      res.end(JSON.stringify(body));
+    },
+  });
+  const { page, errors } = await open(t, origin, { clock: true });
+  await page.locator('[data-node="host:portal"]').waitFor();
+  await page.setViewportSize({ width: 800, height: 360 });
+  await page.locator('[data-node="host:portal"]').click();
+  const place = () =>
+    page.evaluate(() => {
+      const modal = document.querySelector('.dm-node-modal[open]');
+      const scrolled = [modal, modal.querySelector('#dashboard-drawer')].map((item) => Math.round(item.scrollTop));
+      return { focus: document.activeElement?.textContent, scrolled };
+    });
+  const poll = async () => {
+    const expected = String(calls.filter((call) => call === '/__sim/api/dashboard').length + 1);
+    await page.clock.fastForward(5000);
+    await page.waitForFunction(
+      (expected) => document.querySelector('.dm-kpi[data-kpi="requests"] .dm-kpi-value')?.textContent === expected,
+      expected,
+    );
+  };
+  await page.locator('.dm-node-modal .ui-drawer-actions a').focus();
+  const before = await place();
+  assert.equal(before.focus, 'Open Home →');
+  assert.ok(Math.max(...before.scrolled) > 0, 'the link is below the first screen of the drawer');
+  for (let round = 0; round < 4; round++) {
+    await poll();
+    assert.deepEqual(await place(), before, `poll ${round + 1}`);
+  }
+  await page.locator('.dm-node-modal [data-drawer-close]').focus();
+  for (let round = 0; round < 3; round++) await poll();
+  assert.equal((await place()).focus, 'Close');
+  await page.keyboard.press('Escape');
+  await page.locator('.dm-node-modal').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.node), 'host:portal');
+  await poll();
+  assert.equal(await page.locator('.dm-node-modal').count(), 0, 'a closed drawer stays closed');
+  assert.deepEqual(errors, []);
+});

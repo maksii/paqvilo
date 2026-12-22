@@ -32,6 +32,7 @@ import {
   resolvePreset,
   compactBuiltinPresets,
   applyPresetSections,
+  identifyPresetRows,
   presetChoices,
 } from './presets.mjs';
 // Preset functions live in presets.mjs; these re-exports keep existing imports working.
@@ -482,6 +483,9 @@ function applyLaneChange(store, change, rows) {
   Object.assign(row, change.set);
   for (const column of change.unset) delete row[column];
 }
+// A whole-state replacement was prepared from a state that has changed since.
+const REPLACEMENT_CONFLICT =
+  'Records changed while this change was prepared; nothing was applied. Repeat the action to use the current records.';
 // A CLR callback's Web API request is an independent transaction. Merge only the waiting writer's delta
 // onto the latest committed state. Two writers touching the same row (or the same non-table section)
 // conflict; a rollback must never undo a successful callback, even when the CLR sandbox timed out.
@@ -4560,23 +4564,11 @@ export class DataStore {
     return this.transact(
       () => {
         if (expectedRevision !== undefined && this.revision !== expectedRevision)
-          throw new DataError(
-            'Local state changed before replacement; no imported state was applied',
-            409,
-            'StateConflict',
-          );
+          throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
         if (expectedDigest !== undefined && this.snapshotDigest() !== expectedDigest)
-          throw new DataError(
-            'Local state changed before replacement; no imported state was applied',
-            409,
-            'StateConflict',
-          );
+          throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
         if (expectedSnapshot !== undefined && JSON.stringify(this.snapshot()) !== expectedSnapshot)
-          throw new DataError(
-            'Local state changed before replacement; no imported state was applied',
-            409,
-            'StateConflict',
-          );
+          throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
         const next = normalizeState(state, this.presetLibrary, this.platformConfig, !cloneInput);
         // Replacement never edits the old graph. Retain it as the rollback input
         // instead of copying it on the successful path; failed saves still restore
@@ -9471,6 +9463,7 @@ export class DataStore {
         404,
       );
     if (preset.personaCatalog !== undefined) validatePersonaCatalog(preset.personaCatalog, `Preset ${name}`);
+    identifyPresetRows(name, preset, this.state.mappings);
     const owned = startup ? this.storageAdapter?.dataOwned : null;
     const transaction = () =>
       this.transact(

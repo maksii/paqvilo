@@ -1,6 +1,7 @@
 // `#flows` view module: cloud flow runs, waits and approvals, and the organization's background work. DOM-free at
 // module scope; reads GET /__sim/api/flow-runs[/<id>], /flow-waits[?state=] and /dashboard (activity.jobs, asyncOperations,
 // webhooks) through ctx.request (API-relative paths) and answers a wait with POST /__sim/api/flow-waits/<id>.
+import { parseJson, stringifyJson } from './exact-json.mjs';
 import * as kit from './ui-kit.mjs';
 import { HELP } from './help-content.mjs';
 import { viewCommon } from './view-common.mjs';
@@ -437,7 +438,7 @@ function submitFlowWait(ctx, event, d, form) {
     };
   else {
     try {
-      body = { outputs: JSON.parse(String(fields.get('outputs') || '{}')) }; // NOSONAR: stringification is intentional here
+      body = { outputs: parseJson(String(fields.get('outputs') || '{}')) }; // NOSONAR: stringification is intentional here
     } catch {
       return invalidWaitOutputs(ctx, form, 'Enter valid JSON, such as {}.');
     }
@@ -447,7 +448,7 @@ function submitFlowWait(ctx, event, d, form) {
   return pending(ctx, button, async () => {
     const result = await ctx.request(`/flow-waits/${encodeURIComponent(id)}`, {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: stringifyJson(body),
     });
     d.answer = null;
     ctx.forgetDraft?.(WAIT_FORM);

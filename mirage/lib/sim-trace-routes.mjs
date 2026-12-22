@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import { appInsightsTables } from './app-insights.mjs';
 import { sseClients } from './trace-hosts.mjs';
-import { TRACE_EVENTS, TRACE_EXPORT_MAX as EXPORT_MAX } from './trace-store.mjs';
+import { TRACE_EVENTS, TRACE_EXPORT_MAX as EXPORT_MAX, checkTraceFilters } from './trace-store.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { requestChunks } from './http-body.mjs';
 
@@ -233,6 +233,7 @@ export function exportedTraceIds(t, filters) {
   if (limitText && !(/^\d+$/.test(limitText) && Number(limitText) >= 1 && Number(limitText) <= EXPORT_MAX))
     throw failure(400, 'InvalidTraceFilter', `limit must be an integer from 1 to ${EXPORT_MAX}.`, 'limit');
   const limit = limitText ? Number(limitText) : EXPORT_LIMIT;
+  checkTraceFilters(filters); // also a page or pageSize the list would refuse, though an export has no pages
   const query = new URLSearchParams(filters);
   for (const key of ['format', 'traces', 'limit', 'page', 'pageSize']) query.delete(key);
   query.set('pageSize', String(QUERY_PAGE));

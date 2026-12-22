@@ -2,6 +2,7 @@
 // and secret reference status, local overrides (PATCH in bulk or PUT/DELETE by schema name) and the deployment profile
 // selection (PUT /environment/profiles). A host passes `environment`; a piece it cannot serve answers { supported: false, reason }.
 import { sameToken } from './admin-origin.mjs';
+import { changeWithBody } from './http-body.mjs';
 import { isSecretDefinition, parseSecretReference, secretReferenceOf } from './secret-resolver.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 
@@ -194,21 +195,30 @@ export function createEnvironmentRoutes({
         });
         return true;
       }
-      await change(async () => json(res, 200, await environment.selectProfile(await jsonBody(req))));
+      await changeWithBody(
+        change,
+        () => jsonBody(req),
+        async (readBody) => json(res, 200, await environment.selectProfile(readBody())),
+      );
       return true;
     }
     if (relative === '/environment/variables' && method === 'PATCH') {
-      await change(async () => {
-        await environment.setOverrides(batchValues(await jsonObjectBody(req)));
-        json(res, 200, { environmentVariables: environment.definitions() });
-      });
+      await changeWithBody(
+        change,
+        () => jsonObjectBody(req),
+        async (readBody) => {
+          await environment.setOverrides(batchValues(readBody()));
+          json(res, 200, { environmentVariables: environment.definitions() });
+        },
+      );
       return true;
     }
     const variable = /^\/environment\/variables\/([^/]+)$/.exec(relative);
     if (variable && (method === 'PUT' || method === 'DELETE')) {
       const schemaName = decodeSchemaName(variable[1]);
-      await change(async () => {
-        const value = method === 'DELETE' ? null : (await jsonObjectBody(req)).value;
+      const read = async () => (method === 'DELETE' ? { value: null } : jsonObjectBody(req));
+      await changeWithBody(change, read, async (readBody) => {
+        const { value } = readBody();
         await environment.setOverrides({ [schemaName]: value });
         json(
           res,

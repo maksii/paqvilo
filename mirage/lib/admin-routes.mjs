@@ -93,7 +93,7 @@ const collection = (path, what, { query, patch = 'Change the entry `id` names' }
     {
       GET: op('One entry', query && { query, strict: true }),
       POST: created('Add an entry with this id', query && { query, strict: true }),
-      PATCH: body('Change the entry', query && { query, strict: true }),
+      PATCH: body('Change the entry; `$remove` lists the properties to take away', query && { query, strict: true }),
       DELETE: op('Remove the entry', query && { query, strict: true }),
     },
   ],

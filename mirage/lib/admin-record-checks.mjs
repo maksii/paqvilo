@@ -24,6 +24,22 @@ export function queryInteger(params, name, { min = 1, max = Number.MAX_SAFE_INTE
   throw refuse(`${name} must be an integer ${range}.`, name, 'InvalidQueryParameter');
 }
 
+/**
+ * A boolean query parameter of an administration route: absent is false; true/1 and false/0 are read; any other value
+ * is refused (400 InvalidQueryParameter naming the parameter) rather than read as false.
+ */
+export function queryFlag(params, name) {
+  const value = params.get(name);
+  if (value === null || value === '') return false;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  throw Object.assign(new Error(`${name} must be true or false (got ${JSON.stringify(value)}).`), {
+    status: 400,
+    code: 'InvalidQueryParameter',
+    parameter: name,
+  });
+}
+
 // Power Pages' own columns (adx_identity_username) and the runtime's are in no table description; $count is no column.
 const OWN_COLUMN = /^(?:adx_|mspp_|__sim|\$)/i;
 // Imported or declared columns, or a table of the platform, whose columns are known without either.

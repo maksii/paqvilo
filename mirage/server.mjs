@@ -179,6 +179,7 @@ import { assetKind } from './lib/asset-type.mjs';
 import {
   builtinPresets,
   compactBuiltinPresets,
+  identifyPresetRows,
   listPresets,
   listRuntimePresets,
   presetChoices,
@@ -414,7 +415,7 @@ import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } f
 import { uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
 import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
-import { requestChunks } from './lib/http-body.mjs';
+import { changeWithBody, requestChunks } from './lib/http-body.mjs';
 // The RadCaptcha challenge resources (lib/platform.mjs captchaChallenge): a placeholder image and
 // half a second of silent 8 kHz audio. No readable challenge is simulated, so CAPTCHA saves fail closed.
 const CAPTCHA_IMAGE = Buffer.from(
@@ -832,10 +833,19 @@ function assertConfigurationTarget(method, exists) {
   if (method === 'POST' && exists) throw error('Identifier already exists.', 409);
   if (method !== 'POST' && !exists) throw error('Configuration item not found.', 404);
 }
+// A PATCH keeps every property it does not name; `$remove` lists the properties it takes away.
+function changedDefinition(previous, method, { $remove: removed = [], ...body }) {
+  if (!Array.isArray(removed) || removed.some((name) => typeof name !== 'string'))
+    throw error('$remove must be an array of property names.', 400, 'INVALID_REQUEST', '$remove');
+  if (removed.length && method !== 'PATCH')
+    throw error('$remove belongs to a PATCH.', 400, 'INVALID_REQUEST', '$remove');
+  const kept = Object.entries(previous ?? {}).filter(([name]) => !removed.includes(name));
+  return { ...Object.fromEntries(kept), ...body };
+}
 function keyedConfigurationValue(target, { kind, key, method, body }, generatedPresets) {
   const previous =
     kind === 'presets' && method === 'PATCH' ? resolvePreset(target, key, generatedPresets) : target[kind][key];
-  const value = { ...previous, ...body };
+  const value = changedDefinition(previous, method, body);
   if (kind === 'presets') value.userConfigured = true;
   delete value.id;
   delete value.logicalName;
@@ -887,11 +897,12 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
     owner[kind].splice(index, 1);
     return;
   }
-  const value = { ...owner[kind][index], ...body, id: key };
+  const value = { ...changedDefinition(owner[kind][index], method, body), id: key };
   if (kind === 'endpoints') validateEndpoint(value);
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
-  if (kind === 'plugins' && Object.hasOwn(body, 'enabled')) chooseRules(target, [key]);
+  if (kind === 'plugins' && (Object.hasOwn(body, 'enabled') || body.$remove?.includes('enabled')))
+    chooseRules(target, [key]);
 }
 function validateEndpoint(value) {
   if (
@@ -4390,6 +4401,9 @@ async function startSimulator(options) {
     if (portalGroup) portalGroup.mutation = mutation;
     return next;
   };
+  // An administration change with a JSON body; a DELETE has none (null).
+  const changeBody = (req, work) =>
+    changeWithBody(change, () => (req.method === 'DELETE' ? null : jsonObjectBody(req)), work);
   const notifyConfigurationReload = () => {
     revision++;
     publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
@@ -4514,6 +4528,13 @@ async function startSimulator(options) {
       : organizationHost.applyOperationOverrides(effectiveOperations(state.simulator?.operations), () =>
           persistState(state, options),
         );
+  // One changed item: `edit(state)` is checked on a snapshot and applied again to the live state when it commits.
+  const saveEdit = (edit, options) => {
+    const state = store.snapshot(undefined, { forkTables: true });
+    state.simulator ??= config();
+    edit(state);
+    return saveState(state, { ...options, rebase: edit });
+  };
   // Source import happens after the record transaction commits. The short
   // publication transaction checks its overlay snapshot again, so background
   // SDK writes during source I/O cannot be overwritten by rematerialization.
@@ -4601,6 +4622,7 @@ async function startSimulator(options) {
       tables: previous.tables,
       dataverse: previous.dataverse,
     };
+    identifyPresetRows(name, preset, previous.mappings);
     for (const key of PRESET_SECTIONS)
       // resolvePreset returned a detached graph owned by this operation.
       if (preset[key] !== undefined) state[key] = preset[key];
@@ -4726,8 +4748,8 @@ async function startSimulator(options) {
     lastAppliedPreset = applied;
     return returnState ? exposedState() : undefined;
   };
-  const applyPresetRequest = async (req, res, url, id) => {
-    const { applyConfiguration, presetRevision: expected } = await jsonObjectBody(req);
+  const applyPresetRequest = async (req, res, url, { id, body }) => {
+    const { applyConfiguration, presetRevision: expected } = body;
     if (applyConfiguration !== undefined && typeof applyConfiguration !== 'boolean')
       throw error('applyConfiguration must be true or false.', 400, 'INVALID_REQUEST', 'applyConfiguration');
     const receipt = queryFlag(url.searchParams, 'receipt');
@@ -6103,17 +6125,11 @@ async function startSimulator(options) {
       profiles: () => deploymentProfilesSummary(profileConfig, activeProfiles),
       setOverrides: async (values) => {
         store.companionScope?.assertWritable('variables', Object.keys(values));
-        const state = store.snapshot(undefined, { forkTables: true });
-        const rebase = (latest) => applyEnvironmentOverrides(store, latest, values);
-        rebase(state);
-        await saveState(state, { rebase });
+        await saveEdit((state) => applyEnvironmentOverrides(store, state, values));
       },
       selectProfile: async (body) => {
         profileSelection(profileConfig, body);
-        const state = store.snapshot(undefined, { forkTables: true });
-        const rebase = (latest) => deploymentPin.write(latest.simulator, body);
-        rebase(state);
-        await saveState(state, { rebase });
+        await saveEdit((state) => deploymentPin.write(state.simulator, body));
         return deploymentProfilesSummary(profileConfig, activeProfiles);
       },
       extra: async () => {
@@ -6480,9 +6496,9 @@ async function startSimulator(options) {
       throw error('Missing simulator CSRF token.', 403);
     const operationRoute = /^\/operations(?:\/([^/]+))?$/.exec(relative);
     if (operationRoute && ['PATCH', 'DELETE'].includes(method))
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const host = {
-          readBody: () => jsonObjectBody(req),
+          readBody,
           operations,
           store,
           initial: config,
@@ -6545,24 +6561,24 @@ async function startSimulator(options) {
         await personaRuntimes.stop(decodeAdminIdentifier(relative.slice('/persona-runtimes/'.length))),
       );
     if (method === 'POST' && relative === '/personas/select')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         if (body.contactId !== null && (typeof body.contactId !== 'string' || !body.contactId.trim()))
           throw error('Select a local contact ID, or null for an anonymous visitor.');
         const contactId = body.contactId === null ? null : personaKey(body.contactId);
-        const state = store.snapshot(undefined, { forkTables: true });
-        if (contactId && !activePersona(state, contactId))
-          throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
-        state.simulator.identity = contactId
-          ? { id: contactId, contactId, roleSource: 'memberships', roles: [] }
-          : { id: null, roleSource: 'memberships', roles: [] };
-        validateConfig(state.simulator);
-        await saveState(state);
+        await saveEdit((state) => {
+          if (contactId && !activePersona(state, contactId))
+            throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
+          state.simulator.identity = contactId
+            ? { id: contactId, contactId, roleSource: 'memberships', roles: [] }
+            : { id: null, roleSource: 'memberships', roles: [] };
+          validateConfig(state.simulator);
+        });
         return json(res, 200, personasPayload());
       });
     if (method === 'POST' && relative === '/personas')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const mapping = tableMapping('contact');
         if (!mapping) throw error('Map the contact table before creating personas.', 409, 'CONTACT_UNMAPPED');
         const text = (value, label, required = false) => {
@@ -6594,16 +6610,16 @@ async function startSimulator(options) {
         };
         const created = await store.create(mapping.logicalName, values, { admin: true });
         try {
-          const state = store.snapshot(undefined, { forkTables: true });
-          grantContactRoles(
-            portal,
-            state,
-            roleIds.map((roleId) => ({ contactId, roleId })),
-          );
-          if (body.select === true)
-            state.simulator.identity = { id: contactId, contactId, roleSource: 'memberships', roles: [] };
-          validateConfig(state.simulator);
-          await saveState(state);
+          await saveEdit((state) => {
+            grantContactRoles(
+              portal,
+              state,
+              roleIds.map((roleId) => ({ contactId, roleId })),
+            );
+            if (body.select === true)
+              state.simulator.identity = { id: contactId, contactId, roleSource: 'memberships', roles: [] };
+            validateConfig(state.simulator);
+          });
         } catch (cause) {
           await store.remove(mapping.logicalName, contactId, { admin: true }).catch(() => {});
           throw cause;
@@ -6613,7 +6629,7 @@ async function startSimulator(options) {
     const scenarioRoute = /^\/scenarios(?:\/([^/]+))?(?:\/(apply))?$/.exec(relative);
     if (scenarioRoute && method !== 'GET') {
       const id = scenarioRoute[1] && decodeAdminIdentifier(scenarioRoute[1]);
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
+      /* NOSONAR: one routine on shared state */ return changeBody(req, async (readBody) => {
         const scenarios = Array.isArray(config().scenarios) ? config().scenarios : [];
         if (scenarioRoute[2] === 'apply' && method === 'POST') {
           const scenario = scenarios.find((item) => item.id === id);
@@ -6623,11 +6639,7 @@ async function startSimulator(options) {
               via: 'scenario',
               returnState: false,
             });
-          else {
-            const state = store.snapshot(undefined, { forkTables: true });
-            scenarioAdjustment(scenario)(state);
-            await saveState(state);
-          }
+          else await saveEdit(scenarioAdjustment(scenario));
           return json(res, 200, statusPayload());
         }
         if (
@@ -6643,7 +6655,7 @@ async function startSimulator(options) {
           if (index < 0) throw error('Scenario not found.', 404);
           next.splice(index, 1);
         } else {
-          const body = await jsonObjectBody(req);
+          const body = readBody();
           const value = validateScenario(method === 'PATCH' ? { ...scenarios[index], ...body, id } : body);
           if (method === 'POST' && scenarios.some((item) => item.id === value.id))
             throw error('Scenario already exists.', 409);
@@ -6658,24 +6670,26 @@ async function startSimulator(options) {
           if (method === 'POST') next.push(value);
           else next[index] = value;
         }
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.scenarios = next;
-        // Scenario definitions do not change rendered output: persist without reloading pages.
-        await replaceCompiledState(state);
+        // Scenario definitions do not change rendered output: persist without reloading pages. Only administration
+        // changes write them, and those wait for each other in the change queue.
+        await store.transact(() => {
+          store.state.simulator ??= config();
+          store.state.simulator.scenarios = next;
+        });
         return json(res, method === 'POST' ? 201 : 200, {
           scenarios: next,
-          activeScenario: state.simulator.activeScenario ?? null,
+          activeScenario: config().activeScenario ?? null,
         });
       });
     }
     if (method === 'POST' && relative === '/environment/reference')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
-        if (typeof body.origin !== 'string') throw error('Provide the reference origin to use for live routing.');
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.live = { ...state.simulator.live, origin: body.origin };
-        validateConfig(state.simulator);
-        await saveState(state);
+      return changeBody(req, async (readBody) => {
+        const { origin } = readBody();
+        if (typeof origin !== 'string') throw error('Provide the reference origin to use for live routing.');
+        await saveEdit((state) => {
+          state.simulator.live = { ...state.simulator.live, origin };
+          validateConfig(state.simulator);
+        });
         return json(res, 200, { live: live.status() });
       });
     if (method === 'POST' && (relative === '/reference/enrich/validate' || relative === '/reference/enrich')) {
@@ -6752,9 +6766,10 @@ async function startSimulator(options) {
         return json(res, 200, report);
       });
     }
-    if (method === 'POST' && relative === '/state/import')
-      return change(async () => {
-        const imported = await largeJsonBody(req);
+    if (method === 'POST' && relative === '/state/import') {
+      const read = () => largeJsonBody(req);
+      return changeWithBody(change, read, async (readBody) => {
+        const imported = readBody();
         if (!imported || typeof imported !== 'object' || Array.isArray(imported))
           throw error('State import must be a simulator state object.');
         assertStateSections(imported);
@@ -6790,29 +6805,7 @@ async function startSimulator(options) {
           ...(missingObjects ? { missingObjects } : {}),
         });
       });
-    const platformState = () => store.snapshot({ sections: ['simulator', 'settings'], tables: ['organization'] });
-    if (relative === '/platform-settings' && method === 'GET')
-      return json(res, 200, platformSettingEntries(platformState()));
-    if (relative === '/platform-settings' && method === 'PATCH')
-      return change(async () => {
-        const patch = validatePlatformOverrides(await jsonObjectBody(req)),
-          state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.platformOverrides = { ...state.simulator.platformOverrides, ...patch };
-        delete state.simulator.activeExperiment;
-        await saveState(state);
-        return json(res, 200, platformSettingEntries(platformState()));
-      });
-    if (relative.startsWith('/platform-settings/') && method === 'DELETE')
-      return change(async () => {
-        const key = decodeAdminIdentifier(relative.slice('/platform-settings/'.length));
-        if (!platformSettingEntries(platformState()).some((x) => x.key === key))
-          throw error('Unknown platform setting.', 404);
-        const state = store.snapshot(undefined, { forkTables: true });
-        delete state.simulator.platformOverrides?.[key];
-        delete state.simulator.activeExperiment;
-        await saveState(state);
-        return json(res, 200, { reset: key });
-      });
+    }
     const experimentRoute = /^\/experiments(?:\/([^/]+)(\/apply)?)?$/.exec(relative);
     if (experimentRoute) {
       const id = experimentRoute[1] && experimentId(decodeAdminIdentifier(experimentRoute[1]));
@@ -6826,43 +6819,54 @@ async function startSimulator(options) {
         if (!item) throw error('Experiment not found.', 404);
         return json(res, 200, item);
       }
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
-        const state = store.snapshot(undefined, { forkTables: true }),
-          presets = experimentPresets(state, sourcePortal, packConfigurations.presets),
-          existing = presets.find((p) => p.id === id);
+      const presetsOf = (state) => experimentPresets(state, sourcePortal, packConfigurations.presets);
+      return changeBody(req, async (readBody) => {
         if (method === 'POST' && experimentRoute[2]) {
-          if (!existing) throw error('Experiment not found.', 404);
-          const next = applyExperiment(state, existing);
-          const settings = (value) => {
-            const overrides = value.simulator.portalOverrides ?? {};
-            return [
-              value.simulator.platformOverrides ?? {},
+          const settings = ({ simulator }) => {
+            const overrides = simulator?.portalOverrides ?? {};
+            return structuredClone([
+              simulator?.platformOverrides ?? {},
               { ...overrides, settings: overrides.settings ?? {}, snippets: overrides.snippets ?? {} },
-            ];
+            ]);
           };
-          const reload = !isDeepStrictEqual(settings(state), settings(next));
-          await saveState(next, { reload });
+          const apply = (state) => {
+            const existing = presetsOf(state).find((preset) => preset.id === id);
+            if (!existing) throw error('Experiment not found.', 404);
+            state.simulator = applyExperiment({ simulator: state.simulator }, existing).simulator;
+          };
+          const next = { simulator: config() };
+          apply(next);
+          await saveEdit(apply, { reload: !isDeepStrictEqual(settings(store.state), settings(next)) });
           return json(res, 200, { applied: id });
         }
         if (method === 'POST' && !id) {
-          const p = validateExperiment(await jsonObjectBody(req));
-          if (presets.some((x) => x.id === p.id)) throw error('Experiment ID already exists.', 409);
-          state.simulator.experimentPresets ??= {};
-          if (Object.keys(state.simulator.experimentPresets).length >= 100)
-            throw error('Experiment preset limit reached.', 413);
-          state.simulator.experimentPresets[p.id] = structuredClone(p);
-          await saveState(state, { reload: false });
+          const p = validateExperiment(readBody());
+          await saveEdit(
+            (state) => {
+              if (presetsOf(state).some((preset) => preset.id === p.id))
+                throw error('Experiment ID already exists.', 409);
+              state.simulator.experimentPresets ??= {};
+              if (Object.keys(state.simulator.experimentPresets).length >= 100)
+                throw error('Experiment preset limit reached.', 413);
+              state.simulator.experimentPresets[p.id] = structuredClone(p);
+            },
+            { reload: false },
+          );
           return json(res, 201, p);
         }
         if (method === 'DELETE' && id && !experimentRoute[2]) {
-          const saved = Object.hasOwn(state.simulator.experimentPresets ?? {}, id);
-          if (!saved) {
-            if (!existing) throw error('Experiment not found.', 404);
-            if (existing.builtin || existing.readOnly)
-              throw error('Built-in and pack configuration presets cannot be deleted.', 403);
-          }
-          delete state.simulator.experimentPresets[id];
-          await saveState(state, { reload: false });
+          await saveEdit(
+            (state) => {
+              if (!Object.hasOwn(state.simulator.experimentPresets ?? {}, id)) {
+                const existing = presetsOf(state).find((preset) => preset.id === id);
+                if (!existing) throw error('Experiment not found.', 404);
+                if (existing.builtin || existing.readOnly)
+                  throw error('Built-in and pack configuration presets cannot be deleted.', 403);
+              }
+              delete state.simulator.experimentPresets?.[id];
+            },
+            { reload: false },
+          );
           return json(res, 200, { deleted: id });
         }
         throw error('Unsupported experiment operation.', 405);
@@ -6878,15 +6882,15 @@ async function startSimulator(options) {
         ] ?? 'snippets';
       const rawName = portalEntry[2] && decodeAdminIdentifier(portalEntry[2]);
       const name = section === 'accessRules' && rawName ? personaKey(rawName) : rawName;
-      const items = () => portalOverrideEntries(sourcePortal, config().portalOverrides, section);
+      const items = (overrides = config().portalOverrides) => portalOverrideEntries(sourcePortal, overrides, section);
       if (method === 'GET') {
         const item = name ? items().find((entry) => entry.id === name) : items();
         if (!item) throw error('Portal value not found.', 404);
         return json(res, 200, item);
       }
       if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported portal value operation.', 405);
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
-        const body = method === 'DELETE' ? null : await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const generatedKey = () => {
           if (section === 'roles') return body?.id ?? randomUUID();
           if (section === 'accessRules') return personaKey(body?.id ?? randomUUID());
@@ -6906,35 +6910,34 @@ async function startSimulator(options) {
           const unknown = (value.roleIds ?? []).filter((roleId) => !roleIds.has(roleId));
           if (unknown.length) throw error(`Unknown web-role IDs: ${unknown.join(', ')}`);
         }
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.portalOverrides ??= {};
-        delete state.simulator.activeExperiment;
-        const entries = (state.simulator.portalOverrides[section] ??= {});
-        if (method === 'DELETE') {
-          if (!Object.hasOwn(entries, key)) throw error('Local override not found.', 404);
-          delete entries[key];
-        } else {
-          if (method === 'POST' && items().some((entry) => entry.id === key && !entry.deleted))
-            throw error('Portal value already exists.', 409);
-          if (method === 'PATCH' && !items().some((entry) => entry.id === key))
-            throw error('Portal value not found.', 404);
+        await saveEdit((state) => {
+          state.simulator.portalOverrides ??= {};
+          delete state.simulator.activeExperiment;
+          const entries = (state.simulator.portalOverrides[section] ??= {});
+          if (method === 'DELETE') {
+            if (!Object.hasOwn(entries, key)) throw error('Local override not found.', 404);
+            delete entries[key];
+            return;
+          }
+          const existing = items(state.simulator.portalOverrides).find((entry) => entry.id === key);
+          if (method === 'POST' && existing && !existing.deleted) throw error('Portal value already exists.', 409);
+          if (method === 'PATCH' && !existing) throw error('Portal value not found.', 404);
           if (typeof key !== 'string') throw error('Portal values require a name.');
           // Validate on a fresh dictionary before assigning untrusted identifiers.
           validatePortalOverrides({ [section]: Object.fromEntries([[key, body?.value]]) });
           Object.defineProperty(entries, key, {
-            value: body.value,
+            value: structuredClone(body.value),
             enumerable: true,
             writable: true,
             configurable: true,
           });
-        }
-        await saveState(state);
+        });
         return json(res, method === 'POST' ? 201 : 200, items().find((entry) => entry.id === key) ?? { reset: key });
       });
     }
     if (relative === '/config' && method === 'PATCH')
-      return change(async () => {
-        const patch = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const patch = readBody();
         const applied = Object.keys(patch);
         store.companionScope?.assertWritable('config', applied);
         const applyOutbound = organizationHost.stagePluginOutbound(patch, error);
@@ -7042,8 +7045,8 @@ async function startSimulator(options) {
       });
     }
     if (relative === '/assets/capture-snippet-composition' && method === 'POST')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         if ([body.path, body.parentName, body.childName].some((value) => typeof value !== 'string' || !value.trim()))
           throw error('Provide a portal page path and both exported snippet names.');
         const report = await captureObservedSnippetComposition(live, {
@@ -7052,45 +7055,45 @@ async function startSimulator(options) {
           parentName: body.parentName,
           childName: body.childName,
         });
-        const state = store.snapshot(undefined, { forkTables: true }),
-          profile = { ...config().shellProfile };
-        profile.snippetCompositions = [
-          ...(Array.isArray(profile.snippetCompositions) ? profile.snippetCompositions : []).filter(
-            (item) => item.parentName !== report.profile.parentName,
-          ),
-          report.profile,
-        ];
-        state.simulator = { ...state.simulator, shellProfile: profile };
-        await saveState(state);
+        await saveEdit((state) => {
+          const profile = { ...state.simulator.shellProfile };
+          profile.snippetCompositions = [
+            ...(Array.isArray(profile.snippetCompositions) ? profile.snippetCompositions : []).filter(
+              (item) => item.parentName !== report.profile.parentName,
+            ),
+            report.profile,
+          ];
+          state.simulator = { ...state.simulator, shellProfile: profile };
+        });
         for (const diagnostic of report.diagnostics) recordDiagnostic(diagnostic);
         return json(res, 200, { ...report, applied: true });
       });
     if (relative === '/assets/capture-stylesheets' && method === 'POST')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const report = await captureObservedStylesheets(cache, live, {
           portal,
           paths: body.paths,
         });
         if (!report.complete) return json(res, 409, { ...report, applied: false });
-        const state = store.snapshot(undefined, { forkTables: true });
-        const profile = { ...config().shellProfile };
         const selected = new Set(report.baselines.map((item) => item.path));
-        profile.observedStylesheets = [
-          ...(Array.isArray(profile.observedStylesheets) ? profile.observedStylesheets : []).filter(
-            (item) => !selected.has(item.path),
-          ),
-          ...report.baselines,
-        ];
-        state.simulator = { ...state.simulator, shellProfile: profile };
-        await saveState(state);
+        await saveEdit((state) => {
+          const profile = { ...state.simulator.shellProfile };
+          profile.observedStylesheets = [
+            ...(Array.isArray(profile.observedStylesheets) ? profile.observedStylesheets : []).filter(
+              (item) => !selected.has(item.path),
+            ),
+            ...report.baselines,
+          ];
+          state.simulator = { ...state.simulator, shellProfile: profile };
+        });
         for (const diagnostic of report.diagnostics) recordDiagnostic(diagnostic);
         return json(res, 200, { ...report, applied: true });
       });
     if (relative === '/assets/capture-shell' && method === 'POST')
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         if (!cache) throw error('Asset capture requires a persisted simulator state directory.', 409);
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         if (typeof body.path !== 'string') throw error('Provide the portal page path to capture.');
         if (body.managedControlPath !== undefined && typeof body.managedControlPath !== 'string')
           throw error('Managed control page path must be a string.');
@@ -7147,11 +7150,10 @@ async function startSimulator(options) {
           },
           {
             accept: (report) => report.ready,
-            publish: async (report) => {
-              const state = store.snapshot(undefined, { forkTables: true });
-              state.simulator = { ...state.simulator, shellProfile: report.shellProfile };
-              await saveState(state);
-            },
+            publish: (report) =>
+              saveEdit((state) => {
+                state.simulator = { ...state.simulator, shellProfile: structuredClone(report.shellProfile) };
+              }),
           },
         );
         if (!report.ready) return json(res, 409, { ...report, applied: false });
@@ -7198,17 +7200,16 @@ async function startSimulator(options) {
         if (!item) throw error('Configuration item not found.', 404);
         return json(res, 200, item);
       }
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
-        if (action === 'apply' && kind === 'presets' && method === 'POST') return applyPresetRequest(req, res, url, id);
-        const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? await jsonObjectBody(req) : null;
+      /* NOSONAR: one routine on shared state */ return changeBody(req, async (readBody) => {
+        if (action === 'apply' && kind === 'presets' && method === 'POST')
+          return applyPresetRequest(req, res, url, { id, body: readBody() });
+        const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? readBody() : null;
         if (pluginPatch && (Object.hasOwn(pluginPatch, 'rules') || Object.hasOwn(pluginPatch, 'undo'))) {
           const result = await applyRuleBatch(store, pluginPatch, error);
           notifyConfigurationReload();
           return json(res, 200, result);
         }
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator ??= config();
-        const body = method === 'DELETE' ? null : (pluginPatch ?? (await jsonObjectBody(req)));
+        const body = readBody();
         const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
         assertConfigurationIdentifier(key, error);
         if (kind === 'plugins') store.companionScope?.assertWritable('plugins', [key]);
@@ -7222,8 +7223,7 @@ async function startSimulator(options) {
           else editListedConfiguration(target, request, portal);
         };
         if (kind === 'permissions') assertPermissionTable(body);
-        edit(state);
-        await saveState(state, { rebase: edit });
+        await saveEdit(edit);
         void json(
           res,
           method === 'POST' ? 201 : 200,

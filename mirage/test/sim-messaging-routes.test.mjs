@@ -274,3 +274,26 @@ test('DELETE fails closed when the simulator has no CSRF token, even without a h
   assert.equal((await call('DELETE', '/_sim/api/messages/x-queue', { 'x-sim-csrf': '' })).status, 403);
   assert.equal(bus.peek('x-queue').length, 1);
 });
+
+test('a query value that cannot be read is refused with its parameter, not read as another one', async (t) => {
+  const { api, call } = await serve(t, withBus);
+  for (let n = 0; n < 3; n++) await api.providers.messaging.bus.send('x-queue', { n }, { messageId: `m${n}` });
+  const parameter = async (path) => {
+    const { status, body } = await call('GET', path);
+    assert.deepEqual([status, body.error?.code], [400, 'InvalidQueryParameter'], path);
+    return body.error.parameter;
+  };
+  for (const max of ['0', '-1', 'two', '1.5'])
+    for (const entity of ['', '&entity=x-queue'])
+      assert.equal(await parameter(`/_sim/api/messages?max=${max}${entity}`), 'max');
+  assert.equal(await parameter('/_sim/api/outbox?summary=maybe'), 'summary');
+  const peeked = async (max) =>
+    (await call('GET', `/_sim/api/messages?entity=x-queue&max=${max}`)).body.messages.length;
+  assert.deepEqual([await peeked('2'), await peeked(''), await peeked('5000')], [2, 3, 3]);
+
+  await api.providers.outbox.capture({ channel: 'email', to: [], subject: 'Hello', body: 'Long text' });
+  const hasBody = async (summary) =>
+    Object.hasOwn((await call('GET', `/_sim/api/outbox?summary=${summary}`)).body.entries[0], 'body');
+  for (const value of ['1', 'true']) assert.equal(await hasBody(value), false, value);
+  for (const value of ['0', 'false', '']) assert.equal(await hasBody(value), true, value);
+});

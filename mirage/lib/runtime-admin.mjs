@@ -1,10 +1,12 @@
 // Generic local administration shared by portal and solution-only hosts.
 import fs from 'node:fs/promises';
 import { linkedRecord, recordBaseline } from '../admin/record-edit.mjs';
+import { sortRows, valueContains } from '../admin/record-list.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
-import { createRecordChecks, queryInteger } from './admin-record-checks.mjs';
+import { changeWithBody } from './http-body.mjs';
+import { createRecordChecks, queryFlag, queryInteger } from './admin-record-checks.mjs';
 /** The Content-Security-Policy of the /_sim/ administration page on both hosts: same-origin only, no inline script or style. */
 export const ADMIN_CSP =
   "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -53,21 +55,7 @@ export function mirrorHead(req) {
   req.method = 'GET';
   req.headMirror = true;
 }
-/**
- * A boolean query parameter of an administration route: absent is false; true/1 and false/0 are read; any other value
- * is refused (400 InvalidQueryParameter naming the parameter) rather than read as false.
- */
-export function queryFlag(params, name) {
-  const value = params.get(name);
-  if (value === null || value === '') return false;
-  if (value === 'true' || value === '1') return true;
-  if (value === 'false' || value === '0') return false;
-  throw Object.assign(new Error(`${name} must be true or false (got ${JSON.stringify(value)}).`), {
-    status: 400,
-    code: 'InvalidQueryParameter',
-    parameter: name,
-  });
-}
+export { queryFlag };
 // What a client needs to control the runtime: the token, which sources it runs and whether it is local (?summary=1).
 const controlStatus = ({ csrf, runtime, sourceDir, mode, pageMode }) => ({ csrf, runtime, sourceDir, mode, pageMode });
 /** Content type of an admin asset; modules are text/javascript. */
@@ -141,30 +129,18 @@ export function createRuntimeAdminRouter({
       search && url.searchParams.get('focus') === 'id'
         ? linkedRecord(store.resolveMapping(entity), search, url.searchParams.get('partitionid'))
         : null;
-    const rows = [];
+    let rows = [];
     let index = -1;
     for (const row of store.rows(entity, identity)) {
       if (index < 0 && target?.(row)) index = rows.length;
-      else if (search && !JSON.stringify(row).toLowerCase().includes(search)) continue;
+      else if (search && !valueContains(row, search)) continue;
       rows.push(row);
     }
     // sort=<column>&order=asc|desc: the admin's sortable record table sorts the whole table before paging.
     const sortKey = url.searchParams.get('sort');
     if (sortKey) {
       const selected = rows[index];
-      const direction = url.searchParams.get('order') === 'desc' ? -1 : 1;
-      const empty = (value) => value === null || value === undefined || value === '';
-      rows.sort((a, b) => {
-        const x = a[sortKey],
-          y = b[sortKey];
-        if (empty(x) || empty(y)) {
-          if (empty(x) === empty(y)) return 0;
-          return empty(x) ? 1 : -1;
-        }
-        return (
-          (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * direction
-        );
-      });
+      rows = sortRows(rows, sortKey, url.searchParams.get('order'));
       if (index >= 0) index = rows.indexOf(selected);
     }
     const requested = index >= 0 ? Math.floor(index / pageSize) + 1 : wantedPage;
@@ -202,14 +178,18 @@ export function createRuntimeAdminRouter({
         checks.query(entity, url.searchParams);
         return json(res, 200, await store.query(entity, url.searchParams, identity));
       }
-      return change(async () => {
+      const read = async () => (method === 'DELETE' ? null : jsonObjectBody(req));
+      return changeWithBody(change, read, async (readBody) => {
         if (method === 'POST' && !id) {
-          const row = await jsonObjectBody(req);
+          const row = readBody();
           checks.body(entity, row);
+          // A blank ID cannot be put in an address: it counts as absent, and the store generates one.
+          const { idColumn } = store.resolveMapping(entity);
+          if (typeof row[idColumn] === 'string' && !row[idColumn].trim()) delete row[idColumn];
           return json(res, 201, await store.create(entity, row, identity));
         }
         if (method === 'PATCH' && id) {
-          const patch = await jsonObjectBody(req);
+          const patch = readBody();
           checks.body(entity, patch);
           const updated = await patchRecord(
             store,
@@ -260,7 +240,13 @@ export function createRuntimeAdminRouter({
           if (c.relative !== '/config') return false;
           if (c.method === 'GET' && configuration) return c.answer(configuration());
           if (c.method === 'PATCH' && configure)
-            return c.answer(change(async () => configure(await jsonObjectBody(c.req), c.url.searchParams)));
+            return c.answer(
+              changeWithBody(
+                change,
+                () => jsonObjectBody(c.req),
+                async (readBody) => configure(readBody(), c.url.searchParams),
+              ),
+            );
           return false;
         }),
     ],
@@ -292,14 +278,18 @@ export function createRuntimeAdminRouter({
           return c.answer(platformSettingEntries(store.state));
         if (c.relative === '/platform-settings' && c.method === 'PATCH')
           return c.answer(
-            change(async () => {
-              const patch = validatePlatformOverrides(await jsonObjectBody(c.req));
-              await store.transact(() => {
-                store.state.simulator.platformOverrides = { ...store.state.simulator.platformOverrides, ...patch };
-                delete store.state.simulator.activeExperiment;
-              });
-              return platformSettingEntries(store.state);
-            }),
+            changeWithBody(
+              change,
+              () => jsonObjectBody(c.req),
+              async (readBody) => {
+                const patch = validatePlatformOverrides(readBody());
+                await store.transact(() => {
+                  store.state.simulator.platformOverrides = { ...store.state.simulator.platformOverrides, ...patch };
+                  delete store.state.simulator.activeExperiment;
+                });
+                return platformSettingEntries(store.state);
+              },
+            ),
           );
         if (c.relative.startsWith('/platform-settings/') && c.method === 'DELETE')
           return c.answer(
