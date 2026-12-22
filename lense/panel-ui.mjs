@@ -15,7 +15,8 @@ function panelBrowserImpl(data) {
   if (location.origin !== data.origin) return;
   const ID = 'paqvilo-panel';
   if (globalThis.__paqviloRetiredSessions?.includes(data.token)) return;
-  let host = document.getElementById(ID);
+  // A panel inside a page's dialog in a shadow root is not found by its id.
+  let host = document.getElementById(ID) ?? globalThis.__paqviloPanelUi?.dialogHost?.();
   if (!host) {
     if (!document.body) return;
     host = document.createElement('div');
@@ -504,6 +505,34 @@ function panelBrowserImpl(data) {
     root.adoptedStyleSheets = [sheet];
     for (const type of ['click', 'dblclick', 'auxclick', 'pointerdown', 'pointerup', 'mousedown', 'mouseup'])
       root.addEventListener(type, (event) => event.stopPropagation(), { signal: lifetime.signal });
+    // The page never learns that focus is in the panel: the focus trap of an open modal would take it back, and what
+    // is typed for the panel would land in the modal. jQuery's focusin is a capturing listener on the document, so the
+    // event has to stop at the window, before it reaches the page.
+    let panelFocus = null;
+    const noteFocus = (type, target, relatedTarget) => {
+      if (type === 'focusin') {
+        panelFocus = target;
+        if (feedback.contains(target) && !feedback.contains(relatedTarget)) beforeFeedback = relatedTarget;
+      }
+      if (type !== 'focusout') return;
+      // A page's dialog that closes under the panel hands focus back to the page, and one that is removed drops it:
+      // follow() returns it to the panel. Nothing tells a removal from any other loss of focus until this task ends.
+      if (dialog && !relatedTarget) setTimeout(forgetFocus);
+      else if (!dialog || isModal(dialog)) panelFocus = null;
+    };
+    const forgetFocus = () => {
+      if (!root.activeElement) panelFocus = null;
+    };
+    for (const type of ['focus', 'focusin', 'focusout', 'blur'])
+      globalThis.addEventListener(
+        type,
+        (event) => {
+          if (event.target !== host) return;
+          event.stopImmediatePropagation();
+          noteFocus(type, event.composedPath()[0], event.relatedTarget);
+        },
+        { capture: true, signal: lifetime.signal },
+      );
     root.innerHTML = `
       <div class="wrap">
         <div class="pill" role="button" tabindex="0" aria-haspopup="dialog" title="Open paqvilo. Drag or use Shift and an arrow key to move."></div>
@@ -623,9 +652,8 @@ function panelBrowserImpl(data) {
       el.toast.className = 'toast';
       el.toast.removeAttribute('tabindex');
     };
-    feedback.addEventListener('focusin', (event) => {
-      if (!feedback.contains(event.relatedTarget)) beforeFeedback = event.relatedTarget;
-    });
+    // Focus that moves inside the panel; focus that enters it stops at the window.
+    root.addEventListener('focusin', (event) => noteFocus('focusin', event.target, event.relatedTarget));
     feedback.addEventListener('keydown', (event) => {
       event.stopPropagation();
       if (event.key === 'Escape') {
@@ -687,6 +715,84 @@ function panelBrowserImpl(data) {
         }).catch(() => {});
       },
       { signal: lifetime.signal },
+    );
+
+    // ---- page dialogs
+    // showModal() makes everything outside the dialog inert, the panel included. The panel moves into the topmost open
+    // modal dialog, as X-ray does, and back to the page when that dialog closes, is removed or is emptied.
+    let dialog = null,
+      modals = [];
+    const isModal = (node) => node.isConnected && node.matches('dialog:modal');
+    const topModal = () => {
+      modals = modals.filter(isModal);
+      return (
+        modals.at(-1) ??
+        document.activeElement?.closest('dialog:modal') ??
+        [...document.querySelectorAll('dialog:modal')].at(-1) ??
+        null
+      );
+    };
+    const noteModal = (node) => {
+      modals = [...modals.filter((known) => known !== node), node];
+    };
+    const dialogObserver = new MutationObserver((records) => {
+      // The page can close its dialog and show it again in one task: it is then painted over the panel it holds.
+      let reopened = false;
+      for (const { type, target } of records) {
+        if (type !== 'attributes' || !isModal(target)) continue;
+        noteModal(target);
+        reopened ||= target === dialog;
+      }
+      follow(reopened);
+    });
+    // Attribute changes find a dialog of the page that opens or closes. Inside a dialog, its removal matters as well,
+    // in every shadow tree around it.
+    const watchDialogs = () => {
+      dialogObserver.disconnect();
+      const watch = { subtree: true, attributeFilter: ['open'] };
+      dialogObserver.observe(document, { ...watch, childList: Boolean(dialog) });
+      for (let tree = dialog?.getRootNode(); tree?.host; tree = tree.host.getRootNode())
+        dialogObserver.observe(tree, { ...watch, childList: true });
+    };
+    const moveHost = (container) => {
+      const scrolled = [...root.querySelectorAll('*')]
+        .filter((node) => node.scrollTop || node.scrollLeft)
+        .map((node) => [node, node.scrollTop, node.scrollLeft]);
+      const focused = panelFocus;
+      container.append(host);
+      // A popover is placed in the window, also inside a dialog that is transformed, filtered or clipped.
+      if (dialog) {
+        host.setAttribute('popover', 'manual');
+        host.showPopover();
+      } else host.removeAttribute('popover');
+      for (const [node, top, left] of scrolled) node.scrollTo({ top, left, behavior: 'instant' });
+      if (focused?.isConnected) focused.focus({ preventScroll: true });
+    };
+    const follow = (reopened = false) => {
+      if (lifetime.signal.aborted) return;
+      const modal = topModal();
+      // Outside a dialog the host stays where the page has it, also when the page removed it.
+      if (modal === dialog && (!dialog || (host.parentNode === dialog && !reopened))) return;
+      const container = modal ?? document.body;
+      if (!container) return;
+      dialog = modal;
+      moveHost(container);
+      watchDialogs();
+      if (S.d) place();
+    };
+    watchDialogs();
+    // A dialog in a shadow tree is seen when it takes focus, as showModal() makes it do.
+    globalThis.addEventListener(
+      'focusin',
+      (event) => {
+        const path = event.composedPath();
+        if (path.includes(host)) return;
+        const inner = path.find((node) => node.localName === 'dialog' && isModal(node));
+        if (!inner || inner === topModal()) return;
+        noteModal(inner);
+        follow();
+      },
+      { capture: true, signal: lifetime.signal },
     );
 
     // ---- placement
@@ -4955,6 +5061,8 @@ function panelBrowserImpl(data) {
           return;
         }
         if (e.key === 'Escape') {
+          // Not also for the page's dialog the panel is in: the browser closes it on an Escape nobody handled.
+          e.preventDefault();
           if (S.pendingTarget) {
             cancelTarget();
             return;
@@ -5052,6 +5160,7 @@ function panelBrowserImpl(data) {
       { signal: lifetime.signal },
     );
     const onKey = (e) => {
+      if (dialog) follow();
       if (!host.isConnected) return globalThis.removeEventListener('keydown', onKey, true);
       if (
         S.ui.open &&
@@ -5085,6 +5194,11 @@ function panelBrowserImpl(data) {
       get token() {
         return S.d?.token;
       },
+      /** The host while it is in a page's dialog, put back first when the page took it out with the dialog. */
+      dialogHost() {
+        if (dialog) follow();
+        return dialog && host.isConnected ? host : null;
+      },
       openTab(tab) {
         if (availableTab(tab, S.d)) {
           S.ui.tab = tab;
@@ -5111,6 +5225,7 @@ function panelBrowserImpl(data) {
       release() {
         stopPicking();
         lifetime.abort();
+        dialogObserver.disconnect();
         clearTimeout(toastTimer);
         clearTimeout(floatTimer);
         clearTimeout(saveTimer);
@@ -5181,6 +5296,8 @@ function panelBrowserImpl(data) {
         // Validate after restoring preferences. A saved tab may belong to another runtime.
         if (!availableTab(S.ui.tab, d)) S.ui.tab = 'overrides';
         render();
+        // A dialog may have been open already when this document got its panel.
+        if (S.first) follow();
         S.first = false;
       },
     };

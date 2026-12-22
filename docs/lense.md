@@ -66,6 +66,11 @@ reload alone does not mean an edit was applied.
 - Interactive dev leaves `alert`, `confirm`, `prompt` and before-unload dialogs to the user. Owned headless dev
   dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Each dialog's type, redacted
   message and disposition appear in Activity and agent events. Attached browsers keep control of their dialogs.
+- The panel stays usable while the page shows a modal. It moves into the page's topmost modal `<dialog>` and back, and
+  focus in it is hidden from the page, so a focus trap (Bootstrap) does not take it. A listener that a page adds to
+  `window` before Lense, or a trap that polls the focused element, can still take focus.
+- A visible browser that Lense opens saves downloads to your Downloads folder and prints where. A file that cannot be
+  written there is reported as `download not saved` with the reason.
 - The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one
   is selected. Target selection in the panel commits only on Go or Enter. Leaving a local runtime for a live target, or
   opening a `caution` environment, needs an in-panel confirmation. Check the destination before confirming.
@@ -783,7 +788,8 @@ return `foreign_origin`; a redirect off the origin returns `origin_changed`; a b
 ### agent reload
 
 Returns page and status. Only an observed GET document with no pending navigation can reload; unknown, restored-history
-and POST documents return `unsafe_reload` (409). Reload issues an explicit GET so a form post is never repeated.
+and POST documents return `unsafe_reload` (409). A download, an empty answer (204) or a stopped navigation leaves the
+open document as it was observed. Reload issues an explicit GET so a form post is never repeated.
 
 ### agent stop
 

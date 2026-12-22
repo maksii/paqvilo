@@ -11,6 +11,7 @@ import { stripTrailingCharacters } from '../mirage/lib/text-scanning.mjs';
 import { interceptOrigin } from './intercept.mjs';
 import { createInspectionProvenanceTransport } from './inspection-provenance-transport.mjs';
 import { refreshUrl } from './navigation.mjs';
+import { printable } from './printable.mjs';
 import { pageKey } from './html-rewriter.mjs';
 import {
   browserProfileInfo,
@@ -524,11 +525,15 @@ export function safeDownloadName(suggested) {
 
 function keepDownloads(context) {
   const dir = path.join(os.homedir(), 'Downloads');
+  let closed = false;
+  context.once('close', () => {
+    closed = true;
+  });
   const watch = (page) =>
     page.on('download', async (download) => {
+      // A server-supplied name is never allowed to select a directory on the workstation.
+      const name = safeDownloadName(download.suggestedFilename());
       try {
-        // A server-supplied name is never allowed to select a directory on the workstation.
-        const name = safeDownloadName(download.suggestedFilename());
         const { name: stem, ext } = path.parse(name);
         fs.mkdirSync(dir, { recursive: true });
         let target = path.join(dir, name);
@@ -549,8 +554,12 @@ function keepDownloads(context) {
           throw err;
         }
         console.log(`download saved to ${target}`);
-      } catch {
-        /* cancelled, or the browser closed */
+      } catch (error) {
+        // A cancelled download has no error code; a closed browser takes its temporary copy with it.
+        if (closed || !error.code) return;
+        console.error(
+          `download not saved: ${printable(name)} could not be written to ${dir} (${error.code}). Make the folder writable or free disk space, then download the file again.`,
+        );
       }
     });
   context.pages().forEach(watch);
@@ -806,35 +815,62 @@ export function filesForPage(session, files, address) {
   });
 }
 
-/** Runs in the page: re-links changed stylesheets and replaces the text of changed inline styles. */
-function swapStyles({ urls, styles }) {
-  const links = new Set();
-  for (const link of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
-    const u = new URL(link.href, location.href);
-    let pathname = u.pathname;
-    try {
-      pathname = decodeURIComponent(pathname);
-    } catch {
-      /* literal percent in an unrelated URL */
+/**
+ * Runs in the page: re-links changed stylesheets and replaces the text of changed inline styles, in the page and in
+ * its same-origin frames and open shadow roots. `links` and `styles` count what the page's own document took, which
+ * decides whether it needs a reload; `inner` counts the rest.
+ */
+function swapStyles({ urls, styles, innerStyles }) {
+  const relink = (tree) => {
+    const links = new Set();
+    for (const link of tree.querySelectorAll('link[rel~="stylesheet"][href]')) {
+      let u;
+      let pathname;
+      try {
+        u = new URL(link.href, location.href);
+        pathname = u.pathname;
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        /* literal percent in an unrelated URL */
+      }
+      if (u?.origin !== location.origin || !urls.includes(pathname.toLowerCase())) continue;
+      u.searchParams.set('paqvilo', Date.now().toString());
+      link.href = u.href;
+      links.add(pathname.toLowerCase());
     }
-    if (u.origin !== location.origin || !urls.includes(pathname.toLowerCase())) continue;
-    u.searchParams.set('paqvilo', Date.now().toString());
-    link.href = u.href;
-    links.add(pathname.toLowerCase());
-  }
+    return links.size;
+  };
   const norm = (text) => text.replace(/\r\n?/g, '\n').trim();
-  let swapped = 0;
-  for (const { before, after } of styles) {
-    const target = norm(before);
-    let found = false;
-    for (const style of document.querySelectorAll('style')) {
-      if (norm(style.textContent) !== target) continue;
-      style.textContent = after;
-      found = true;
+  const restyle = (tree, changes) => {
+    let swapped = 0;
+    for (const { before, after } of changes) {
+      const target = norm(before);
+      let found = false;
+      for (const style of tree.querySelectorAll('style')) {
+        if (norm(style.textContent) !== target) continue;
+        style.textContent = after;
+        found = true;
+      }
+      if (found) swapped++;
     }
-    if (found) swapped++;
-  }
-  return { links: links.size, styles: swapped };
+    return swapped;
+  };
+  let inner = 0;
+  const swapInside = (tree) => {
+    for (const node of tree.querySelectorAll('*')) {
+      let content = null;
+      try {
+        content = node.shadowRoot ?? node.contentDocument;
+      } catch {
+        /* a frame of another origin */
+      }
+      if (!content?.querySelectorAll) continue;
+      inner += relink(content) + restyle(content, innerStyles);
+      swapInside(content);
+    }
+  };
+  swapInside(document);
+  return { links: relink(document), styles: restyle(document, styles), inner };
 }
 
 /**
@@ -886,17 +922,27 @@ export async function refreshPages(context, session, files, { force = false, out
         return;
       }
       const styles = plan.styles.filter((style) => style.pageKey === key);
-      if (!plan.cssUrls.length && !styles.length) {
+      if (!plan.cssUrls.length && !plan.styles.length) {
         outcome.how = 'skipped';
         return;
       }
       // A page that answers late still swaps: how long its renderer takes says nothing about whether the swap
       // applies. Closing or navigating the page rejects the evaluation, and stopping the session ends the wait.
       const result = await bounded(
-        p.evaluate(swapStyles, { urls: plan.cssUrls, styles: styles.map(({ before, after }) => ({ before, after })) }),
+        p.evaluate(swapStyles, {
+          urls: plan.cssUrls,
+          styles: styles.map(({ before, after }) => ({ before, after })),
+          innerStyles: plan.styles.map(({ before, after }) => ({ before, after })),
+        }),
         null,
         signal,
       ).catch(() => null);
+      // Another page's custom CSS: it can only be in a frame of this one.
+      if (!plan.cssUrls.length && !styles.length) {
+        outcome.how = result?.inner ? 'css' : 'skipped';
+        if (result?.inner) swapped = true;
+        return;
+      }
       // Imported CSS has no link of its own, and a style block that is not in the page yet
       // (first custom CSS of a page) cannot be swapped: reload to refresh those too.
       if (result && result.links >= plan.cssUrls.length && result.styles >= styles.length) {

@@ -159,6 +159,10 @@ function classifyChange(file, sourceDir, knownFiles, routeRoots) {
   if (isPortalMetadata(rel) || inlineKindOf(file) || assetLocation) return { relevant: true, structural: true };
   return { relevant: false, structural: false };
 }
+/** Whether the answer of a navigation leaves the page on the document it shows: a download or an empty answer. */
+const keepsDocument = (response) =>
+  [204, 205].includes(response.status()) || /attachment/i.test(response.headers?.()?.['content-disposition'] ?? '');
+
 const hasRecordedSources = (hit) => hit.sources?.length || hit.type === 'file' || hit.matched?.length;
 function repeatedPageFileHit(hit, list) {
   return list.find(
@@ -261,6 +265,14 @@ export class OverlaySession extends EventEmitter {
     this.requestLedgers = new WeakMap();
     /** @type {WeakMap<object, Map<string, string>>} integrity values the page's documents declare, per URL key */
     this.pageIntegrity = new WeakMap();
+    /**
+     * What the maps above and `pagePcf` hold for the document a page still shows while its next one is not committed:
+     * page -> {navigation, hits, bytes, trimmed, integrity, components, ledger, later}. `later` repeats what was
+     * recorded meanwhile, which belongs to the shown document when the navigation is cancelled.
+     */
+    this.shownDocuments = new WeakMap();
+    /** documents interception answered per page, so an observed navigation knows whether it was one of them */
+    this.documentCounts = new WeakMap();
     /** browser contexts whose page requests fill the ledgers: context -> {refs, remove} */
     this.requestObservers = new Map();
     this.observedRequests = new WeakMap();
@@ -379,14 +391,12 @@ export class OverlaySession extends EventEmitter {
 
   /**
    * Reads the code components a portal document (or fragment) declares and maps their resource addresses to the
-   * Solution files, before the browser requests them. A navigation starts the page's list again.
+   * Solution files, before the browser requests them. Answers the declared addresses, which #record keeps per page.
    */
-  async #notePcf(route, html, pathname, navigation) {
-    const page = this.#pageOf(route);
-    if (navigation && page) this.pagePcf.delete(page);
-    if (typeof html !== 'string' || html.length > MAX_PAGE_SOURCE_BYTES) return;
+  async #notePcf(html, pathname) {
+    if (typeof html !== 'string' || html.length > MAX_PAGE_SOURCE_BYTES) return [];
     const declarations = pcfDeclarations(html);
-    if (!declarations.length) return;
+    if (!declarations.length) return [];
     let sources = null;
     try {
       sources = await this.#solutionSources(pathname);
@@ -399,12 +409,8 @@ export class OverlaySession extends EventEmitter {
     this.#syncPcfRows();
     // Git tells which img and html resources of the page's controls are already edited (#solutionChanges).
     for (const root of this.solutionResources.unservedRoots()) void this.#solutionChanges(root);
-    if (page) {
-      const declared = this.pagePcf.get(page) ?? new Set();
-      for (const entry of entries) declared.add(entry.url);
-      this.pagePcf.set(page, declared);
-    }
     this.#announceFolders(folders);
+    return entries.map((entry) => entry.url);
   }
 
   /** Replaces the code component needsDeploy rows (pcfDeployment) with the index's current ones. */
@@ -712,29 +718,92 @@ export class OverlaySession extends EventEmitter {
     return { spec: ref, commit: baseline.commit };
   }
 
-  /** Records a hit of the overlay; `ledger` also names the request's answer in the page's ledger. */
-  #record(route, hit, ledger = null) {
+  /**
+   * Starts the records of the document a page opens. Until the browser commits it the page still shows the previous
+   * one, whose records are kept aside: a download, a 204 answer or a stopped navigation brings them back.
+   */
+  #openDocument(page, navigation) {
+    if (navigation?.state === 'pending') {
+      const shown = this.shownDocuments.get(page) ?? {
+        hits: this.pageHits.get(page),
+        bytes: this.pageHitBytes.get(page),
+        trimmed: this.pageHitsTrimmed.get(page),
+        integrity: this.pageIntegrity.get(page),
+        components: this.pagePcf.get(page),
+        ledger: this.requestLedgers.get(page),
+        later: [],
+      };
+      if (shown.navigation !== navigation) navigation.onEnd((state) => this.#endNavigation(page, navigation, state));
+      shown.navigation = navigation;
+      this.shownDocuments.set(page, shown);
+    } else this.shownDocuments.delete(page);
+    this.documentCounts.set(page, (this.documentCounts.get(page) ?? 0) + 1);
+    this.pageHits.set(page, []);
+    this.pageHitBytes.set(page, 0);
+    this.pageHitsTrimmed.delete(page);
+    this.pageIntegrity.delete(page);
+    this.pagePcf.delete(page);
+    this.requestLedgers.set(page, new RequestLedger());
+  }
+
+  #endNavigation(page, navigation, state) {
+    const shown = this.shownDocuments.get(page);
+    // A later navigation has taken over: its own end decides.
+    if (!shown || (state === 'cancelled' && shown.navigation !== navigation)) return;
+    this.shownDocuments.delete(page);
+    if (state === 'cancelled') {
+      const restore = (map, value) => (value === undefined ? map.delete(page) : map.set(page, value));
+      restore(this.pageHits, shown.hits);
+      restore(this.pageHitBytes, shown.bytes);
+      restore(this.pageHitsTrimmed, shown.trimmed);
+      restore(this.pageIntegrity, shown.integrity);
+      restore(this.pagePcf, shown.components);
+      restore(this.requestLedgers, shown.ledger);
+      for (const repeat of shown.later) repeat();
+    }
+    this.emit(`navigation-${state}`, { page });
+  }
+
+  /** Runs `keep`, which adds to the records of the page's document, and again should the shown document come back. */
+  #keep(page, keep) {
+    keep();
+    const later = this.shownDocuments.get(page)?.later;
+    if (later && later.length < 500) later.push(keep);
+  }
+
+  #keepRecord(page, hit, components) {
+    if (components.length) this.pagePcf.set(page, new Set([...(this.pagePcf.get(page) ?? []), ...components]));
+    const list = this.pageHits.get(page) ?? [];
+    let bytes = this.pageHitBytes.get(page) ?? 0;
+    if (hasRecordedSources(hit)) bytes = this.#keepHit(page, hit, list, bytes);
+    this.pageHits.set(page, list);
+    this.pageHitBytes.set(page, bytes);
+  }
+
+  /**
+   * Records a hit of the overlay; `ledger` also names the request's answer in the page's ledger, and `components` the
+   * code component addresses its document declares.
+   */
+  #record(route, hit, ledger = null, components = []) {
     let page = null;
     try {
       page = route.request().frame().page();
     } catch {
       /* request without a frame (service worker, closed page) */
     }
-    if (page) {
-      if (hit.navigation) {
-        this.pageHits.set(page, []);
-        this.pageHitBytes.set(page, 0);
-        this.pageHitsTrimmed.delete(page);
-        this.pageIntegrity.delete(page);
-      }
-      if (ledger) this.#ledger(route, ledger, { navigation: hit.navigation });
-      const list = this.pageHits.get(page) ?? [];
-      let bytes = this.pageHitBytes.get(page) ?? 0;
-      if (hasRecordedSources(hit)) bytes = this.#keepHit(page, hit, list, bytes);
-      this.pageHits.set(page, list);
-      this.pageHitBytes.set(page, bytes);
+    // The answer of a navigation the browser gave up meanwhile opens no document.
+    if (page && hit.navigation && route.navigation?.state === 'cancelled') {
+      if (ledger) this.#ledger(route, ledger);
+      return;
     }
-    this.emit('hit', { ...hit, page });
+    if (page) {
+      if (hit.navigation) this.#openDocument(page, route.navigation);
+      if (ledger) this.#ledger(route, ledger);
+      if (hit.navigation) this.#keepRecord(page, hit, components);
+      else this.#keep(page, () => this.#keepRecord(page, hit, components));
+    }
+    const uncommitted = Boolean(page && hit.navigation && this.shownDocuments.has(page));
+    this.emit('hit', { ...hit, page, ...(uncommitted ? { uncommitted } : {}) });
   }
 
   /** Adds a hit that names sources to the page's list and trims the list; the retained bytes after it. */
@@ -1075,6 +1144,7 @@ export class OverlaySession extends EventEmitter {
       let result;
       let sourceIndex;
       let entry;
+      let components = [];
       try {
         original = await response.text();
         // A code site's root page: the local build's landing page laid over the deployed one the portal served.
@@ -1082,9 +1152,10 @@ export class OverlaySession extends EventEmitter {
           isDocument && method === 'GET' && status === 200 && isHtml ? await this.#compiledEntry(url, original) : null;
         // The code components the page declares are mapped before the browser requests their resources.
         if (isHtml)
-          await this.#notePcf(route, original, url.pathname, navigation).catch((error) =>
-            this.emit('fault', error, request.url()),
-          );
+          components = await this.#notePcf(original, url.pathname).catch((error) => {
+            this.emit('fault', error, request.url());
+            return [];
+          });
         // The export's view of the page: for a document it names every element; for a fragment it only decides
         // where a changed source may be laid.
         const inspector = isHtml ? this.#inspector() : null;
@@ -1108,7 +1179,8 @@ export class OverlaySession extends EventEmitter {
       } catch (err) {
         this.emit('fault', err, request.url());
         const fields = answered({ status: response.status(), reason: 'rewrite-failed' });
-        if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
+        const failed = { type: 'html', url: url.pathname, sources: [], navigation };
+        if (navigation) this.#record(route, failed, fields, components);
         else this.#ledger(route, fields);
         // Preserve the response already received, especially after a successful form save.
         // If it cannot be read, abort instead of repeating the request.
@@ -1145,6 +1217,7 @@ export class OverlaySession extends EventEmitter {
               }
             : {}),
         }),
+        components,
       );
       if (isDocument && isHtml && result.drift) this.served.note(url.pathname, result.drift, original, sourceIndex);
       // Integrity values the document declares, read from the portal's own HTML before any local change.
@@ -1485,29 +1558,25 @@ export class OverlaySession extends EventEmitter {
     }
   }
 
-  #ledgerOf(page) {
-    let ledger = this.requestLedgers.get(page);
-    if (!ledger) {
-      ledger = new RequestLedger();
-      this.requestLedgers.set(page, ledger);
-    }
-    return ledger;
+  /** The page's ledger, and the one of the document it still shows while its next one is not committed. */
+  #ledgersOf(page) {
+    if (!this.requestLedgers.has(page)) this.requestLedgers.set(page, new RequestLedger());
+    return [this.requestLedgers.get(page), this.shownDocuments.get(page)?.ledger].filter(Boolean);
   }
 
-  /** Records in the page's ledger how interception answered one request; a navigation starts a new ledger. */
-  #ledger(route, fields, { navigation = false } = {}) {
+  /** Records in the page's ledger how interception answered one request. */
+  #ledger(route, fields) {
     const page = this.#pageOf(route);
     if (!page) return;
     try {
       const request = route.request();
-      const ledger = this.#ledgerOf(page);
-      if (navigation) ledger.reset();
-      ledger.route({
+      const entry = {
         url: ledgerUrl(request.url()),
         method: request.method(),
         type: request.resourceType(),
         ...fields,
-      });
+      };
+      for (const ledger of this.#ledgersOf(page)) ledger.route(entry);
     } catch {
       /* a request without its own details: nothing to record */
     }
@@ -1598,11 +1667,16 @@ export class OverlaySession extends EventEmitter {
   #noteIntegrity(route, html, documentUrl, navigation) {
     const page = this.#pageOf(route);
     if (!page) return;
+    if (navigation && route.navigation?.state === 'cancelled') return;
     const found = integrityUrls(html, documentUrl, this.cfg.origin);
-    const current = navigation ? new Map() : (this.pageIntegrity.get(page) ?? new Map());
-    for (const [key, value] of found) if (current.size < MAX_INTEGRITY_URLS) current.set(key, value);
-    if (current.size) this.pageIntegrity.set(page, current);
-    else this.pageIntegrity.delete(page);
+    const keep = () => {
+      const current = new Map(navigation ? [] : this.pageIntegrity.get(page));
+      for (const [key, value] of found) if (current.size < MAX_INTEGRITY_URLS) current.set(key, value);
+      if (current.size) this.pageIntegrity.set(page, current);
+      else this.pageIntegrity.delete(page);
+    };
+    if (navigation) keep();
+    else this.#keep(page, keep);
   }
 
   /** `{ total, truncated, counts, items }`: every request of the page's current document and where it came from. */
@@ -1632,16 +1706,24 @@ export class OverlaySession extends EventEmitter {
         };
         const onRequest = guarded((request) => this.#observeRequest(page, request));
         const onResponse = guarded((response) =>
-          this.#observeAnswer(page, response.request(), { status: response.status() }),
+          this.#observeAnswer(page, response.request(), { status: response.status(), stays: keepsDocument(response) }),
         );
         const onFailed = guarded((request) => this.#observeAnswer(page, request, { failed: true }));
+        // The ledger describes this session's documents: one of another origin has none, once the page shows it.
+        const onNavigated = guarded((frame) => {
+          const { origin, protocol } = new URL(frame.url());
+          if (frame === page.mainFrame() && /^https?:$/.test(protocol) && origin !== this.cfg.origin)
+            this.requestLedgers.delete(page);
+        });
         page.on('request', onRequest);
         page.on('response', onResponse);
         page.on('requestfailed', onFailed);
+        page.on('framenavigated', onNavigated);
         const remove = () => {
           page.off('request', onRequest);
           page.off('response', onResponse);
           page.off('requestfailed', onFailed);
+          page.off('framenavigated', onNavigated);
           page.off('close', remove);
           removers.delete(remove);
         };
@@ -1681,12 +1763,9 @@ export class OverlaySession extends EventEmitter {
       /* a popup's first request has no frame yet */
     }
     if (mainNavigation) {
-      // The next document's own entry is recorded when it commits; one on another origin is not this session's.
-      if (url.origin !== this.cfg.origin) this.requestLedgers.delete(page);
-      else {
-        const ledger = this.#ledgerOf(page);
-        this.observedRequests.set(request, { ledger, generation: ledger.generation, navigation: true, url });
-      }
+      // The next document's own entry is recorded when it is answered; one on another origin is not this session's.
+      if (url.origin === this.cfg.origin)
+        this.observedRequests.set(request, { count: this.documentCounts.get(page) ?? 0, navigation: true, url });
       return;
     }
     let pageOrigin = null;
@@ -1704,36 +1783,33 @@ export class OverlaySession extends EventEmitter {
       type,
       ...classified,
     };
-    const ledger = this.#ledgerOf(page);
-    ledger.observe(fields);
-    this.observedRequests.set(request, { ledger, generation: ledger.generation, fields });
+    // A request made while the next document is not committed yet is in the ledger of both.
+    const ledgers = this.#ledgersOf(page);
+    for (const ledger of ledgers) ledger.observe(fields);
+    this.observedRequests.set(request, { ledgers, fields });
   }
 
   #observeAnswer(page, request, answer) {
     const seen = this.observedRequests.get(request);
     if (!seen) return;
     this.observedRequests.delete(request);
-    const { ledger } = seen;
-    if (ledger !== this.requestLedgers.get(page)) return;
-    if (seen.navigation) {
-      if (answer.failed) return;
-      const fields = {
-        url: ledgerUrl(request.url()),
-        method: request.method(),
-        type: request.resourceType(),
-        ...this.#classify(seen.url, request.method(), 'document', { observed: true }),
-      };
-      // Interception did not answer this navigation (it started the ledger then): the new document starts here.
-      if (ledger.generation === seen.generation) {
-        ledger.reset();
-        this.pageHits.set(page, []);
-        this.pageHitBytes.set(page, 0);
-        this.pageIntegrity.delete(page);
-        ledger.observe(fields);
-      }
-      ledger.answer(fields, answer);
+    if (!seen.navigation) {
+      for (const ledger of seen.ledgers) ledger.answer(seen.fields, answer);
       return;
     }
-    if (ledger.generation === seen.generation) ledger.answer(seen.fields, answer);
+    if (answer.failed) return;
+    const fields = {
+      url: ledgerUrl(request.url()),
+      method: request.method(),
+      type: request.resourceType(),
+      ...this.#classify(seen.url, request.method(), 'document', { observed: true }),
+    };
+    // Interception did not answer this navigation (it started the ledger then): the new document starts here.
+    if ((this.documentCounts.get(page) ?? 0) === seen.count) {
+      if (answer.stays) return;
+      this.#openDocument(page, null);
+      this.requestLedgers.get(page).observe(fields);
+    }
+    for (const ledger of this.#ledgersOf(page)) ledger.answer(fields, answer);
   }
 }

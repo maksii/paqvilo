@@ -1249,6 +1249,19 @@ test('detailed inspection publishes progress while matching the DOM and clears i
   tab.page.evaluate = evaluate;
 });
 
+// @test-kind contract: a page error keeps a bounded text and the place of its first call
+test('a page error with a very long message is bounded and keeps the place it was thrown', async () => {
+  const { tab, panel } = await setup();
+  const problems = () => panel.stateFor(tab.page).problems;
+  const thrown = (message, calls) => Object.assign(new Error(message), { stack: `Error: ${message}${calls}` });
+  const answer = `answer of https://other.example/service:1:2 ${'x'.repeat(100_000)}`;
+  tab.page.emit('pageerror', thrown(answer, '\n    at load (https://portal.example.com/pages/home.js:12:34)'));
+  assert.deepEqual([problems()[0].text.length, problems()[0].where], [2000, '/pages/home.js:12']);
+  // Without a call, the address the message names is still the place.
+  tab.page.emit('pageerror', thrown('Failed in https://portal.example.com/pages/late.js:7:1', ''));
+  assert.equal(problems()[1].where, '/pages/late.js:7');
+});
+
 // @test-kind security+contract: panels ignore foreign console errors and avoid scheduling foreign tab redraws
 test('panels ignore foreign console errors and avoid scheduling foreign tab redraws', async () => {
   const { b, tab, panel } = await setup();
