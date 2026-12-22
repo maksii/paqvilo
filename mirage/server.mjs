@@ -18,6 +18,7 @@ import {
   queryFlag,
   adminEndpointNotFound,
 } from './lib/runtime-admin.mjs';
+import { createDiagnosticLog, withSeverity } from './lib/runtime-diagnostics.mjs';
 import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
@@ -1476,7 +1477,7 @@ export async function createSimulator(options) {
   // The whole reload of a change set inside control folders: the code component catalogue and the model-driven client
   // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated.
   async function reloadCodeComponentSources() {
-    const stale = new Set(diagnostics.filter((entry) => /^(?:MODEL_)?PCF_/.test(entry.code ?? '')));
+    const stale = diagnostics.list().filter((entry) => /^(?:MODEL_)?PCF_/.test(entry.code ?? ''));
     await loadCodeComponents(solutionScan);
     clientResources = await loadClientResources(solutionScan);
     solutionMetadata = {
@@ -1486,8 +1487,7 @@ export async function createSimulator(options) {
     };
     fingerprint = await calculateFingerprint();
     renderer = warmRenderer(buildRenderer());
-    for (let index = diagnostics.length - 1; index >= 0; index--)
-      if (stale.has(diagnostics[index])) diagnostics.splice(index, 1);
+    diagnostics.remove(stale);
   }
   // The Solution sources the organization uninstalled; none until the state is restored.
   let uninstalledSolutions = () => [];
@@ -2369,7 +2369,7 @@ export async function createSimulator(options) {
   };
   // /__sim/events clients (reload frames); trace-hosts.mjs sseClients drops closed and stalled ones.
   const events = sseClients(),
-    diagnostics = [],
+    diagnostics = createDiagnosticLog({ limit: 300 }),
     requests = [];
   // Portal requests since start; the ring above keeps the last 300 only. Kept out of store.counters so portal traffic never
   // invalidates the topology memo.
@@ -2689,29 +2689,27 @@ export async function createSimulator(options) {
   };
   const recordDiagnostic = (d) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
-      const previous = diagnostics.findIndex(
+      const previous = diagnostics.find(
         (item) => item.code === d.code && item.pack === d.pack && item.preset === d.preset,
       );
-      if (previous >= 0) {
+      if (previous) {
         if (
-          diagnostics[previous].descriptorConfigurationPreset === d.descriptorConfigurationPreset &&
-          diagnostics[previous].bodyConfigurationPreset === d.bodyConfigurationPreset
+          previous.descriptorConfigurationPreset === d.descriptorConfigurationPreset &&
+          previous.bodyConfigurationPreset === d.bodyConfigurationPreset
         )
           return;
-        diagnostics.splice(previous, 1);
+        diagnostics.remove([previous]);
       }
     }
     // A diagnostic raised in a span (a request, a job) names it; load and source findings name none (D-M-4).
     const span = d.traceId || !traces.enabled ? null : traces.current();
-    diagnostics.push({
+    const recorded = diagnostics.record({
       ...d,
       ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
       time: new Date().toISOString(),
     });
-    if (diagnostics.length > 300) diagnostics.shift();
-    const recorded = diagnostics.at(-1);
     publishLog('diagnostic', {
-      level: /error|fail/i.test(`${d.severity ?? ''} ${d.code ?? ''}`) ? 'error' : 'warning',
+      level: recorded.severity,
       traceId: recorded.traceId ?? null,
       spanId: recorded.spanId ?? null,
       diagnostic: recorded,
@@ -4014,8 +4012,8 @@ export async function createSimulator(options) {
         ...(activeProfiles.diagnostics ?? []),
         ...(cfg.importDiagnostics ?? []),
         ...permissionModel.diagnostics,
-        ...diagnostics,
-      ],
+        ...diagnostics.list(),
+      ].map(withSeverity),
       requests: [...requests],
     };
   };
@@ -4977,31 +4975,32 @@ export async function createSimulator(options) {
       ),
     };
   };
-  const allDiagnostics = (cfg = config()) => [
-    ...packConfigurations.diagnostics,
-    ...configurationPresetCollisions(store.state, packConfigurations.presets),
-    ...(activeProfiles.diagnostics ?? []),
-    ...portal.diagnostics,
-    ...siteHttpPolicyDiagnostics(portal),
-    ...edgeDiagnostics(portal.observed),
-    ...(portal.observed?.siteVisibility === 'private' && !privateSiteAdmission()
-      ? [
-          {
-            code: 'PRIVATE_SITE_ADMISSION_UNCONFIGURED',
-            severity: 'warning',
-            message:
-              'The private-site observation renders the banner. Configure local identityProvider.privateSiteContactIds to exercise admission.',
-          },
-        ]
-      : []),
-    ...[privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null].filter(Boolean),
-    ...(cfg.importDiagnostics ?? []),
-    ...(appliedPermissionModel?.diagnostics ?? []),
-    ...(solutionMetadata.diagnostics ?? []),
-    // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
-    ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
-    ...diagnostics,
-  ];
+  const allDiagnostics = (cfg = config()) =>
+    [
+      ...packConfigurations.diagnostics,
+      ...configurationPresetCollisions(store.state, packConfigurations.presets),
+      ...(activeProfiles.diagnostics ?? []),
+      ...portal.diagnostics,
+      ...siteHttpPolicyDiagnostics(portal),
+      ...edgeDiagnostics(portal.observed),
+      ...(portal.observed?.siteVisibility === 'private' && !privateSiteAdmission()
+        ? [
+            {
+              code: 'PRIVATE_SITE_ADMISSION_UNCONFIGURED',
+              severity: 'warning',
+              message:
+                'The private-site observation renders the banner. Configure local identityProvider.privateSiteContactIds to exercise admission.',
+            },
+          ]
+        : []),
+      ...[privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null].filter(Boolean),
+      ...(cfg.importDiagnostics ?? []),
+      ...(appliedPermissionModel?.diagnostics ?? []),
+      ...(solutionMetadata.diagnostics ?? []),
+      // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
+      ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
+      ...diagnostics.list(),
+    ].map(withSeverity);
   /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
   const statusPayload = () => {
     const state = store.snapshot({ sections: ['settings', 'simulator'] });
@@ -5899,7 +5898,7 @@ export async function createSimulator(options) {
         data: solutionData.stats,
         roots: solutionRoots,
       };
-      current.diagnostics.push(...solutionMetadata.diagnostics);
+      current.diagnostics.push(...solutionMetadata.diagnostics.map(withSeverity));
       const report = observedEvidence(evidence, current);
       return json(res, 200, {
         ...current,
@@ -10315,6 +10314,8 @@ export async function createSimulator(options) {
     if (!req.url?.startsWith('/__sim/api') && !err?.details?.permissionDiagnostic)
       requestDiagnostic({
         code: code ?? 'RUNTIME_ERROR',
+        // A refused request is expected behaviour of a site; a server fault is not.
+        severity: requestErrorStatus(err) >= 500 ? 'error' : 'warning',
         message: requestErrorMessage(err),
         path: req.url?.split('?')[0],
       });
@@ -11118,7 +11119,7 @@ export async function createSimulator(options) {
     organizationHost.checkSources(solutions.data.layers);
     // Include preliminary checks in the old findings. The final binding below can report a denied or missing
     // secret before the state transaction starts. Keep those findings and the ones raised during publication.
-    const previousFindings = new Set(diagnostics);
+    const previousFindings = diagnostics.list();
     // The switch queues with configuration changes and takes the overrides in force now. It comes before the publication
     // below, so a request that read the previous settings is not answered with the new table permissions.
     await change(async () => {
@@ -11152,8 +11153,7 @@ export async function createSimulator(options) {
       );
     // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
     await change(() => (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish()));
-    for (let index = diagnostics.length - 1; index >= 0; index--)
-      if (previousFindings.has(diagnostics[index])) diagnostics.splice(index, 1);
+    diagnostics.remove(previousFindings);
   }
   // A pass that changed the set of layers restarts the watcher with the new list.
   async function restartWatcherForLayers(notified) {

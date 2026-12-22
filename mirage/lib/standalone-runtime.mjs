@@ -47,6 +47,7 @@ import {
   mirrorHead,
   queryFlag,
 } from './runtime-admin.mjs';
+import { createDiagnosticLog, withSeverity } from './runtime-diagnostics.mjs';
 import { changeOperationOverride, checkOperationOverrides } from './operation-override-route.mjs';
 import { createDataverseAdmin } from './dataverse-admin.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
@@ -262,7 +263,7 @@ function profileDefaultLocation({ setup, project }) {
   const canvasWatch = canvasSourceWatch(options.canvas?.sources, projectRoot);
   // A dry run starts in memory. A previous run's checkpoint cannot suppress its bootstrap preset.
   const stateFile = simulation?.level === 'dry-run' ? null : options.stateFile,
-    diagnostics = [],
+    diagnostics = createDiagnosticLog({ limit: 500 }),
     // The apps token: the apps pages, Canvas and Code Apps send it. The admin token is the administration's own.
     csrf = randomBytes(32).toString('hex'),
     adminToken = randomBytes(32).toString('hex');
@@ -381,10 +382,13 @@ function profileDefaultLocation({ setup, project }) {
   // A finding raised while a span is current names it (D-M-4); load and source findings name none. The trace store exists
   // once the organization host is composed (diagnosticTraces below); findings before that have no span to name.
   let diagnosticTraces = null;
+  const diagnosticCounts = () => {
+    const entries = diagnostics.list();
+    return { total: entries.length, byCode: byCode(entries) };
+  };
   const diagnostic = (entry) => {
     const span = entry.traceId || !diagnosticTraces?.enabled ? null : diagnosticTraces.current();
-    diagnostics.push(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
-    if (diagnostics.length > 500) diagnostics.shift();
+    diagnostics.record(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
   };
   sourceDiagnostic = diagnostic;
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
@@ -548,7 +552,7 @@ function profileDefaultLocation({ setup, project }) {
     reloading: false,
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
-    diagnostics: { total: diagnostics.length, byCode: byCode(diagnostics) },
+    diagnostics: diagnosticCounts(),
     project: options.project ?? null,
     docs: DOCS,
     // Imported model-driven apps and the /_sim/api route prefixes this host mounts (the admin app reads them instead of probing).
@@ -595,8 +599,8 @@ function profileDefaultLocation({ setup, project }) {
       diagnostics: [
         ...sources.metadata.diagnostics,
         ...sources.scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory),
-        ...diagnostics,
-      ],
+        ...diagnostics.list(),
+      ].map(withSeverity),
       presets,
     };
   };
@@ -917,13 +921,13 @@ function profileDefaultLocation({ setup, project }) {
       state: exposed,
       configuration: config,
       simulation: policy,
-      diagnostics: () => ({ diagnostics, byCode: byCode(diagnostics) }),
+      diagnostics: () => ({ diagnostics: diagnostics.list(), byCode: byCode(diagnostics.list()) }),
       activityExport: (query, res) =>
         writeActivityBundle(res, query, {
           traces,
           audit: null,
           logs: () => [],
-          diagnostics: () => diagnostics,
+          diagnostics: () => diagnostics.list(),
           evidence: async () => null,
           runtime: () => ({
             origin: localOrigin,
@@ -1038,7 +1042,7 @@ function profileDefaultLocation({ setup, project }) {
         // No source reload revision here (reloads: null); inFlight leaves out this dashboard request itself.
         activity: {
           inFlight: Math.max(0, requests.size - 1),
-          diagnostics: { total: diagnostics.length, byCode: byCode(diagnostics) },
+          diagnostics: diagnosticCounts(),
           reloads: null,
         },
       }),
@@ -1244,6 +1248,7 @@ function profileDefaultLocation({ setup, project }) {
           // This handler runs after the request's span stack: the finding names the request's root explicitly.
           diagnostic({
             code: error.code ?? 'RuntimeError',
+            severity: (error.status ?? 500) >= 500 ? 'error' : 'warning',
             message: error.message,
             ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
           });

@@ -855,6 +855,11 @@ The Power Pages host also serves the reads that join other facts to an activity.
   outside 1 to 50000, or a `type` other than these seven answers 400 `InvalidLogFilter` with `parameter`
   (`type must be one of startup, request, liquid, data, plugin, diagnostic, reload (got "bogus").`). The
   `/_sim/events?channels=logs` stream carries the same lines; its `connected` frame names the latest retained sequence.
+- Every diagnostic has a `severity`: `info` (progress, a skipped or completed run, plug-in output), `warning` or `error`;
+  its log line has the same `level`. Lines a CLR plug-in writes through `ITracingService` (`PLUGIN_CLR_TRACE`) or
+  `ILogger` (`PLUGIN_CLR_TELEMETRY`) are `info` and are kept in a bounded buffer of their own, so a plug-in that traces
+  much never pushes a finding out of the list. The Power Pages host keeps the last 300 findings and the last 300 output
+  lines, the standalone host 500 of each; the answer lists both in the order they were recorded.
 - `GET /_sim/api/diagnostics?traceId=<id>` narrows the findings and the portal request ring to one activity. A finding
   raised during a request carries `traceId` and `spanId`; one raised while loading sources carries neither. Plug-in step
   and flow trigger completions (`PLUGIN_ASYNC_COMPLETED`, `PLUGIN_ASYNC_FAILED`, `FLOW_TRIGGER_COMPLETED`,
