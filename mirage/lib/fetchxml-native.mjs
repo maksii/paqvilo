@@ -399,12 +399,12 @@ function table(state, name) {
 export const assertNativeColumn = (schema, logical, attribute) => assertColumn({ schema }, logical, attribute);
 
 // The platform tables its metadata cache names otherwise than by their logical name (live open32 links.015).
-const CACHED_NAMES = { ...PRINCIPAL_TABLES, organization: 'Organization' };
+const cachedName = (logical) => PRINCIPAL_TABLES[logical] ?? (logical === 'organization' ? 'Organization' : logical);
 function assertColumn(state, logical, attribute) {
   if (attribute == null || SYSTEM_COLUMNS.has(attribute)) return;
   if (state.schema.column(logical, attribute) === 'known') return;
   throw conversion(
-    `'${CACHED_NAMES[logical] ?? logical}' entity doesn't contain attribute with Name = '${attribute}' and NameMapping = 'Logical' (look up attribute by name is case-sensitive).`,
+    `'${cachedName(logical)}' entity doesn't contain attribute with Name = '${attribute}' and NameMapping = 'Logical' (look up attribute by name is case-sensitive).`,
     '0x80041103',
     { entity: logical, attribute },
   );

@@ -1,4 +1,4 @@
-import { parseKeySegment } from './data.mjs';
+import { missingKeyError, parseKeySegment } from './entity-reference.mjs';
 import { DataError } from './data-error.mjs';
 import { cookieEncode, webApiPagingCookie } from './fetchxml-engine.mjs';
 import { dataverseReaderMessage } from './dataverse-reader-details.mjs';
@@ -9,7 +9,7 @@ import { uuidV5 } from './dataverse-security.mjs';
 import { routingErrorBody } from './dataverse-query-names.mjs';
 import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 
-export { annotationMatcher };
+export { annotationMatcher, missingKeyError };
 export { contextUrl } from './dataverse-url.mjs';
 export const BULK_ACTIONS = Object.freeze(['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']);
 // The versions the service answers (Microsoft Learn, Web API versions: v8.0 to v8.2 and v9.0 to v9.2; live cov2-cross version-v82).
@@ -566,24 +566,6 @@ export function parseKey(text) {
   } catch {
     return null;
   }
-}
-
-/** The answer to a request whose named key finds no row: it names the key, or the row when the key is its id. */
-export function missingKeyError(mapping, alternate) {
-  const named = alternate[mapping.idColumn];
-  if (named !== undefined && Object.keys(alternate).length === 1) {
-    const id = String(named).toLowerCase();
-    return new DataError(`${mapping.logicalName} With Id = ${id} Does Not Exist`, 404, 'NotFound', {
-      id,
-      innerCode: '0x80040217',
-    });
-  }
-  return new DataError(
-    `A record with the specified key values does not exist in ${mapping.logicalName} entity`,
-    404,
-    'NotFound',
-    { innerCode: '0x80060891' },
-  );
 }
 
 /** Key text as a context URL writes it: an id in lower case without its name, one other value without its name (live open41). */

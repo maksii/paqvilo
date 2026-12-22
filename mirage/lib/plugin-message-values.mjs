@@ -6,8 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { pluginValueSource, rememberPluginValue } from './plugin-value-provenance.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
-import { parseEntityReference } from './data.mjs';
-import { missingKeyError } from './dataverse-odata.mjs';
+import { missingKeyError, parseEntityReference } from './entity-reference.mjs';
 
 const names = [
   'Boolean',
