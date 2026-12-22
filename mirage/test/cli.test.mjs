@@ -893,7 +893,7 @@ test('CLI: snippet composition counts the applied pair or its refusal and preser
   assert.deepEqual(await profiles(), [report.profile]);
   const refused = await invoke([...args, 'Missing'], directory);
   assert.equal(refused.code, 1, refused.stdout);
-  assert.match(refused.stdout, /SNIPPET_COMPOSITION_INVALID/);
+  assert.match(refused.stdout, /SnippetCompositionInvalid/);
   assert.equal(read.mock.callCount(), 1);
   assert.deepEqual(await profiles(), [report.profile]);
   assert.deepEqual(

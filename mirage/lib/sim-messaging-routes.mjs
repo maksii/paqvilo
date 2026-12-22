@@ -5,6 +5,7 @@
 import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, localMessageBusDescriptor } from './message-bus.mjs';
 import { messagingOf } from './dataverse-webhooks.mjs';
 import { auditText } from './audit-log.mjs';
+import { answerCode } from './admin-api.mjs';
 
 const PREFIX = /^\/(?:_sim|__sim)\/api\/(messages|outbox)(?:\/(.*))?$/;
 /** The /_sim/api prefixes this router answers (status `routes`). */
@@ -114,12 +115,8 @@ export function createMessagingRoutes({ api, csrf }) {
         'Use GET /_sim/api/messages[?entity=] or DELETE /_sim/api/messages/<entity>.',
       );
     } catch (error) {
-      return fail(
-        res,
-        Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 500,
-        error.code ?? 'Error',
-        error.message,
-      );
+      const status = Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 500;
+      return fail(res, status, answerCode(req, error.code ?? 'Error', status), error.message);
     }
   };
 }

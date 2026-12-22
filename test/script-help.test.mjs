@@ -37,6 +37,7 @@ const scripts = [
   ['audit-dependencies.mjs', /scripts\/dependency-risk-acceptance\.json\. Takes no options/, 1],
   ['ensure-dependencies.mjs', /--check[\s\S]*--json[\s\S]*--browser/, 1],
   ['generate-compat-watchers.mjs', /--check/, 1],
+  ['admin-route-docs.mjs', /--check/, 1],
   ['conventional-commit.mjs', /--file <path>[\s\S]*--title/, 1],
   ['project-boundary.mjs', /Takes no options/, 1],
   ['sonar-rules.mjs', /--base <rev>/, 2],

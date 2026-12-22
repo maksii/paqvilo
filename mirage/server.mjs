@@ -19,6 +19,7 @@ import {
   adminEndpointNotFound,
 } from './lib/runtime-admin.mjs';
 import { createDiagnosticLog, withSeverity } from './lib/runtime-diagnostics.mjs';
+import { adminRefusal, adminVerdict, answerCode, createAdminApi } from './lib/admin-api.mjs';
 import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
@@ -988,7 +989,7 @@ const ANTI_FORGERY_COOKIE = '__RequestVerificationToken';
 const SIM_API_PREFIX = '/__sim/api/';
 // The administration surface on the portal listener: the console page, its assets, its evidence images and the admin
 // API. The hosted edge model (lib/edge-access.mjs) does not apply to it; every other /__sim route is portal-facing.
-const ADMINISTRATION_PATH = /^\/__sim(?:\/?$|\/api(?:\/|$)|\/[^/]+\.(?:mjs|css|js)$|\/evidence\/)/;
+const ADMINISTRATION_PATH = /^\/__sim(?:\/?$|\/api(?:\/|$)|\/openapi\.json$|\/[^/]+\.(?:mjs|css|js)$|\/evidence\/)/;
 const SIM_ROOT_EXEMPT = [
   /^trace(?:\/|$)/,
   /^(?:flow-runs|session\/portal-ticket)$/,
@@ -5735,7 +5736,14 @@ export async function createSimulator(options) {
     ].map((prefix) => [prefix, portalAdmin]),
   ];
   if (localAccountsEnabled) PORTAL_ADMIN.push([localAccountMailboxPath, localAccountMailbox]);
-  const PORTAL_ADMIN_ROUTES = PORTAL_ADMIN.map(([prefix]) => prefix);
+  const PORTAL_ADMIN_ROUTES = ['/openapi.json', ...PORTAL_ADMIN.map(([prefix]) => prefix)];
+  const adminApi = createAdminApi({
+    host: 'power-pages',
+    version: toolkitPackage.version,
+    json,
+    tokens: () => [adminToken, appsToken],
+    localAccounts: localAccountsEnabled,
+  });
   // The /state payload with its verification evidence re-read (evidence/latest/report.json) and the implementation
   // fingerprints recomputed: browser adapters and admin assets are read on demand, so a startup-only digest cannot detect
   // their edits during a comparison against this process.
@@ -8008,7 +8016,7 @@ export async function createSimulator(options) {
       // The workflow runner and a record action's Dataverse messages own their host changes and store transactions.
       return workflowAction || messageAction ? submit() : change(submit);
     }
-    if (url.pathname.startsWith('/__sim/api')) mirrorHead(req);
+    if (adminApi.admit(req, res, url)) return;
     // This browser's classic publishing preview cookie (lib/publishing-preview.mjs).
     if (/^\/__sim\/api\/session\/preview\/?$/.test(url.pathname))
       return handlePublishingPreview(req, res, {
@@ -10424,7 +10432,7 @@ export async function createSimulator(options) {
         status,
         {
           error: {
-            code: requestErrorCode(err) ?? 'SIMULATOR_ERROR',
+            code: answerCode(req, requestErrorCode(err) ?? 'SIMULATOR_ERROR', status),
             message: requestErrorMessage(err),
             // The admin API's error shape names the refused query parameter (sim-administration.md); so does the local
             // sign-in shortcut's (`persona`).
@@ -10447,7 +10455,9 @@ export async function createSimulator(options) {
   // A failure while answering a failed request must not reject the request: the caller still gets a 500.
   const answerRequestFailure = (err, req, res, context) => {
     try {
+      // A finding keeps its own code; the answer, the trace root and the audit entry carry the administration API's.
       recordRequestErrorDiagnostics(err, req, context);
+      adminRefusal(err, req);
       if (res.headersSent) {
         res.end();
         return;
@@ -10459,7 +10469,9 @@ export async function createSimulator(options) {
         res.end();
         return;
       }
-      void json(res, 500, { error: { code: 'SIMULATOR_ERROR', message: 'Simulator request failed.' } });
+      void json(res, 500, {
+        error: { code: answerCode(req, 'SIMULATOR_ERROR'), message: 'Simulator request failed.' },
+      });
     }
   };
   const classifyPortalRequest = (method, url, cfg) => {
@@ -10530,12 +10542,13 @@ export async function createSimulator(options) {
       return json(
         res,
         503,
-        { error: { code: 'SIMULATOR_CLOSING', message: 'The local runtime is shutting down.' } },
+        { error: { code: answerCode(req, 'SIMULATOR_CLOSING', 503), message: 'The local runtime is shutting down.' } },
         { connection: 'close' },
       );
     // Which Mirage this is, on every listener of its own address: answered before any route, and never traced.
     if (identityRequest(req)) {
-      if (req.headers.host !== new URL(ownListenerOrigin(req)).host) return answerVerdict(res, hostRefusal());
+      if (req.headers.host !== new URL(ownListenerOrigin(req)).host)
+        return answerVerdict(res, adminVerdict(hostRefusal(), req));
       let listener = 'portal';
       if (onAdmin(req)) listener = 'administration';
       else if (onApps(req)) listener = 'apps';
@@ -10544,7 +10557,7 @@ export async function createSimulator(options) {
     }
     // The listener's gate (admin-origin.mjs) answers before any route, /_setup included.
     const verdict = listenerVerdictOf(req);
-    if (verdict) return answerVerdict(res, verdict);
+    if (verdict) return answerVerdict(res, adminVerdict(verdict, req));
     if (/^\/_setup(?:\/|$)/.test(req.url?.split('?')[0] ?? '')) {
       setupHandler(req, res).catch(() => {
         if (!res.headersSent)

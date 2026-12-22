@@ -855,7 +855,7 @@ test('a managed identity added here becomes an application user, is listed as ru
     body: { clientId: MISSING_APP_ID, displayName: 'Role', roles: ['No such role'] },
   });
   assert.equal(badRole.status, 400);
-  assert.equal(badRole.body.error.code, 'DATAVERSE_ROLE_NOT_FOUND');
+  assert.equal(badRole.body.error.code, 'DataverseRoleNotFound');
 
   const created = await admin('/dataverse/managed-identities', {
     method: 'POST',
@@ -887,7 +887,7 @@ test('a managed identity added here becomes an application user, is listed as ru
 
   const settings = await admin(`/dataverse/managed-identities/${SETTINGS_IDENTITY_ID}`, { method: 'DELETE' });
   assert.equal(settings.status, 409);
-  assert.equal(settings.body.error.code, 'DATAVERSE_MANAGED_IDENTITY_CONFIGURED');
+  assert.equal(settings.body.error.code, 'DataverseManagedIdentityConfigured');
   assert.equal((await admin(`/dataverse/managed-identities/${MISSING_APP_ID}`, { method: 'DELETE' })).status, 404);
 
   assert.equal((await admin(`/dataverse/managed-identities/${MI_CLIENT_ID}`, { method: 'DELETE' })).status, 204);

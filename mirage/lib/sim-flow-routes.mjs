@@ -10,6 +10,7 @@
 // the callback URL is authorised by its signature instead.
 // Mounted by the host: `const flowRoutes = createFlowRoutes({ api, csrf, resumeRun })`, then
 // `if (await flowRoutes(req, res, url)) return;` before the generic runtime admin router.
+import { answerCode } from './admin-api.mjs';
 import { redactSecrets } from './sim-messaging-routes.mjs';
 import { inspectFlowTrigger, runTrackedFlow, triggerPrincipal, validateTriggerInput } from './flow-runtime.mjs';
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
@@ -241,7 +242,10 @@ function flowRoot(traces, req, url, { origin, route, signed }) {
           if (inspected.kind !== 'http')
             throw failure(400, 'FlowTriggerUnsupported', 'This flow has no HTTP Request trigger.');
           if (inspected.method && req.method !== inspected.method)
-            throw failure(405, 'MethodNotAllowed', `The trigger accepts ${inspected.method} requests only.`);
+            throw Object.assign(
+              failure(405, 'MethodNotAllowed', `The trigger accepts ${inspected.method} requests only.`),
+              { responseHeaders: { allow: inspected.method } },
+            );
           const input = await body(req);
           try {
             validateTriggerInput(flow.definition.triggers[name], input);
@@ -438,13 +442,17 @@ function flowRoot(traces, req, url, { origin, route, signed }) {
         }
         throw failure(405, 'MethodNotAllowed', 'Unsupported flow run operation.');
       } catch (error) {
-        reply(error.status ?? 500, {
-          error: {
-            code: error.code ?? 'InternalError',
-            message: error.status ? error.message : 'The flow run request failed.',
+        reply(
+          error.status ?? 500,
+          {
+            error: {
+              code: answerCode(req, error.code ?? 'InternalError', error.status),
+              message: error.status ? error.message : 'The flow run request failed.',
+            },
+            ...(error.runId ? { runId: error.runId } : {}),
           },
-          ...(error.runId ? { runId: error.runId } : {}),
-        });
+          error.responseHeaders,
+        );
         return true;
       }
     };

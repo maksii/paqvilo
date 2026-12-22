@@ -1,7 +1,7 @@
 // The runtime findings of both hosts: their severity and the bounded buffers they are kept in.
 
 // The severities a diagnostic answers with; the level of its log line is the same word.
-const SEVERITIES = ['info', 'warning', 'error'];
+const SEVERITIES = new Set(['info', 'warning', 'error']);
 
 // What a plug-in writes (ITracingService, ILogger): output of a run, not a finding about the project.
 const PLUGIN_OUTPUT = new Set(['PLUGIN_CLR_TRACE', 'PLUGIN_CLR_TELEMETRY']);
@@ -27,7 +27,7 @@ const RUN_RECORDS = new Set(['CONNECTOR_INVOKE', 'FLOW_ACTION']);
 
 // The severity of a diagnostic: its own when valid, else derived from its code, its error and its HTTP status.
 function diagnosticSeverity(entry) {
-  if (SEVERITIES.includes(entry?.severity)) return entry.severity;
+  if (SEVERITIES.has(entry?.severity)) return entry.severity;
   const code = entry?.code ?? '';
   if (PLUGIN_OUTPUT.has(code) || PROGRESS.has(code)) return 'info';
   if (RUN_RECORDS.has(code)) return entry.error ? 'warning' : 'info';

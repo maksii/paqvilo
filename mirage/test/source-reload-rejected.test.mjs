@@ -89,7 +89,7 @@ test('a deployment profile change with a renamed Solution root is rejected and k
     body: JSON.stringify({ profile: 'test' }),
   });
   assert.equal(response.status, 409);
-  assert.match(await response.text(), /SOURCE_RELOAD_REJECTED/);
+  assert.match(await response.text(), /SourceReloadRejected/);
   assert.deepEqual(definitions(), before);
   await assert.rejects(app.reload(), { code: 'SOURCE_RELOAD_REJECTED' }, 'the rejected scan never became the baseline');
   await fs.rename(`${solution}-moved`, solution);

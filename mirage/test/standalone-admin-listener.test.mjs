@@ -58,7 +58,10 @@ test('the apps token from the shell meta is refused by the administration, and t
   const appsToken = /<meta name="mirage-csrf" content="([a-f0-9]{64})"/.exec(shell.text)?.[1];
   assert.equal(appsToken, sim.appsToken);
   assert.match(shell.text, /<meta name="mirage-portal" content=""/);
-  const refused = await send(sim.adminOrigin, browserWrite(sim.adminOrigin, appsToken, { target: '/_sim/api/config' }));
+  const refused = await send(sim.adminOrigin, {
+    ...browserWrite(sim.adminOrigin, appsToken, { target: '/_sim/api/config' }),
+    method: 'PATCH',
+  });
   assert.equal(refused.status, 403);
 });
 

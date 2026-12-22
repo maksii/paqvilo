@@ -3816,7 +3816,7 @@ async function loadDataverse() {
     dataverseDisabled = false;
   } catch (error) {
     dataverseResult = undefined;
-    dataverseDisabled = error.details?.error?.code === 'DATAVERSE_DISABLED';
+    dataverseDisabled = error.details?.error?.code === 'DataverseDisabled';
     dataverseError = dataverseDisabled ? '' : error.message;
   }
 }
@@ -5412,7 +5412,7 @@ async function saveConfig(patch, { form } = {}) {
             body: JSON.stringify({ applyConfiguration }),
           });
         } catch (error) {
-          if (error.details?.error?.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
+          if (error.details?.error?.code?.startsWith('PackConfigurationPresetLink')) {
             await refresh();
             if ($('#available-preset')) $('#available-preset').value = id;
             if ($('#preset-apply-configuration')) $('#preset-apply-configuration').checked = applyConfiguration;

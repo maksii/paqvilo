@@ -44,9 +44,9 @@ import {
   diagnosticsByCode as byCode,
   adminEndpointNotFound,
   missingCsrfToken,
-  mirrorHead,
   queryFlag,
 } from './runtime-admin.mjs';
+import { adminRefusal, adminVerdict, answerCode, createAdminApi, readAdminBody } from './admin-api.mjs';
 import { createDiagnosticLog, withSeverity } from './runtime-diagnostics.mjs';
 import { changeOperationOverride, checkOperationOverrides } from './operation-override-route.mjs';
 import { createDataverseAdmin } from './dataverse-admin.mjs';
@@ -646,7 +646,7 @@ function profileDefaultLocation({ setup, project }) {
   ];
   let offlineSessions = () => [];
   let model;
-  const HOST_API_ROUTES = HOST_API.map(([prefix]) => prefix);
+  const HOST_API_ROUTES = ['/openapi.json', ...HOST_API.map(([prefix]) => prefix)];
   const close = () =>
     (closing ??= (async () => {
       releaseProjectCodeFaults();
@@ -749,7 +749,12 @@ function profileDefaultLocation({ setup, project }) {
       organization: () => organization,
       port: () => server?.address()?.port ?? port,
     });
-    const sessionHandler = createStaffSessionHandler({ sessions, csrf: () => csrf, json, readBody });
+    const sessionHandler = createStaffSessionHandler({
+      sessions,
+      csrf: () => csrf,
+      json,
+      readBody: readAdminBody,
+    });
     const catalogue = storeCatalogue({
       store,
       metadata,
@@ -871,7 +876,7 @@ function profileDefaultLocation({ setup, project }) {
       managedIdentityList,
       trustCertificate: () => dataverseCertificate?.cert ?? null,
       json,
-      jsonObjectBody: readBody,
+      jsonObjectBody: readAdminBody,
       change,
     });
     // GET /_sim/api/preflight and /_sim/api/operations: one [prefix, handler] table; HOST_API_ROUTES is read from it.
@@ -899,7 +904,7 @@ function profileDefaultLocation({ setup, project }) {
         return changeOperationOverride({
           key: decoded,
           method: req.method,
-          readBody: () => readBody(req),
+          readBody: () => readAdminBody(req),
           operations,
           store,
           initial: config,
@@ -913,7 +918,7 @@ function profileDefaultLocation({ setup, project }) {
     const admin = createRuntimeAdminRouter({
       store,
       json,
-      jsonObjectBody: readBody,
+      jsonObjectBody: readAdminBody,
       change,
       csrf: () => adminToken,
       status: () => status({ reuseCapabilities: true }),
@@ -1070,7 +1075,7 @@ function profileDefaultLocation({ setup, project }) {
       csrf: () => adminToken,
       change,
       json,
-      jsonObjectBody: readBody,
+      jsonObjectBody: readAdminBody,
       environment: {
         definitions: () => environmentVariableTable(store, { secrets: organization.api?.secrets ?? null }),
         profiles: () =>
@@ -1093,6 +1098,12 @@ function profileDefaultLocation({ setup, project }) {
       ...(options.setup ?? (options.project?.configFile ? { project: options.project.configFile } : {})),
       runtime: { product: 'Mirage', ...runtime, capabilities: caps },
     });
+    const adminApi = createAdminApi({
+      host: 'standalone',
+      version: toolkitPackage.version,
+      json,
+      tokens: () => [adminToken, csrf],
+    });
     const onAdmin = (req) => adminServer.listening && req.socket.localPort === adminServer.address().port;
     // Refuses what the listener a request arrived on must not serve; true when the response has been answered.
     const answeredByListener = (req, res, url, onAdminListener) => {
@@ -1109,7 +1120,7 @@ function profileDefaultLocation({ setup, project }) {
         verdict = portalVerdict(req, url, { adminOrigin, routes: STANDALONE_ROUTES });
       }
       if (!verdict) return false;
-      answerVerdict(res, verdict);
+      answerVerdict(res, adminVerdict(verdict, req));
       return true;
     };
     // Answers a standalone administration page asset; the page itself is /_sim and /_sim/ (see the asset pattern).
@@ -1171,7 +1182,7 @@ function profileDefaultLocation({ setup, project }) {
         if (answeredByListener(req, res, url, onAdminListener)) return;
         normalizeTokenHeaders(req, url.pathname, { adminToken, pageToken: csrf, appsToken: csrf });
         if (await setup(req, res)) return;
-        if (/^\/(?:_sim|__sim)\/api(?:\/|$)/.test(url.pathname)) mirrorHead(req);
+        if (adminApi.admit(req, res, url)) return;
         // GET /_sim/events?channels=trace: the trace channel, with the frames the Power Pages host streams.
         if (standaloneEventRoute(req, res, url, store, traceChannel)) return;
         if (
@@ -1243,7 +1254,8 @@ function profileDefaultLocation({ setup, project }) {
       });
       const task = organizationHost
         .run(() => traces.run(span, () => runWithRequest(context, handle)))
-        .catch((error) => {
+        .catch((error_) => {
+          const error = adminRefusal(error_, req);
           failure = error;
           // This handler runs after the request's span stack: the finding names the request's root explicitly.
           diagnostic({
@@ -1253,14 +1265,21 @@ function profileDefaultLocation({ setup, project }) {
             ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
           });
           if (!res.headersSent)
-            void json(res, error.status ?? 500, {
-              error: {
-                code: error.code ?? 'RuntimeError',
-                message: error.message,
-                // A refused admin query names its parameter, as on the Power Pages host.
-                ...(error.status === 400 && typeof error.parameter === 'string' ? { parameter: error.parameter } : {}),
+            void json(
+              res,
+              error.status ?? 500,
+              {
+                error: {
+                  code: answerCode(req, error.code ?? 'RuntimeError', error.status),
+                  message: error.message,
+                  // A refused admin query names its parameter, as on the Power Pages host.
+                  ...(error.status === 400 && typeof error.parameter === 'string'
+                    ? { parameter: error.parameter }
+                    : {}),
+                },
               },
-            });
+              error.responseHeaders ?? {},
+            );
           else res.destroy();
         });
       requests.add(task);

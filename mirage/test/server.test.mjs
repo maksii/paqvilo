@@ -562,7 +562,7 @@ test('HTTP: explicit online frame providers preserve local API/script policy and
       externalFrameOrigins: value,
     });
     assert.equal(rejected.status, 400);
-    assert.equal((await rejected.json()).error.code, 'EXTERNAL_FRAME_ORIGIN_INVALID');
+    assert.equal((await rejected.json()).error.code, 'ExternalFrameOriginInvalid');
   }
   const after = await (await call('/__sim/api/state?summary=1')).json();
   assert.deepEqual(after.config.externalFrameOrigins, ['https://app.powerbi.com']);
