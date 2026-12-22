@@ -894,12 +894,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
   } = options;
   const nameOf = (file) => file.name ?? path.basename(file.path);
   const sdkTypes = declaredTypes(sdk.bytes);
-  if (sdkTypes?.has(PLUGIN_INTERFACE) && !sdkTypes.has(OLDEST_CONTEXT))
-    fail(
-      `${nameOf(sdk)} is too old for the plug-in host: it declares no IPluginExecutionContext4. Restore Microsoft.CrmSdk.CoreAssemblies 9.0.2.49 or later, or name its ${nameOf(sdk)} in PAQVILO_XRM_SDK (sdkRoot in a descriptor).`,
-      'LocalPluginClrBuild',
-      501,
-    );
+  requireHostContext(sdkTypes, nameOf(sdk));
   validateClrSymbolFiles(descriptor, symbols);
   const names = [assembly, sdk, ...dependencies, ...symbols].map((f) => nameOf(f).toLowerCase());
   if (new Set(names).size !== names.length) fail('CLR dependency filenames must be unique.');
@@ -1060,6 +1055,15 @@ function declaredTypes(sdkBytes) {
     return null;
   }
 }
+/** Refuses an SDK that is older than the plug-in context the host always implements. */
+function requireHostContext(sdkTypes, sdkName) {
+  if (sdkTypes?.has(PLUGIN_INTERFACE) && !sdkTypes.has(OLDEST_CONTEXT))
+    fail(
+      `${sdkName} is too old for the plug-in host: it declares no IPluginExecutionContext4. Restore Microsoft.CrmSdk.CoreAssemblies 9.0.2.49 or later, or name its ${sdkName} in PAQVILO_XRM_SDK (sdkRoot in a descriptor).`,
+      'LocalPluginClrBuild',
+      501,
+    );
+}
 const clrServiceDefines = (sdkTypes) =>
   CLR_SERVICE_TYPES.filter(([, name]) => sdkTypes?.has(name)).map(([define]) => define);
 export function pluginRuntimeDescriptors(packs = []) {
@@ -1070,26 +1074,34 @@ export function pluginRuntimeDescriptors(packs = []) {
     fail(error.message);
   }
   const descriptors = new Map([...collected].map(([key, { value }]) => [key, value]));
-  // One step's symbol declaration must not split the shared assembly/static state of its other steps, and a breakpoint
-  // of one step holds every step in their host: the deadline of another one must not end the debugged process.
   const groups = new Map();
   for (const entry of descriptors) {
     const key = clrRuntimeFilesKey(entry[1]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(entry);
   }
-  for (const entries of groups.values()) {
-    const symbols = [
-      ...new Set(entries.flatMap(([, value]) => (Array.isArray(value?.symbols) ? value.symbols : []))),
-    ].sort((left, right) => left.localeCompare(right));
-    if (!symbols.length) continue;
-    const sharesHost = (value) => value?.persistentHost !== false;
-    const debugged = entries.some(([, value]) => value?.debug === true && sharesHost(value));
-    for (const [key, value] of entries)
-      if (value && (value.symbols === undefined || Array.isArray(value.symbols)))
-        descriptors.set(key, { ...value, symbols, ...(debugged && sharesHost(value) ? { debuggedHost: true } : {}) });
-  }
+  for (const entries of groups.values())
+    for (const [key, value] of sharedDebugging(entries)) descriptors.set(key, value);
   return descriptors;
+}
+/**
+ * The descriptors of the steps of one assembly that change because one of them declares symbols. One step's symbol
+ * declaration must not split the shared assembly/static state of its other steps, and a breakpoint of one step holds
+ * every step in their host: the deadline of another one must not end the debugged process.
+ */
+function sharedDebugging(entries) {
+  const symbols = [
+    ...new Set(entries.flatMap(([, value]) => (Array.isArray(value?.symbols) ? value.symbols : []))),
+  ].sort((left, right) => left.localeCompare(right));
+  if (!symbols.length) return [];
+  const sharesHost = (value) => value?.persistentHost !== false;
+  const debugged = entries.some(([, value]) => value?.debug === true && sharesHost(value));
+  return entries
+    .filter(([, value]) => value && (value.symbols === undefined || Array.isArray(value.symbols)))
+    .map(([key, value]) => [
+      key,
+      { ...value, symbols, ...(debugged && sharesHost(value) ? { debuggedHost: true } : {}) },
+    ]);
 }
 const typed = (type, value) => ({ $type: type, value });
 // The stored row of a mapping whose primary key is `id` (case- and brace-insensitive), through the store's row index.

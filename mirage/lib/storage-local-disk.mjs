@@ -193,9 +193,9 @@ export function createLocalDiskStorage({
         };
         try {
           await publish(new Map(index).set(key, entry), version);
-        } catch (e) {
+        } catch (error_) {
           await release(digest);
-          throw e;
+          throw error_;
         }
         if (current && current.sha256 !== digest) await release(current.sha256);
         return publicEntry(key, entry);

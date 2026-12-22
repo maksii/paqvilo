@@ -1602,7 +1602,8 @@ let previewTimer = null,
 const PREVIEW_DONE = { start: 'started', restart: 'restarted with your saved settings', stop: 'stopped' };
 function previewDoneText(operation) {
   const owner = quickUi.otherOwner(operation, quickTarget());
-  return `Preview${owner ? ` of ${owner}` : ''} ${PREVIEW_DONE[operation.action]}.`;
+  const whose = owner ? ` of ${owner}` : '';
+  return `Preview${whose} ${PREVIEW_DONE[operation.action]}.`;
 }
 function handlePreviewTransition(before, now) {
   if (before !== 'running' || now === 'running') return null;

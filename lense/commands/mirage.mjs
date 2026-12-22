@@ -1099,10 +1099,9 @@ export async function discoveries(
     const entries = [];
     for (const entry of recordedPortals(record)) {
       signal?.throwIfAborted();
-      const asked =
-        processAlive && probe
-          ? await probeRuntime(entry.url, entry.id ?? null, { signal, timeout: probeTimeout })
-          : { probe: PROBE_NOT_PROBED, runtime: null };
+      const asked = probe
+        ? await probeRuntime(entry.url, entry.id ?? null, { signal, timeout: probeTimeout })
+        : { probe: PROBE_NOT_PROBED, runtime: null };
       entries.push({
         ...entry,
         discovery: file,
@@ -4222,6 +4221,15 @@ export async function portalSelection(cfg, args, running) {
   return { selection: { mode: 'all', initial, targets: [...targets, ...live] }, live: live.length, note };
 }
 
+/** What to do about a portal that did not stop: the command that stops it, or why there is none. */
+async function stopRetryHint(portal, paths, host) {
+  try {
+    return `run: ${await sessionStopHint([portal], paths, { cleanupOnError: false, host })}`;
+  } catch (error) {
+    return `a retry command could not be prepared: ${error.message}`;
+  }
+}
+
 // An organization has a listener per portal but one process to stop.
 function portalProcesses(portals) {
   const processes = new Map();
@@ -4251,12 +4259,7 @@ export async function stopStarted(
             console.log(`mirage   stopped ${portal.site} ${portal.session.url} (pid ${portal.session.pid})`);
           else console.log(`mirage   ${portal.site} ${portal.session.url} (pid ${portal.session.pid}) already stopped`);
         } else {
-          let retry;
-          try {
-            retry = `run: ${await sessionStopHint([portal], paths, { cleanupOnError: false, host })}`;
-          } catch (error) {
-            retry = `a retry command could not be prepared: ${error.message}`;
-          }
+          const retry = await stopRetryHint(portal, paths, host);
           const errorMessage = report.error ? ': ' + report.error.message : '';
           console.error(`mirage   could not stop ${portal.site} pid ${portal.session.pid}${errorMessage}; ${retry}`);
           process.exitCode ||= 1;

@@ -53,9 +53,10 @@ export function paqviloCommand(
   if (config && realpath(path.resolve(cwd, config)) === realpath(path.join(cwd, 'paqvilo.config.yml')))
     config = undefined;
   const values = [...command, ...(config ? ['--config', path.resolve(cwd, config)] : []), ...extra];
-  const shown = values.map((value) =>
-    PLACEHOLDER.test(value) ? value : shellWord(platform === 'win32' ? value.replaceAll('\\', '/') : value, platform),
-  );
+  const shown = values.map((value) => {
+    if (PLACEHOLDER.test(value)) return value;
+    return shellWord(platform === 'win32' ? value.replaceAll('\\', '/') : value, platform);
+  });
   const encoded = shown.lastIndexOf(null) + 1;
   if (encoded) {
     const start = encodedCommands([[path.join(TOOL_ROOT, 'bin', 'paqvilo.mjs'), ...values.slice(0, encoded)]], {

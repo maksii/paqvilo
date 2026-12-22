@@ -844,7 +844,9 @@ export async function replayParityDirectory(options = {}) {
     const adapter = adapterRunner(surface, modules.get(surface));
     const ended = [];
     const loaded = replayParityCases(file, adapter.run, {
-      test: (name, run) => void ended.push(test(name, run)),
+      test: (name, run) => {
+        ended.push(test(name, run));
+      },
       knownGaps: readKnownGaps(gapDir, surface),
     });
     // Node starts the hooks once every test registered so far has ended, and runs each only once. With a name filter that

@@ -987,10 +987,11 @@ function envValueFacts(text, kind, envDir) {
   return rows;
 }
 
+const documentText = (text) => (typeof text === 'string' ? stripByteOrderMark(text) : text);
 /** Parse one solution document into schema facts. */
 export function parseSchemaDocument(text, info = {}) {
   // Every reader below takes the content alone; the JSON of a connector or an environment variable value needs it.
-  if (typeof text === 'string') text = stripByteOrderMark(text);
+  text = documentText(text);
   const facts = { entities: [], relationships: [], optionSets: [], envDefinitions: [], envValues: [] };
   if (info.kind === 'formula') {
     facts.formulaDefinitions = parseSolutionFormulaDocument(text, info);

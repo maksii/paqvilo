@@ -201,7 +201,8 @@ export function dotnetBuildInputs(
 // (`{ alias, path }`) stays outside the quotes.
 function referenceArgument(reference) {
   const { alias, path: file } = typeof reference === 'string' ? { path: reference } : reference;
-  return `/reference:${alias ? alias + '=' : ''}${/[,;=]/.test(file) ? `"${file}"` : file}`;
+  const value = /[,;=]/.test(file) ? `"${file}"` : file;
+  return `/reference:${alias ? alias + '=' : ''}${value}`;
 }
 
 /** The dotnet arguments that start the SDK's C# compiler against the .NET reference assemblies (csc options follow). */

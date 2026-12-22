@@ -28,8 +28,10 @@ const mirageFailureCode = (error) => (TOOLKIT_CLI_CODES.has(error?.code) ? error
 function mirageFailureMessage(error, args) {
   if (error?.syscall === 'listen' && error.port) {
     const next = 'Pass --port 0 (any free port) or another --port.';
-    if (error.code !== 'EADDRINUSE')
-      return `${windowsRefusal(error.port, error.code) || `Port ${error.port} is not available (${error.code}).`} ${next}`;
+    if (error.code !== 'EADDRINUSE') {
+      const reason = windowsRefusal(error.port, error.code) || `Port ${error.port} is not available (${error.code}).`;
+      return `${reason} ${next}`;
+    }
     return `Port ${error.port} is already in use. ${next} paqvilo mirage whoami --url http://127.0.0.1:${error.port} shows whether a Mirage uses it.`;
   }
   return (error?.syscall && fileFailureMessage(error, args)) || (error.message ?? String(error));

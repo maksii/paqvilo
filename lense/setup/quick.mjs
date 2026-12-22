@@ -825,7 +825,10 @@ function renderRunStep({ state, esc, target, session, operation, restartHint, pr
       !stopping && operation.pid
         ? `<div class="toolbar"><button type="button" class="button" data-preview="cancel" data-preview-pid="${esc(operation.pid)}">Cancel start${esc(whose)}</button></div>`
         : '';
-    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(stopping ? `Stopping the preview${whose}…` : `Starting the preview${whose}… this can take a minute.`)}</p>${cancel}`;
+    const progress = stopping
+      ? `Stopping the preview${whose}…`
+      : `Starting the preview${whose}… this can take a minute.`;
+    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(progress)}</p>${cancel}`;
   }
   // A failed start shows its reason without the startup log lines; the full message stays one click away.
   const failed = operationFailure(operation, target, esc);

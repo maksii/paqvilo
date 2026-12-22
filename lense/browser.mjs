@@ -66,10 +66,12 @@ export async function openBrowser(cfg, overrides = {}) {
   // only the dev loop opens the port; it is bound to this machine
   const debugPort = overrides.debugPort ?? null;
   // Never attach VS Code to another account's browser because the requested port was occupied.
-  if (debugPort && !(await debuggerPortAvailable(debugPort)))
+  if (debugPort && !(await debuggerPortAvailable(debugPort))) {
+    const reason = (await askWindowsRefusal(debugPort)) || `Debugger port ${debugPort} is already in use.`;
     throw new Error(
-      `${(await askWindowsRefusal(debugPort)) || `Debugger port ${debugPort} is already in use.`} Choose another --debug-port (0 disables debugging), or attach to the intended browser with --cdp-url.`,
+      `${reason} Choose another --debug-port (0 disables debugging), or attach to the intended browser with --cdp-url.`,
     );
+  }
   appendDebuggerArgs(args, debugPort);
   const cookieOrigins = overrides.cookieOrigins ?? [cfg.origin].filter(Boolean);
   prepareOwnedSession(profile, profileDir, cookieOrigins);
