@@ -317,10 +317,11 @@ test('the first reason is checked where only the metadata declares the state col
   });
 });
 
-// @test-kind unproven: these mixtures of one and two state columns were not recorded; they follow the rule that explains the recorded ones, by which a statecode in the last entry sets the state and a reason alone there leaves the first reason, and the diagnostics list names what is dropped
-test('the last entry sets the state where an earlier entry has another set of state columns', async (t) => {
+// @test-kind unproven: these mixtures of one and two state columns were not recorded; they follow the rule that explains the recorded ones, by which a statecode in the last entry and an earlier one sets the state and any entry with a reason alone leaves the first reason, and the diagnostics list names what is dropped
+test('the diagnostics list names the state columns that a mixture of entries drops', async (t) => {
   for (const [entries, expected, ignored] of [
     [[{ statecode: 1 }, { statuscode: 3 }], [0, 3], ['statecode']],
+    [[{ statuscode: 3 }, { x_note: 'second' }], [0, 3], []],
     [[{ statuscode: 3 }, { statuscode: 1 }], [0, 3], ['statuscode']],
     [
       [{ statecode: 0, statuscode: 3 }, { statuscode: 1 }],

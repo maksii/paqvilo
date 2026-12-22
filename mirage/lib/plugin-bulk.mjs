@@ -490,13 +490,19 @@ function repeatedEntries(targets, writeIndexes) {
   return entries;
 }
 
-// The last entry decides whether a repeated row's state changes. With a statecode there, its own statecode and statuscode
-// apply. A statuscode alone is a column like any other: the first one submitted counts, even one sent with a statecode that
-// is ignored. `derivedStatus` holds the entries whose status Mirage added.
+const reasonAlone = (target) => carries(target, 'statuscode') && !carries(target, 'statecode');
+// The entry with the first statuscode submitted for a row. `derivedStatus` holds the entries whose status Mirage added.
+const firstReason = (indexes, targets, derivedStatus) =>
+  indexes.find((index) => carries(targets[index], 'statuscode') && !derivedStatus.has(index)) ?? indexes.at(-1);
+
+// The entry whose statuscode a repeated row gets. A statecode in the last entry applies with the statuscode beside it.
+// Without one the state stays, and a statuscode is written only when an entry holds it alone: it is then a column like any
+// other, so the first one submitted counts, even one sent with a statecode that is ignored.
 function statusEntry(indexes, targets, derivedStatus) {
   const last = indexes.at(-1);
-  if (carries(targets[last], 'statecode') || !carries(targets[last], 'statuscode')) return last;
-  return indexes.find((index) => carries(targets[index], 'statuscode') && !derivedStatus.has(index)) ?? last;
+  return !carries(targets[last], 'statecode') && indexes.some((index) => reasonAlone(targets[index]))
+    ? firstReason(indexes, targets, derivedStatus)
+    : last;
 }
 
 // The one write of a row named by several entries: their columns are merged and the first value of a column stays, except for
@@ -513,25 +519,32 @@ function mergedValues(indexes, targets, submitted, derivedStatus) {
   return Object.assign(merged, submitted(indexes.at(-1), ['statecode']), submitted(status, ['statuscode']));
 }
 
-// Why Dataverse refuses the state columns of a repeated row, or null. A statecode in the last entry needs an earlier one:
-// without it Dataverse finds no state in the row it merged before. A statuscode alone there has the merged reason checked
-// against the stored state. -1 and null ask for no particular reason.
-function repeatedStateError(store, mapping, row, indexes, { targets, previous, derivedStatus, metadata }) {
-  const last = indexes.at(-1);
-  if (carries(targets[last], 'statecode'))
-    return indexes.find((index) => carries(targets[index], 'statecode')) === last
-      ? `-1 is not a valid state code on ${mapping.logicalName} with Id ${row}.`
-      : null;
-  if (!carries(targets[last], 'statuscode')) return null;
-  const { statuscode } = sdkValueToRecord(targets[statusEntry(indexes, targets, derivedStatus)]);
+// Why the first reason of a repeated row does not fit its stored state, or null. -1 and null ask for no particular reason.
+function firstReasonError(store, mapping, row, indexes, { targets, previous, derivedStatus, metadata }) {
+  const { statuscode } = sdkValueToRecord(targets[firstReason(indexes, targets, derivedStatus)]);
   if (statuscode == null || Number(statuscode) === -1) return null;
   const column = (name) => store.fieldDefinition(mapping.logicalName, name, metadata);
   return statusReasonError(
     mapping,
-    { [mapping.idColumn]: row, statecode: previous[last].statecode, statuscode },
+    { [mapping.idColumn]: row, statecode: previous[indexes[0]].statecode, statuscode },
     column('statecode'),
     column('statuscode'),
   );
+}
+
+// Why Dataverse refuses the state columns of a repeated row, or null. An entry with a statuscode alone has the first reason
+// of the row checked against the stored state, whatever state another entry asks for. Then a statecode in the last entry
+// needs an earlier one: without it Dataverse finds no state in the row it merged before.
+function repeatedStateError(store, mapping, row, indexes, entries) {
+  const { targets } = entries;
+  const message = indexes.some((index) => reasonAlone(targets[index]))
+    ? firstReasonError(store, mapping, row, indexes, entries)
+    : null;
+  if (message) return message;
+  const last = indexes.at(-1);
+  return carries(targets[last], 'statecode') && indexes.find((index) => carries(targets[index], 'statecode')) === last
+    ? `-1 is not a valid state code on ${mapping.logicalName} with Id ${row}.`
+    : null;
 }
 
 function refuseRepeatedState(store, mapping, writeIndexes, entries) {
@@ -575,7 +588,8 @@ function reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, d
     message:
       `${upsert ? 'UpsertMultiple' : 'UpdateMultiple'} on ${mapping.logicalName} names a row more than once. Dataverse merges ` +
       'the columns of its entries and keeps the first value of each. The state changes only with a statecode in the last ' +
-      'entry, which then sets statecode and statuscode; the other values are ignored without an error.',
+      'entry and in an earlier one; the last entry then sets statecode and statuscode. The other values are ignored ' +
+      'without an error.',
   });
 }
 

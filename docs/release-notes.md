@@ -176,8 +176,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or
   the request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
 - Send one `UpdateMultiple` entry per row, with its final values. When entries repeat a row, their columns are merged, the
-  first value of a column stays. A state counts only when the last entry and an earlier one carry it: in the last entry alone
-  it answers 400, elsewhere it is ignored. `UpsertMultiple` merges the entries of an existing row the same way and answers 412
+  first value of a column stays. A `statecode` counts only when the last entry and an earlier one carry it: in the last entry
+  alone it answers 400, elsewhere it is ignored. A `statuscode` sent without `statecode` must fit the stored state of its
+  row, whatever state another entry sets. `UpsertMultiple` merges the entries of an existing row the same way and answers 412
   for a new row named twice.
 - A SOAP client that reads the XML itself finds no `i:type` on the `ExecuteResult` of a generic `OrganizationRequest`.
   Read `ResponseName`. An SDK client needs no change.

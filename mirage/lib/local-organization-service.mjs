@@ -970,7 +970,12 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ? (update, id, values, { postWriteEffects, ...writeOptions } = {}) =>
             entry(update ? 'update' : 'create', entity, (options) =>
               update
-                ? records.updateInternal(context(), entity, id, values, { ...options, writeOptions, postWriteEffects })
+                ? records.updateInternal(context(), entity, id, values, {
+                    ...options,
+                    writeOptions,
+                    postWriteEffects,
+                    stateRules: true,
+                  })
                 : records.createInternal(context(), entity, values, { ...options, writeOptions, postWriteEffects }),
             )
         : undefined;
