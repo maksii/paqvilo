@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { interceptOrigin, interceptOrigins } from '../lense/intercept.mjs';
+import { interceptOrigin, interceptOrigins, MAX_ANSWER_BYTES } from '../lense/intercept.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
 import { liveTimers } from './helpers/live-timers.mjs';
 
@@ -1455,4 +1455,48 @@ test('a paused response that is left alone, or that nobody waits for any more, g
     fake.answers('stray').map((answer) => answer.method),
     ['Fetch.continueRequest'],
   );
+});
+
+test('an answer too large for one DevTools message is never sent: a held response goes on, anything else is failed', async () => {
+  const fake = fakeBrowser({ [URL]: { headers: { 'content-type': 'text/html' }, body: '<p>portal</p>' } }),
+    tab = fake.openTab(),
+    errors = [],
+    results = [];
+  const large = Buffer.alloc(MAX_ANSWER_BYTES + 1);
+  let settled;
+  await interceptOrigin(
+    fake.context,
+    ORIGIN,
+    async (route) => {
+      const local = route.request().method() === 'GET';
+      const response = local ? null : await route.response();
+      results.push(await route.fulfill(local ? { status: 200, body: large } : { response, body: large }));
+      settled();
+    },
+    { onError: (error) => errors.push(error.message) },
+  );
+  for (const [requestId, method] of [
+    ['held', 'POST'],
+    ['local', 'GET'],
+  ]) {
+    const done = new Promise((resolve) => (settled = resolve));
+    pause(tab, { requestId }, { method });
+    await done;
+  }
+  assert.deepEqual(results, [false, false]);
+  assert.deepEqual(
+    fake.answers('held').map((answer) => [answer.method, Boolean(answer.interceptResponse)]),
+    [
+      ['Fetch.continueRequest', true],
+      ['Fetch.continueRequest', false],
+    ],
+    'the portal answer goes on, and the request is not sent again',
+  );
+  assert.deepEqual(
+    fake.answers('local').map((answer) => answer.method),
+    ['Fetch.failRequest'],
+  );
+  assert.equal(fake.fetched.length, 0);
+  assert.equal(errors.length, 2);
+  for (const message of errors) assert.match(message, /document request is \d+ MB, .* at most 72 MB in one answer/);
 });

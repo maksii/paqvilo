@@ -716,7 +716,9 @@ const BRANCH_CLOSE = new Set(['endif', 'endunless', 'endcase', 'endfor', 'endtab
  * end of the block, and backwards from the start of a branch, before the block's opening tag. Entering a block with
  * several branches, the run may go on in any of them: `other` lists the first literal of each other branch (the last,
  * backwards), and `unknown` says a branch starts with more Liquid code. Sets `forward` and `back` on each gap item
- * that holds a block tag: `{ next, silent, other, unknown }`, `silent` when every tag crossed writes nothing.
+ * that holds a block tag: `{ next, silent, other, unknown, reach }`, `silent` when every tag crossed writes nothing.
+ * `reach` lists every literal the page may show next: the body of a loop once more, what follows a block that wrote
+ * nothing.
  */
 function branchSteps(items) {
   const at = linkBlocks(items);
@@ -783,7 +785,9 @@ function branchSteps(items) {
     const item = items[index];
     if (item.t !== 'gap' || !item.liquid.some((token) => token.block)) continue;
     item.forward = walk(index, 1);
+    item.forward.reach = reachedLiterals(items, at, index, 1);
     item.back = walk(index, -1);
+    item.back.reach = reachedLiterals(items, at, index, -1);
     for (const token of item.liquid) {
       const block = token.block;
       if (!block?.close || !block.separators.length || !BRANCH_SEPARATOR.has(token.name)) continue;
@@ -797,14 +801,57 @@ function branchSteps(items) {
   return skippable;
 }
 
-// Sets `block` on every block tag of the gap items (`{ open, close, separators }`, shared by the tags of one block)
-// and returns where each Liquid token stands: its gap item and its position in that item's tokens.
+// The literals that the page may show first beyond gap item `from`, whichever branches are taken and
+// however often its loops run. Literals behind Liquid code that prints are not among them.
+function reachedLiterals(items, at, from, step) {
+  const found = new Set();
+  const seen = new Set();
+  const enters = step > 0 ? BRANCH_OPEN : BRANCH_CLOSE;
+  const starts = [{ index: from, position: step > 0 ? 0 : items[from].liquid.length - 1 }];
+  const beyond = (token) => {
+    const place = at.get(token);
+    starts.push({ index: place.index, position: place.position + step });
+  };
+  // The ways on from one Liquid tag; false when the walk does not go on behind it.
+  const follow = (token) => {
+    const { block } = token;
+    if (!token.silent || seen.has(token)) return false;
+    seen.add(token);
+    if (!block?.close) return true;
+    const [near, far] = step > 0 ? [block.open, block.close] : [block.close, block.open];
+    if (enters.has(token.name)) {
+      block.separators.forEach(beyond);
+      if (!block.separators.some((separator) => separator.name === 'else')) beyond(far);
+      return true;
+    }
+    // The end of a loop: its body once more. The end of a branch: what follows the block.
+    if (token === far && LOOP_TAGS.has(block.open.name)) beyond(near);
+    if (token !== far) beyond(far);
+    return token === far;
+  };
+  while (starts.length) {
+    const { index, position } = starts.pop();
+    const tokens = items[index].liquid;
+    let k = position;
+    while (k >= 0 && k < tokens.length && follow(tokens[k])) k += step;
+    const literal = index + step;
+    if ((k < 0 || k >= tokens.length) && items[literal] && items[literal].t !== 'gap') found.add(literal);
+  }
+  return [...found];
+}
+
+// Sets `block` on every block tag of the gap items (`{ open, close, separators }`, shared by the tags of one block) and
+// `within` on every literal item (the blocks around it, each with the branch it stands in), and returns where each
+// Liquid token stands: its gap item and its position in that item's tokens.
 function linkBlocks(items) {
   const at = new Map();
   const stack = [];
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
-    if (item.t !== 'gap') continue;
+    if (item.t !== 'gap') {
+      if (stack.length) item.within = stack.map((block) => ({ block, branch: block.separators.length }));
+      continue;
+    }
     item.liquid.forEach((token, position) => {
       at.set(token, { index, position });
       if (token.kind !== 'tag') return;
@@ -823,21 +870,75 @@ function linkBlocks(items) {
   return at;
 }
 
-// Where a run goes on from gap item `item` towards served item `served`: the next source item, or -1 when it stops.
-// It stops where the gap prints, and where more than one branch the run could go on in fits the served item.
-function stepOver(items, item, index, step, served) {
-  const way = (step > 0 ? item.forward : item.back) ?? { next: index + step, silent: item.silent, other: [] };
-  if (!way.silent || item.inText) return -1;
+// How far the literals from source item `at` on are those the page holds from served item `j` on, up to the next Liquid
+// code; -1 when the page goes on differently.
+const LOOK_AHEAD = 8;
+function literalFit(items, at, step, served, j) {
+  let count = 0;
+  for (; count < LOOK_AHEAD; count++) {
+    const item = items[at + count * step];
+    const there = served[j + count * step];
+    if (!item || item.t === 'gap' || !there) break;
+    if (!sameItem(item, there)) return -1;
+  }
+  return count;
+}
+
+// The source item the default way or one of the other branches of a gap leads to for served item `j`; -1 when more than
+// one of them fits.
+function branchStep(items, way, served, j) {
   if (!way.other.length && !way.unknown) return way.next;
-  if (!served || way.unknown) return -1;
+  if (!served[j] || way.unknown) return -1;
   const fits = [way.next, ...way.other].filter(
     (at, k, all) =>
-      all.indexOf(at) === k && at >= 0 && at < items.length && items[at].t !== 'gap' && sameItem(items[at], served),
+      all.indexOf(at) === k && at >= 0 && at < items.length && items[at].t !== 'gap' && sameItem(items[at], served[j]),
   );
   // A gap next to the default way (more Liquid code) is followed as before; a choice between branches is not made.
   if (items[way.next]?.t === 'gap') return fits.length ? -1 : way.next;
   if (fits.length === 1) return fits[0];
   return fits.length ? -1 : way.next;
+}
+
+// The other literals of the source that the page may show at served item `j` beyond gap item `gap`: a loop that prints
+// the same tag as what follows it, a block that wrote nothing before a tag like its own.
+const rivalsOf = (items, gap, step, to, served, j) =>
+  (step > 0 ? gap.forward : gap.back)?.reach?.filter((at) => at !== to && sameItem(items[at], served[j])) ?? [];
+
+// Where a run goes on from gap item `item` towards served item `j`: the next source item, or -1 when it stops. It stops
+// where the gap prints, and where the page may show several literals of the source there, unless the page holds what
+// follows the next one and not what follows the others.
+function stepOver(items, item, index, step, served, j) {
+  const way = (step > 0 ? item.forward : item.back) ?? { next: index + step, silent: item.silent, other: [] };
+  if (!way.silent || item.inText) return -1;
+  const to = branchStep(items, way, served, j);
+  if (!served[j] || !items[to] || items[to].t === 'gap' || !sameItem(items[to], served[j])) return to;
+  const rivals = rivalsOf(items, item, step, to, served, j);
+  if (
+    rivals.length &&
+    (literalFit(items, to, step, served, j) < 0 || rivals.some((at) => literalFit(items, at, step, served, j) >= 0))
+  )
+    return -1;
+  // Seen from the item reached, the literal the run comes from has rivals of its own. One that the page does not go on
+  // with is not the one shown; places that hold the same markup are told apart (or not) by their runs' weights.
+  const from = index - step;
+  const others = rivalsOf(items, items[to - step], -step, from, served, j - step);
+  return others.length && literalFit(items, from, -step, served, j - step) < 0 ? -1 : to;
+}
+
+// Whether `shown` places of the page can only be the given items of a source in turn. Items of the same branch of the same
+// blocks are written together. Others are when each is written once at most and as many are shown: a loop around only
+// some of them, or a branch the page does not show, gives another order.
+function shownInTurn(items, twins, shown) {
+  const paths = twins.map((index) => items[index].within ?? []);
+  const together = paths.every(
+    (path) =>
+      path.length === paths[0].length &&
+      path.every(({ block, branch }, at) => block === paths[0][at].block && branch === paths[0][at].branch),
+  );
+  return (
+    together ||
+    (shown === twins.length && !paths.some((path) => path.some(({ block }) => LOOP_TAGS.has(block.open.name))))
+  );
 }
 
 function extendRun(source, served, sourceIndex, servedIndex) {
@@ -859,7 +960,7 @@ function extendForward(items, served, i, j, pairs) {
   while (i < items.length && j < served.length) {
     const item = items[i];
     if (item.t === 'gap') {
-      const next = stepOver(items, item, i, 1, served[j]);
+      const next = stepOver(items, item, i, 1, served, j);
       if (next < 0) break;
       if (!inertGap(item)) direct = false;
       i = next;
@@ -881,7 +982,7 @@ function extendBackward(items, served, i, j, pairs) {
   while (i >= 0 && j >= 0) {
     const item = items[i];
     if (item.t === 'gap') {
-      const next = stepOver(items, item, i, -1, served[j]);
+      const next = stepOver(items, item, i, -1, served, j);
       if (next < 0) break;
       if (!inertGap(item)) direct = false;
       i = next;
@@ -1016,10 +1117,17 @@ function placements(prepared, served, winners) {
   return bySource;
 }
 
+/** The start tags of the served document between two of its items that no source explains yet and `fits` accepts. */
+function unplacedTags(served, winners, from, to, fits) {
+  const found = [];
+  for (let j = from + 1; j < to; j++) if (served[j].t === 'start' && !winners[j] && fits(served[j])) found.push(j);
+  return found;
+}
+
 // Literal start tags of a source between two of its placements that no token sequence could place on their own: a
 // bare `<li>` in a loop, an `<h1>` around an output. Inside the served range between the two placements such a tag
 // can only stand at the element depth the source gives it. Outside a loop the source writes it once, so it is placed
-// only when exactly one served tag fits.
+// only when exactly one served tag fits; where several do, none of them is known to be another tag of the source either.
 function placeBetween(source, number, served, winners, before, after, weak) {
   const { items } = source;
   const anchor = served[before.resp];
@@ -1029,16 +1137,17 @@ function placeBetween(source, number, served, winners, before, after, weak) {
   const place = (index, wanted, repeated) => {
     const item = items[index];
     if (!repeated && placed.has(index)) return;
-    const found = [];
-    for (let j = before.resp + 1; j < after.resp; j++) {
-      const candidate = served[j];
-      if (candidate.t === 'start' && !winners[j] && candidate.depth === wanted && sameItem(item, candidate))
-        found.push(j);
-    }
-    if (!found.length || (!repeated && found.length > 1)) return;
+    const found = unplacedTags(
+      served,
+      winners,
+      before.resp,
+      after.resp,
+      (tag) => tag.depth === wanted && sameItem(item, tag),
+    );
+    const unsure = !repeated && found.length > 1;
     for (const j of found) {
       weak[j] ??= [];
-      weak[j].push({ source: number, item: index, weight: item.weight });
+      weak[j].push({ source: number, item: index, weight: item.weight, unsure });
     }
   };
   // The start tags of items[from, to) with their element depth, starting at `depth`.
@@ -1077,12 +1186,16 @@ function placeBetween(source, number, served, winners, before, after, weak) {
         walk(loop.open + 1, loop.close, walk(before.src + 1, loop.close, 0, false, null, true), true);
     return;
   }
-  walk(before.src + 1, after.src, 0, false, (index, depth) => {
+  const reached = walk(before.src + 1, after.src, 0, false, (index, depth) => {
     // A loop that opened before this range and closes in it: its body is written once more per further item, at the
     // depth the closing tag stands at.
     for (const loop of source.loops)
       if (loop.close === index && loop.open <= before.src) walk(loop.open + 1, loop.close, depth, true);
   });
+  // A loop that opened in this range and closes after it: its items before the second place's one hold the rest of the
+  // body as well, the second place's own tag included.
+  const opened = source.loops.filter((loop) => loop.open > before.src && loop.open < after.src);
+  walk(after.src, Math.max(after.src, ...opened.map((loop) => loop.close)), reached, true);
 }
 
 /**
@@ -1151,6 +1264,24 @@ function decidingLiterals(items, i, i2) {
     } else literals.push(item);
   }
   return literals;
+}
+
+// The items [i, i2] with the whole body of each loop that only opens or only closes among them: the page may show any
+// part of that body there, from another of the loop's items.
+function withLoopBodies(loops, i, i2) {
+  let from = i;
+  let to = i2;
+  for (let grown = true; grown;) {
+    grown = false;
+    for (const { open, close } of loops) {
+      const opens = open >= from && open <= to;
+      if (opens === (close >= from && close <= to)) continue;
+      if (opens) to = close;
+      else from = open;
+      grown = true;
+    }
+  }
+  return [from, to];
 }
 
 // A difference with items on both sides changed them; with items on one side only, that side alone holds them.
@@ -1238,7 +1369,7 @@ function literalDifferences(prepared, served, winners) {
     // Served items [from, to] that are none of the literals of source items [i, i2], when the only Liquid code there
     // decides (conditions, loops) and writes nothing of its own. Returns whether any was found.
     const foreign = (i, i2, from, to) => {
-      const literals = decidingLiterals(items, i, i2);
+      const literals = decidingLiterals(items, ...withLoopBodies(source.loops, i, i2));
       if (!literals?.length || (to - from + 1) * literals.length > 200_000) return false;
       let found = false;
       let start = -1;
@@ -1525,8 +1656,9 @@ function literalDifferences(prepared, served, winners) {
     repeated.get(key).push(j);
   }
   for (const positions of repeated.values()) {
-    const { twins } = winners[positions[0]];
-    const whole = positions.length % twins.length === 0;
+    const { source, twins } = winners[positions[0]];
+    const whole =
+      positions.length % twins.length === 0 && shownInTurn(prepared.sources[source].items, twins, positions.length);
     positions.forEach((j, order) => {
       if (whole) winners[j].item = twins[order % twins.length];
       else winners[j].uncertain = twins.length;
@@ -1553,8 +1685,8 @@ function literalDifferences(prepared, served, winners) {
       if (!rows || winners[j]) continue;
       const first = rows[0];
       // Two sources that would both put a bare tag here: neither is shown to have written it.
-      if (rows.some((row) => row.source !== first.source || row.item !== first.item)) continue;
-      winners[j] = { ...first, rivals: [], bracketed: true };
+      if (rows.some((row) => row.unsure || row.source !== first.source || row.item !== first.item)) continue;
+      winners[j] = { source: first.source, item: first.item, weight: first.weight, rivals: [], bracketed: true };
       added++;
     }
     if (!added) break;

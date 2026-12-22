@@ -339,6 +339,17 @@ A change on a line that also holds Liquid code is laid over by position: where t
 two of its tags, the file's text goes there. Text right beside what Liquid code prints, and a change to the Liquid
 code itself, stay under **Needs deploy**. The portal closing an element a template leaves open is not a difference.
 
+A changed line that is not the only one of its kind in its file (the same markup in both branches of an `if`, equal table
+cells) is laid over only where the page shows which of these lines wrote the text. Elsewhere the served text stays, and
+**Differs from deployed, not applied** says so. That is usually the case for both branches of an `if` / `else` with the
+same markup around different values, and always in HTML that a script loads after the page. An `id` or a class of its own
+on one of the lines makes it distinct.
+
+The browser takes at most 72 MB in one local answer. A larger web file, build file or Solution resource is not laid over:
+the portal answers its address, and the terminal and **Page requests** say so. A download from the portal goes to the
+browser unread and may have any size, except as the answer to a plain form post: there a file over 72 MB fails with a
+message, and the post is not sent again. Switch to **Online** before you repeat it.
+
 Panel keys: **Alt+Shift+P** panel, **Alt+Shift+L** hide/show, **Alt+Shift+O** Online/Local, **Alt+Shift+X** X-ray;
 **Esc** closes a comparison, then clears the filter, then collapses the panel. When the environment is the site's own
 local Mirage (a loopback origin on the port in `sites.<id>.mirage.port`, or on Mirage's default port 8787 when the site

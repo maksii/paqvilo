@@ -433,9 +433,88 @@ function applyOneRenderEdit(result, edit) {
 }
 
 export function applyRenderEdits(fragment, edits) {
+  const ordered = [...edits].sort((a, b) => b.start - a.start);
+  if (!ordered.length) return fragment;
+  if (separateEdits(fragment, ordered)) return applySeparateEdits(fragment, ordered.toReversed());
   let result = fragment;
-  for (const edit of [...edits].sort((a, b) => b.start - a.start)) result = applyOneRenderEdit(result, edit);
+  for (const edit of ordered) result = applyOneRenderEdit(result, edit);
   return result;
+}
+
+// Whether edits (from the last to the first) can be applied in one pass. Where two of them touch, an empty span between
+// them has no side of its own: its place depends on the order they are applied in.
+function separateEdits(fragment, ordered) {
+  const gaps = ordered.slice(1).map((edit, index) => ordered[index].start - edit.end);
+  if (gaps.every((gap) => gap > 0)) return true;
+  const empty = (span) => span.start >= span.end;
+  return (
+    gaps.every((gap) => gap >= 0) &&
+    !fragment.intervals.some(empty) &&
+    !ordered.some((edit) => edit.intervals?.some(empty))
+  );
+}
+
+/**
+ * Edits that do not overlap, in text order, applied in one pass: the result is that of applying them one by one from the
+ * end, without copying the text and every span for each of them.
+ */
+function applySeparateEdits(fragment, edits) {
+  const pieces = [];
+  // By how much the text up to each edit has moved.
+  const moved = [0];
+  let at = 0;
+  for (const edit of edits) {
+    pieces.push(fragment.text.slice(at, edit.start), edit.text);
+    at = edit.end;
+    moved.push(moved.at(-1) + edit.text.length - (edit.end - edit.start));
+  }
+  pieces.push(fragment.text.slice(at));
+  // How many of the first `limit` edits stand before a span.
+  const editsBefore = (span, limit) => {
+    let lo = 0;
+    let hi = limit;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (span.end > edits[mid].start && span.start >= edits[mid].end) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const intervals = [];
+  // Adds a span, cut where one of the first `limit` edits replaces a part of it.
+  const place = (span, limit) => {
+    let index = editsBefore(span, limit);
+    if (index === limit || span.end <= edits[index].start) {
+      const delta = moved[index];
+      intervals.push(delta ? { ...span, start: span.start + delta, end: span.end + delta } : span);
+      return;
+    }
+    const add = (start, end) => {
+      if (start >= end) return;
+      const from = span.sourceSpan.start - span.start;
+      intervals.push({
+        ...span,
+        start: start + moved[index],
+        end: end + moved[index],
+        sourceSpan: {
+          ...span.sourceSpan,
+          ...(start > span.start ? { start: from + start } : {}),
+          ...(end < span.end ? { end: from + end } : {}),
+        },
+      });
+    };
+    let start = span.start;
+    for (; index < limit && edits[index].start < span.end; index++) {
+      add(start, edits[index].start);
+      start = edits[index].end;
+    }
+    add(start, span.end);
+  };
+  for (const span of fragment.intervals) place(span, edits.length);
+  for (let index = edits.length - 1; index >= 0; index--)
+    for (const span of edits[index].intervals ?? [])
+      place({ ...span, start: span.start + edits[index].start, end: span.end + edits[index].start }, index);
+  return { ...fragment, text: pieces.join(''), intervals };
 }
 
 // Elements whose content the HTML tokenizer reads as text (parse5 with scripting enabled), so a `<` inside is no tag.

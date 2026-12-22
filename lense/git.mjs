@@ -338,6 +338,33 @@ function parseBatch(entries, output) {
   return loaded;
 }
 
+/**
+ * The spelling a path below `root` has on disk, for a path Git spells in another letter case: Git keeps the spelling
+ * a folder or file was added with, and a disk that ignores case finds it under both. `rel` itself when it exists in
+ * that spelling (a disk can hold both) or does not exist at all. `listings` keeps the folders one scan already read.
+ */
+function diskSpelling(root, rel, listings) {
+  if (!fs.existsSync(path.join(root, rel))) return rel;
+  const parts = rel.split('/');
+  let folder = root;
+  for (const [at, name] of parts.entries()) {
+    let names = listings.get(folder);
+    if (!names) {
+      try {
+        names = fs.readdirSync(folder);
+      } catch {
+        return rel;
+      }
+      names = { exact: new Set(names), folded: new Map(names.map((entry) => [entry.toLowerCase(), entry])) };
+      listings.set(folder, names);
+    }
+    if (!names.exact.has(name)) parts[at] = names.folded.get(name.toLowerCase());
+    if (parts[at] === undefined) return rel;
+    folder = path.join(folder, parts[at]);
+  }
+  return parts.join('/');
+}
+
 /** The read-only command that resolves a baseline ref to its commit; throws for an unsafe ref. */
 function refArgs(ref) {
   if (typeof ref !== 'string' || !ref.trim() || ref.startsWith('-') || /[\0\r\n]/.test(ref))
@@ -380,6 +407,8 @@ export class GitBaseline {
     this.ref = ref;
     this.available = false;
     this.cache = new Map();
+    // Files whose name on disk differs from Git's only in letter case, with Git's spelling (diskSpelling).
+    this.spellings = new Map();
     this.refGeneration = 0;
     this.changeGeneration = 0;
     this.baselineVersion = 0;
@@ -449,6 +478,7 @@ export class GitBaseline {
     if (changed) {
       this.baselineVersion++;
       this.cache.clear();
+      this.spellings.clear();
       this.changedSnapshot = null;
       this.tree = null;
       this.treeLoad = null;
@@ -467,6 +497,7 @@ export class GitBaseline {
     this.available = false;
     this.commit = null;
     this.cache.clear();
+    this.spellings.clear();
     this.changedSnapshot = null;
     this.tree = null;
     this.treeLoad = null;
@@ -524,11 +555,17 @@ export class GitBaseline {
       : rel.replaceAll('\\', '/');
   }
 
+  /** `file` under the name Git knows it by. */
+  gitFile(file) {
+    const rel = this.spellings.get(path.resolve(file));
+    return rel === undefined ? file : path.resolve(this.sourceDir, rel);
+  }
+
   #batch(files) {
     const entries = this.available
       ? [...new Set(files.map((file) => path.resolve(file)))]
           .filter((file) => !this.cache.has(file))
-          .map((file) => ({ file, rel: this.#relative(file) }))
+          .map((file) => ({ file, rel: this.#relative(this.gitFile(file)) }))
           .filter(({ rel }) => rel && !/[\r\n]/.test(rel))
       : [];
     return { entries, input: entries.map(({ rel }) => `${this.commit}:./${rel}\n`).join('') };
@@ -569,8 +606,10 @@ export class GitBaseline {
     }
     if (version !== this.baselineVersion) return;
     try {
-      for (const [file, content] of parseBatch(entries, output))
-        if (!this.cache.has(file)) this.cache.set(file, content);
+      const loaded = parseBatch(entries, output);
+      // A scan may have found Git's own spelling of a file meanwhile: what was read under the other name is not its text.
+      for (const { file, rel } of entries)
+        if (!this.cache.has(file) && rel === this.#relative(this.gitFile(file))) this.cache.set(file, loaded.get(file));
     } catch {
       // As preload(): an incomplete response leaves show() as the fallback.
     }
@@ -587,7 +626,7 @@ export class GitBaseline {
     if (this.cache.has(file)) return this.cache.get(file);
     let content = null;
     try {
-      const rel = this.#relative(file);
+      const rel = this.#relative(this.gitFile(file));
       if (rel) content = git(this.#git, ['show', `${this.commit}:./${rel}`], { buffer: true }).toString('utf8');
     } catch (err) {
       if (!gitAnswered(err)) {
@@ -607,13 +646,16 @@ export class GitBaseline {
         : null;
     // Large save batches are cheaper as one full scan and must fit Windows' argument limit.
     if (scoped && (scoped.length > 128 || scoped.join(' ').length > 16_000)) scoped = null;
-    const targets = scoped ? scoped.map((file) => `./${file}`) : ['.'];
+    // A saved path the commit does not hold in this spelling may be a file Git spells in another letter case.
+    const targets = scoped
+      ? scoped.map((file) => (this.tree?.has(file) ? `:(literal)./${file}` : `:(literal,icase)./${file}`))
+      : ['.'];
     return {
       scoped,
       previous: this.changedSnapshot,
       commands: [
         [
-          '--literal-pathspecs',
+          '--no-literal-pathspecs',
           'diff',
           ...(this.#git.profiled ? ['--ignore-submodules=all'] : []),
           '--no-ext-diff',
@@ -626,7 +668,7 @@ export class GitBaseline {
           '--',
           ...targets,
         ],
-        ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...targets],
+        ['--no-literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...targets],
       ],
     };
   }
@@ -683,12 +725,24 @@ export class GitBaseline {
 
   #mergeChanges({ scoped, previous }, lists) {
     const out = new Set();
+    const listings = new Map();
     for (const list of lists) {
-      for (const rel of list.split('\0')) if (rel) out.add(path.resolve(this.sourceDir, rel));
+      for (const rel of list.split('\0')) {
+        if (!rel) continue;
+        const onDisk = diskSpelling(this.sourceDir, rel, listings);
+        const file = path.resolve(this.sourceDir, onDisk);
+        out.add(file);
+        if (onDisk === rel || this.spellings.get(file) === rel) continue;
+        // Read under the name on disk before, the file looked new.
+        this.spellings.set(file, rel);
+        this.cache.delete(file);
+      }
     }
     if (scoped) {
       const key = (file) => (process.platform === 'win32' ? file.toLowerCase() : file);
-      const roots = scoped.map((file) => key(path.resolve(this.sourceDir, file)));
+      const roots = scoped.map((file) =>
+        key(path.resolve(this.sourceDir, diskSpelling(this.sourceDir, file, listings))),
+      );
       for (const file of previous) {
         const candidate = key(file);
         if (!roots.some((root) => candidate === root || candidate.startsWith(root + path.sep))) out.add(file);

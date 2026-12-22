@@ -8,6 +8,7 @@ import { Resolver, globToRegExp } from './resolver.mjs';
 import { HtmlRewriter, pageKey, INLINE_PREFIX, LOCAL_PREFIX, API_PREFIX } from './html-rewriter.mjs';
 import { GitBaseline, gitHead, gitHeadState } from './git.mjs';
 import { FileBodyCache } from './file-cache.mjs';
+import { MAX_ANSWER_BYTES, megabytes } from './intercept.mjs';
 import { scriptSourceBody, scriptResourceProof } from './script-source-evidence.mjs';
 import { createSourceInspector } from './source-inspection.mjs';
 import { ServedVersions } from './served-version.mjs';
@@ -74,6 +75,9 @@ export function byteRange(header, size) /* NOSONAR: a range, false and null are 
   if (!Number.isSafeInteger(start) || start >= size || end < start) return false;
   return { start, end };
 }
+
+const tooLargeToServe = (size) =>
+  Object.assign(new Error(`${megabytes(size)}, the limit is ${megabytes(MAX_ANSWER_BYTES)}`), { code: 'ETOOLARGE' });
 
 /** The status and payload of the answer to a range (`byteRange`'s result); sets the content-range header. */
 function rangeAnswer(range, body, headers) {
@@ -209,6 +213,8 @@ export class OverlaySession extends EventEmitter {
     super();
     this.cfg = cfg;
     this.fileBodies = new FileBodyCache();
+    // Local files too large to lay over, with the text said about each: a player asks for its film in many parts.
+    this.largeFiles = new Map();
     this.model = prepared.model ?? new PortalModel(cfg.sourceDir);
     this.baseline =
       prepared.baseline ??
@@ -271,6 +277,7 @@ export class OverlaySession extends EventEmitter {
     this.served = new ServedVersions({
       sourceDir: cfg.sourceDir,
       profiled: Boolean(cfg.sourceSelection),
+      gitFile: (file) => this.baseline.gitFile(file),
       rewriter: () => this.rewriter,
       baseline: () => ({
         spec: this.cfg.site.markup?.requestedBaseline ?? this.baseline.spec,
@@ -964,7 +971,7 @@ export class OverlaySession extends EventEmitter {
           solutionReason = 'pcf-transport-unverified';
         else if (!(await this.#solutionInScope(solution))) solutionReason = 'out-of-scope';
         else if (!isSourceFile(solution.folder, solution.file) || !isSourceFile(solution.solutionRoot, solution.file))
-          readFailed = solution.rel;
+          readFailed = { rel: solution.rel, reason: 'read-failed' };
         else {
           const served = await this.#serveLocal(route, request, url, method, {
             file: solution.file,
@@ -988,19 +995,18 @@ export class OverlaySession extends EventEmitter {
     }
 
     // 2. pages: what the portal answers, with local inline blocks / markup changes laid over the HTML
-    // A GET or a plain form post is asked from the portal through route.fetch, from the bytes the browser hands
-    // over. The browser does not hand over uploaded files, and a request that is not a plain form must not be sent
-    // again: such a request (a multipart post, a POST from a script) is sent once by the browser itself and only its
-    // response is paused and read (route.response).
-    const replayable =
-      method === 'GET' ||
-      (method === 'POST' && /^application\/x-www-form-urlencoded/i.test(request.headers()['content-type'] ?? ''));
-    const isDocument = type === 'document' && (replayable || method === 'POST');
-    // Fetch/XHR can return HTML fragments as well as JSON (a form step that arrives without a page load). Their
-    // response type is not known yet, so the browser sends such a request itself and its response is paused: HTML
-    // gets its chance for a changed snippet or template and for a form's or list's custom code, text that a page's
-    // template wrote for a changed template, anything else goes on untouched (reading it would hold back a stream).
-    // An endpoint of the portal's own data services never returns a page fragment.
+    // The browser sends the request itself, once, and only its response is paused (route.response): a response that is
+    // no page (a download of any size, a redirect) goes on without being read here. A plain form post is asked from the
+    // portal through route.fetch, from the bytes the browser hands over, and is failed rather than sent again.
+    const isDocument = type === 'document' && (method === 'GET' || method === 'POST');
+    const isFormPost =
+      isDocument &&
+      method === 'POST' &&
+      /^application\/x-www-form-urlencoded/i.test(request.headers()['content-type'] ?? '');
+    // Fetch/XHR can return HTML fragments as well as JSON (a form step that arrives without a page load). The type is
+    // not known before the response is there: HTML gets its chance for a changed snippet or template and for a form's
+    // or list's custom code, text that a page's template wrote for a changed template, anything else goes on untouched
+    // (reading it would hold back a stream). An endpoint of the portal's own data services never returns a page fragment.
     const isDataRequest =
       (type === 'xhr' || type === 'fetch') &&
       (method === 'GET' || method === 'POST') &&
@@ -1019,33 +1025,25 @@ export class OverlaySession extends EventEmitter {
         isDocument ? { class: 'document', ...fields } : { ...this.#classify(url, method, type), ...fields };
       let response;
       try {
-        // Bound stalled upstream work. A failed POST is aborted below and is never submitted twice.
-        response =
-          isDocument && replayable
-            ? await route.fetch({ maxRedirects: 0, timeout: 120_000 })
-            : await route.response({ timeout: 120_000 });
+        // Bound stalled upstream work. A failed form post is aborted below and is never submitted twice.
+        response = isFormPost
+          ? await route.fetch({ maxRedirects: 0, timeout: 120_000 })
+          : await route.response({ timeout: 120_000 });
+        // A page without a network address of its own (one an overlay answered) may not load a frame from this computer:
+        // the browser fails such a request with this reason before it sends it. A frame's page is then asked for here.
+        if (response.error === 'Failed' && isDocument && method === 'GET' && !navigation)
+          response = await route.fetch({ maxRedirects: 0, timeout: 120_000 });
       } catch {
-        // The navigation was cancelled or the network failed. A GET can safely go again through
-        // the browser; anything else must not be repeated.
-        if (!(isDocument && replayable)) {
-          // Sent once by the browser: nothing to repeat and nothing to abort; an unanswered pause is released.
-          if (navigation)
-            this.#record(
-              route,
-              { type: 'html', url: url.pathname, sources: [], navigation },
-              answered({ reason: 'fetch-failed' }),
-            );
-          else this.#ledger(route, answered({ reason: 'fetch-failed' }));
-          return route.fallback().catch(() => {});
+        const fields = answered({ reason: 'fetch-failed' });
+        if (isFormPost) {
+          this.#ledger(route, fields);
+          return route.abort().catch(() => {});
         }
-        if (navigation && method === 'GET')
-          this.#record(
-            route,
-            { type: 'html', url: url.pathname, sources: [], navigation },
-            answered({ reason: 'fetch-failed' }),
-          );
-        else this.#ledger(route, answered({ reason: 'fetch-failed' }));
-        return (method === 'GET' ? route.fallback() : route.abort()).catch(() => {});
+        // The navigation was cancelled, the portal cannot be reached, or the response did not arrive in time: then the
+        // request is with the portal, and its response goes on to the browser untouched when it arrives.
+        if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
+        else this.#ledger(route, fields);
+        return route.fallback().catch(() => {});
       }
       const contentType = response.headers()['content-type'] ?? '';
       const isHtml = /text\/html/i.test(contentType);
@@ -1054,17 +1052,21 @@ export class OverlaySession extends EventEmitter {
       // Denied): its templates and custom code are the export's, so it is overlaid and identified like any page.
       const status = response.status();
       const pageStatus = status === 200 || (isDocument && status >= 400 && status < 600);
+      // A page too large to hand over in one DevTools message is not read either.
+      const tooLarge = Number(response.headers()['content-length'] ?? 0) > MAX_ANSWER_BYTES;
       const rewritable =
         !response.error &&
         pageStatus &&
         !isDownload &&
+        !tooLarge &&
         (isDocument ? isHtml : status === 200 && (isHtml || this.#templateText(url, contentType)));
       if (!rewritable) {
         let reason = 'not-text';
         if (response.error) reason = 'fetch-failed';
         else if (!pageStatus || status !== 200) reason = 'not-200';
         else if (isDownload) reason = 'download';
-        else if (isDocument) reason = 'not-html';
+        else if (isDocument && !isHtml) reason = 'not-html';
+        else if (tooLarge) reason = 'too-large';
         const fields = answered({ status: response.status(), ...(isDocument ? { reason } : {}) });
         if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
         else this.#ledger(route, fields);
@@ -1225,7 +1227,7 @@ export class OverlaySession extends EventEmitter {
       return { class: 'export', ...fields };
     }
     let reason;
-    if (readFailed === entry.rel) reason = 'read-failed';
+    if (readFailed?.rel === entry.rel) reason = readFailed.reason;
     else if (this.disabled.has(entry.rel)) reason = 'paused';
     else if (servedReason) reason = servedReason;
     else if (observed) reason = 'not-intercepted';
@@ -1354,8 +1356,8 @@ export class OverlaySession extends EventEmitter {
 
   /**
    * Answers a GET or HEAD from the local file `found` names (resolver.explain): the record's headers, HTTP/* site
-   * settings, byte ranges. Returns true when answered, or the source's rel when it could not be read: the request then
-   * continues to the portal, and the fault and the ledger say so.
+   * settings, byte ranges. Returns true when answered, or `{ rel, reason }` when the file could not be read or is too
+   * large to hand over: the request then continues to the portal, and the fault and the ledger say so.
    */
   async #serveLocal(route, request, url, method, found) {
     const rel = found.rel ?? this.rel(found.file);
@@ -1372,15 +1374,7 @@ export class OverlaySession extends EventEmitter {
     try {
       read = this.#readLocal(found, method, isScript, sourceMaps);
     } catch (error) {
-      this.emit(
-        'fault',
-        new Error(
-          `Could not read the local file ${rel} (${error.code ?? error.message}); the portal answered ${url.pathname} instead`,
-          { cause: error },
-        ),
-        request.url(),
-      );
-      return rel;
+      return this.#localUnread(rel, error, request, url);
     }
     const { body, length } = read;
     const headers = this.#localHeaders(found, contentType, rel);
@@ -1401,6 +1395,22 @@ export class OverlaySession extends EventEmitter {
       })
       .catch(() => {});
     return true;
+  }
+
+  /** Reports a local file that is not served (one too large once per size), and what the ledger says about it. */
+  #localUnread(rel, error, request, url) {
+    const tooLarge = error.code === 'ETOOLARGE';
+    const problem = tooLarge
+      ? `The local file ${rel} is too large to lay over (${error.message})`
+      : `Could not read the local file ${rel} (${error.code ?? error.message})`;
+    if (!tooLarge || this.largeFiles.get(rel) !== problem)
+      this.emit(
+        'fault',
+        new Error(`${problem}; the portal answered ${url.pathname} instead`, { cause: error }),
+        request.url(),
+      );
+    if (tooLarge) this.largeFiles.set(rel, problem);
+    return { rel, reason: tooLarge ? 'too-large' : 'read-failed' };
   }
 
   /** Records a file answered from the local export in the page's hits and ledger. */
@@ -1426,12 +1436,17 @@ export class OverlaySession extends EventEmitter {
     );
   }
 
-  /** The body and the announced length of a local file; throws when it cannot be read. */
+  /**
+   * The body and the announced length of a local file; throws when it cannot be read, or is too large for one answer
+   * (code ETOOLARGE). The portal then answers every request for it, HEAD and byte ranges included: a client that joins
+   * ranges must not get parts of two versions.
+   */
   #readLocal(found, method, isScript, sourceMaps) {
+    const stat = fs.statSync(found.file);
+    if (stat.isFile() && stat.size > MAX_ANSWER_BYTES) throw tooLargeToServe(stat.size);
     // HEAD needs existence/type metadata, not the entire asset or generated source map. Its length is the file's
     // unless GET appends a source map, which HEAD does not generate: that length is not announced.
     if (method === 'HEAD') {
-      const stat = fs.statSync(found.file);
       if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
       return { body: Buffer.alloc(0), length: isScript && sourceMaps ? null : stat.size };
     }
@@ -1440,6 +1455,7 @@ export class OverlaySession extends EventEmitter {
     const body = this.fileBodies.read(found.file, variant, (bytes) =>
       isScript ? scriptSourceBody(bytes, found.file, { sourceMaps }) : bytes,
     );
+    if (body.length > MAX_ANSWER_BYTES) throw tooLargeToServe(body.length);
     return { body, length: body.length };
   }
 
@@ -1587,7 +1603,7 @@ export class OverlaySession extends EventEmitter {
 
   /** Why a file of the export that nothing else explains was not answered locally. */
   #notServedReason(rel, method, { servedReason, readFailed, observed }) {
-    if (readFailed === rel) return 'read-failed';
+    if (readFailed?.rel === rel) return readFailed.reason;
     if (this.disabled.has(rel)) return 'paused';
     if (servedReason) return servedReason;
     if (observed) return 'not-intercepted';

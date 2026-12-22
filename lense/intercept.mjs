@@ -28,6 +28,12 @@ const STALE_AFTER_EDIT = new Set([
   'cache-control',
   'expires',
 ]);
+/**
+ * The largest body `fulfill` answers with. The body is one base64 text in one DevTools message, and the browser closes
+ * the connection, with every tab, on a message over 100 MB.
+ */
+export const MAX_ANSWER_BYTES = 72 * 1024 * 1024;
+export const megabytes = (bytes) => `${Math.round(bytes / 1024 / 1024)} MB`;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // Setup waits for each DevTools answer until its page closes or interception stops. This guard only ends a setup
 // whose live renderer never answers; it is long compared with starting a renderer for a new tab on a loaded host.
@@ -371,6 +377,15 @@ export async function interceptOrigins(
         }),
       unstageResponse: () => record.staged.delete(event.requestId),
       onFulfilled: (proof) => record.attachment?.publishProvenance?.(event, proof),
+      onAnswerTooLarge: (size, released) =>
+        diagnose(
+          Object.assign(
+            new Error(
+              `The answer to a ${RESOURCE_TYPES[event.resourceType] ?? 'other'} request is ${megabytes(size)}, and Lense hands the browser at most ${megabytes(MAX_ANSWER_BYTES)} in one answer. ${released ? 'The portal answer went on without local changes.' : 'The request was failed and not sent again; choose Online in the Lense panel before you repeat it.'}`,
+            ),
+            { scope: 'target', phase: 'Fetch.fulfillRequest' },
+          ),
+        ),
       // A refusal while this tab is released is part of releasing it, not a tab failure.
       onAnswerRejected: (method, error) =>
         !stopped &&
@@ -816,6 +831,7 @@ function makeRoute({
   unstageResponse,
   onFulfilled,
   onAnswerRejected,
+  onAnswerTooLarge,
 }) {
   const { requestId, request } = event;
   let fetched = false,
@@ -1008,6 +1024,11 @@ function makeRoute({
       if (noBody) bytes = Buffer.alloc(0);
       else if (Buffer.isBuffer(payload)) bytes = payload;
       else bytes = Buffer.from(payload ?? '', 'utf8');
+      if (bytes.length > MAX_ANSWER_BYTES) {
+        onAnswerTooLarge?.(bytes.length, staged);
+        // A response the browser already holds goes on as the portal sent it. Nothing is asked a second time.
+        return staged ? send('Fetch.continueRequest', {}).then(() => false) : route.abort().then(() => false);
+      }
       if (!noBody) responseHeaders.push({ name: 'content-length', value: String(bytes.length) });
       // A local HEAD answer announces the length its GET would send.
       else if (request.method === 'HEAD' && !response && /^\d+$/.test(String(given?.['content-length'] ?? '')))

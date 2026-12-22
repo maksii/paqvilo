@@ -871,3 +871,19 @@ test('a snippet printed by a template that is only included inside a script is s
   ].find((binding) => binding.tag === 'label');
   assert.equal(label?.sourceRefId, mixed.snippets.get('sample/row').id);
 });
+
+test('the items of two loops with the same tags are each given to their own loop', () => {
+  const sources = {
+    Cases:
+      '<section id="cases" class="case">{% for group in open %}{% for item in group.rows %}<i title="{{ item.name }}">Open</i>{% endfor %}{% endfor %}' +
+      '{% for item in closed %}<i title="{{ item.name }}">Closed</i>{% endfor %}</section>',
+  };
+  const items = (names, text) => names.map((name) => `<i title="${name}">${text}</i>`).join('');
+  const html = `<body><section id="cases" class="case">${items(['A', 'B', 'A', 'B'], 'Open')}${items(['X', 'Y', 'Z'], 'Closed')}</section></body>`;
+  const second = sources.Cases.lastIndexOf('<i title');
+  for (const row of alignResponse(html, prepare(sources)).bindings.filter((binding) => binding.tag === 'i')) {
+    const shown = html.slice(html.indexOf('>', row.start) + 1).startsWith('Closed');
+    if (row.region && !row.oneOf) assert.equal(row.region.start === second, shown, html.slice(row.start, row.end));
+  }
+  assert.deepEqual(differences(html, sources), [], 'the page is what the source renders');
+});
