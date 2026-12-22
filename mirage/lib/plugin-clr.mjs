@@ -709,6 +709,14 @@ function buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs })
   });
   for (const file of built) files.push({ path: file.path, sha256: sha(readClrFileSync(file.path)), toolchain: true });
 }
+/** The identity of a runtime file, or null when the reader understands no managed assembly there. */
+function clrFileIdentity(file) {
+  try {
+    return inspectAssembly(readClrFileSync(file.path));
+  } catch {
+    return null;
+  }
+}
 /**
  * The assemblies of a runtime directory for its dependency manifest: the host and every DLL but the plug-in itself
  * (files[0]). The toolchain's have their versions, which place them above the shared framework's copies; a plug-in's
@@ -721,15 +729,36 @@ function clrManifestAssemblies(files, hostName) {
   for (const file of files.slice(1)) {
     const name = path.basename(file.path);
     if (!/\.dll$/i.test(name)) continue;
-    let version = null;
-    try {
-      if (file.toolchain) version = inspectAssembly(readClrFileSync(file.path)).version;
-    } catch {
-      // Not a managed assembly the reader understands: listed without a version, as the folder probe would load it.
-    }
-    assemblies.push({ file: name, version });
+    // One without an identity is listed without a version, as the folder probe would load it.
+    assemblies.push({ file: name, version: (file.toolchain && clrFileIdentity(file)?.version) || null });
   }
   return assemblies;
+}
+const SANDBOX_SDK = ['Microsoft.Xrm.Sdk', 'Microsoft.Xrm.Sdk.Workflow', 'Microsoft.Crm.Sdk.Proxy'];
+/**
+ * .NET Framework: writes the configuration file beside `executable`, which sends an older reference to an SDK assembly to
+ * the one in the runtime directory (Learn: "Redirect assembly versions"). The host's objects have the types of these
+ * assemblies, and a second copy of them would fit none of these objects. The redirect applies before .NET Framework looks
+ * for another copy beside the referencing assembly or asks a handler of the plug-in.
+ */
+function writeSdkRedirects(executable, files) {
+  const redirects = SANDBOX_SDK.flatMap((name) => {
+    const file = files.find((entry) => path.basename(entry.path).toLowerCase() === `${name}.dll`.toLowerCase());
+    const { version, publicKeyToken } = (file && clrFileIdentity(file)) ?? {};
+    // Without a strong name .NET Framework ignores the version.
+    if (!publicKeyToken) return [];
+    return [
+      `<dependentAssembly><assemblyIdentity name="${name}" publicKeyToken="${publicKeyToken}" culture="neutral" />` +
+        `<bindingRedirect oldVersion="0.0.0.0-${version}" newVersion="${version}" /></dependentAssembly>`,
+    ];
+  });
+  const config = executable + '.config';
+  syncFs.writeFileSync(
+    config,
+    `<configuration><runtime><assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">${redirects.join('')}</assemblyBinding></runtime></configuration>\n`,
+    { flag: 'wx' },
+  );
+  return config;
 }
 /**
  * Removes a folder of this process. One that another process still reads (an antivirus or indexer scan) stays, and the
@@ -935,10 +964,10 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       into: directory,
       build: buildClrHostVersion(compile, services, { compilerFile, compileGuardMs, hostName }),
     });
+    // dotnet starts the host with .NET 10 or any later runtime, binding the assemblies its manifest lists.
+    const config = dotnet ? writeDotnetRuntimeConfig(executable) : writeSdkRedirects(executable, files);
+    files.push({ path: config, sha256: sha(readClrFileSync(config)), toolchain: true });
     if (dotnet) {
-      // dotnet starts the host with .NET 10 or any later runtime, binding the assemblies its manifest lists.
-      const config = writeDotnetRuntimeConfig(executable);
-      files.push({ path: config, sha256: sha(readClrFileSync(config)), toolchain: true });
       const manifest = writeDotnetDependencyManifest(executable, clrManifestAssemblies(files, hostName));
       files.push({ path: manifest, sha256: sha(readClrFileSync(manifest)), toolchain: true });
     }

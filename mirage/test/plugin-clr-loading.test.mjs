@@ -284,7 +284,38 @@ namespace Contoso {
 );
 
 test(
-  'a plug-in that embeds the assemblies of an older SDK gets those of the host, whose objects have their types',
+  'a text that is no assembly name, or no file name, is not found, and a handler of the plug-in can answer it',
+  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'the host adds its own handler on .NET Framework only') },
+  async (t) => {
+    const root = await folder(t);
+    // A C# type name is a usual mistake, and a plug-in can name its resources as it likes.
+    const types = [
+      'System.Collections.Generic.List<Foo, Bar>',
+      'Foo, Bar>, Version=1.0.0.0',
+      'Foo, C:/x/y',
+      'Foo, Bar, Culture=qq-none',
+    ];
+    const names = ['Bar>', 'a|b, Version=1.0.0.0', 'embedded:thing', 'C:/x/y.dll'];
+    const assembly = await build(
+      root,
+      'Contoso.Plugins',
+      plugin(`
+  foreach (var name in new[] { ${types.map((name) => JSON.stringify(name)).join(', ')} })
+    trace.Trace(name + ": " + (Type.GetType(name, false) == null));
+  AppDomain.CurrentDomain.AssemblyResolve += (sender, request) => typeof(Probe).Assembly;
+  foreach (var name in new[] { ${names.map((name) => JSON.stringify(name)).join(', ')} })
+    trace.Trace(name + ": " + System.Reflection.Assembly.Load(name).GetName().Name);`),
+      { references: [clrSdk()] },
+    );
+    assert.deepEqual((await runUploaded(root, assembly)).traces, [
+      ...types.map((name) => name + ': True'),
+      ...names.map((name) => name + ': Contoso.Plugins'),
+    ]);
+  },
+);
+
+test(
+  'a plug-in that brings the assemblies of an older SDK gets those of the host, whose objects have their types',
   { skip: CLR_SKIP },
   async (t) => {
     const root = await folder(t),
@@ -307,15 +338,25 @@ test(
         return copy;
       }),
     );
+    const helper = await build(
+      root,
+      'Ctso.Helper',
+      'namespace Ctso { public static class Helper { public static void Trace(Microsoft.Xrm.Sdk.ITracingService trace) { trace.Trace("helper"); } } }',
+      { into: 'embedded', references: older },
+    );
     const assembly = await build(
       root,
       'Contoso.Plugins',
       `using System; using System.IO; using System.Reflection; using System.Runtime.CompilerServices; using Microsoft.Xrm.Sdk;
 namespace Contoso {
   static class Embedded {
+    static string File(ResolveEventArgs request) { return Path.Combine(@"${embedded}", new AssemblyName(request.Name).Name + ".dll"); }
     public static Assembly Load(object sender, ResolveEventArgs request) {
-      var file = Path.Combine(@"${embedded}", new AssemblyName(request.Name).Name + ".dll");
-      return File.Exists(file) ? Assembly.Load(File.ReadAllBytes(file)) : null;
+      return System.IO.File.Exists(File(request)) ? Assembly.Load(System.IO.File.ReadAllBytes(File(request))) : null;
+    }
+    // .NET Framework looks for the references of an assembly with a path in the folder of that assembly.
+    public static Assembly LoadFrom(object sender, ResolveEventArgs request) {
+      return System.IO.File.Exists(File(request)) ? Assembly.LoadFrom(File(request)) : null;
     }
     public static string Version(Type type) { return type.Name + " " + type.Assembly.GetName().Version.Major; }
   }
@@ -323,6 +364,10 @@ namespace Contoso {
     static Probe() { AppDomain.CurrentDomain.AssemblyResolve += Embedded.Load; }
     public void Execute(IServiceProvider services) { Use((ITracingService)services.GetService(typeof(ITracingService))); }
     [MethodImpl(MethodImplOptions.NoInlining)] static void Use(ITracingService trace) { trace.Trace(Embedded.Version(typeof(Microsoft.Crm.Sdk.Messages.WhoAmIRequest))); }
+  }
+  public sealed class FromFolder : IPlugin {
+    static FromFolder() { AppDomain.CurrentDomain.AssemblyResolve += Embedded.LoadFrom; }
+    public void Execute(IServiceProvider services) { Ctso.Helper.Trace((ITracingService)services.GetService(typeof(ITracingService))); }
   }
   public sealed class Activity : System.Activities.CodeActivity {
     static Activity() { AppDomain.CurrentDomain.AssemblyResolve += Embedded.Load; }
@@ -332,12 +377,24 @@ namespace Contoso {
   }
 }`,
       {
-        references: [...older, ...activities, 'System.Activities.dll', 'System.Xaml.dll'],
+        references: [...older, helper, ...activities, 'System.Activities.dll', 'System.Xaml.dll'],
       },
     );
     assert.deepEqual((await runUploaded(root, assembly)).traces, ['WhoAmIRequest 9']);
-    const activity = await runUploaded(root, assembly, { item: { typeName: 'Contoso.Activity', workflow: true } });
-    assert.deepEqual(activity.traces, ['ITracingService 9, IWorkflowContext 9']);
+    assert.deepEqual((await runUploaded(root, assembly, { item: { typeName: 'Contoso.FromFolder' } })).traces, [
+      'helper',
+    ]);
+    // The exact-version rule of a sandbox folder does not concern the SDK.
+    const sandbox = path.join(root, 'sandbox');
+    await fs.mkdir(sandbox);
+    await fs.copyFile(workflow, path.join(sandbox, path.basename(workflow)));
+    for (const uploads of [{}, { sandbox: readSandboxAssemblies(sandbox) }]) {
+      const activity = await runUploaded(root, assembly, {
+        item: { typeName: 'Contoso.Activity', workflow: true },
+        ...uploads,
+      });
+      assert.deepEqual(activity.traces, ['ITracingService 9, IWorkflowContext 9']);
+    }
   },
 );
 
@@ -617,6 +674,13 @@ test(
     await pluginOf('current', 'trace.Trace(Ctso.Shared.Version());', supplied);
     await pluginOf('earlier', 'trace.Trace(Ctso.Shared.Version());', older);
     await pluginOf('unused', 'trace.Trace("ran");');
+    await build(
+      root,
+      'Contoso.Plugins',
+      plugin('trace.Trace(Holder.Value);') +
+        ' namespace Contoso { static class Holder { public static readonly string Value = Ctso.Shared.Version(); } }',
+      { into: 'static', references: [clrSdk(), older] },
+    );
     const run = async (into, length, persistentHost) =>
       tracesOf(
         await prepareClrRuntime(
@@ -633,6 +697,7 @@ test(
       ['current', 171, true],
       ['earlier', 171, true],
       ['earlier', 143, false],
+      ['static', 171, true],
     ]) {
       assert.deepEqual(await run(into, length, persistentHost), ['2.0.0.0']);
       await assert.rejects(run(into, length + 1, persistentHost), {

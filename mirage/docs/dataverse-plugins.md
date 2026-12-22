@@ -678,8 +678,8 @@ asked before an older reference with a strong name gets the supplied version, so
 and Linux .NET binds the supplied version first and asks the handler only when none fits.
 
 `Microsoft.Xrm.Sdk`, `Microsoft.Xrm.Sdk.Workflow` and `Microsoft.Crm.Sdk.Proxy` are the exception. An older reference to
-one of them gets the supplied version on every platform, also when the plug-in embeds its own copy: the host's objects
-have the types of the supplied version only.
+one of them gets the supplied version on every platform, also when the plug-in brings its own copy: the host's objects
+have the types of the supplied version only. On Windows a configuration file beside the host redirects these references.
 
 When the plug-in's handler throws an exception, the reference still gets the supplied version. When there is none, that
 exception is the reason why the load fails.
@@ -697,9 +697,10 @@ assemblies, trusted like data packs: every top-level `*.dll` (at most 100, each 
 links) is a dependency of every uploaded or exported assembly's runtime, except the plug-in itself, the SDK and a file
 name the plug-in's own package supplies (the package's copy wins). A strong-named sandbox assembly must have the version
 the plug-in was compiled against: the .NET Framework host (Windows) binds the reference to that exact version and
-rejects the step with "Could not load file or assembly" for another one. The folder is read when the host starts: restart
-after changing it. A missing folder is `PLUGIN_SANDBOX_ASSEMBLIES_MISSING`, an unusable file
-`PLUGIN_SANDBOX_ASSEMBLY_INVALID` and files past the limit `PLUGIN_SANDBOX_ASSEMBLIES_LIMIT` (warnings).
+rejects the step with "Could not load file or assembly" for another one. This does not apply to the three SDK assemblies
+above. The folder is read when the host starts: restart after changing it. A missing folder is
+`PLUGIN_SANDBOX_ASSEMBLIES_MISSING`, an unusable file `PLUGIN_SANDBOX_ASSEMBLY_INVALID` and files past the limit
+`PLUGIN_SANDBOX_ASSEMBLIES_LIMIT` (warnings).
 
 Paqvilo's `JavaScriptSerializer` reproduces the .NET Framework 4.8 serializer: the JSON it writes and reads (`\/Date(…)\/`
 dates, `"R"` numbers, the characters it escapes, single-quoted strings and unquoted names), member order, conversions to
