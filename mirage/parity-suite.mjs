@@ -14,7 +14,7 @@ import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
-import { mirageToolHelp, toolArguments } from './tool-registry.mjs';
+import { mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
 import { CDP_CONNECT_FAILURE, validateLivePath, decodePagingCookie } from './lib/live.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
@@ -5546,7 +5546,7 @@ function resolveMainTarget(values, site) {
     !values.out && '--out',
     !origin && '--origin (or a catalogue site with an origin)',
   ].filter(Boolean);
-  if (missing.length) throw new Error(`Missing ${missing.join('; ')}.\n${mirageToolHelp('parity-suite').trimEnd()}`);
+  if (missing.length) throw new Error(`Missing ${missing.join('; ')}.\n${mirageToolUsage('parity-suite')}`);
   return { origin, sourceDir };
 }
 

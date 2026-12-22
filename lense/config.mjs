@@ -733,10 +733,12 @@ export function resolveConfig(
   const resolvedSite = resolvedConfigSite(site, opts, settings, env, initial);
 
   // A declared Mirage startup profile is independent of the persistent browser profile.
+  // --browser-profile names the browser profile, so --profile beside it can only be a startup profile.
   const team = opts.mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
+  const startupProfile = team || (opts.mirageLaunch && opts['browser-profile'] !== undefined);
   const browser = browserSettings({
     browser: root.browser,
-    options: team ? { ...opts, profile: undefined } : opts,
+    options: startupProfile ? { ...opts, profile: undefined } : opts,
     settings: s,
     configDir,
   });
@@ -956,7 +958,11 @@ export function browserSettings({
   browser.cdpUrl = opts['cdp-url'] ?? s.PAQVILO_CDP_URL ?? browser.cdpUrl;
   if (s.PAQVILO_BYPASS_CSP) browser.bypassCSP = bool(s.PAQVILO_BYPASS_CSP, 'PAQVILO_BYPASS_CSP');
   if (s.PAQVILO_PROFILE_DIR) browser.profileDir = s.PAQVILO_PROFILE_DIR;
-  browser.profile = opts.profile ?? s.PAQVILO_PROFILE ?? browser.profile;
+  if (opts.profile !== undefined && opts['browser-profile'] !== undefined)
+    throw configurationError(
+      '--profile and --browser-profile both name the toolkit browser profile here; pass one of them. Beside --browser-profile, --profile selects the startup profile of a Power Pages site in mirage dev.',
+    );
+  browser.profile = opts['browser-profile'] ?? opts.profile ?? s.PAQVILO_PROFILE ?? browser.profile;
   browser.userDataDir = opts['user-data-dir'] ?? s.PAQVILO_USER_DATA_DIR ?? browser.userDataDir;
   browser.profileDirectory = opts['profile-directory'] ?? s.PAQVILO_PROFILE_DIRECTORY ?? browser.profileDirectory;
   resolveBrowserProfilePaths(browser, opts, configDir);

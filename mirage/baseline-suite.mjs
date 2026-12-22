@@ -6,7 +6,7 @@ import {
   boundedScenarioDirectory,
   ensureCaptureDestination,
 } from './baseline-paths.mjs';
-import { assertToolOptions, mirageToolHelp, toolArguments } from './tool-registry.mjs';
+import { assertToolOptions, mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 /**
  * Baseline suite: capture every scenario of a matrix on one side into deterministic evidence
@@ -881,7 +881,7 @@ function uncertainMutatingHook(error) {
 /** A capture names its side. The live side also names its scenarios: an explicit --only selection or --all-scenarios. */
 function assertCaptureSelection(values) {
   if (!['live', 'mirage'].includes(values.side))
-    throw new Error(`--side must be live or mirage.\n${mirageToolHelp('baseline-suite')}`.trimEnd());
+    throw new Error(`--side must be live or mirage.\n${mirageToolUsage('baseline-suite')}`);
   if (values.side === 'live' && !values.only && !values['all-scenarios'])
     throw new Error(
       'A live capture needs --only IDS|@FILE to name its scenarios, or --all-scenarios to capture every scenario of the matrix.',
@@ -907,7 +907,7 @@ async function main() {
       names: TOOL_ACTIONS['baseline-suite'],
       next: ' Run paqvilo mirage baseline-suite --help for options.',
     });
-  if (positionals.length !== 1) throw new Error(mirageToolHelp('baseline-suite').trimEnd());
+  if (positionals.length !== 1) throw new Error(mirageToolUsage('baseline-suite'));
   assertToolOptions('baseline-suite', values, [], { paths: false });
   if (action === 'capture') assertCaptureSelection(values);
   assertToolPaths('baseline-suite', values);
@@ -942,7 +942,7 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
   });
   if (values.side === 'mirage' && !values.source && !values.site)
     throw new Error(
-      `A mirage capture needs the portal source: --source DIR or --config FILE --site ID.\n${mirageToolHelp('baseline-suite')}`.trimEnd(),
+      `A mirage capture needs the portal source: --source DIR or --config FILE --site ID.\n${mirageToolUsage('baseline-suite')}`,
     );
   let side;
   if (values.side === 'live') {

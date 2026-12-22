@@ -189,7 +189,8 @@ Profiles and companion services can share operation modes and rule switches thro
 - `start`, `dev` and `serve` accept `--profile`, `--dataverse-enabled` and `--dataverse-port N`. Either Dataverse flag
   enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
   win. For `dev` on sites without startup profiles, `--profile` keeps selecting a browser profile. With startup
-  profiles, configure the browser separately through `browser.profile` or `PAQVILO_PROFILE`.
+  profiles, name the browser profile with `--browser-profile`, `browser.profile` or `PAQVILO_PROFILE`; beside
+  `--browser-profile`, `--profile` is always a startup profile.
 - Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Mirage applies datasets
   in order, with the slice ID as the default generator profile. A pack's `datasets[profile]` supplies a fragment or
   a function that returns one. When absent, Mirage uses the pack's `dataset` function. Both functions receive

@@ -87,7 +87,7 @@ cannot launch; `dev` repeats the choice on its `browser` line.
 | Option                                                 | Browser                                                                                 |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
 | none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser |
-| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                            |
+| `--browser-profile <name>` (or `--profile <name>`)     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                            |
 | `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`     |
 | `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                   |
 | `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                  |

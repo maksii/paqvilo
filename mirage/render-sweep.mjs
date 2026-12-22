@@ -37,7 +37,8 @@ import { startedAsProgram, reportCliError } from './cli-output.mjs';
  * Optional retained body samples omit simulator-owned runtime scripts before the 20,000-character
  * limit; bodyTruncated and bodyOmittedRuntimeScripts describe that sample. Classification uses the full response.
  */
-import { assertToolPaths, parseToolArgs, toolOptionsHelp } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -638,12 +639,11 @@ function appendRunSummary(lines, run) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
-  const usage = `Usage: paqvilo mirage render-sweep ${toolOptionsHelp('render-sweep')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('render-sweep').trimEnd());
     return 0;
   }
-  if (!options.site && !options.source && !options.project) throw new Error(usage);
+  if (!options.site && !options.source && !options.project) throw new Error(mirageToolUsage('render-sweep'));
   const report = await renderSweep(options);
   const summary = summarize(report);
   if (options.out) {

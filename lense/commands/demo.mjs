@@ -225,6 +225,19 @@ function validateDemoOptions(values) {
     throw new Error('--scaffold cannot be combined with browser, headless or debug-port options');
 }
 
+const DEMO_HELP = `Usage: paqvilo mirage demo [options]
+
+Copies a populated, editable sample project and opens it in the development browser.
+Uses a free loopback port. Re-running keeps source edits and restores the sample dataset.
+Close the browser or press Ctrl+C to stop.
+
+  --dir <path>           Folder of the project (default: ./paqvilo-example)
+  --browser <channel>    msedge, chrome or chromium
+  --headless             No browser window
+  --debug-port <n>       Debugger port of the launched browser
+  --scaffold             Prepare the project and VS Code workspace without starting a browser
+  --help, -h             Show this help`;
+
 export const parseDemoOptions = (args) => parseOptions({ args, options: DEMO_OPTIONS });
 
 // Every demo start resets the data to the sample; the catalogue's bootstrap mode keeps state for `npm run dev`.
@@ -234,12 +247,7 @@ async function runDemo() {
   const { values, positionals } = parseDemoOptions(process.argv.slice(2));
   if (positionals.length) throw new Error('demo accepts options only; use --dir <path> to choose its folder');
   if (values.help) {
-    console.log(`Usage: paqvilo mirage demo [--dir ./paqvilo-example] [--browser msedge|chrome|chromium]
-
-Copies a populated, editable sample project and opens it in the development browser.
-Uses a free loopback port. Re-running keeps source edits and restores the sample dataset.
-Close the browser or press Ctrl+C to stop. --headless and --debug-port are also supported.
-Use --scaffold to prepare the project and VS Code workspace without starting a browser.`);
+    console.log(DEMO_HELP);
     return;
   }
   validateDemoOptions(values);

@@ -195,12 +195,17 @@ export function checkMirageSyntax({ positionals, tokens, values }) {
   // Defaults are not evidence that an option was supplied: inspect only parser tokens.
   const matrix = MIRAGE_COMMAND_OPTIONS;
   const isCapture = ['capture-stylesheets', 'capture-snippet-composition'].includes(command);
-  const allowed = new Set([...matrix[command], 'help', ...(isCapture ? ['preset'] : [])]);
+  const allowed = new Set([...matrix[command], 'help']);
   for (const token of tokens) {
     if (token.kind === 'option' && !allowed.has(token.name))
-      throw Object.assign(new Error(`--${token.name} is not supported by mirage ${command}`), {
-        code: 'unsupported_option',
-      });
+      throw Object.assign(
+        new Error(
+          isCapture && token.name === 'preset'
+            ? `${command} does not apply presets. Apply --preset when starting serve.`
+            : `--${token.name} is not supported by mirage ${command}`,
+        ),
+        { code: 'unsupported_option' },
+      );
   }
   if (command === 'data' && rest.length) dataAction(rest, values);
   return isCapture;

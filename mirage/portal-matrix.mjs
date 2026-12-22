@@ -53,7 +53,8 @@ import { decodeXml } from './lib/xml-text.mjs';
  * browser. Runtimes bind to loopback on free ports with temporary state that is removed
  * afterwards. Parse caches live in the output directory. Generic: no data pack is required.
  */
-import { assertToolPaths, parseToolArgs, toolOptionsHelp } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -2716,12 +2717,12 @@ async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
   // Input files are checked after the option conflicts parseArgs reports (parseArgs stays a pure option parser).
   if (!options.help) assertToolPaths('portal-matrix', options);
-  const usage = `Usage: paqvilo mirage portal-matrix ${toolOptionsHelp('portal-matrix')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('portal-matrix').trimEnd());
     return 0;
   }
-  if (!options.project && !options.sites && !options.samples && !options.config) throw new Error(usage);
+  if (!options.project && !options.sites && !options.samples && !options.config)
+    throw new Error(mirageToolUsage('portal-matrix'));
   options.out ??= path.join(
     options.config || options.project ? path.dirname(path.resolve(options.config ?? options.project)) : process.cwd(),
     '.paqvilo',

@@ -19,6 +19,7 @@ const sources = new Map(
     '../lense/signal-forwarding.mjs',
     '../mirage/tool-registry.mjs',
     '../mirage/tool-options.mjs',
+    '../mirage/tool-help.mjs',
   ].map((name) => {
     const url = new URL(name, import.meta.url);
     return [url.href, fs.readFileSync(url, 'utf8')];

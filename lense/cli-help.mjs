@@ -106,6 +106,15 @@ const sharedOptionHelp = {
     mirage: '  --path <urlpath>  dev: optional first tab only',
   },
   url: { 'mirage whoami': '  --url <url>       the address to ask, such as http://127.0.0.1:8787' },
+  'browser-profile': { '*': '  --browser-profile <name> named persistent toolkit browser profile' },
+  profile: {
+    'mirage start': '  --profile <name>  startup profile of the site (mirage.profiles)',
+    'mirage dev':
+      '  --profile <name>  startup profile of the site (mirage.profiles); on a site without startup\n                    profiles the same as --browser-profile',
+    mirage:
+      '  --profile <name>  start/dev: startup profile of the site (mirage.profiles); dev on a site without\n                    startup profiles: the same as --browser-profile',
+    '*': '  --profile <name>  the same as --browser-profile',
+  },
   headless: { '*': '  --headless        no browser window' },
   headed: { '*': '  --headed          show the browser window' },
   'no-reload': { '*': '  --no-reload       do not reload tabs when sources change' },
@@ -163,7 +172,7 @@ const sharedOptionHelp = {
   'no-pre-start': { '*': '  --no-pre-start    do not run the mirage.preStart commands' },
   'allow-live-writes': {
     mirage: null,
-    '*': "  --allow-live-writes let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",
+    '*': "  --allow-live-writes  let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",
   },
   site: { 'mirage status': '  --site <name>     only the runtimes of this catalogue site' },
   project: { analyze: "  --project <file>  review a Mirage project's declared sources without a portal" },
@@ -226,7 +235,7 @@ function optionDocumentation(overview) {
   return documentation;
 }
 
-/** The overview's description of an option without the leading name of the command it is shown for. */
+/** An option's description without the leading name of the command or action it is shown for. */
 function withoutCommandQualifier(text, command) {
   const name = command.replaceAll('-', String.raw`\-`);
   return text.replace(new RegExp(String.raw`(?<=^ {2}--\S+(?: \S+)?\s+)${name}(?:: | (?=[\w/-]+: ))`), '');
@@ -244,18 +253,21 @@ export function lenseCommandHelp(command, action, overview) {
   const title = actionSummary
     ? `${executable} ${selected} — ${actionSummary}`
     : `${executable} — ${definition.summary}`;
-  const accepted = commandOptions(command, selected);
+  // An action's help lists what that action accepts, the overview of a command what any of its actions accepts.
+  const accepted = selected ? invocationOptions(command, selected) : commandOptions(command);
+  const forAction = (text) =>
+    selected ? withoutCommandQualifier(text, selected).replace(/ \(not supported by [^)]*\)$/, '') : text;
   const descriptions =
     selected && command === 'agent' ? { ...agentOptionHelp, ...agentActionHelp[selected] } : definition.optionHelp;
   const documentation = optionDocumentation(overview);
   const options = accepted.map((name) => {
-    if (descriptions?.[name]) return descriptions[name];
+    if (descriptions?.[name]) return forAction(descriptions[name]);
     const shared = sharedOptionHelp[name] ?? {};
     const specific = [`${command} ${selected}`, command, '*'].find((key) => Object.hasOwn(shared, key));
-    if (specific && shared[specific] !== null) return shared[specific];
+    if (specific && shared[specific] !== null) return forAction(shared[specific]);
     const lines = documentation.get(name);
     if (!lines) throw new Error(`Missing help for --${name}`);
-    return withoutCommandQualifier(lines.join('\n'), command);
+    return forAction(withoutCommandQualifier(lines.join('\n'), command));
   });
   if (!accepted.includes('json')) options.push('  --json            print this help as JSON (with --help)');
   options.push('  --help, -h        show this command help');
@@ -358,7 +370,7 @@ const dataverseOptionHelp = {
     '*': '  --registration <file> registration file register saved beside the connection (under .paqvilo)',
   },
   'secret-file': { '*': '  --secret-file <file>  file holding the client secret (under .paqvilo)' },
-  'consume-secret-file': { '*': '  --consume-secret-file delete the secret file after the connection is saved' },
+  'consume-secret-file': { '*': '  --consume-secret-file  delete the secret file after the connection is saved' },
   manifest: { '*': '  --manifest <file>     Dataverse manifest JSON' },
   catalogue: { '*': '  --catalogue <file>    fixture catalogue JSON' },
   solution: { '*': '  --solution <name>     unique name of the Solution to export' },

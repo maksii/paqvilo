@@ -10,13 +10,13 @@ import { jsonRequested, unknownNameError } from '../lense/cli-contract.mjs';
 import { startedAsProgram } from './cli-output.mjs';
 import { once } from 'node:events';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
-import { mirageToolHelp } from './tool-registry.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
 import { idMatches, searchText, traceFailed } from './lib/trace-store.mjs';
 import { checkTraceSyntax, createTraceFilters, invalid, UUID } from './trace-options.mjs';
 
 const ACTIONS = new Set(TOOL_ACTIONS.trace);
-const usage = () => invalid(mirageToolHelp('trace').trim());
+const usage = () => invalid(mirageToolUsage('trace'));
 
 // list and spans print local time (YYYY-MM-DD HH:MM:SS.mmm) with the zone named once in the STARTED header, as the _sim
 // Monitor does; --utc prints the ISO UTC instant instead. ponytail: one offset (now's) for the header, so a

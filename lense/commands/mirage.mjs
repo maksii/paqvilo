@@ -4900,7 +4900,7 @@ function validateAllowedOptions(args, action, allowedOptions) {
   if (action === 'stop' && !cfg) return stopRemovedCatalogue(args, paths, host);
   if (
     args.profile &&
-    (action === 'start' || cfg.mirageConfig?.profiles) &&
+    (action === 'start' || cfg.mirageConfig?.profiles || args['browser-profile']) &&
     !Object.hasOwn(cfg.mirageConfig?.profiles ?? {}, args.profile)
   )
     throw unknownProfile(args.profile, cfg.mirageConfig?.profiles);

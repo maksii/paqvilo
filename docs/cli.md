@@ -14,7 +14,9 @@ In a project, use `npx --no-install paqvilo`. In a toolkit checkout, use `node b
 When parsing JSON, call the CLI directly because `npm run` adds a preamble to stdout.
 
 To check syntax without starting a session, request help for the exact action. For example,
-`paqvilo lense agent events --help` lists the event options. Lense command help also accepts
+`paqvilo lense agent events --help` lists the event options and `paqvilo mirage data scaffold --help` those of that
+action; without the action the help covers every action of the command. Tool help also gives the defaults and the exit
+status. Lense command help also accepts
 `--json` when the command itself is interactive. For example, `paqvilo lense dev --help --json`
 returns a help document with `command`, `ok` and `usage`. It does not start a browser.
 Help checks option names and actions. A successful help request does not validate paths, credentials
@@ -97,10 +99,6 @@ npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.
 A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
 message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down, as after
 Ctrl+C, the next time they print something.
-
-A reader may close the output early (`paqvilo mirage preflight --json | head`). The command then ends without an error
-message and keeps its own exit status. `mirage serve` and other commands that run until you stop them shut down as after
-Ctrl+C.
 
 | Commands                                                                                            | Output and exit status                                                                                                                                                                         |
 | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

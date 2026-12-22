@@ -14,7 +14,7 @@ import { runtimePort } from './lib/runtime-port.mjs';
 import { RUNTIME_KINDS, choiceMessage, runtimeSettings } from './lib/runtime-config.mjs';
 import { SIMULATION_LEVELS, simulationSettings } from './lib/simulation-settings.mjs';
 import { MIRAGE_COMMANDS, MIRAGE_CORE_COMMANDS, MIRAGE_DATA_USAGE, unknownMirageCommand } from './tool-registry.mjs';
-import { assertPathOptions, assertSourceProfileFlags } from './tool-options.mjs';
+import { assertPathOptions, assertSourceProfileFlags, DATA_ACTION_REFUSED } from './tool-options.mjs';
 import { MIRAGE_COMMAND_OPTIONS, checkMirageSyntax, parseMirageOptions } from './cli-options.mjs';
 export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
@@ -252,7 +252,8 @@ const mirageOptionLines = (names) =>
     })
     .join('\n');
 /** The help of one direct Mirage command, from COMMAND_HELP and the options it accepts. */
-function mirageCommandHelp(command) {
+function mirageCommandHelp(command, action) {
+  const refused = (command === 'data' && DATA_ACTION_REFUSED[action]) || [];
   const { purpose, usage, exit } = COMMAND_HELP[command];
   return [
     `paqvilo mirage ${command}: ${purpose}`,
@@ -261,7 +262,7 @@ function mirageCommandHelp(command) {
     ...usage.map((line) => `  ${line}`),
     '',
     'Options:',
-    mirageOptionLines(MIRAGE_COMMAND_OPTIONS[command]),
+    mirageOptionLines(MIRAGE_COMMAND_OPTIONS[command].filter((name) => !refused.includes(name))),
     '  -h, --help  Show this help.',
     ...(exit ? ['', `Exit status: ${exit}`] : []),
   ].join('\n');
@@ -669,7 +670,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
       invocationError(error);
       return command === 'preflight' ? 2 : 1;
     }
-    out(mirageCommandHelp(command));
+    out(mirageCommandHelp(command, positionals[1]));
     return 0;
   }
   if (args.help || command === 'help') {
@@ -732,9 +733,6 @@ Live access uses the selected connected browser identity. Exact parity requires 
     if (args.simulation !== undefined && !SIMULATION_LEVELS.includes(args.simulation))
       throw new Error(choiceMessage('--simulation', SIMULATION_LEVELS, args.simulation));
     if (isCapture && !args.cdp) throw new Error(`${command} requires --cdp for the intended connected browser.`);
-    if (isCapture && args.preset)
-      throw new Error(`${command} does not apply presets. Apply --preset when starting serve.`);
-
     nodeHeapOption(args['node-heap']);
     if (command === 'serve' && !processEntry) throw new Error('mirage serve runs as its own process.');
     if (command === 'render' && (!args.path.startsWith('/') || args.path.startsWith('//') || args.path.includes('\\')))

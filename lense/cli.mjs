@@ -66,7 +66,9 @@ How sources are laid over the site
 
 Browser selection (dev/list/verify/doctor)
   --browser <channel>    msedge, chrome or chromium
-  --profile <name>       Mirage startup profile where declared, otherwise a named persistent toolkit browser profile
+  --browser-profile <name> named persistent toolkit browser profile
+  --profile <name>       the same as --browser-profile; mirage start, and mirage dev on a site that declares
+                         startup profiles: the startup profile
   --user-data-dir <dir>  explicit existing browser user-data root
   --profile-directory <dir> child profile in that root, such as Default or Profile 1;
                          with --cdp-url, the open profile of the attached browser to use
@@ -96,7 +98,7 @@ Other
   --json            list/map/status/doctor/analyze/audit/resources/verify/agent: machine readable output;
                     mirage (except dev) and model-driven inspect too
   --event-cursor <token> model-driven inspect: continue its source event registration report
-  --include-event-parameters model-driven inspect: explicitly include source parameter literals
+  --include-event-parameters  model-driven inspect: explicitly include source parameter literals
 
 Offline resource discovery
   --page <urlpath>  resources: sources related by indexed metadata to this page
@@ -131,7 +133,7 @@ Mirage and model-driven projects
   --port <n>        mirage: local Mirage port (0 chooses a free port; default:
                     mirage.port of the catalogue, else 8787)
   --state <file>    mirage: simulation state file
-  --dataverse-enabled mirage start/dev: enable the local Dataverse API
+  --dataverse-enabled  mirage start/dev: enable the local Dataverse API
   --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)
   --apply-configuration          mirage: also apply the selected preset’s linked configuration
   --preset-mode bootstrap|always  mirage: seed new state only, or reset on every start
@@ -147,13 +149,13 @@ Mirage and model-driven projects
                     mirage.solutionRoots, else unpacked solutions next to the portal repository)
   --resource-map <file> model-driven: JSON version 1 resources [{path,resource}] binding
                     observed native PCF paths to declared Solution component resources
-  --local-simulation model-driven: loopback-only panel workflow; no remote targets
+  --local-simulation  model-driven: loopback-only panel workflow; no remote targets
   --startup-timeout <ms> mirage start/dev and model-driven dev: longest start-up silence without progress
                     (default: mirage.startupTimeout for start/dev, else 120000; absolute cap 600000 ms)
   --node-heap <MB>  mirage start/dev: heap limit of the runtime's Node process
                     (default: mirage.nodeHeapMb, else NODE_OPTIONS or Node's own limit)
   --no-pre-start    mirage start/dev: do not run the mirage.preStart commands
-  --allow-live-writes mirage dev/start: let the runtime send create, update and delete
+  --allow-live-writes  mirage dev/start: let the runtime send create, update and delete
                     requests to the live environment once _sim's live-writes switch is on
                     (default: off; without it no live write can leave the runtime)
   --out <file>      mirage init: project file to write (default: the site's catalogued
