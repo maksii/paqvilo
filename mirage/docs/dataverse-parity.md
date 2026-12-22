@@ -698,10 +698,22 @@ column `x_file`:
 | `fetchXml`, column of a link with alias `d` | `d.x_file_x_file_name` | Absent         |
 | `fetchXml`, attribute with the alias `doc`  | `doc_x_file_name`      | Absent         |
 
-Not recorded, and without a name in Mirage: a `fetchXml` read with `<all-attributes/>` where only the file column is
-listed, and an attribute without an alias in a `matchfirstrowusingcrossapply` link. The context URL of a `fetchXml` read
-does not list the name; whether a hosted portal lists it is not recorded. An expanded row leaves the name of an empty
-column out, which is not recorded either.
+The context URL of a `fetchXml` read lists the requested columns, the primary key, a column that is only ordered by, and
+the name of the file last. A file column read under an alias follows the name, as `x_file`. Columns of a link are not
+listed. The same runs recorded this for the portal and for the Dataverse Web API, with and without `Prefer`:
+
+| Query                                             | Columns in the context URL          |
+| ------------------------------------------------- | ----------------------------------- |
+| Attributes `x_name` and `x_file`                  | `x_name,x_file,x_docid,x_file_name` |
+| Attribute `x_file`, order on `x_name`             | `x_file,x_docid,x_name,x_file_name` |
+| Attributes `x_name` and `x_file` with alias `doc` | `x_name,x_docid,x_file_name,x_file` |
+| Attributes `x_name` and `x_file_name`             | `x_name,x_docid,x_file_name`        |
+| Attribute `x_name`, and `x_file` in a link        | `x_name,x_caseid`                   |
+
+When the first row has no file, Mirage leaves out a name that the query did not select; this is not recorded for the
+portal. Also not recorded, and without a name in Mirage: a `fetchXml` read with `<all-attributes/>` where only the file
+column is listed, an attribute without an alias in a `matchfirstrowusingcrossapply` link, and the empty column of an
+expanded row.
 
 A value for a file column in the body of a `PATCH` or `POST` is ignored, `null` included: the answer is 204 and the row
 keeps its file (recorded on 2026-12-22, two agreeing runs). The column must still be listed in `Webapi/<table>/fields`,

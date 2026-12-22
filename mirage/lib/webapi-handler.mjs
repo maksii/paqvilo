@@ -2658,6 +2658,36 @@ function fetchLookupNavigation(mapping, attribute) {
   return names.length === 1 ? names[0] : attribute;
 }
 
+// The root columns the context of a FetchXML read lists, as a direct Dataverse read of the same query does (recorded live
+// 2026-12-22, two equal runs, with and without Prefer): the requested ones, the key, a column that is only ordered by, the
+// name of a file, and a file read under an alias by its own name. Nothing of a link is listed. A name or an order column
+// that the query did not request is left out when the first row has no value, which is recorded for a direct read only.
+function fetchContextColumns(t, mapping, info, first) {
+  const ignoredNames = fetchNameAttributesIgnored(t.store);
+  const isFile = (name) =>
+    t.store.fieldDefinition(mapping.logicalName, name, t.deps.metadata)?.dataverseType === 'file';
+  const groupOf = ({ key, aliased, attribute, orderAdded, fileNameOf }) => {
+    if ((orderAdded || fileNameOf) && first?.[key] == null) return null;
+    if (fileNameOf) return t.policy?.fileNameReadable(fileNameOf) === false ? null : 'fileName';
+    if (aliased) return isFile(attribute) ? 'aliasedFile' : null;
+    if (ignoredNames && t.policy?.virtualName(attribute)) return null;
+    if (orderAdded) return 'ordered';
+    return attribute.endsWith('_name') && isFile(attribute.slice(0, -'_name'.length)) ? 'fileName' : 'requested';
+  };
+  const groups = Object.groupBy(
+    info.columns.filter((column) => column.alias == null && !column.aggregate),
+    groupOf,
+  );
+  const named = (group) => (groups[group] ?? []).map(({ attribute }) => attribute);
+  // The primary key a non-distinct query did not list follows the authored columns (hosted session F7,
+  // api-s1-loc-fields locations-fetch-regarding, runs a and b: name,relativeurl -> (name,relativeurl,<id>); hosted session
+  // F1 fetch-webapi-owner-columns kept an authored id where it was authored).
+  const id = info.aggregate || info.distinct ? [] : [mapping.idColumn];
+  return [
+    ...new Set([...named('requested'), ...id, ...named('ordered'), ...named('fileName'), ...named('aliasedFile')]),
+  ];
+}
+
 function fetchContext(t, mapping, info, rows) {
   if (
     (info.aggregate || !rows.length) &&
@@ -2665,36 +2695,19 @@ function fetchContext(t, mapping, info, rows) {
       t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented')
   )
     return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}`;
-  const ignoredNames = fetchNameAttributesIgnored(t.store);
-  const columns = info.columns.filter(
-    (column) =>
-      column.alias == null &&
-      !column.aliased &&
-      !column.aggregate &&
-      // Whether the portal lists the name that came with a file is not recorded.
-      !column.fileNameOf &&
-      // As a direct Dataverse read lists it; not recorded for the portal.
-      !(column.orderAdded && rows[0]?.[column.key] == null) &&
-      !(ignoredNames && t.policy?.virtualName(column.attribute)),
-  );
   const parts = [],
     lookups = [];
-  for (const column of columns) {
-    const definition = t.store.fieldDefinition(mapping.logicalName, column.attribute, t.deps.metadata);
-    const name = propertyName(mapping, column.attribute, definition);
-    if (name !== column.attribute) {
+  for (const attribute of fetchContextColumns(t, mapping, info, rows[0])) {
+    const definition = t.store.fieldDefinition(mapping.logicalName, attribute, t.deps.metadata);
+    const name = propertyName(mapping, attribute, definition);
+    if (name !== attribute) {
       // The lookup's single-valued navigation property names it (hosted capture 2026-12-05: `_x_value,X_Nav,...,X_Nav()`
       // for a lookup whose navigation is schema-cased); a lookup without a declared navigation keeps its logical name.
-      const navigation = fetchLookupNavigation(mapping, column.attribute);
+      const navigation = fetchLookupNavigation(mapping, attribute);
       parts.push(name, navigation);
       lookups.push(`${navigation}()`);
     } else parts.push(name);
   }
-  // The primary key a non-distinct query did not list follows the authored columns (hosted session F7,
-  // api-s1-loc-fields locations-fetch-regarding, runs a and b: name,relativeurl -> (name,relativeurl,<id>); hosted session
-  // F1 fetch-webapi-owner-columns kept an authored id where it was authored).
-  if (!info.aggregate && !info.distinct && !columns.some((column) => column.attribute === mapping.idColumn))
-    parts.push(mapping.idColumn);
   return `${t.deps.origin}/_api/$metadata#${mapping.entitySet}(${[...parts, ...lookups].join(',')})`;
 }
 

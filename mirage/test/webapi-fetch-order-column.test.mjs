@@ -70,8 +70,8 @@ test('a column that is not listed is refused as an order and never returned', as
   assert.equal(answer.json.value, undefined);
 });
 
-// @test-kind unproven: only the plain query was recorded; top, distinct and aggregate leave the column out and the context lists it when the first row has it, as recorded for a direct Dataverse Web API read
-test('top and distinct answer the selected columns only, and the context names the column like a direct read', async (t) => {
+// @test-kind unproven: only the plain query was recorded, its context with a value in the first row (2026-12-22); top and distinct leave the column out, and so does the context without that value, as recorded for a direct Dataverse Web API read
+test('top and distinct answer the selected columns only, and the context names the column after the key', async (t) => {
   const read = await start(t);
   const ordered = (direction) => `${CODE}<order attribute="x_rank" descending="${direction}"/>`;
   for (const head of [' top="3"', ' distinct="true"'])
@@ -80,6 +80,6 @@ test('top and distinct answer the selected columns only, and the context names t
       [undefined, undefined, undefined],
       head,
     );
-  assert.match((await read(ordered(true))).json['@odata.context'], /\(x_code,x_rank,x_orderid\)$/);
+  assert.match((await read(ordered(true))).json['@odata.context'], /\(x_code,x_orderid,x_rank\)$/);
   assert.match((await read(ordered(false))).json['@odata.context'], /\(x_code,x_orderid\)$/);
 });

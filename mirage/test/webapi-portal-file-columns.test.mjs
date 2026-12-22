@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { simulatorFixture } from './fixtures/source-site.mjs';
 import { signInHeaders } from '../testing/session.mjs';
+import { soapSession } from './support/soap-session.mjs';
 
 const G = (n) => `0dec2200-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [FULL, EMPTY, LINKED, UNLINKED, CONTACT, MEMBER] = [1, 2, 11, 12, 21, 31].map(G);
@@ -133,6 +134,51 @@ test('fetchXml answers the name of a file after the key of its column, and nothi
   assert.deepEqual(linked.map(ofFile), [{ 'd.x_file': file, 'd.x_file_x_file_name': 'summary.json' }, {}]);
 });
 
+const contextColumns = (answer) => /\(([^)]*)\)$/.exec(answer['@odata.context'])[1];
+const read = (table, content) => `<fetch><entity name="${table}">${content}</entity></fetch>`;
+// Each query with the columns its context lists: `name`, `file` and `id` stand for the columns of the table read.
+const contexts = (name, file, id) => [
+  [`<attribute name="${name}"/><attribute name="${file}"/>`, [name, file, id, `${file}_name`]],
+  [`<attribute name="${file}"/><order attribute="${name}"/>`, [file, id, name, `${file}_name`]],
+  [`<attribute name="${name}"/><attribute name="${file}" alias="doc"/>`, [name, id, `${file}_name`, file]],
+  [`<attribute name="${name}"/><attribute name="${file}_name"/>`, [name, id, `${file}_name`]],
+];
+
+test('the context of a portal fetchXml read lists the name of a file last and nothing of a link', async (t) => {
+  // A query that selects the name itself needs it listed.
+  const listed = FILES['sitesetting.yml'].replace('x_name,x_file,', 'x_name,x_file,x_file_name,');
+  const { call } = await site(t, { files: { 'sitesetting.yml': listed } });
+  const link = `<attribute name="x_name"/><link-entity name="x_document" from="x_documentid" to="x_document" alias="d"><attribute name="x_file"/></link-entity>`;
+  for (const [table, content, columns] of [
+    ...contexts('x_name', 'x_file', 'x_documentid').map((query) => ['x_document', ...query]),
+    ['x_review', link, ['x_name', 'x_reviewid']],
+  ])
+    for (const headers of [{}, { prefer: 'odata.include-annotations="*"' }]) {
+      const answer = await call(`${table}s?fetchXml=${encodeURIComponent(read(table, content))}`, { headers });
+      assert.equal(answer.status, 200, answer.raw);
+      assert.equal(contextColumns(answer.json), columns.join(), content);
+    }
+});
+
+test('the context of a Dataverse fetchXml read lists the same columns', async (t) => {
+  const session = await soapSession();
+  t.after(() => session.close());
+  const id = await session.create({ x_name: 'a' });
+  const upload = await session.request(`x_items(${id})/x_doc`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'summary.json' },
+    body: Buffer.from('invented bytes'),
+  });
+  assert.equal(upload.status, 204);
+  const link = `<attribute name="x_name"/><link-entity name="x_item" from="x_itemid" to="x_itemid" alias="d"><attribute name="x_doc"/></link-entity>`;
+  for (const [content, columns] of [...contexts('x_name', 'x_doc', 'x_itemid'), [link, ['x_name', 'x_itemid']]])
+    for (const headers of [{}, { prefer: 'odata.include-annotations="*"' }]) {
+      const answer = await session.call(`x_items?fetchXml=${encodeURIComponent(read('x_item', content))}`, { headers });
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      assert.equal(contextColumns(answer.body), columns.join(), content);
+    }
+});
+
 test('a $select list names a missing file null, a single row and an expanded row leave the name out', async (t) => {
   const { call, row } = await site(t);
   const file = row(FULL).x_file;
@@ -176,7 +222,7 @@ test('a file column in the body of a PATCH or a POST is ignored', async (t) => {
 test('fetchXml answers a file name only with the column permission of the name', async (t) => {
   const [CREATE, READ] = [746610000, 746610001];
   for (const permission of [READ, CREATE]) {
-    const { fetchXml } = await site(t, {
+    const { call, fetchXml } = await site(t, {
       files: {
         'documents.columnpermissionprofile.yml': `adx_columnpermissionprofileid: ${G(60)}\nadx_name: Documents\nadx_tablename: x_document\nadx_columnpermissionprofile_webrole:\n- ${MEMBER}`,
         'name.columnpermission.yml': `adx_columnpermissionid: ${G(61)}\nadx_name: Name\nadx_columnpermissionprofileid: ${G(60)}\nadx_columnname: x_file_name\nadx_permissions: ${permission}`,
@@ -191,6 +237,10 @@ test('fetchXml answers a file name only with the column permission of the name',
       assert.equal(Object.keys(ofFile(first)).length, permission === READ ? 2 : 1, JSON.stringify(first));
       assert.equal(JSON.stringify(first).includes('summary.json'), permission === READ);
     }
+    const { json } = await call(
+      `x_documents?fetchXml=${encodeURIComponent(read('x_document', '<attribute name="x_file"/>'))}`,
+    );
+    assert.equal(contextColumns(json).includes('x_file_name'), permission === READ);
   }
 });
 
