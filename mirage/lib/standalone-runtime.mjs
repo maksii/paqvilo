@@ -254,6 +254,8 @@ function profileDefaultLocation({ setup, project }) {
   validateSourceMapSetting(options);
   const startedAt = performance.now(),
     bootstrapTimings = {};
+  // When the sources in force began to be read: the watcher announces what changed after that.
+  let sourcesReadAt = Date.now();
   const startupPhase = (phase) => {
     try {
       Promise.resolve(options.onStartup?.({ phase, elapsedMs: Math.round(performance.now() - startedAt) })).catch(
@@ -1467,6 +1469,7 @@ function profileDefaultLocation({ setup, project }) {
       if (settle) await backend?.settle();
       return change(async () => {
         if (closing) return;
+        sourcesReadAt = Date.now();
         const next = await readSources(uninstalledSources(store.state));
         assertReloadableScan(sources.scan, next.scan);
         const nextProfile = await loadProfile(next.solutionData);
@@ -1505,11 +1508,13 @@ function profileDefaultLocation({ setup, project }) {
     };
     const sourceSignature = () =>
       JSON.stringify((sources.solutionData.layers ?? []).map((layer) => [layer.type, layer.dir]));
+    // Shared by a watcher and the one that replaces it: a reload the first one asked for still runs.
+    let reloadTimer;
     async function restartWatcher() {
       if (closing) return;
       const previous = watcher,
         previousSignature = watchedSourceSignature;
-      let timer, releaseReady;
+      let releaseReady;
       const isOutput = stateOutputFilter({
         stateFile,
         files: storageAdapter?.dataFiles,
@@ -1526,17 +1531,21 @@ function profileDefaultLocation({ setup, project }) {
         ],
         exclude: [isOutput],
       });
-      const watched = watchSources([...watchedRoots, ...canvasWatch.roots], {
-        ignoreInitial: true,
-        ignored: (file, stats) => (canvasWatch.contains(file) && !isOutput(file) ? false : ignored(file, stats)),
-        awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
-      });
+      const watched = watchSources(
+        [...watchedRoots, ...canvasWatch.roots],
+        {
+          ignoreInitial: true,
+          ignored: (file, stats) => (canvasWatch.contains(file) && !isOutput(file) ? false : ignored(file, stats)),
+          awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
+        },
+        { since: sourcesReadAt, previous },
+      );
       watcher = watched;
       watchedSourceSignature = sourceSignature();
       watched.on('all', () => {
         if (closing) return;
-        clearTimeout(timer);
-        timer = setTimeout(
+        clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(
           () => reload().catch((error) => diagnostic({ code: 'RELOAD_FAILED', message: error.message })),
           100,
         );
@@ -1544,7 +1553,7 @@ function profileDefaultLocation({ setup, project }) {
       watched.on('error', (error) => diagnostic({ code: 'WATCH_ERROR', message: error.message }));
       const stop = watched.close.bind(watched);
       watched.close = () => {
-        clearTimeout(timer);
+        if (closing) clearTimeout(reloadTimer);
         releaseReady?.();
         return stop();
       };

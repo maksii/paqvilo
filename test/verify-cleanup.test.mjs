@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import chokidar from 'chokidar';
 import { chromium } from 'playwright-core';
 import verify, { abortOnInterrupt } from '../lense/commands/verify.mjs';
 import { createFixture, SITE } from './fixture.mjs';
@@ -218,25 +217,22 @@ function startVerify(t, { at, signal = 'SIGINT', idle = Promise.resolve() }) {
   const listenersBefore = SIGNALS.map((name) => source.listenerCount(name));
   process.on('unhandledRejection', recordRejection);
   t.after(() => process.off('unhandledRejection', recordRejection));
-  // watchSources assigns its own whenIdle to the watcher it creates; the run waits on the gated one instead
-  const watch = chokidar.watch;
-  t.mock.method(chokidar, 'watch', (...args) => {
-    const instance = watch.apply(chokidar, args);
-    Object.defineProperty(instance, 'whenIdle', {
-      configurable: true,
-      get: () => () => {
-        marks.push('watcher idle wait');
-        // The run waits twice: before it asks whether the page is still online, then before the diagnostics. Only
-        // the second wait is the held one.
-        if (at === 'idle' && marks.length === 1) return Promise.resolve();
-        if (at === 'idle') t.mock.timers.enable({ apis: ['setTimeout'] });
-        idleRequested.resolve();
-        return idle;
-      },
-      set: () => {},
-    });
-    return instance;
+  // watchSources assigns its own whenIdle to the watcher it creates; the run waits on the gated one instead. The
+  // watcher is an EventEmitter the test cannot reach, so the gate sits on what it inherits.
+  Object.defineProperty(EventEmitter.prototype, 'whenIdle', {
+    configurable: true,
+    get: () => () => {
+      marks.push('watcher idle wait');
+      // The run waits twice: before it asks whether the page is still online, then before the diagnostics. Only
+      // the second wait is the held one.
+      if (at === 'idle' && marks.length === 1) return Promise.resolve();
+      if (at === 'idle') t.mock.timers.enable({ apis: ['setTimeout'] });
+      idleRequested.resolve();
+      return idle;
+    },
+    set: () => {},
   });
+  t.after(() => delete EventEmitter.prototype.whenIdle);
   // The copy is where the run writes its edits, so the first write into it is the first edit of the run.
   let copyRoot = null;
   const copy = fs.cpSync;

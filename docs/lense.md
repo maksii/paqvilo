@@ -302,6 +302,8 @@ the local build over the live site, as `pac pages upload-code-site` would deploy
   laid over: the export has no deployed landing page, the portal answered the route with another document, or the
   portal and the build changed the same line (deploy to see that change).
 
+The source watcher also finds a save whose file event the operating system lost, by comparing the watched files shortly
+after it started and after a burst of events (a branch switch, for example).
 The source watcher also watches `powerpages.config.json` and the build folder it names, also before the first build
 creates it: a rebuild reloads the open tabs with the new build. A configuration Lense cannot use (a `compiledPath`
 outside the project, a missing landing page) is reported once as a session fault and the export alone is overlaid.

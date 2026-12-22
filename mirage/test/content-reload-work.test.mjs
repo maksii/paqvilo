@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createMirageContext } from '../api.mjs';
 import { workOf } from '../lib/work-counter.mjs';
+import { watchSources } from '../lib/source-watcher.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { actionDuringPublication } from './support/source-refresh-gate.mjs';
 import { editAndSettle, reloadStatus, writeSite } from './support/content-reload-site.mjs';
@@ -57,8 +58,12 @@ async function savedState(folder) {
 
 async function templateEditCost(t, { rows, solutionFiles }) {
   const site = await writeSite(t, views(solutionFiles));
-  const app = await site.start('state', { watch: true, tasks: tasks(rows) });
+  let watcher;
+  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const app = await site.start('state', { watch: true, sourceWatcher, tasks: tasks(rows) });
   await app.settle();
+  // The comparison of the watched files that follows the start belongs to the start, not to the edit.
+  await watcher.check();
   const saved = await savedState(path.join(site.dir, 'state'));
   const work = { ...workOf(app.store) };
   let last;

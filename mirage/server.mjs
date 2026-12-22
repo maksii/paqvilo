@@ -1345,6 +1345,8 @@ async function startSimulator(options) {
   assertServerLogicTimeout(serverLogicTimeoutMs, 'serverLogicTimeoutMs');
   const startedAt = performance.now(),
     bootstrapTimings = {};
+  // When the sources in force began to be read: the watcher announces what changed after that.
+  let sourcesReadAt = Date.now();
   // The runtime log stream (D-M-4): every line goes to a bounded ring (mirage.logs.retain, default 2000; 0 keeps none) that
   // GET /_sim/api/logs reads, and is serialised only for /__sim/events?channels=logs subscribers. A line names the span it
   // was emitted in (traceId/spanId, null outside any span) unless its payload names them. ponytail: Array#shift ring, a
@@ -1731,6 +1733,7 @@ async function startSimulator(options) {
       changedPackFiles.add(file);
       packFileNotice?.(file);
     },
+    { since: sourcesReadAt },
   );
   recordOwners?.add({ closeHost: releasePackFiles });
   // HTTP endpoints of the packs that serve this portal (built-in and project packs).
@@ -11958,6 +11961,7 @@ async function startSimulator(options) {
   async function reloadPass({ changed, portalOnly, controlsOnly, notified }) {
     const started = performance.now(),
       previousPortal = sourcePortal;
+    sourcesReadAt = Date.now();
     let scope = controlsOnly && (await reloadCodeComponentSources()) ? 'code-components' : null;
     // Sources that a configuration change replaced while they were read are read again, for what it selected.
     while (!scope && !closing) {
@@ -12100,7 +12104,7 @@ async function startSimulator(options) {
             : ignoreSource(file, stats),
         awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
       },
-      { server },
+      { server, since: sourcesReadAt, previous: previousWatcher },
     );
     const watched = watcher;
     const watchReady = new Promise((resolve) => {

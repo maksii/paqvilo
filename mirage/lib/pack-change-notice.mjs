@@ -1,8 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import chokidar from 'chokidar';
-import { watchOptions } from '../../lense/watch-options.mjs';
+import { watchFiles } from '../../lense/watch-files.mjs';
 
 /** The file of a pack module entry (an absolute path or a file URL); null for anything else. */
 function moduleFile(module) {
@@ -23,20 +21,25 @@ export const packChangeNotice = (file) => ({
   message: `The data pack file ${file} changed after this runtime loaded its packs. Packs load at startup, so the runtime still runs the code it loaded: restart Mirage to use the change.`,
 });
 
-/** fs.watch for one folder, or polling where the folder delivers no events (watchOptions). */
-function watchFolder(folder, options, listener) {
-  const polled = watchOptions([folder], { ignoreInitial: true, depth: 0, ...options });
-  if (!polled.usePolling) return fs.watch(folder, options, listener);
-  return chokidar.watch(folder, polled).on('all', (event, file) => listener(event, path.basename(file)));
+const PACK_FILE = /\.(?:mjs|cjs|js|json)$/i;
+
+/** Watches the pack files of one folder, not of the folders in it. */
+function watchFolder(folder, { since, ...options }, listener) {
+  const ignored = (file, stats) => Boolean(stats?.isFile()) && !PACK_FILE.test(file);
+  return watchFiles(folder, { ignoreInitial: true, depth: 0, ignored, ...options }, { since }).on(
+    'all',
+    (event, file) => listener(event, path.basename(file)),
+  );
 }
 
 /**
  * Packs load once, at startup: a later save of a pack file changes nothing in the running runtime, and nothing says
  * so. This watches the folder of every project pack module (`modules`: absolute paths or file URLs) and calls
  * `onChange(file)` once per JavaScript or JSON file saved there. A folder that cannot be watched is passed over.
- * Returns a function that ends the watch.
+ * `since`: when the packs began to load; a file changed after that is reported too. Returns a function that ends the
+ * watch.
  */
-export function watchPackFiles(modules, onChange, { watch = watchFolder } = {}) {
+export function watchPackFiles(modules, onChange, { watch = watchFolder, since } = {}) {
   const folders = new Set(
     modules
       .map(moduleFile)
@@ -47,8 +50,8 @@ export function watchPackFiles(modules, onChange, { watch = watchFolder } = {}) 
   const watchers = [];
   for (const folder of folders) {
     try {
-      const watcher = watch(folder, { persistent: false }, (_event, name) => {
-        if (!name || !/\.(?:mjs|cjs|js|json)$/i.test(String(name))) return;
+      const watcher = watch(folder, { persistent: false, since }, (_event, name) => {
+        if (!name || !PACK_FILE.test(String(name))) return;
         const file = path.join(folder, String(name));
         if (reported.has(file)) return;
         reported.add(file);
