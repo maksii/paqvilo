@@ -77,7 +77,7 @@ import {
   uriToDisplayString,
   htmlEncode,
 } from './liquid-dotnet.mjs';
-import { REQUEST_ROOTS } from './liquid-request-text.mjs';
+import { REQUEST_ROOTS, bufferTwin } from './liquid-request-text.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
@@ -1112,10 +1112,16 @@ function fetchDiagnostics(context, value) {
       path: context.engine.portalHost.request(context)?.path,
     });
 }
+/** An error of a query with request text in it can quote that text: it prints on the page without a tag. */
+function queryError(error, requestText) {
+  if (requestText && error instanceof Error) error.message = error.message.replaceAll(/<(?=[a-z!/?])/gi, '&lt;');
+  return error;
+}
 class LazyFetchXmlQueryDrop extends LiquidDrop {
-  constructor({ xml, preview, host, context, right }) {
+  constructor({ xml, requestText, preview, host, context, right }) {
     super();
     this.xml = xml;
+    this.requestText = requestText;
     this.preview = preview;
     this.host = host;
     this.context = context;
@@ -1157,6 +1163,7 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
         })) ?? {};
     } catch (error) {
       fetchDiagnostics(this.context, error);
+      queryError(error, this.requestText);
       if (isInfrastructureError(error)) throw error;
       if (Number(error?.status) === 403)
         result = { entities: [], permission_granted: false, global_permission_granted: false };
@@ -1195,6 +1202,7 @@ class FetchXmlTag extends Block {
     const buffer = [];
     await collectBody(this.nodeList, context, buffer, 'fetchxml');
     const xml = buffer.join('');
+    const requestText = bufferTwin(buffer) !== null;
     const host = context.engine.portalHost;
     if (!host.fetchXml) throw new LiquidError('FetchXML data provider is not configured');
     const right = this.attributes.get('right')
@@ -1202,12 +1210,20 @@ class FetchXmlTag extends Block {
       : undefined;
     if (host.observed?.liquidFetchExecution === 'lazy-query-drop') {
       if (!host.previewFetchXml) throw new LiquidError('Lazy FetchXML requires a source permission preview provider.');
-      const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), {
-        right,
-        liquidTag: true,
-      });
+      let preview;
+      try {
+        preview = await host.previewFetchXml(xml, host.user(context), host.request(context), {
+          right,
+          liquidTag: true,
+        });
+      } catch (error) {
+        throw queryError(error, requestText);
+      }
       if (typeof preview?.xml !== 'string') throw new LiquidError('Lazy FetchXML preview has no compiled query.');
-      context.assignGlobal(this.variable, new LazyFetchXmlQueryDrop({ xml, preview, host, context, right }));
+      context.assignGlobal(
+        this.variable,
+        new LazyFetchXmlQueryDrop({ xml, requestText, preview, host, context, right }),
+      );
       return;
     }
     let results;
@@ -1226,6 +1242,7 @@ class FetchXmlTag extends Block {
         })) ?? {};
     } catch (error) {
       fetchDiagnostics(context, error);
+      queryError(error, requestText);
       // FetchXmlQueryDrop: without a table permission granting read, results is an empty collection rather than an error; simulator infrastructure failures still propagate.
       if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
       results = { entities: [], permission_granted: false, global_permission_granted: false };

@@ -175,17 +175,24 @@ export class LiquidHash {
     for (const [key, value] of this.map.values()) yield [key, value];
   }
   [Symbol.iterator]() {
+    // Without accessors (request.params) the first pair has no JSON either; what the later ones print was not recorded.
+    const silent = !this.numericPairLookup && !this.namedPairLookup;
     return [...this.map.values()]
-      .map(([key, value]) => new KeyValuePair(key, value, this.numericPairLookup, this.namedPairLookup))
+      .map(
+        ([key, value], index) =>
+          new KeyValuePair(key, value, this.numericPairLookup, this.namedPairLookup, silent && index === 0),
+      )
       [Symbol.iterator]();
   }
 }
 export class KeyValuePair {
-  constructor(key, value, numericLookup = true, namedLookup = true) {
+  constructor(key, value, numericLookup = true, namedLookup = true, silent = false) {
     this.key = key;
     this.value = value;
     Object.defineProperty(this, 'numericLookup', { value: numericLookup });
     Object.defineProperty(this, 'namedLookup', { value: namedLookup });
+    /** Whether the json filter prints nothing for it. */
+    Object.defineProperty(this, 'silent', { value: silent });
   }
 }
 /** Base class for drops (DotLiquid Drop: property access, renders empty, not enumerable). */

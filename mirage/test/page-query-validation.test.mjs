@@ -1,4 +1,4 @@
-// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs, signed in and signed out): which query values and paths of a page request answer 500 with the site's own error page, and that a parameter name and a form post are not checked; restated on an invented site.
+// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs; most signed in and signed out): which query values and paths of a page request answer 500 with the site's own error page, and that a parameter name and a form post are not checked; restated on an invented site.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -19,6 +19,10 @@ test('a query value with the start of a tag or of a character reference is refus
     assert.equal(failure.code, 'PAGE_QUERY_REQUEST_VALIDATION');
     assert.equal(failure.message.includes(value), false);
   }
+  for (const query of ['probe=%u003cb', 'probe=a%U003Cb%u003e', 'x=1&probe=%u003cb'])
+    assert.equal(pageQueryRefusal(address('/?' + query), {}).status, 500, query);
+  for (const query of ['%u003cb=x', 'probe=%25u003cb', 'probe=%u003c+b', 'probe=%u00', 'probe'])
+    assert.equal(pageQueryRefusal(address('/?' + query), {}), null, query);
   for (const value of ['< a', '<', '<1', '&', '&a', '>', '&lt;b&gt;', '%3Cb%3E', '{"key":1}'])
     assert.equal(pageQueryRefusal(address('/?probe=' + encodeURIComponent(value)), {}), null, value);
   assert.equal(pageQueryRefusal(address('/?%3Cb%3E=x'), {}), null, 'a parameter name is not checked');
@@ -46,7 +50,7 @@ test('query validation configuration requires site evidence and a known mode', (
   assert.throws(() => observedConfig({ requestValidation: 'all-input', evidence: 'invented' }), /requestValidation/);
 });
 
-async function start(t, options) {
+async function start(t, { extraFiles, ...options } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-query-validation-'));
   ownedFixture(t).remove(async () => {
     const physical = await assertTemporaryDirectory(directory, { directChild: true });
@@ -70,6 +74,7 @@ async function start(t, options) {
       "- adx_name: Webapi/validationwidget/enabled\n  adx_value: 'true'\n- adx_name: Webapi/validationwidget/fields\n  adx_value: 'title'",
     'Entry.basicform.yml':
       'adx_entityformid: entry\nadx_name: Entry\nadx_entityname: validationwidget\nadx_mode: 100000000',
+    ...extraFiles,
   };
   for (const [relative, body] of Object.entries(files)) {
     const file = path.join(directory, relative);
@@ -112,6 +117,7 @@ test('a refused address answers the error page of the site before Liquid runs', 
     '/?probe=%3Cb%3Eowned%3C%2Fb%3E',
     '/?probe=left%3Cright',
     '/?probe=%3Cb%3Efirst&probe=safe',
+    '/?probe=%u003cb',
     '/own%26ed/',
     '/own%3Ced',
   ]) {
@@ -122,6 +128,7 @@ test('a refused address answers the error page of the site before Liquid runs', 
     assert.match(body, /Error ID # \[[0-9a-f-]{36}\]/);
     assert.doesNotMatch(body, /PAGE-LIQUID-RENDERED|owned|own&|left</);
   }
+  assert.equal((await fetch(app.url + '/?%u003cb=name')).status, 200);
   const safe = await fetch(app.url + '/?probe=a%26b%22c&%3Cb%3E=name');
   assert.equal(safe.status, 200);
   assert.match(await safe.text(), /PAGE-LIQUID-RENDERED:\[a&amp;b&quot;c\]/);
@@ -130,6 +137,22 @@ test('a refused address answers the error page of the site before Liquid runs', 
   ).json();
   const codes = new Set(diagnostics.map((item) => item.code));
   assert.ok(codes.has('PAGE_QUERY_REQUEST_VALIDATION') && codes.has('PAGE_PATH_REQUEST_VALIDATION'));
+});
+
+test('a missing page answers a refused query with 500 instead of its Page Not Found page', async (t) => {
+  const app = await start(t, {
+    extraFiles: {
+      'web-pages/missing/Missing.webpage.yml':
+        'adx_webpageid: missing\nadx_name: Page Not Found\nadx_partialurl: page-not-found\nadx_parentpageid: home\nadx_pagetemplateid: template',
+      'sitemarker.yml': '- adx_sitemarkerid: marker\n  adx_name: Page Not Found\n  adx_pageid: missing',
+    },
+  });
+  for (const [query, status] of [
+    ['', 404],
+    ['?probe=safe', 404],
+    ['?probe=%3Cb', 500],
+  ])
+    assert.equal((await fetch(app.url + '/no-such-page/' + query)).status, status, query);
 });
 
 test('a refused path answers 500 also where a web file has it', async (t) => {
@@ -143,7 +166,6 @@ test('a refused path answers 500 also where a web file has it', async (t) => {
   assert.deepEqual([plain.status, await plain.text()], [200, 'WEB-FILE'], 'the query of a web file is not checked');
 });
 
-// @test-kind unproven: HEAD was not recorded; it takes the status of GET, without a body
 test('HEAD answers a refused address like GET', async (t) => {
   const app = await start(t);
   for (const [path, status] of [
