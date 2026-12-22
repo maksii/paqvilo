@@ -233,7 +233,9 @@ values. Preset application, experiment creation, refresh, record writes and subm
 
 Evidence reads return sanitized data without headers or row bodies:
 
-- A visitor's `json()` returns `traceId`; `audit({ correlationId: traceId })` lists its nested requests.
+- A visitor's `json()` returns `traceId` (the `X-Trace-Id` header, `null` while tracing is off) and `auditId`
+  (`X-Sim-Trace-Id`). `trace.tree(traceId)` reads its spans and `audit({ traceId })` its audit entries;
+  `audit({ correlationId: auditId })` lists its nested requests.
   `audit`/`exportAudit({ traceId })` take one id, a comma list or an array of at most 200;
   `diagnostics({ traceId })` narrows findings and the portal request ring.
 - Filters: `visitorId`, `sessionKey` (`contact:<id>`, `visitor:<id>`; both accept a hexadecimal prefix of
@@ -308,7 +310,7 @@ try {
 `contactId` for an anonymous visitor (membership roles are the default). `timeoutMs` (0–300000, default
 30000; 0 = none) bounds each request. Methods: `session()`, `signIn(contactId, { roles })`, `signOut()`,
 `setRoles(rolesOrNull)`, `request(path, fetchOptions)`, `json(path, { method, body, headers, signal })`
-(returns `{ status, traceId, body }`), `witness({ tables })` and `close()`. Web API writes get the verification header
+(returns `{ status, traceId, auditId, body }`), `witness({ tables })` and `close()`. Web API writes get the verification header
 automatically; identity changes and `close()` refuse while the visitor has pending requests. Requests are
 confined to portal paths on loopback, cannot override identity headers and refuse live runtime execution.
 Session descriptions omit cookie values.

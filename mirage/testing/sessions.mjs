@@ -262,7 +262,9 @@ export async function createPortalSession(
       });
       return {
         status: response.status,
-        traceId: response.headers.get('x-sim-trace-id'),
+        // The trace (runtime.trace.tree, audit({ traceId })) and the audit entry (audit({ correlationId })) of the request.
+        traceId: response.headers.get('x-trace-id'),
+        auditId: response.headers.get('x-sim-trace-id'),
         body: response.status === 204 ? null : await response.json(),
       };
     },

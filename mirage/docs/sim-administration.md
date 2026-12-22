@@ -860,6 +860,8 @@ The Power Pages host also serves the reads that join other facts to an activity.
   and flow trigger completions (`PLUGIN_ASYNC_COMPLETED`, `PLUGIN_ASYNC_FAILED`, `FLOW_TRIGGER_COMPLETED`,
   `FLOW_TRIGGER_SKIPPED`), connector calls (`CONNECTOR_INVOKE`) and flow actions (`FLOW_ACTION`) also carry `name`,
   `entity` (when there is one) and, for plug-in steps, `message`.
+- A test visitor's `json()` (`createPortalSession`, `runtime.createSession`) returns both ids of its request: `traceId` for
+  `/trace/id/<traceId>`, `/audit?traceId=` and `/diagnostics?traceId=`, and `auditId`, the id of its audit entry.
 - `GET /_sim/api/audit?traceId=<id>[,<id>…]` and `/audit/export` select the audit entries of up to 200 activities (more
   answers 400 `InvalidAuditFilter`). `outcome` accepts a comma-separated list of outcomes. `from` and `to` are
   inclusive bounds on the request start time. These filters apply before pagination or export.
