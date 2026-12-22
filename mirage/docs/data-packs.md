@@ -179,7 +179,8 @@ paqvilo mirage stop --site portal
   `--preset-mode always` reapplies the base and can replace data, including earlier slices.
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
-  choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
+  choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the
+  state. **Show all groups** in the sign-in, identity-provider and administration pickers lists the hidden ones too. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
   `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
   `appliedDatasets` identifies the ones this listener added during startup.
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.

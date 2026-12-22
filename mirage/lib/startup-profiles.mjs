@@ -227,8 +227,21 @@ export function startupProfiles(value, label, base, outbound) {
   );
 }
 
-export function focusPersonas(catalog, profile) {
-  if (!profile?.personaGroups) return catalog;
+/**
+ * The two catalogues of a profile with `personaGroups`: `focused` for picker lists, and `full` for looking up keys and
+ * scenarios and for a picker that shows all groups. `groupFilter` tells a picker what the profile hides.
+ */
+export function personaViews(catalog, profile) {
+  if (!profile?.personaGroups) return { focused: catalog, full: catalog };
+  const focused = focusPersonas(catalog, profile);
+  const hidden = catalog.enabled ? catalog.total - focused.total : 0;
+  return {
+    focused: { ...focused, groupFilter: { showingAll: false, hidden } },
+    full: { ...catalog, groupFilter: { showingAll: true, hidden } },
+  };
+}
+
+function focusPersonas(catalog, profile) {
   const order = new Map(profile.personaGroups.map((name, index) => [name, index]));
   const included = (item) => order.has(item.group);
   const personas = catalog.personas.filter(included);

@@ -397,7 +397,8 @@ export async function connectRuntime({
       const session = { ...(timeoutMs <= 300000 ? { timeoutMs } : {}), ...options, origin, fetchImpl };
       return options.personaKey || options.scenario ? createPersonaSession(session) : createPortalSession(session);
     },
-    personas: () => request('/personas'),
+    // allGroups includes the groups that the runtime's startup profile hides from its pickers.
+    personas: ({ allGroups = false } = {}) => request('/personas' + (allGroups ? '?personaGroups=all' : '')),
     savePersonaCatalog: (catalog, { expectedDigest } = {}) =>
       request('/persona-catalog', { method: 'PUT', body: { catalog, expectedDigest } }),
     resetPersonaCatalog: ({ expectedDigest } = {}) =>

@@ -305,6 +305,7 @@ function signInPersonaList(personaCatalog, ordered, rows, returnUrl) {
     return renderPersonaPicker(personaCatalog, {
       mode: 'signin',
       adminUrl: personaCatalog.administrationUrl,
+      groupSwitchUrl: personaCatalog.groupSwitchUrl,
       returnUrl,
     });
   if (ordered.length) return `<ul class="list-group">${rows}</ul>`;

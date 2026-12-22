@@ -34,7 +34,7 @@ import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
 import { isDatasetPermission } from './lib/dataset-permissions.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
-import { focusPersonas, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
+import { personaViews, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
 import { assertConfigurationIdentifier, editRuleBatch } from './lib/plugin-rule-batch.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
@@ -59,7 +59,7 @@ import {
 import { identityProviderSettings, identityProviderAssets } from './lib/identity-provider-settings.mjs';
 import { createLocalAccounts, rememberedBrowserCookieName } from './lib/local-accounts.mjs';
 import { createLocalCaptcha } from './lib/local-captcha.mjs';
-import { closestPersonaKeys } from './lib/persona-search.mjs';
+import { closestPersonaKeys, personaGroupSwitchUrl, showsAllPersonaGroups } from './lib/persona-search.mjs';
 import { createPersonaContexts } from './lib/persona-contexts.mjs';
 import { personaContextSettings } from './lib/persona-context-settings.mjs';
 import { StateStorage } from './lib/state-storage.mjs';
@@ -4337,7 +4337,7 @@ export async function createSimulator(options) {
     roleSource: identity.roleSource ?? 'override',
   });
   let personaCache;
-  const personaReport = () => {
+  const personaReports = () => {
     const key = revision + ':' + store.dataRevision();
     if (personaCache?.key === key && personaCache.portal === portal) return personaCache.value;
     const state = store.snapshot({
@@ -4366,7 +4366,7 @@ export async function createSimulator(options) {
       .filter((pack) => pack.personaCatalog)
       .map((pack) => ({ source: 'pack:' + pack.id, catalog: pack.personaCatalog }));
     if (state.personaCatalog) catalogs.push({ source: 'state', state: true, catalog: state.personaCatalog });
-    const catalog = focusPersonas(
+    const { focused, full } = personaViews(
       resolvePersonaCatalog({
         contacts,
         defaultKey: startupProfile?.defaultPersona,
@@ -4377,7 +4377,7 @@ export async function createSimulator(options) {
     );
     let effective;
     for (const entry of [...catalogs].reverse()) effective = mergePersonaCatalogs(effective, entry.catalog);
-    const value = {
+    const report = (catalog) => ({
       ...catalog,
       scope: createHash('sha256').update(sourceDir).digest('hex').slice(0, 20),
       roleSource: state.simulator?.identity?.roleSource ?? 'override',
@@ -4409,24 +4409,32 @@ export async function createSimulator(options) {
             isolated: true,
           }
         : null,
-    };
+    });
+    const value = { focused: report(focused) };
+    value.full = full === focused ? value.focused : report(full);
     personaCache = { key, portal, value };
     return value;
   };
+  // A startup profile's personaGroups shorten the picker lists only: keys and scenarios resolve in the full report.
+  const personaReport = () => personaReports().focused;
+  const fullPersonaReport = () => personaReports().full;
+  const personaReportFor = (params) => (showsAllPersonaGroups(params) ? fullPersonaReport() : personaReport());
   // The administration's persona view; a context persona is opened there with its contact preselected.
   const personaAdministrationUrl = () => `${adminOrigin}/_sim/#access`;
-  const personasPayload = () => ({
-    ...personaReport(),
+  const personasPayload = (report = personaReport()) => ({
+    ...report,
     identity: identitySummary(),
     session: describeSession(trace.getStore()?.auth?.session),
     runtimes: personaRuntimes.list(),
   });
   // A browser-shaped request on the portal listener gets the context names without their values; the administration
   // and header-less clients get the full catalogue.
-  const personasFor = (req) =>
-    browserRequest(req) && !onAdmin(req) ? publicPersonaReport(personasPayload()) : personasPayload();
+  const personasFor = (req, params) => {
+    const payload = personasPayload(personaReportFor(params));
+    return browserRequest(req) && !onAdmin(req) ? publicPersonaReport(payload) : payload;
+  };
   const findPersona = (key) => {
-    const report = personaReport(),
+    const report = fullPersonaReport(),
       persona = report.personas.find((entry) => entry.key === key);
     if (!report.enabled || !persona) {
       const closest = closestPersonaKeys(key, report.personas);
@@ -4522,7 +4530,7 @@ export async function createSimulator(options) {
         400,
         'PersonaLaunchInvalid',
       );
-    const report = personaReport();
+    const report = fullPersonaReport();
     const scenario = body.scenario ? report.scenarios.find((entry) => entry.id === body.scenario) : null;
     if (body.scenario && !scenario) throw error('Unknown persona scenario', 404, 'PersonaScenarioNotFound');
     const persona = findPersona(scenario?.persona ?? body.personaKey);
@@ -5863,7 +5871,7 @@ export async function createSimulator(options) {
     }
     if (method === 'GET' && relative === '/operations') return json(res, 200, { items: operations() });
     if (method === 'GET' && relative === '/persona-runtimes') return json(res, 200, personaRuntimes.list());
-    if (method === 'GET' && relative === '/personas') return json(res, 200, personasFor(req));
+    if (method === 'GET' && relative === '/personas') return json(res, 200, personasFor(req, url.searchParams));
     if (method === 'GET' && relative === '/scenarios')
       return json(res, 200, {
         scenarios: Array.isArray(config().scenarios) ? config().scenarios : [],
@@ -6937,7 +6945,7 @@ export async function createSimulator(options) {
   const describeSession = (session, extra = {}) => {
     const identity = identityFor(session);
     const configured = startupProfile?.defaultPersona
-      ? (personaReport().personas.find((entry) => entry.default) ?? {})
+      ? (fullPersonaReport().personas.find((entry) => entry.default) ?? {})
       : (config().identity ?? {});
     return {
       signedIn: Boolean(identity.contactId),
@@ -7291,7 +7299,13 @@ export async function createSimulator(options) {
         registerTab: flags.registration && (flags.openRegistration || localAccounts.registrationAvailable()),
         redeemTab: flags.registration && flags.invitation && !invitationCode,
         personas: showPersonas ? signInPersonas() : [],
-        personaCatalog: showPersonas ? { ...personaReport(), administrationUrl: personaAdministrationUrl() } : null,
+        personaCatalog: showPersonas
+          ? {
+              ...personaReportFor(url.searchParams),
+              administrationUrl: personaAdministrationUrl(),
+              groupSwitchUrl: personaGroupSwitchUrl(url),
+            }
+          : null,
         personaReturnUrl: returnUrlParameter(url.searchParams) || status >= 400 ? returnUrl : null,
         providers,
         showPersonas,
@@ -7416,7 +7430,7 @@ export async function createSimulator(options) {
           }
         : null,
     personas: signInPersonas,
-    personaCatalog: personaReport,
+    personaCatalog: personaReportFor,
     identityProvider: { settings: providerSettings, assets: providerAssets },
     privateSiteSession: (contactId) =>
       allowedPrivateSiteIdentity(contactId) ? privateSiteSessions.cookie({ contactId }) : null,
@@ -8069,7 +8083,7 @@ export async function createSimulator(options) {
       const personaKey = url.searchParams.get('persona')?.trim();
       if (!personaKey) throw error('The persona parameter is required.', 400, 'PersonaParameterRequired', 'persona');
       const persona = findPersona(personaKey);
-      const report = personaReport();
+      const report = fullPersonaReport();
       const returnUrl = personaStartPath(
         url.searchParams.get('returnUrl') ??
           persona.startPath ??
