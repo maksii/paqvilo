@@ -1,4 +1,4 @@
-// @test-kind observation: recorded live 2026-12-22, two equal runs each: an UpdateMultiple that names a row twice with the state column, through the Web API and through IOrganizationService in a synchronous PostOperation step on another table, and through the Web API with different columns, with a state in the first, the middle or the last entry only, with one of the two state columns, with one entry and with steps on both messages, and an UpsertMultiple that names an existing and a new row twice
+// @test-kind observation: recorded live 2026-12-22, two equal runs each: an UpdateMultiple that names a row twice with the state column, through the Web API and through IOrganizationService in a synchronous PostOperation step on another table, and through the Web API with different columns, with a state in the first, the middle or the last entry only, with one of the two state columns, with a state and its reason before another reason, with one entry and with steps on both messages, and an UpsertMultiple that names an existing and a new row twice
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
@@ -37,6 +37,7 @@ const site = () => ({
         options: [
           { value: 1, label: 'Active', state: 0 },
           { value: 2, label: 'Inactive', state: 1 },
+          { value: 3, label: 'Waiting', state: 0 },
         ],
       },
     }),
@@ -90,37 +91,37 @@ const sdkEntity = (attributes) => ({
     Object.entries(attributes).map(([name, value]) => [name, STATE[name] ? { $type: STATE[name], value } : value]),
   ),
 });
+const sdkUpdateMultiple = (store, entries) => {
+  const { systemuserid: userId } = store.state.tables.systemuser.find(
+    (row) => String(row.applicationid ?? '').toLowerCase() === ADMIN,
+  );
+  return dispatchSdkCall({
+    store,
+    profile: {
+      userId,
+      evidence: 'Invented fixture',
+      grants: [{ entity: 'x_item', operations: ['read', 'update'] }],
+      bulkTables: [
+        { entity: 'x_item', tableType: 'standard', evidence: 'Invented fixture', messages: ['UpdateMultiple'] },
+      ],
+    },
+    message: {
+      userId,
+      method: 'UpdateMultiple',
+      arguments: [{ $type: 'EntityCollection', entityName: 'x_item', entities: entries.map(sdkEntity) }],
+    },
+  });
+};
 test('IOrganizationService in a PostOperation step on another table: the same row is left', async (t) => {
   for (const [what, entries, expected] of RECORDED) {
     const f = await readFixture(t, site());
-    const user = f.store.state.tables.systemuser.find((row) => String(row.applicationid ?? '').toLowerCase() === ADMIN);
     let ran = 0;
     const handlers = new Map([
       [
         STEP,
         () => {
           ran++;
-          dispatchSdkCall({
-            store: f.store,
-            profile: {
-              userId: user.systemuserid,
-              evidence: 'Invented fixture',
-              grants: [{ entity: 'x_item', operations: ['read', 'update'] }],
-              bulkTables: [
-                {
-                  entity: 'x_item',
-                  tableType: 'standard',
-                  evidence: 'Invented fixture',
-                  messages: ['UpdateMultiple'],
-                },
-              ],
-            },
-            message: {
-              userId: user.systemuserid,
-              method: 'UpdateMultiple',
-              arguments: [{ $type: 'EntityCollection', entityName: 'x_item', entities: entries.map(sdkEntity) }],
-            },
-          });
+          sdkUpdateMultiple(f.store, entries);
         },
       ],
     ]);
@@ -150,23 +151,24 @@ test('IOrganizationService in a PostOperation step on another table: the same ro
   }
 });
 
+const option = (value) => valueEl('a:OptionSetValue', `<a:Value>${value}</a:Value>`);
+const soapEntity = (entry) =>
+  `<a:Entity><a:Attributes>${Object.entries(entry)
+    .map(([name, value]) => pair(name, STATE[name] ? option(value) : str(value)))
+    .join('')}</a:Attributes><a:Id>${ITEM}</a:Id><a:LogicalName>x_item</a:LogicalName></a:Entity>`;
+const soapUpdateMultiple = (client, entries) => {
+  const targets = valueEl(
+    'a:EntityCollection',
+    `<a:Entities>${entries.map(soapEntity).join('')}</a:Entities><a:EntityName>x_item</a:EntityName>`,
+  );
+  return client.soap('Execute', execute('OrganizationRequest', 'UpdateMultiple', [pair('Targets', targets)]));
+};
+
 // @test-kind contract: a SOAP UpdateMultiple runs the Web API message, so the recorded rule applies to it
 test('SOAP: the same row is left', async (t) => {
-  const option = (value) => valueEl('a:OptionSetValue', `<a:Value>${value}</a:Value>`);
-  const entity = (entry) =>
-    `<a:Entity><a:Attributes>${Object.entries(entry)
-      .map(([name, value]) => pair(name, STATE[name] ? option(value) : str(value)))
-      .join('')}</a:Attributes><a:Id>${ITEM}</a:Id><a:LogicalName>x_item</a:LogicalName></a:Entity>`;
   for (const [what, entries, expected] of RECORDED) {
     const client = await start(t);
-    const targets = valueEl(
-      'a:EntityCollection',
-      `<a:Entities>${entries.map(entity).join('')}</a:Entities><a:EntityName>x_item</a:EntityName>`,
-    );
-    const answer = await client.soap(
-      'Execute',
-      execute('OrganizationRequest', 'UpdateMultiple', [pair('Targets', targets)]),
-    );
+    const answer = await soapUpdateMultiple(client, entries);
     assert.equal(answer.status, 200, `${what}: ${answer.text}`);
     assert.deepEqual(stored(client.rows('x_item')), expected, what);
   }
@@ -261,10 +263,11 @@ const WRONG_STATUS = [
   `2 is not a valid status code for state code x_itemState.Active on x_item with Id ${ITEM}.`,
 ];
 
-test('one state column in the last entry is checked against the stored state, and a statecode fails', async (t) => {
+test('a reason alone in the last entry has the first reason checked against the stored state, and a statecode fails', async (t) => {
   for (const [entries, expected] of [
     [[{ x_name: 'first' }, { statuscode: 2 }], WRONG_STATUS],
     [[{ statecode: 1, statuscode: 2 }, { statuscode: 2 }], WRONG_STATUS],
+    [[{ statecode: 1, statuscode: 2 }, { statuscode: 1 }], WRONG_STATUS],
     [[{ statuscode: 2 }], WRONG_STATUS],
     [[{ x_name: 'first' }, { statecode: 1 }], NO_STATE],
     [
@@ -285,12 +288,43 @@ test('one state column in the last entry is checked against the stored state, an
   }
 });
 
-// @test-kind unproven: these mixtures of one and two state columns were not recorded; they follow the rule that explains the recorded ones, by which only the last entry sets the state, and the diagnostics list names what is dropped
+const LATE_REASON = [{ statecode: 1, statuscode: 2 }, { statuscode: 1 }];
+
+// @test-kind contract: IOrganizationService and SOAP run the Web API message, so the recorded refusal applies to them
+test('IOrganizationService and SOAP refuse the first reason too', async (t) => {
+  const f = await readFixture(t, site());
+  assert.throws(() => sdkUpdateMultiple(f.store, LATE_REASON), { message: WRONG_STATUS[2] });
+  assert.deepEqual(stored(f.store.state.tables.x_item), ['before', 0, 1]);
+
+  const client = await start(t);
+  const answer = await soapUpdateMultiple(client, LATE_REASON);
+  assert.equal(answer.status, 500);
+  assert.ok(answer.text.includes(WRONG_STATUS[2]), answer.text);
+  assert.deepEqual(stored(client.rows('x_item')), ['before', 0, 1]);
+});
+
+// @test-kind contract: a table's reasons may be declared by its Solution metadata only
+test('the first reason is checked where only the metadata declares the state columns', async (t) => {
+  const { store } = await readFixture(t, site());
+  const { statecode, statuscode, ...plain } = store.state.mappings.x_item.fields;
+  store.state.mappings.x_item.fields = plain;
+  const targets = LATE_REASON.map(sdkEntity);
+  const metadata = () => ({ statecode, statuscode });
+  const request = { store, entity: 'x_item', operation: 'updatemultiple', identity: { admin: true }, authorize() {} };
+  assert.throws(() => executeBulkRecords({ ...request, targets, metadata }), {
+    status: 400,
+    message: WRONG_STATUS[2],
+  });
+});
+
+// @test-kind unproven: these mixtures of one and two state columns were not recorded; they follow the rule that explains the recorded ones, by which a statecode in the last entry sets the state and a reason alone there leaves the first reason, and the diagnostics list names what is dropped
 test('the last entry sets the state where an earlier entry has another set of state columns', async (t) => {
   for (const [entries, expected, ignored] of [
+    [[{ statecode: 1 }, { statuscode: 3 }], [0, 3], ['statecode']],
+    [[{ statuscode: 3 }, { statuscode: 1 }], [0, 3], ['statuscode']],
     [
-      [{ statecode: 1, statuscode: 2 }, { statuscode: 1 }],
-      [0, 1],
+      [{ statecode: 0, statuscode: 3 }, { statuscode: 1 }],
+      [0, 3],
       ['statecode', 'statuscode'],
     ],
     [[{ statecode: 1 }, { statecode: 0, statuscode: 1 }], [0, 1], ['statecode']],

@@ -1,0 +1,4273 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "liquid-render",
+  "suite": "upstream-text-output",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "A request parameter holding quotation marks, markup and an ampersand, the same percent-encoded, and a plain a&b, printed through url_decode and other filters, after an assignment, a split, a capture, as a filter argument, in cycle, tablerow and include, with default HTML encoding on: where the page receives encoded text and where raw text. One recorded request per expression. And a tag whose quotation mark is not closed. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-text-output-a",
+      "sha256": "fe4ee774416e26e9dc41037eaee85d80e2dafa966c7e87df2ce85d077aaa65d6",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-text-output-b",
+      "sha256": "4333ae2b1720fbf4301e93e2dc142c2e70d81999c482a3d9f2a98e2f6272ab08",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "L0-plain:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L0-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L0-plain:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L0-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E&quot;x&quot;&amp;&#39;y&#39;%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L0-plain:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L0-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-append:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | append: '' }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-append"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-append:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | append: '' }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-append"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-append:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | append: '' }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-append"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-assigned-json:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign x = params.q | url_decode %}{{ x | json }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-assigned-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-assigned-json:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign x = params.q | url_decode %}{{ x | json }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-assigned-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-assigned-json:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign x = params.q | url_decode %}{{ x | json }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-assigned-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-assigned:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign x = params.q | url_decode %}{{ x }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-assigned"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-assigned:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign x = params.q | url_decode %}{{ x }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-assigned"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-assigned:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign x = params.q | url_decode %}{{ x }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-assigned"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-decode:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-decode"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-decode:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-decode"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-decode:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-decode"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-default:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | default: 'x' }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-default"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-default:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | default: 'x' }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-default"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-default:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | default: 'x' }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-default"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-escape-first:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | escape | url_decode }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-escape-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-escape-first:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | escape | url_decode }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-escape-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-escape-first:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | escape | url_decode }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-escape-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-escape:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | escape }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-escape"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-escape:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | escape }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-escape"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&lt;b&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/b&gt;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-escape:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | escape }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-escape"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-json:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | json }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-json:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | json }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-json:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | json }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-plain-json:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | json }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-plain-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-plain-json:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | json }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-plain-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E&quot;x&quot;&amp;&#39;y&#39;%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-plain-json:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | json }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-plain-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-strip-html:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | strip_html }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-strip-html"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-strip-html:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | strip_html }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-strip-html"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;x&quot;&amp;&#39;y&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-strip-html:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | strip_html }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-strip-html"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-twice:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | url_decode }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-twice"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-twice:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | url_decode }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-twice"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-twice:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | url_decode }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-twice"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-upcase:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | upcase }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L1-upcase"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&QUOT;&LT;&AMP;&#39;|TAIL"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-upcase:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | upcase }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L1-upcase"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<B>&QUOT;X&QUOT;&AMP;&#39;Y&#39;</B>|TAIL"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L1-upcase:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | url_decode | upcase }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L1-upcase"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "A&AMP;B|C"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-assigned:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% cycle a %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L10-assigned"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-assigned:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% cycle a %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L10-assigned"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-assigned:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% cycle a %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L10-assigned"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-decoded:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q | url_decode %}{% cycle a %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L10-decoded"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-decoded:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q | url_decode %}{% cycle a %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L10-decoded"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-decoded:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q | url_decode %}{% cycle a %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L10-decoded"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-two:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% cycle params.q, 'z' %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L10-two"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-two:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% cycle params.q, 'z' %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L10-two"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10-two:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% cycle params.q, 'z' %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L10-two"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% cycle params.q %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L10"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% cycle params.q %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L10"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L10:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% cycle params.q %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L10"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L13-join:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'x-y' | split: '-' | join: params.q }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L13-join"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x\"<&'|taily"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L13-join:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'x-y' | split: '-' | join: params.q }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L13-join"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x%3Cb%3E\"x\"&'y'%3C/b%3E|taily"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L13-join:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'x-y' | split: '-' | join: params.q }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L13-join"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "xa&b|cy"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L13-prepend:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'x' | prepend: params.q }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L13-prepend"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tailx"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L13-prepend:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'x' | prepend: params.q }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L13-prepend"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E|tailx"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L13-prepend:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'x' | prepend: params.q }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L13-prepend"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|cx"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L14-append:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{{ 'x' | append: a }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L14-append"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L14-append:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{{ 'x' | append: a }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L14-append"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x%3Cb%3E&quot;x&quot;&amp;&#39;y&#39;%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L14-append:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{{ 'x' | append: a }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L14-append"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "xa&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L14-include:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% include 'ctso_up_part' given: a %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L14-include"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[\"<&'|tail|]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L14-include:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% include 'ctso_up_part' given: a %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L14-include"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[%3Cb%3E\"x\"&'y'%3C/b%3E|tail|]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L14-include:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% include 'ctso_up_part' given: a %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L14-include"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[a&b|c|]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-capture:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{% capture c %}{{ s }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L15-capture"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-capture:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{% capture c %}{{ s }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L15-capture"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-capture:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{% capture c %}{{ s }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L15-capture"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "xa&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-json:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s | json }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L15-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-json:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s | json }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L15-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-json:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s | json }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L15-json"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "xa&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-plain:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L15-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-plain:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L15-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-plain:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L15-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "xa&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-strip:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s | strip }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L15-strip"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-strip:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s | strip }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L15-strip"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "x%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L15-strip:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign s = 'x' | append: params.q %}{{ s | strip }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L15-strip"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "xa&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L16-plain:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L16-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L16-plain:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L16-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L16-plain:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L16-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L16:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c | strip }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L16"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L16:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c | strip }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L16"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L16:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% capture c %}{{ a }}{% endcapture %}{{ c | strip }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L16"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L17:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign p = params.q | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L17"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L17:one",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign p = params.q | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "a&b",
+          "c": "L17"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L17:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign p = params.q | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L17"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E\"x\"&'y'%3C/b%3E"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L17:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign p = params.q | split: '|' %}{% capture c %}{{ p[0] }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L17"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L18-plain:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ request.url | split: '?' | last }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L18-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "q=&quot;&lt;%26%27|tail&amp;c=L18-plain"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L18-plain:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ request.url | split: '?' | last }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L18-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "q=%253Cb%253E&quot;x&quot;%26%27y%27%253C%2Fb%253E|tail&amp;c=L18-plain"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L18-plain:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ request.url | split: '?' | last }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L18-plain"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "q=a%26b|c&amp;c=L18-plain"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L18:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ request.url | url_decode | split: '?' | last }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L18"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "q=&quot;&lt;&'|tail&amp;c=L18"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L18:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ request.url | url_decode | split: '?' | last }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L18"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "q=%3Cb%3E&quot;x&quot;&'y'%3C/b%3E|tail&amp;c=L18"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L18:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ request.url | url_decode | split: '?' | last }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L18"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "q=a&b|c&amp;c=L18"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L19:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% for c in a %}{{ c }}{% endfor %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L19"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L19:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% for c in a %}{{ c }}{% endfor %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L19"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E&quot;x&quot;&amp;&#39;y&#39;%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L19:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{% for c in a %}{{ c }}{% endfor %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L19"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L20-given:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% include 'ctso_up_part' given: params.q %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L20-given"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[\"<&'|tail|]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L20-given:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% include 'ctso_up_part' given: params.q %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L20-given"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[%3Cb%3E\"x\"&'y'%3C/b%3E|tail|]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L20-given:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% include 'ctso_up_part' given: params.q %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L20-given"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[a&b|c|]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L20:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% include 'ctso_up_part' with params.q %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L20"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[|\"",
+          "P": "|l]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L20:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% include 'ctso_up_part' with params.q %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L20"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[|%",
+          "P": "|l]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L20:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% include 'ctso_up_part' with params.q %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L20"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "P[|a",
+          "P": "|c]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L21-now:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'now' | date: params.q | size }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L21-now"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "Liquid error: Cannot find a matching quote character for the character '\"'."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L21-now:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'now' | date: params.q | size }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L21-now"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "19"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L21-now:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ 'now' | date: params.q | size }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L21-now"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "5"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L21:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | date: params.q }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L21"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L21:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | date: params.q }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L21"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "%3Cb%3E&quot;x&quot;&amp;&#39;y&#39;%3C/b%3E|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L21:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{{ params.q | date: params.q }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L21"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L2:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{{ a | url_decode }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L2"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L2:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{{ a | url_decode }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L2"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L2:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign a = params.q %}{{ a | url_decode }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L2"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-dot-first:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{{ d.first }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L3-dot-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-dot-first:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{{ d.first }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L3-dot-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-dot-first:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{{ d.first }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L3-dot-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-first:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{{ d | first }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L3-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&'"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-first:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{{ d | first }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L3-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-first:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{{ d | first }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L3-first"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-loop:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{% for x in d %}{{ x }};{% endfor %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L3-loop"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "\"<&';tail;"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-loop:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{% for x in d %}{{ x }};{% endfor %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L3-loop"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>\"x\"&'y'</b>;tail;"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L3-loop:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{% for x in d %}{{ x }};{% endfor %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L3-loop"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&b;c;"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L4:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{% if d[0] == 'a&b' %}raw{% endif %}{% if d[0] == 'a&amp;b' %}once{% endif %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L4"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L4:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{% if d[0] == 'a&b' %}raw{% endif %}{% if d[0] == 'a&amp;b' %}once{% endif %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L4"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L4:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign d = params.q | url_decode | split: '|' %}{% if d[0] == 'a&b' %}raw{% endif %}{% if d[0] == 'a&amp;b' %}once{% endif %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L4"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "raw"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-capture:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% capture c %}{{ params.q | url_decode }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L5-capture"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "&quot;&lt;&amp;&#39;|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-capture:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% capture c %}{{ params.q | url_decode }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L5-capture"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "<b>&quot;x&quot;&amp;&#39;y&#39;</b>|tail"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-capture:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% capture c %}{{ params.q | url_decode }}{% endcapture %}{{ c }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L5-capture"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "a&amp;b|c"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-fetchxml-direct:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ params.q }}\" /></filter></entity></fetch>{% endfetchxml %}{{ r.results.entities.size }} XML{{ r.xml }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L5-fetchxml-direct"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "0 XML<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"eq\" value=\"&quot;&lt;&amp;'|tail\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-fetchxml-direct:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ params.q }}\" /></filter></entity></fetch>{% endfetchxml %}{{ r.results.entities.size }} XML{{ r.xml }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L5-fetchxml-direct"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "0 XML<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"eq\" value=\"%3Cb%3E&quot;x&quot;&amp;'y'%3C/b%3E|tail\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-fetchxml-direct:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ params.q }}\" /></filter></entity></fetch>{% endfetchxml %}{{ r.results.entities.size }} XML{{ r.xml }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L5-fetchxml-direct"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "0 XML<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"eq\" value=\"a&amp;b|c\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-fetchxml:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ params.q | url_decode }}\" /></filter></entity></fetch>{% endfetchxml %}{{ r.results.entities.size }} XML{{ r.xml }}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L5-fetchxml"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "0 XML<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"eq\" value=\"&quot;&lt;&amp;'|tail\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-fetchxml:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ params.q | url_decode }}\" /></filter></entity></fetch>{% endfetchxml %}{{ r.results.entities.size }} XML{{ r.xml }}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L5-fetchxml"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "Liquid error: '<', hexadecimal value 0x3C, is an invalid attribute character. Line 1, position 129. XML"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L5-fetchxml:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ params.q | url_decode }}\" /></filter></entity></fetch>{% endfetchxml %}{{ r.results.entities.size }} XML{{ r.xml }}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L5-fetchxml"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "0 XML<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"eq\" value=\"a&amp;b|c\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L9-assigned-size:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign r = request.params %}{% assign n = 0 %}{% for p in r %}{% if p[0] == null %}{% assign n = 1 %}{% endif %}{% endfor %}{% if n == 1 %}empty items{% endif %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L9-assigned-size"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "empty items"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L9-assigned-size:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign r = request.params %}{% assign n = 0 %}{% for p in r %}{% if p[0] == null %}{% assign n = 1 %}{% endif %}{% endfor %}{% if n == 1 %}empty items{% endif %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L9-assigned-size"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "empty items"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L9-assigned-size:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% assign r = request.params %}{% assign n = 0 %}{% for p in r %}{% if p[0] == null %}{% assign n = 1 %}{% endif %}{% endfor %}{% if n == 1 %}empty items{% endif %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L9-assigned-size"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "empty items"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L9-tablerow:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% tablerow p in request.params %}{{ p[0] }}{% endtablerow %}]",
+        "query": {
+          "q": "\"<&'|tail",
+          "c": "L9-tablerow"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "Liquid error: The given key was not present in the dictionary."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L9-tablerow:percent",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% tablerow p in request.params %}{{ p[0] }}{% endtablerow %}]",
+        "query": {
+          "q": "%3Cb%3E\"x\"&'y'%3C/b%3E|tail",
+          "c": "L9-tablerow"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "Liquid error: The given key was not present in the dictionary."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "L9-tablerow:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "T1[{% tablerow p in request.params %}{{ p[0] }}{% endtablerow %}]",
+        "query": {
+          "q": "a&b|c",
+          "c": "L9-tablerow"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "T1": "Liquid error: The given key was not present in the dictionary."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "unclosed",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-unclosed",
+        "source": "BEFORE[one] {% assign x = 'a' %}IF[{% if x == 'a %}one{% endif %}] TEXT[it's here] AFTER[two]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "BEFORE[one] IF[] TEXT[it's here] AFTER[two]"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}
