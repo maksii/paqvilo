@@ -263,6 +263,9 @@ profiles:
   header, `MIRAGE_PORTAL_ORIGIN` is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself.
   `MIRAGE_DATAVERSE_ORIGIN`, `MIRAGE_TENANT_ID` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false`
   to omit `MIRAGE_CSRF` from the child environment. The process still runs as trusted local code.
+- With [Azure SDK endpoints](azure-sdk-endpoints.md) on, the child also gets `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and
+  `MIRAGE_SERVICEBUS_CONNECTION_STRING`. `${storageConnectionString}` and `${serviceBusConnectionString}` place them in
+  `env` or `environmentVariables`. Mirage masks them like the client secret.
 - `entraAuthority: local` requires the local Dataverse API and redirects CLR Entra requests to it. Only a service
   selecting a seeded confidential application through `clientId` receives `MIRAGE_CLIENT_ID` and `MIRAGE_CLIENT_SECRET`.
   Mirage generates a secret per service, keeps its verifier in memory and removes it when the group stops.

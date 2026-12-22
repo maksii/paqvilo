@@ -1,0 +1,139 @@
+# Azure SDK endpoints
+
+A runtime can open loopback endpoints for Blob, Queue and Table Storage and for Service Bus. Companion processes, such
+as Azure Functions or worker services, then use the unmodified Azure SDK clients. The endpoints share their data with
+local flows, web hooks and the [message bus](messaging-and-outbox.md). They need no Docker, Azurite or emulator and never
+contact Azure. They are off by default.
+
+## Turn them on
+
+```yaml
+defaults:
+  mirage:
+    providers:
+      azureEndpoints: true
+      messaging:
+        local:
+          kind: local-queue
+          queues:
+            orders: { maxDeliveryCount: 5 }
+          topics:
+            events:
+              subscriptions:
+                billing: { filters: [{ to: billing }] }
+                audit: {}
+```
+
+A standalone project uses `providers` at its root. Both Power Pages and standalone runtimes support the setting. Portals
+that share an organization share one set of endpoints.
+
+| Key under `providers.azureEndpoints`              | Meaning                                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `key`                                             | `generated` (default) or `development`, the public keys of the Azure emulators. A literal key is refused.          |
+| `storage`                                         | `false` turns the three storage endpoints off. `true` or an object keeps them on.                                  |
+| `storage.account`                                 | Account name. Default: the account of your Azure connections when they agree on one, otherwise `devstoreaccount1`. |
+| `storage.provider`                                | [Storage provider](storage-providers.md) for containers without a connection. Default `local`.                     |
+| `storage.blobPort`, `.queuePort` and `.tablePort` | Fixed ports. `0` (default) picks a free port at each start.                                                        |
+| `serviceBus`                                      | `false` turns the Service Bus endpoint off. `true` or an object keeps it on.                                       |
+| `serviceBus.port`                                 | Fixed AMQP port. `0` (default) picks a free port at each start.                                                    |
+
+Every listener binds to `127.0.0.1`. A port that is in use stops the start with a clear message.
+
+## Connection strings
+
+```text
+DefaultEndpointsProtocol=http;AccountName=<account>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:<port>/<account>;QueueEndpoint=http://127.0.0.1:<port>/<account>;TableEndpoint=http://127.0.0.1:<port>/<account>;
+Endpoint=sb://127.0.0.1:<port>;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=<key>;UseDevelopmentEmulator=true;
+```
+
+`UseDevelopmentEmulator=true` makes the Service Bus client use plain AMQP, as it does for Microsoft's emulator.
+
+| Reader                 | Where                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Companion service      | `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and `MIRAGE_SERVICEBUS_CONNECTION_STRING`, always set when the endpoints are on     |
+| Companion `env`        | `${storageConnectionString}` and `${serviceBusConnectionString}`, for example `ORDERS_STORAGE: '${storageConnectionString}'` |
+| Tests                  | `azureEndpoints.connectionStrings()` on the object that `createSimulator` returns                                            |
+| Any other process      | Set `key: development` and fixed ports, then write the string into that process's local settings                             |
+| `GET /_sim/api/status` | `providers.azureEndpoints` lists endpoints, accounts, entities and both strings with the keys replaced by `[redacted]`       |
+
+Generated keys are created once per state directory, in `azure-endpoints/keys.json`, readable by you only. Delete the
+file while the runtime is stopped to get new keys. The `development` keys are public: any local process can use them.
+
+```csharp
+var blobs = new BlobServiceClient(Environment.GetEnvironmentVariable("MIRAGE_AZURE_STORAGE_CONNECTION_STRING"));
+await using var bus = new ServiceBusClient(Environment.GetEnvironmentVariable("MIRAGE_SERVICEBUS_CONNECTION_STRING"));
+await bus.CreateSender("events").SendMessageAsync(new ServiceBusMessage("paid") { To = "billing" });
+```
+
+## State
+
+Blob bytes live in the storage provider. Queue messages, table rows, Service Bus messages, container properties and
+index tags live in the runtime state. With a state file everything survives a restart. **Reset** clears all of it and
+keeps the keys. A runtime without a state file keeps data and keys in memory.
+
+## What works
+
+| Service     | Supported                                                                                                                                                                                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blob        | Containers: create, exists, properties, metadata, list, delete. Block blobs: upload, staged blocks, ranged download, properties, HTTP headers, metadata, list with prefix and delimiter, delete. Index tags: on upload, set, get, find, and as a condition. ETag and date conditions. |
+| Queue       | Queues: create, metadata, list, delete. Messages: send, peek, receive, update, delete, clear, visibility timeout and time to live.                                                                                                                                                    |
+| Table       | Tables: create, list, delete. Entities: insert, merge, replace, upsert, delete, get, `$filter`, `$select`, `$top`, continuation and entity group transactions.                                                                                                                        |
+| Service Bus | Queues, topics, subscriptions with correlation filters and dead-letter queues. Send, batch, schedule, cancel, peek, peek-lock, receive-and-delete, prefetch, complete, abandon, defer, dead-letter, lock renewal, time to live, duplicate detection and the SDK's processor.          |
+| Sign-in     | Storage: Shared Key, account SAS and service SAS. Service Bus: SAS tokens through `$cbs` and SASL PLAIN.                                                                                                                                                                              |
+
+Status codes, error codes, dead-letter reasons and lock rules follow results recorded from Azure with the .NET clients on
+22 December 2026. The recording covers the cases in the tests, not every request.
+
+## Service Bus entities
+
+Declare queues and topics under a `local-queue` provider. An undeclared name answers `MessagingEntityNotFound`, except a
+queue that `providers.messaging.endpoints` maps or that already holds messages.
+
+| Key                                                   | Meaning                                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `queues.<name>`, `topics.<name>.subscriptions.<name>` | `{}` takes every default.                                                                                    |
+| `maxDeliveryCount`                                    | 1–2000, default 10. The next failed delivery moves the message to the dead-letter queue.                     |
+| `lockDurationMs`                                      | 1000–300000. Default: the provider's `lockDurationMs`, 60 s.                                                 |
+| `deadLetterOnExpiration`                              | `true` moves expired messages to the dead-letter queue. Otherwise they are removed.                          |
+| `duplicateDetection`                                  | On a queue or topic. `true` drops a message whose ID the entity already holds.                               |
+| `filters`                                             | 1–100 correlation filters on a subscription. One match is enough. Without filters it receives every message. |
+
+A filter compares `to`, `label` (the subject), `correlationId`, `messageId`, `replyTo`, `contentType` and `properties`.
+Every field it names must be equal, including letter case. A topic drops a message that no subscription matches.
+
+## Limits
+
+- Not simulated for storage: leases, snapshots, versions, soft delete, copy, append and page blobs, public access,
+  stored access policies, user delegation SAS, table SAS with key ranges, Entra sign-in and secondary endpoints. A
+  request for one of them is refused.
+- Not simulated for Service Bus: sessions, transactions, SQL filters and rule management, auto-forwarding, partitioned
+  entities, the administration client, AMQP over WebSockets, TLS and Entra sign-in. A message can have up to 256 KiB.
+- The Azure Functions host keeps blob leases in its `AzureWebJobsStorage` account, so that setting needs another store.
+  Your own bindings and clients can use these endpoints.
+- A blob name cannot have empty, `.` or `..` segments.
+- Tags are searchable at once. In Azure the index follows a moment later.
+- A deleted container, queue or table can be created again at once. Azure refuses this for a while.
+- Duplicate detection compares with the messages that the entity still holds. It has no time window.
+- Flow connectors keep their own documented limits, for example 4 MiB per file.
+
+## In-process broker
+
+Code in the same process can use the broker without a socket: `providers.messaging.broker` of the organization host,
+created by `mirage/lib/service-bus-broker.mjs`. It is internal and may change. SDK clients and this API see the same
+entities, messages and locks.
+
+| Method                                                                   | Result                                                                                                                                                 |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `publish(entity, message or messages)`                                   | Sends one message, or a list in one transaction.                                                                                                       |
+| `schedule(entity, message, time)`, `cancelScheduled(entity, ...numbers)` | Returns, or takes, sequence numbers.                                                                                                                   |
+| `receive(entity, { mode, maxMessages, waitMs })`                         | Messages of a queue, `<topic>/subscriptions/<name>` or its `/$deadletterqueue`. `mode` is `peekLock` or `receiveAndDelete`.                            |
+| `receiveDeferred(entity, numbers)`, `peek(entity, { max })`              | Deferred messages by number; messages without a lock.                                                                                                  |
+| `complete`, `abandon`, `defer`, `deadLetter`, `renewLock`                | Take a lock token. `deadLetter` accepts `{ reason, description, properties }`. A lost lock fails `MessageLockLost`; `abandon` returns `false` instead. |
+| `subscribe(entity, { mode, maxConcurrentCalls, handler })`               | Runs `handler(message, actions)`. A return completes the message and an error abandons it. Returns `{ close() }`.                                      |
+| `idle(entities)`, `whenIdle({ entities, timeoutMs })`                    | Whether no message is due, locked or in a handler. The default is every subscribed entity.                                                             |
+
+## Check with the SDKs
+
+`node --test mirage/test-sdk/azure-clients/gate.test.mjs` runs the .NET clients `Azure.Storage.Blobs`,
+`Azure.Data.Tables` and `Azure.Messaging.ServiceBus` against a real runtime, including a restart. It needs the .NET SDK.
+The Queue endpoint is checked with signed REST requests, not with an SDK client.

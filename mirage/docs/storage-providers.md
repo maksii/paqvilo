@@ -9,6 +9,7 @@ SharePoint documents) go through one small storage contract instead of the state
 | in-memory                   | `mirage/lib/storage-memory.mjs`     | Real implementation used in place of `local-disk` when a runtime has no state directory.     |
 | `azurite`                   | `mirage/lib/storage-azurite.mjs`    | Real Blob REST client for an Azurite you run; refuses non-loopback endpoints. Never started. |
 | `pack:<packId>/<name>`      | your pack's `storageProviders`      | Your implementation, checked by the shared contract suite.                                   |
+| Azure SDK clients           | [endpoints](azure-sdk-endpoints.md) | Loopback Blob, Queue and Table endpoints that serve these providers to other processes.      |
 | Azure Storage, other clouds | none                                | Refused: every endpoint must be loopback.                                                    |
 
 `mirage/lib/storage-provider.mjs` holds the contract (`ProviderError`, `validateKey`, `assertProvider`, `guardProvider`,

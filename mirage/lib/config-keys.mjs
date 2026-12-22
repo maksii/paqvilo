@@ -622,8 +622,9 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'providers',
     identity: true,
     pending: 'storage-provider.mjs, message-bus.mjs, outbox.mjs',
-    contract: 'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md',
-    doc: 'Storage routes, messaging providers and the outbox.',
+    contract:
+      'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md, mirage/docs/azure-sdk-endpoints.md',
+    doc: 'Storage routes, messaging providers, the outbox and the Azure SDK endpoints.',
     parse: providersParse,
   },
   canvas: {

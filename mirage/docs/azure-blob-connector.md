@@ -23,6 +23,7 @@ A standalone project uses `connections` at its root. The `storage` parameter nam
 of a configured loopback Azurite provider. The physical container comes from that provider's configuration.
 Objects live under `workflow-blobs/<account>/<container>/` with case-preserving encoded segments. This separates flow
 files from portal attachments, web files and Dataverse files. Connections using the same provider and pair share data.
+Processes can reach the same files with an Azure SDK client through the [Azure SDK endpoints](azure-sdk-endpoints.md).
 
 ## Use in a flow
 
