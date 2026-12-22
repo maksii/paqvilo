@@ -211,10 +211,11 @@ function finishPermissionQuery(context, permissionGranted, grantIds = []) {
   const permissionLinkCount = context.generatedNodes.size;
   if (context.normalizeQuery && permissionGranted && !(unscopedCreate && operation === 'create')) {
     if (forceScopedDistinct && !grantIds.some((grant) => (grant.scope ?? 'global') === 'global')) {
-      if (tree.attrs.distinct !== 'true')
+      if (/^(?:false|0)$/i.test(String(tree.attrs.distinct ?? '')))
         context.diagnostics.push({
           code: 'PERMISSION_QUERY_DISTINCT_FORCED',
-          message: 'The qualified scoped portal permission compiler selects DISTINCT for the secured query.',
+          message:
+            'The query says distinct="false", but the portal sends distinct="true" under a permission that is not Global.',
         });
       tree.attrs.distinct = 'true';
     } else if (

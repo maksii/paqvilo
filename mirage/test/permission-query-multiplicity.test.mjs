@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of permission joins, aliases and link budgets; a test with a recording carries its own tag
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
@@ -68,7 +69,8 @@ const api = { portalRequest: true, profile: 'webapi' };
 const xml = (distinct, link = '', aggregate = false) =>
   `<fetch ${distinct == null ? '' : `distinct="${distinct}"`} ${aggregate ? 'aggregate="true"' : ''}><entity name="item"><attribute name="itemid" ${aggregate ? 'aggregate="count" alias="total"' : ''}/>${link}</entity></fetch>`;
 
-test('the default Web API compiler deduplicates omitted DISTINCT across pages and preserves authored false and Global semantics', () => {
+// @test-kind observation: recorded live 2026-10-16 (authored distinct="false", aggregates and Global grants) and 2026-12-22 (omitted and authored true): a scoped portal read returns each row once whatever its query says
+test('the default Web API compiler returns a scoped row once across pages, whatever DISTINCT says, and keeps Global semantics', () => {
   const { store } = fixture(),
     identity = { contactId: 'person', roles: ['red', 'blue'] };
   store.setObserved(null);
@@ -92,16 +94,18 @@ test('the default Web API compiler deduplicates omitted DISTINCT across pages an
   assert.equal(ids.length, 3);
   assert.equal(new Set(ids).size, 3);
   const authored = store.fetchXml(xml('false'), identity, api);
-  assert.equal(authored.entities.length, 14);
-  assert.ok(
-    authored.permissionQuery.diagnostics.some((row) => row.code === 'PERMISSION_QUERY_DISTINCT_FALSE_UNQUALIFIED'),
+  assert.deepEqual(
+    authored.entities.map((row) => row.itemid),
+    ['i0', 'i1', 'i2'],
   );
+  assert.match(authored.xml, /distinct="true"/);
   store.state.permissions.push({ id: 'global', entity: 'item', scope: 'global', roles: ['red'], operations: ['read'] });
   const global = store.fetchXml(xml(null, '<link-entity name="detail" from="itemid" to="itemid"/>'), identity, api);
   assert.equal(global.entities.length, 10);
   assert.doesNotMatch(global.xml, /distinct="true"/);
 });
 
+// @test-kind observation: recorded live 2026-10-16: aggregates keep the join multiplicity a scoped read removes
 test('default scoped DISTINCT preserves projected tuples, aggregate inputs and bypass contracts', () => {
   const { store } = fixture(),
     identity = { contactId: 'person', roles: ['red', 'blue'] };
@@ -115,8 +119,8 @@ test('default scoped DISTINCT preserves projected tuples, aggregate inputs and b
     3,
     'Linked projections remain part of DISTINCT, rather than collapsing by root ID',
   );
-  const multiplicity = store.fetchXml(xml('false'), identity, api).entities.length;
-  assert.equal(multiplicity, 14, 'one row per qualifying membership path, not per root item');
+  // One row per qualifying membership path, not per root item.
+  const multiplicity = 14;
   for (const distinct of [null, 'false', 'true'])
     assert.deepEqual(store.fetchXml(xml(distinct, '', true), identity, api).entities, [{ total: multiplicity }]);
   for (const bypass of ['admin', 'permissive']) {

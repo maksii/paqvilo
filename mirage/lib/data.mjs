@@ -5939,6 +5939,62 @@ export class DataStore {
     }
     return navigates;
   }
+  /** The query the portal sends to Dataverse for a collection read of $select, $filter and $orderby. */
+  portalODataQuery(mapping, params, identity, options, compile = {}) {
+    const scalarParams = { ...params };
+    delete scalarParams.$count;
+    const resolveAttribute = (table, attribute) => {
+      const lookup = /^_(.+)_value$/.exec(attribute);
+      return lookup && fieldKind(this.fieldDefinition(table, attribute, options.metadata)) === 'lookup'
+        ? lookup[1]
+        : attribute;
+    };
+    // The scalar writer checks parsed paths. A slash in a quoted literal is part of its value.
+    return compileODataPermissionQuery(
+      authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute }),
+      {
+        permissions: this.portalPermissions ?? this.state.permissions,
+        identity,
+        mappings: this.state.mappings,
+        rules: this.rules.bind(this),
+        bypass: this.state.settings.permissionMode === 'permissive',
+        grantOrder: this.observed?.odataPermissionGrantOrder,
+        sameTableParentAnchor: this.observed?.odataSameTableParentAnchor,
+        globalGrantParentPaths: this.observed?.odataGlobalGrantParentPaths,
+        resolveAttribute,
+        columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
+        ...compile,
+      },
+    );
+  }
+  /** Whether a plug-in step sees the query of this portal collection read. */
+  observesPortalCollection(mapping, options) {
+    return (
+      this.state.settings.permissionMode !== 'permissive' &&
+      options.id == null &&
+      !options.skipPluginRead &&
+      Boolean(this.pluginPipeline) &&
+      this.pluginPipelineActive({
+        entity: mapping.logicalName,
+        operation: 'retrievemultiple',
+        bypassCustomPlugins: options.bypassCustomPlugins === true,
+        bypassStepIds: options.bypassStepIds,
+      })
+    );
+  }
+  /**
+   * The same query for a plug-in step of the default pipeline (recorded 2026-12-22, two runs: distinct="false" and the
+   * permission as a nested filter link of type "any"). Null for a read or a permission path without a recorded
+   * conversion: its steps get the query of the modeled pipeline.
+   */
+  observedODataQuery(mapping, params, identity, options) {
+    try {
+      return this.portalODataQuery(mapping, params, identity, options, { anyGrantOrder: true });
+    } catch (error) {
+      if (error instanceof DataError) return null;
+      throw error;
+    }
+  }
   queryRecords(entity, params = {}, identity = {}, paging, options = {}) {
     return drivePluginIo(this.queryRecordsSteps(entity, params, identity, paging, options));
   }
@@ -5968,13 +6024,15 @@ export class DataStore {
         : null;
     if (answered?.single === (options.id != null))
       return this.providerAnsweredQuery(entity, p, identity, paging, options, answered);
-    if (
+    const nativeOData = this.observed?.odataPermissionQueryPipeline === 'native-classic';
+    const scalarOData =
       options.portalRequest === true &&
       !identity.admin &&
-      this.observed?.odataPermissionQueryPipeline === 'native-classic' &&
       nativeScalarODataRead(p, paging, options) &&
-      !this.modeledODataNavigation(mapping, p)
-    ) {
+      (nativeOData || this.observesPortalCollection(mapping, options)) &&
+      !this.modeledODataNavigation(mapping, p);
+    const observedQuery = scalarOData && !nativeOData ? this.observedODataQuery(mapping, p, identity, options) : null;
+    if (scalarOData && (nativeOData || observedQuery)) {
       // The keyed route has already run Retrieve. Its scalar projection uses the local indexed row reader
       // without dispatching a second RetrieveMultiple or manufacturing a native collection query.
       if (
@@ -5987,30 +6045,7 @@ export class DataStore {
         Object.hasOwn(p, '$select')
       )
         return this.queryCore(entity, params, identity, paging, options);
-      const scalarParams = { ...p };
-      delete scalarParams.$count;
-      const resolveAttribute = (table, attribute) => {
-        const lookup = /^_(.+)_value$/.exec(attribute);
-        return lookup && fieldKind(this.fieldDefinition(table, attribute, options.metadata)) === 'lookup'
-          ? lookup[1]
-          : attribute;
-      };
-      // The scalar writer checks parsed paths. A slash in a quoted literal is part of its value.
-      const permissionQuery = compileODataPermissionQuery(
-        authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute }),
-        {
-          permissions: this.portalPermissions ?? this.state.permissions,
-          identity,
-          mappings: this.state.mappings,
-          rules: this.rules.bind(this),
-          bypass: this.state.settings.permissionMode === 'permissive',
-          grantOrder: this.observed.odataPermissionGrantOrder,
-          sameTableParentAnchor: this.observed.odataSameTableParentAnchor,
-          globalGrantParentPaths: this.observed.odataGlobalGrantParentPaths,
-          resolveAttribute,
-          columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
-        },
-      );
+      const permissionQuery = observedQuery ?? this.portalODataQuery(mapping, p, identity, options);
       const answer = yield* awaitPluginIo(
         this.executePermissionFetchXml(
           permissionQuery.xml,
@@ -8922,7 +8957,7 @@ export class DataStore {
       rules: this.rules.bind(this),
       bypass: this.state.settings.permissionMode === 'permissive',
       grantOrder: this.observed?.tablePermissionGrantOrder,
-      forceScopedDistinct: native,
+      forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native,
       ...this.liquidFetchPermissionOptions(options),
     });
@@ -9034,9 +9069,9 @@ export class DataStore {
               table: name,
             });
     }
-    // Scoped portal paths default to unique projected tuples in both lanes.
-    // Global Web API reads retain authored multiplicity; the qualified native
-    // profile additionally forces scoped DISTINCT when explicitly disabled.
+    // The portal runs every scoped read with distinct="true", also when the author wrote false: a subgrid, Liquid and the
+    // Web API returned a row once that two permission paths reach (recorded 2026-10-16 and 2026-12-22).
+    // A Web API read under a Global grant keeps the authored value (recorded 2026-10-16).
     const permissionQuery = compilePermissionFetchXml(xml, {
       permissions: this.portalPermissions ?? this.state.permissions,
       identity,
@@ -9047,11 +9082,13 @@ export class DataStore {
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultDistinct: true,
       defaultGlobalDistinct: options.profile !== 'webapi',
-      forceScopedDistinct: nativeAdmission,
+      forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission,
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
+    const forced = permissionQuery.diagnostics.find((entry) => entry.code === 'PERMISSION_QUERY_DISTINCT_FORCED');
+    if (forced) options.diagnostic?.({ ...forced, severity: 'info', table: entity });
     let result;
     try {
       result = yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
@@ -9079,29 +9116,6 @@ export class DataStore {
         options.diagnostic?.(diagnostic);
       }
       throw error;
-    }
-    if (
-      options.portalRequest &&
-      ['false', '0'].includes(parseFetchXml(permissionQuery.xml).attrs.distinct?.toLowerCase()) &&
-      permissionQuery.multiplicativePaths.length &&
-      !result.columns?.aggregate
-    ) {
-      const mapping = this.resolveMapping(entity);
-      const returnedRows = result.entities.length,
-        uniqueRootRows = new Set(result.entities.map((row) => row[mapping.idColumn])).size;
-      const diagnostic = {
-        code: 'PERMISSION_QUERY_ROW_MULTIPLICATION',
-        severity: 'info',
-        table: entity,
-        returnedRows,
-        uniqueRootRows,
-        additionalRows: returnedRows - uniqueRootRows,
-        generatedLinks: permissionQuery.permissionLinkCount,
-        grantPaths: permissionQuery.multiplicativePaths,
-        message: `Permission joins with distinct=false returned ${returnedRows} rows for ${uniqueRootRows} unique ${entity} roots.`,
-      };
-      permissionQuery.diagnostics.push(diagnostic);
-      options.diagnostic?.(diagnostic);
     }
     return options.portalRequest === true && options.profile !== 'webapi'
       ? Object.assign(result, {

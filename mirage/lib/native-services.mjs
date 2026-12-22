@@ -1911,9 +1911,15 @@ export function readDenied(context, entity) {
 
 function includeGridStateColumns(root, tableFields) {
   if (childNodes(root, 'all-attributes').length) return;
-  for (const name of ['statecode', 'statuscode'])
-    if (tableFields[name] && !childNodes(root, 'attribute').some((node) => node.attrs.name === name))
-      root.children.unshift({ name: 'attribute', attrs: { name }, children: [], text: '' });
+  const missing = ['statecode', 'statuscode'].filter(
+    (name) => tableFields[name] && !childNodes(root, 'attribute').some((node) => node.attrs.name === name),
+  );
+  // After the columns of the view, as a PreValidation step received them (recorded 2026-12-22, two runs).
+  root.children.splice(
+    root.children.findLastIndex((node) => node.name === 'attribute') + 1,
+    0,
+    ...missing.map((name) => ({ name: 'attribute', attrs: { name }, children: [], text: '' })),
+  );
 }
 
 /**

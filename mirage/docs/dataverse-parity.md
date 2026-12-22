@@ -163,11 +163,27 @@ Liquid query serialization supplies `mapping="logical"` and a default of `distin
 placing order elements before filters and permission filters before links. Generated XML uses CRLF and two-space
 indentation.
 
-A scoped read (any grant other than Global) supplies DISTINCT when the query omits it, in Liquid and the Web API, so
-overlapping permission paths add no duplicate rows and no identifier repeats across Web API pages. An explicit
-`distinct="false"` is kept and reports `PERMISSION_QUERY_DISTINCT_FALSE_UNQUALIFIED`. A Web API read under a Global
+A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
+portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
+duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
+`PERMISSION_QUERY_DISTINCT_FORCED`. Aggregates still count one row per permission path. A Web API read under a Global
 grant keeps the authored value, and omission there means false, so an authored join can return the root row once per
-joined row. A distinct query returns the primary key only when it selects it explicitly; select it when the caller needs
+joined row.
+
+| Case                                                                             | Basis                         |
+| -------------------------------------------------------------------------------- | ----------------------------- |
+| Parent scope through a many-to-many relationship, with a contact scope above it  | Recorded 2026-12-22, two runs |
+| Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API | Recorded 2026-10-16           |
+| Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
+
+A synchronous plug-in step on the read receives the query with the permission joins. For a subgrid that is a
+`FetchExpression` with the page, the view's columns and then `statecode` and `statuscode`. A portal OData read arrives
+as a `FetchExpression` too: `distinct="false"`, with the permission joins as `link-type="any"` inside the filter. Two
+details of the recorded queries are not reproduced. A live subgrid restricts to its parent row through a `link-entity` to
+the parent table, where Mirage uses a condition on the lookup. A live Liquid query has `count="5000"` and `page="1"`, which
+Mirage leaves out.
+
+A distinct query returns the primary key only when it selects it explicitly; select it when the caller needs
 the identity. Unqualified compiler callers retain explicit DISTINCT. For distinct nonaggregate queries, compiler-owned
 principal paths can be pruned during local evaluation to avoid Cartesian intermediate rows; the recorded XML and
 Dataverse join budget stay unchanged. Observer changes to principal predicates or additional conditions on generated
@@ -295,8 +311,8 @@ The profile compiles scoped Liquid and Web API FetchXML with `distinct="true"`, 
 of the tuple. Aggregate input rows still include permission-join multiplicity: a root collection and `count` need not
 have the same cardinality. Permission paths and their link-budget cost remain intact. A Global root grant retains
 authored DISTINCT, with omission meaning false for Web API queries. SDK/backend reads retain their separate authored
-query contract. The default profile already supplies DISTINCT when it is omitted, so selecting native-classic is not
-necessary merely for that; it changes additional authorization and admission behaviour.
+query contract. The default profile does the same ([default query shape](#default-query-shape)), so native-classic is not
+needed for that; it changes additional authorization and admission behaviour.
 
 The profile reserves explicitly aliased authored occurrences of each table when allocating generated permission aliases,
 including an authored link with a different alias. An unaliased authored link does not advance that permission-alias
