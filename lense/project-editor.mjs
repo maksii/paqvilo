@@ -13,6 +13,7 @@ import {
   siteWorkflowName,
   standaloneWorkflow,
   startupProfileWorkflows,
+  cataloguePortalSites,
   catalogueStartupProfiles,
 } from './project-workflows.mjs';
 
@@ -40,9 +41,39 @@ const cliTask = (label, workflow, matcher) => ({
   ...(workflow.background ? { isBackground: true, problemMatcher: matcher } : { problemMatcher: [] }),
 });
 
+/** The launch entries that attach the browser debugger to each development task. */
+function browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteRoots }) {
+  const products = [
+    { product: 'dev', port: 9222, targets: portalSites },
+    { product: 'mirage:dev', port: 9223, targets: sites },
+  ].filter(({ targets }) => targets.length || !sites.length);
+  return products.flatMap(({ product, port, targets }) =>
+    [null, ...targets].map((site) => {
+      const script = site ? `${siteWorkflowName(product, site)}:debug` : `${product}:debug`;
+      return {
+        name: label(script),
+        type: browser === 'msedge' ? 'msedge' : 'chrome',
+        request: 'attach',
+        port,
+        webRoot: siteRoots.get(site) ?? sourceRoot,
+        timeout: 60000,
+        preLaunchTask: label(script),
+        skipFiles: [
+          '**/bootstrap*.js',
+          '**/jquery*.js',
+          '**/preform*.bundle*.js',
+          '**/postform*.bundle*.js',
+          '**/*.min.js',
+        ],
+      };
+    }),
+  );
+}
+
 export function editorFiles({
   name,
   sites,
+  portalSites = sites,
   browser,
   sourceRoot,
   siteRoots = new Map(),
@@ -55,7 +86,7 @@ export function editorFiles({
   const prefix = name[0].toUpperCase() + name.slice(1);
   const label = (script) => `${prefix}: ${script}`;
   const workflows = {
-    ...developmentWorkflows({ sites, browser, config, startupProfiles }),
+    ...developmentWorkflows({ sites, portalSites, browser, config, startupProfiles }),
     ...startupProfileWorkflows({ sites, browser, config, startupProfiles }),
   };
   // Remove stale generated site tasks while keeping project-authored shortcuts.
@@ -75,28 +106,7 @@ export function editorFiles({
     tasks.push(
       cliTask(label(`mirage:dev (${file})`), standaloneWorkflow({ file, browser }), STANDALONE_PROBLEM_MATCHER),
     );
-  const configurations = [];
-  for (const product of ['dev', 'mirage:dev']) {
-    for (const site of [null, ...sites]) {
-      const script = site ? `${siteWorkflowName(product, site)}:debug` : `${product}:debug`;
-      configurations.push({
-        name: label(script),
-        type: browser === 'msedge' ? 'msedge' : 'chrome',
-        request: 'attach',
-        port: product === 'dev' ? 9222 : 9223,
-        webRoot: siteRoots.get(site) ?? sourceRoot,
-        timeout: 60000,
-        preLaunchTask: label(script),
-        skipFiles: [
-          '**/bootstrap*.js',
-          '**/jquery*.js',
-          '**/preform*.bundle*.js',
-          '**/postform*.bundle*.js',
-          '**/*.min.js',
-        ],
-      });
-    }
-  }
+  const configurations = browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteRoots });
   // Plug-ins run on the .NET Framework on Windows and on .NET on macOS and Linux; a project may be opened on any of them.
   const plugInDebuggers = { '.NET Framework': 'clr', '.NET (macOS, Linux)': 'coreclr' };
   configurations.push(
@@ -277,12 +287,14 @@ async function standaloneProjectFiles(target) {
     editorConfig,
   );
   const startupProfiles = catalogueStartupProfiles(catalogue);
+  const portalSites = cataloguePortalSites(catalogue);
   const standalone = workspaceOnly ? { files: [], warnings: [] } : await standaloneProjectFiles(target);
   const files = editorFiles({
     startupProfiles,
     standaloneProjects: standalone.files,
     name,
     sites: resolved.sites.map((site) => site.name),
+    portalSites,
     browser: catalogue.settings.values.PAQVILO_BROWSER ?? catalogue.root.browser.channel,
     sourceRoot: webRoot,
     siteRoots,
@@ -353,6 +365,7 @@ async function standaloneProjectFiles(target) {
     scriptChanges: developmentScriptDrift({
       scripts: manifest.scripts ?? {},
       sites: resolved.sites.map((site) => site.name),
+      portalSites,
       config: scriptConfig,
       startupProfiles,
       // A hand-written project keeps its own scripts: only commands that were generated are proposed for change.

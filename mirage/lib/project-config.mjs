@@ -32,8 +32,8 @@ import { readSigningKey } from './auth-token.mjs';
 
 const VERSIONS = [1, 2];
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
-// Structural project keys; every setting key is a row of config-keys.mjs (projectKeys()).
-const PROJECT_ONLY_KEYS = [
+/** Structural project keys; every setting key is a row of config-keys.mjs (projectKeys()). */
+export const PROJECT_ONLY_KEYS = [
   'version',
   'extends',
   'catalogue',
@@ -1274,7 +1274,7 @@ function validateModelDrivenTargets(settings, references) {
 
 // Catalogue paths (including personal settings and PAQVILO_REPO) resolve at the declaring file.
 // Only project settings cross this boundary, never the site's own project link.
-async function inheritedProjectSettings(raw, base) {
+async function inheritedProjectSettings(raw, base, processEnv) {
   if (raw.catalogue === undefined && raw.extends === undefined) {
     if (raw.site !== undefined) throw new Error('Project site requires catalogue or extends');
     return {};
@@ -1284,7 +1284,7 @@ async function inheritedProjectSettings(raw, base) {
   const file = raw.catalogue ?? raw.extends;
   if (typeof file !== 'string' || !file.trim()) throw new Error('Project catalogue must be a file path');
   const { loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
-  const catalogue = loadCatalogue({ config: path.resolve(base, file) });
+  const catalogue = loadCatalogue({ config: path.resolve(base, file) }, processEnv);
   const name =
     raw.site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
   if (typeof name !== 'string' || !Object.hasOwn(catalogue.sites, name))
@@ -1305,7 +1305,8 @@ async function inheritedProjectSettings(raw, base) {
 /**
  * `checkSources: false` resolves paths without reading them. `allowMissingSolutions` keeps that for the Solution folders
  * alone: a report lists a missing one as a finding instead of failing on the project file. `local` is the project's
- * local file as readProjectLocal answers it; its settings win over the project file's.
+ * local file as readProjectLocal answers it; its settings win over the project file's. `processEnv` is the environment
+ * a catalogue that the project extends is read with.
  */
 export async function resolveProjectConfig(raw, configFile, { local = null, ...options } = {}) {
   const absoluteConfig = path.resolve(configFile);
@@ -1335,7 +1336,11 @@ export async function resolveProjectConfig(raw, configFile, { local = null, ...o
   return { ...project, localFile: local.file };
 }
 
-async function resolveProject(raw, absoluteConfig, { checkSources = true, allowMissingSolutions = false }) {
+async function resolveProject(
+  raw,
+  absoluteConfig,
+  { checkSources = true, allowMissingSolutions = false, processEnv = process.env },
+) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Project configuration must be an object');
   if (!VERSIONS.includes(raw.version))
     throw new Error(`Project configuration version must be ${VERSIONS.join(' or ')}`);
@@ -1343,7 +1348,7 @@ async function resolveProject(raw, absoluteConfig, { checkSources = true, allowM
   const diagnostics = [];
   checkProjectConfigKeys(raw, diagnostics);
   const base = path.dirname(absoluteConfig);
-  const inherited = await inheritedProjectSettings(raw, base);
+  const inherited = await inheritedProjectSettings(raw, base, processEnv);
   const portalEntries = list(raw.portals, 'portals').map((entry, index) => normalizePortal(entry, index));
   const runtime = parseSetting('runtime', raw.runtime ?? inherited.runtime);
   assertRuntimeSettings(raw, portalEntries, runtime);

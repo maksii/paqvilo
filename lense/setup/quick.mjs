@@ -802,13 +802,22 @@ function renderStartedPreview({ state, esc, target, session, restartHint, preset
   );
 }
 
+function busyStep(operation, target, esc) {
+  const text = operation.step === 'stop' ? 'Stopping the preview…' : 'Starting the preview… this can take a minute.';
+  const own = operation.site === (target.project ? null : target.id);
+  const cancel =
+    operation.cancellable && own
+      ? '<div class="toolbar"><button type="button" class="button quiet" data-preview="stop">Cancel start</button></div>'
+      : '';
+  return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(text)}</p>${cancel}`;
+}
+
 function renderRunStep({ state, esc, target, session, operation, restartHint, previewError, checking, presets, apps }) {
   const live = liveRunStep(state, esc);
   if (live) return live;
   if (checking)
     return '<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>Checking whether your project is running…</p>';
-  if (operation?.state === 'running')
-    return `<p class="quick-busy" role="status"><span class="quick-spinner" aria-hidden="true"></span>${esc(operation.step === 'stop' ? 'Stopping the preview…' : 'Starting the preview… this can take a minute.')}</p>`;
+  if (operation?.state === 'running') return busyStep(operation, target, esc);
   // A failed start shows its reason without the startup log lines; the full message stays one click away.
   const failed = operationFailure(operation, target, esc);
   const error = previewError ? kitNotice(esc, previewError) : '';

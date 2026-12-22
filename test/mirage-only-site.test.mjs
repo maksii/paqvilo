@@ -10,6 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { renderTemplate } from '../lense/setup/templates.mjs';
 import { loadDevTargets, mirageOnlySite, loadCatalogue } from '../lense/config.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
+import { developmentScriptDrift, developmentWorkflows } from '../lense/project-workflows.mjs';
+import { inspectProjectAdoption } from '../lense/project-check.mjs';
+import { prepareProject } from '../lense/project-scaffold.mjs';
+import { refreshEditor } from '../lense/project-editor.mjs';
 import { tempDirSync } from './fixture.mjs';
 
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
@@ -139,4 +143,65 @@ test('audit --all skips a Mirage-only site as skipped and keeps the portal verdi
   assert.match(onlyAll.stdout, /is a model-driven Mirage site without a portal/);
   assert.equal(onlySite.status, 1);
   assert.equal(JSON.parse(onlySite.stdout).ok, false);
+});
+
+/** A generated project whose sites are the given ones; readiness and tasks are read from its files. */
+async function editorProject(t, sites) {
+  const root = tempDirSync('paqvilo-mirage-only-editor-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const directory = path.join(root, 'project');
+  await prepareProject(directory, { name: 'contoso', noPack: true });
+  fs.writeFileSync(path.join(directory, 'paqvilo.config.yml'), JSON.stringify({ sites }));
+  return directory;
+}
+const API_SITE = { mirage: { port: 0, runtime: { kind: 'dataverse-api' } } };
+const PORTAL_SITE = { source: 'portal', environments: { dev: 'https://portal.contoso.com' }, mirage: { port: 0 } };
+const names = (list) => list.map((item) => (item.label ?? item.name).replace('Contoso: ', ''));
+const lenseNames = (list) => names(list).filter((name) => /^dev(?::|$)/.test(name));
+
+test('editor tasks and readiness ask for no Lense command that a Mirage-only site refuses', async (t) => {
+  const directory = await editorProject(t, { api: API_SITE, portal: PORTAL_SITE });
+  await refreshEditor(directory, { processEnv: {} });
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(directory, '.vscode', file), 'utf8'));
+  const { tasks } = read('tasks.json'),
+    { configurations } = read('launch.json');
+  assert.equal(
+    lenseNames([...tasks, ...configurations]).some((name) => name.includes('api')),
+    false,
+  );
+  assert.ok(lenseNames(tasks).includes('dev:portal:debug'));
+  assert.ok(names(tasks).includes('mirage:dev:api:debug'));
+  assert.ok(names(configurations).includes('mirage:dev:api:debug'));
+  const drift = inspectProjectAdoption(directory, { processEnv: {} }).diagnostics.filter(
+    (item) => item.code === 'DEVELOPMENT_SCRIPT_DRIFT',
+  );
+  assert.equal(
+    drift.some((item) => /^dev:api/.test(item.script)),
+    false,
+  );
+});
+
+test('a project with Mirage-only sites has no Lense task at all', async (t) => {
+  const directory = await editorProject(t, { api: API_SITE });
+  await refreshEditor(directory, { processEnv: {} });
+  const tasks = JSON.parse(fs.readFileSync(path.join(directory, '.vscode', 'tasks.json'), 'utf8')).tasks;
+  const commands = tasks.filter((task) => task.type === 'process').map((task) => task.args.join(' '));
+  assert.equal(
+    commands.some((command) => /\blense dev\b/.test(command)),
+    false,
+  );
+  assert.ok(names(tasks).includes('mirage:dev:api'));
+});
+
+test('a generated Lense shortcut of a site that has become Mirage-only is advice, not an error', () => {
+  const sites = ['api', 'portal'];
+  const options = { sites, portalSites: ['portal'] };
+  const { args } = developmentWorkflows({ sites })['dev:api'];
+  const [change, ...more] = developmentScriptDrift({
+    ...options,
+    scripts: { 'dev:api': `paqvilo ${args.join(' ')}` },
+  }).filter((item) => item.name.startsWith('dev:api'));
+  assert.deepEqual(more, []);
+  assert.deepEqual([change.action, change.severity, change.custom], ['remove', 'warning', false]);
+  assert.match(change.reason, /runs in Mirage only/);
 });

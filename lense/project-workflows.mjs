@@ -1,3 +1,5 @@
+import { mirageOnlySite } from './config.mjs';
+
 /** Avoid collisions with project-wide picker/debug scripts without restricting site IDs. */
 export const siteWorkflowName = (product, site) =>
   ['pick', 'debug'].includes(site) ? `${product}:site:${site}:dev` : `${product}:${site}`;
@@ -29,6 +31,10 @@ export const catalogueStartupProfiles = (catalogue) =>
     Object.entries(catalogue.sites).map(([name, site]) => [name, Object.keys(site.mirage?.profiles ?? {})]),
   );
 
+/** The sites of a loaded catalogue that Lense can open: a site without a portal runs in Mirage only. */
+export const cataloguePortalSites = (catalogue) =>
+  Object.keys(catalogue.sites).filter((name) => !mirageOnlySite(catalogue.sites[name]));
+
 // On a site with startup profiles --profile names one of them, so the browser profile is chosen with --browser-profile.
 // A startup profile with the browser profile's own name keeps the shorter command, which starts that profile.
 const profileOption = (namespace, profile, targets, startupProfiles) =>
@@ -46,10 +52,21 @@ const commandStart = (namespace, config, browser) => [
   ...(browser === undefined ? [] : ['--browser', browser]),
 ];
 
-/** Shared CLI arguments for npm shortcuts and catalogue-derived editor development tasks. */
-export function developmentWorkflows({ sites, browser, config = './paqvilo.config.yml', startupProfiles = {} }) {
+/**
+ * Shared CLI arguments for npm shortcuts and catalogue-derived editor development tasks. `portalSites` are the sites
+ * that Lense can open; without one there is no Lense command.
+ */
+export function developmentWorkflows({
+  sites: all,
+  portalSites = all,
+  browser,
+  config = './paqvilo.config.yml',
+  startupProfiles = {},
+}) {
   const workflows = {};
   for (const { product, namespace, profile, port } of PRODUCTS) {
+    const sites = namespace === 'lense' ? portalSites : all;
+    if (!sites.length && all.length) continue;
     const common = (targets) => [
       ...commandStart(namespace, config, browser),
       profileOption(namespace, profile, targets, startupProfiles),
@@ -69,13 +86,21 @@ export function developmentWorkflows({ sites, browser, config = './paqvilo.confi
   return workflows;
 }
 
-/** One editor task for each Mirage startup profile; the profile chooses its own preset and preset mode. */
+/**
+ * One editor task for each Mirage startup profile; the profile chooses its own preset and preset mode. A profile whose
+ * task would have the name of another development task, such as `debug`, is named `<site>:profile:<profile>`.
+ */
 export function startupProfileWorkflows({ sites, browser, config = './paqvilo.config.yml', startupProfiles = {} }) {
   const { product, namespace, profile } = PRODUCTS[1];
+  const taken = developmentWorkflows({ sites });
+  const taskName = (site, id) => {
+    const name = siteWorkflowName(product, site);
+    return Object.hasOwn(taken, `${name}:${id}`) ? `${name}:profile:${id}` : `${name}:${id}`;
+  };
   return Object.fromEntries(
     sites.flatMap((site) =>
       (startupProfiles[site] ?? []).map((id) => [
-        `${siteWorkflowName(product, site)}:${id}`,
+        taskName(site, id),
         {
           args: [
             ...commandStart(namespace, config, browser),
@@ -162,8 +187,30 @@ function manualConfigDrift(workflows, scripts, generated) {
   return changes;
 }
 
-export function developmentScriptDrift({ scripts = {}, sites, config = './paqvilo.config.yml', startupProfiles = {} }) {
-  const workflows = developmentWorkflows({ sites, config, startupProfiles });
+/** An obsolete generated command; one that Lense refuses for a configured site is advice, not an error. */
+function removal(name, current, sites, workflows) {
+  const withoutPortal = Object.hasOwn(developmentWorkflows({ sites }), name) && !Object.hasOwn(workflows, name);
+  return {
+    action: 'remove',
+    name,
+    current,
+    reason: withoutPortal
+      ? 'Generated Lense shortcut has no portal to open: the site runs in Mirage only.'
+      : 'Generated shortcut targets a site no longer configured.',
+    custom: false,
+    requiresReview: false,
+    ...(withoutPortal ? { severity: 'warning' } : {}),
+  };
+}
+
+export function developmentScriptDrift({
+  scripts = {},
+  sites,
+  portalSites = sites,
+  config = './paqvilo.config.yml',
+  startupProfiles = {},
+}) {
+  const workflows = developmentWorkflows({ sites, portalSites, config, startupProfiles });
   const generated = generatedDevelopmentScripts(scripts, sites, ['./paqvilo.config.yml', config]),
     changes = [];
   if (scriptArgument(config) === null) return manualConfigDrift(workflows, scripts, generated);
@@ -194,14 +241,6 @@ export function developmentScriptDrift({ scripts = {}, sites, config = './paqvil
     }
   }
   for (const name of generated)
-    if (!Object.hasOwn(expected, name))
-      changes.push({
-        action: 'remove',
-        name,
-        current: scripts[name],
-        reason: 'Generated shortcut targets a site no longer configured.',
-        custom: false,
-        requiresReview: false,
-      });
+    if (!Object.hasOwn(expected, name)) changes.push(removal(name, scripts[name], sites, workflows));
   return changes;
 }

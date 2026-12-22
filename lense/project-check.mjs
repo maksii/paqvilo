@@ -14,7 +14,7 @@ import YAML from 'yaml';
 import { readLocalFileSync } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
 import { discoverSolutionTrees } from '../mirage/lib/solution-schema.mjs';
-import { developmentScriptDrift, catalogueStartupProfiles } from './project-workflows.mjs';
+import { cataloguePortalSites, developmentScriptDrift, catalogueStartupProfiles } from './project-workflows.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitMissing } from './git.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 
@@ -279,6 +279,7 @@ function checkDevelopmentScripts(target, config, processEnv, manifest, diagnosti
     for (const change of developmentScriptDrift({
       scripts: manifest.scripts,
       sites: Object.keys(catalogue.sites),
+      portalSites: cataloguePortalSites(catalogue),
       config: slash(config.startsWith('.') || path.isAbsolute(config) ? config : './' + config),
       startupProfiles: catalogueStartupProfiles(catalogue),
     }))
@@ -286,7 +287,7 @@ function checkDevelopmentScripts(target, config, processEnv, manifest, diagnosti
         code: 'DEVELOPMENT_SCRIPT_DRIFT',
         file: 'package.json',
         script: change.name,
-        severity: change.custom ? 'warning' : 'error',
+        severity: change.custom ? 'warning' : (change.severity ?? 'error'),
         action: `${change.action === 'remove' ? 'Remove the obsolete shortcut' : 'Review the proposed shortcut'} ${change.name}. ${change.reason}`,
         ...(change.proposed ? { proposed: change.proposed } : {}),
         requiresReview: change.requiresReview,

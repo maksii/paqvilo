@@ -132,11 +132,15 @@ actual test files under the project's browser-test folders, so empty pack folder
 before claiming successful browser coverage; only empty fixture folders skip. Nonempty exports use the runtime's
 importer, including enhanced and code-site layouts; invalid fixtures fail visibly.
 
+A site that runs [in Mirage only](configuration.md) has no Lense tasks, launch entries or shortcuts. `init --ready` reports
+an older generated Lense shortcut of such a site as a warning.
+
 A site with [startup profiles](../mirage/docs/data-packs.md#startup-profiles) reads `--profile` as one of them, so its
 `mirage:dev` tasks and shortcuts, and the `--portals all` ones, choose the browser profile with `--browser-profile
 mirage`. Each startup profile also gets a task `mirage:dev:<site>:<profile>`, which starts the profile with its own
-preset. A startup profile named `mirage` keeps `--profile mirage`, which starts it. Refresh and `init --ready` report
-older generated shortcuts as update proposals.
+preset. A profile whose task name is taken, such as `debug`, gets `mirage:dev:<site>:profile:debug`. A startup profile
+named `mirage` keeps `--profile mirage`, which starts it. Refresh and `init --ready` report older generated shortcuts
+as update proposals.
 
 Generated editor documents have a `paqvilo.scaffold` marker and content hash. Refresh replaces only untouched generated
 documents; edited files and alternatives remain protected. New npm development commands resolve their browser from

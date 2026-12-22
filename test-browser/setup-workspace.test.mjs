@@ -865,6 +865,65 @@ test('a preview poll during a Stop press cannot retarget the click to a differen
   assert.deepEqual((await submitted).postDataJSON(), { site: 'example', action: 'stop', pid: 101 });
 });
 
+test('Quick setup cancels a start that still runs, by keyboard', async (t) => {
+  const work = await temporary(t);
+  await prepareProject(work, { name: 'cancel-start', sites: ['example'], noPack: true });
+  const server = await startSetupServer({ directory: work, processEnv: {} });
+  t.resources.push(() => server.close());
+  const page = await newPage(t, server.url);
+  const polls = await holdPreviewPolls(t, page);
+  await page.route('**/_setup/api/preview', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 202,
+          json: { operation: { action: 'stop', site: 'example', state: 'running', step: 'stop' } },
+        })
+      : route.fallback(),
+  );
+  await page.goto(server.url);
+  await opened(page);
+  const starting = { action: 'start', site: 'example', state: 'running', step: 'start', cancellable: true };
+  await polls.handled((data) => ({ ...data, sessions: [], operation: starting }));
+  const cancel = page.locator('#quick-run').getByRole('button', { name: 'Cancel start' });
+  await cancel.focus();
+  const submitted = page.waitForRequest(
+    (request) => request.url().endsWith('/_setup/api/preview') && request.method() === 'POST',
+  );
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await submitted).postDataJSON(), { site: 'example', action: 'stop' });
+  await page.locator('#quick-run').getByText('Stopping the preview…').waitFor();
+  assert.equal(await cancel.count(), 0);
+});
+
+test('a save names the settings that change with it through a YAML anchor', async (t) => {
+  const directory = await temporary(t);
+  await fs.writeFile(
+    path.join(directory, 'paqvilo.config.yml'),
+    `defaultSite: first
+sites:
+  first:
+    source: .
+    environments: { dev: 'http://127.0.0.1:8801' }
+    mirage: &shared { port: 0, preset: demo }
+  second:
+    source: .
+    environments: { dev: 'http://127.0.0.1:8802' }
+    mirage: *shared
+`,
+  );
+  const server = await startSetupServer({ directory, processEnv: {} });
+  t.resources.push(() => server.close());
+  const page = await newPage(t, server.url);
+  await page.goto(server.url);
+  await opened(page);
+  await page.locator('#quick-data [data-quick-edit=data]').click();
+  await page.locator('#quick-data input[value=simulation]').check();
+  await page.locator('#quick-data button[type=submit]').click();
+  await setupNotice(page, /These settings changed too, .*YAML anchor: sites\.second\.mirage\./);
+  const { sites } = YAML.parse(await fs.readFile(path.join(directory, 'paqvilo.config.yml'), 'utf8'));
+  assert.deepEqual(sites.second.mirage, sites.first.mirage);
+});
+
 test('a preview start answer arriving during a press leaves the pressed control in place', async (t) => {
   const work = await temporary(t);
   await prepareProject(work, { name: 'press-start', sites: ['example'], noPack: true });
