@@ -94,15 +94,15 @@ const MAX_CANDIDATES = 4000;
 const MAX_PAIRS = 4_000_000;
 
 // The offset just past the closing `%}` (a tag) or `}}` (an output) of a token whose body starts at `from`, skipping
-// quoted strings; -1 when the token is not closed.
+// quoted strings; -1 when the token is not closed. A quote without a partner quotes nothing in a tag, as in Mirage.
 function tokenEnd(text, from, isTag) {
   let position = from;
   while (position < text.length) {
     const ch = text[position++];
     if (ch === "'" || ch === '"') {
       const end = text.indexOf(ch, position);
-      if (end < 0) return -1;
-      position = end + 1;
+      if (end >= 0) position = end + 1;
+      else if (!isTag) return -1;
     } else if ((isTag ? ch === '%' : ch === '}') && text[position] === '}') {
       return position + 1;
     }

@@ -256,7 +256,7 @@ test('fetchxml gets the same encoded value from a direct, an escaped and an assi
     }
 });
 
-test('a tag ends at its first end mark although a quote is still open', async () => {
+test('a quote without a partner does not hide the end of its tag', async () => {
   const source = `${PREPARE}{% if p[0] == '"<&\\'' %}raw {% endif %}{% if p[0] == "&quot;&lt;&amp;&#39;" %}once{% endif %}`;
   assert.equal(await site()(source), 'once');
 });

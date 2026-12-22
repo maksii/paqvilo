@@ -78,7 +78,8 @@ encoded once) and a loop over the characters of a value. A list, number or date 
 is printed directly or through filters, and items of a loop over such a list are not. How the result of
 `url_decode | split` compares with other text is not recorded.
 
-A tag ends at its first `%}`, also when a quote is still open, as recorded for a condition with an unpaired quote.
+A tag ends at the first `%}` outside a quoted text. A quote without a partner in the rest of the source quotes nothing,
+as recorded for a condition with an unpaired quote.
 
 ## Site observations
 
