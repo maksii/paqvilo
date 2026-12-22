@@ -70,9 +70,14 @@ const reservedPrefix = /^(?:PAQVILO|MIRAGE|LD|DYLD|COMPLUS|DOTNET_STARTUP|NODE)_
 const reservedName =
   /^(?:PORT|__proto__|constructor|prototype|ENV|BASH_ENV|PYTHONPATH|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|PATH|PATHEXT|COMSPEC|SYSTEMROOT)$/i;
 
-export function companionProcessOptions({ passEnv = [], captureStderr = false, stdin = 'ignore', env }, field) {
+export function companionProcessOptions(
+  { passEnv = [], captureStderr = false, stdin = 'ignore', outbound, env },
+  field,
+) {
   if (typeof captureStderr !== 'boolean') throw new Error(field + '.captureStderr must be boolean.');
   if (!['ignore', 'pipe'].includes(stdin)) throw new Error(field + '.stdin must be ignore or pipe.');
+  if (outbound !== undefined && outbound !== 'loopback-only')
+    throw new Error(field + '.outbound must be loopback-only.');
   const taken = new Set(Object.keys(env ?? {}).map((key) => key.toUpperCase()));
   for (const key of list(passEnv, field + '.passEnv')) {
     if (
@@ -86,7 +91,7 @@ export function companionProcessOptions({ passEnv = [], captureStderr = false, s
       throw new Error(field + '.passEnv names must be distinct and cannot also be declared in env.');
     taken.add(key.toUpperCase());
   }
-  return { passEnv: [...passEnv], captureStderr, stdin };
+  return { passEnv: [...passEnv], captureStderr, stdin, outbound };
 }
 
 function serviceOverrides(entry, field, outbound) {
@@ -152,6 +157,7 @@ export function companions(services, at, base, outbound) {
       'passEnv',
       'captureStderr',
       'stdin',
+      'outbound',
       'logFile',
       'timeoutMs',
       'readinessUrl',

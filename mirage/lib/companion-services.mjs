@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { companionEnvironment } from './companion-environment.mjs';
 import { captureCompanionStderr } from './companion-stderr.mjs';
 import { companionLogs } from './companion-log.mjs';
-import { pluginOutboundSettings } from './config-keys.mjs';
+import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
+import { outboundGuard } from './outbound-guard.mjs';
 import { companionCredentials, secretMarker } from './companion-credentials.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -171,18 +172,28 @@ async function prepare(services, reservations, context, signal, revocations) {
   return plan;
 }
 
+/** Switches the guard on for the services that ask for it. Returns it, or undefined when none does. */
+function guardOutbound(plan, context) {
+  const guarded = plan.apps.filter((app) => app.outbound);
+  if (!guarded.length) return undefined;
+  const guard = outboundGuard(effectiveRewrites(context.outboundPolicy(plan), context.dataverse?.origin));
+  for (const { devServer } of guarded) devServer.env = guard.environment(devServer.env, devServer.command);
+  return guard;
+}
+
 export async function startCompanions(services, context) {
   const reservations = new Set(),
     revocations = [];
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  let supervisor, detach, closing, logs;
+  let supervisor, detach, closing, logs, guard;
   const close = () =>
     (closing ??= (async () => {
       try {
         await supervisor?.close();
       } finally {
         for (const revoke of revocations) revoke();
+        guard?.close();
         await detach?.();
       }
     })());
@@ -200,6 +211,7 @@ export async function startCompanions(services, context) {
       if (context.stateDir) await endLeftoverGroups(context.stateDir);
       plan = await prepare(services, reservations, context, controller.signal, revocations);
       logs = companionLogs(plan.apps, context.portals ?? [context], context.stateDir);
+      guard = guardOutbound(plan, context);
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
         signal: controller.signal,

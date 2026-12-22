@@ -312,10 +312,46 @@ profiles:
   (`SIGHUP` on macOS and Linux). If the runtime is killed, the next `mirage start`, `mirage dev` or `mirage stop` in
   the same state folder ends the services it left behind. Paqvilo ends a process group only when its start time or
   its private marker matches the record. Otherwise it leaves the group running and reports it.
+- `outbound: loopback-only` refuses HTTP calls of a service, and of the processes it starts, to other hosts.
+  See [Outbound guard](#outbound-guard).
 - `stdin: pipe` lets a service end by itself when the runtime is killed: its standard input stays open, without data,
   until the runtime has ended. The default is `stdin: ignore`.
 - If your own code calls `createSimulator`, pass `stateDir` (for example `.paqvilo`) to record the service processes and
   to allow `logFile`. `mirage serve`, `start` and `dev` always pass it.
+
+#### Outbound guard
+
+By default a companion service can call any host. Set `outbound: loopback-only` on a service to refuse calls to other hosts:
+
+```yaml
+pluginOutbound:
+  rewrites:
+    - { from: 'https://relay.example.test/', to: 'http://127.0.0.1:8181/' }
+profiles:
+  integration:
+    companionServices:
+      - name: worker
+        command: [dotnet, bin/Worker.dll]
+        port: 0
+        outbound: loopback-only
+```
+
+- A call to another host fails before its name is resolved. The error names the host. Only `localhost`, `127.0.0.0/8`
+  and `[::1]` are allowed.
+- The [rewrites of `pluginOutbound`](dataverse-plugins.md#clr-plug-in-http) apply first, then the check. Rewrites of
+  the services in the profile come before the configured ones. With `entraAuthority: local`, calls to
+  `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later
+  change through the administration API does not reach it.
+- In .NET the guard covers `HttpClient`, `HttpWebRequest` and `ClientWebSocket`. It is a startup hook that Mirage
+  compiles, so it needs a .NET SDK 10 or later. Without one, .NET processes do not start. Commands such as
+  `dotnet run` are guarded too and cannot restore packages. Build the service first.
+- In Node.js the guard covers every TCP and TLS connection, including `fetch`, `http`, `https` and `net`. Rewrites
+  apply to `fetch`, `http` and `https`. A redirect to a rewritten address is refused.
+- Mirage sets `DOTNET_STARTUP_HOOKS` and `NODE_OPTIONS` in the service environment. Child processes inherit them. Values
+  from the service's own `env` still run, after the guard.
+- The guard protects trusted code from mistakes. It is not a sandbox. It does not cover other runtimes, .NET Framework,
+  native or ahead-of-time compiled .NET programs, raw .NET sockets, UDP, or a child started without the inherited
+  environment. Use network isolation of the operating system when you need a guarantee.
 
 ## Additive dataset fragments
 

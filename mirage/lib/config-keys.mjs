@@ -104,6 +104,10 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound') {
   return { allow: 'loopback', rewrites, ...(value.entraAuthority && { entraAuthority: value.entraAuthority }) };
 }
 
+/** The rewrites of a parsed policy, with Entra sent to the local Dataverse API at `origin` when the policy asks for it. */
+export const effectiveRewrites = ({ rewrites, entraAuthority }, origin) =>
+  entraAuthority && origin ? [...rewrites, { from: 'https://login.microsoftonline.com/', to: origin + '/' }] : rewrites;
+
 function choice(choices, message) {
   return (value, label) => {
     if (value != null && !choices.includes(value)) throw new Error(`${label} ${message}`);

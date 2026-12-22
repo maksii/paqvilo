@@ -75,15 +75,20 @@ function ruleProjection(state, rules) {
   });
 }
 
-function stagePolicy(host, { rewrites, local }, error) {
-  if (!local && !rewrites.length) return { apply: () => {}, restore: () => {} };
-  const previous = host.pluginOutbound();
+/** The organization's outbound policy while the services of `plan` run: their rewrites come first. */
+export function companionPolicy(previous, { rewrites, local }) {
   const prefixes = new Set(rewrites.map(({ from }) => from));
-  const policy = {
+  return {
     ...previous,
     rewrites: [...rewrites, ...previous.rewrites.filter(({ from }) => !prefixes.has(from))],
     ...(local && { entraAuthority: 'local' }),
   };
+}
+
+function stagePolicy(host, plan, error) {
+  if (!plan.local && !plan.rewrites.length) return { apply: () => {}, restore: () => {} };
+  const previous = host.pluginOutbound();
+  const policy = companionPolicy(previous, plan);
   return {
     apply: host.stagePluginOutbound({ pluginOutbound: policy }, error),
     restore: host.stagePluginOutbound({ pluginOutbound: previous }, error),

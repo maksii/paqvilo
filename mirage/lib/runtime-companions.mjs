@@ -1,6 +1,6 @@
 // Both hosts launch services only after their local listeners can answer readiness requests.
 import { startCompanions } from './companion-services.mjs';
-import { attachCompanionOverrides } from './companion-overrides.mjs';
+import { attachCompanionOverrides, companionPolicy } from './companion-overrides.mjs';
 import { editRuleBatch } from './plugin-rule-batch.mjs';
 
 export async function launchRuntimeCompanions(
@@ -15,6 +15,7 @@ export async function launchRuntimeCompanions(
     stateDir,
     dataverse,
     applications,
+    outboundPolicy: (plan) => companionPolicy(host.pluginOutbound(), plan),
     attach: (plan) =>
       change(() =>
         attachCompanionOverrides(plan, {
