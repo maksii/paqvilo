@@ -1696,6 +1696,12 @@ function wholeRowContext(c) {
   return { ...c, url };
 }
 
+// The changed row of an elastic table's delta: its columns with a value, without the owning user and team.
+function elasticChange(row) {
+  const left = (name) => row[name] == null || name === '_owninguser_value' || name === '_owningteam_value';
+  return Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith('@') || !left(key.split('@', 1)[0])));
+}
+
 // The changes a delta page delivers, from the place its cookie names: a row's own version, or how many entries the pages
 // before it covered, counted from the version the delta ends at (a deleted row has no version of its own).
 function deltaWindow(entries, { max, last }) {
@@ -4067,15 +4073,17 @@ export function createRecordHandlers({
     }
     assertProperty(mapping, name, c);
   }
-  // The columns of a $select list, without the navigations it names.
+  // The columns of a $select list, without the navigations it names, and the columns they bring along. Every column of an
+  // elastic table brings the row's version (recorded 2026-12-22, two runs, a filtered list).
   function columnSelect(c, mapping, text) {
     if (text == null || !c.dataverseHttpReader || c.portal) return text;
     const names = parseSelect(text) ?? [];
     if (!names.length) return null;
     const columns = names.filter((name) => !readNavigation(c, mapping, name));
-    const brought = columns
-      .map((name) => selectedWith(mapping.logicalName, name))
-      .filter((name) => name && !columns.includes(name));
+    const brought = [
+      ...(isElastic(mapping) && columns.length ? ['versionnumber'] : []),
+      ...columns.flatMap((name) => selectedWith(mapping.logicalName, name)),
+    ].filter((name) => !columns.includes(name));
     if (brought.length) return [...columns, ...brought].join(',');
     return columns.length === names.length ? text : columns.join(',') || mapping.idColumn;
   }
@@ -4239,7 +4247,8 @@ export function createRecordHandlers({
   // at a place in the change log, which later writes leave alone. A row changed again since the first page is left to the
   // new delta link, whose version it is past.
   // Each partition's row of an elastic table is tracked on its own, so one id can be both changed and deleted in one answer,
-  // in the order it happened, and its rows answer every column whatever $select names (recorded 2026-12-22, two runs).
+  // in the order it happened, and its rows answer every column that has a value whatever $select names, the owning user and
+  // team excepted (recorded 2026-12-22, two runs).
   async function deltaPage(c, mapping) {
     const mark = decodeTrackedToken(c.url.searchParams.get('$skiptoken'));
     // Minted before the read: a commit that lands during it shows up in the next delta, not lost between the two.
@@ -4280,11 +4289,11 @@ export function createRecordHandlers({
     // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
     const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
     const reader = elastic ? wholeRowContext(c) : c;
-    body.value = page.map(({ row, entry }) =>
-      row
-        ? keepAnnotations(formatRow(reader, mapping, row, { etag: true, expand: [], allColumns: elastic }), c.include)
-        : entry,
-    );
+    const changedRow = (row) => {
+      const formatted = formatRow(reader, mapping, row, { etag: true, expand: [], allColumns: elastic });
+      return keepAnnotations(elastic ? elasticChange(formatted) : formatted, c.include);
+    };
+    body.value = page.map(({ row, entry }) => (row ? changedRow(row) : entry));
     if (served.length > page.length)
       body['@odata.nextLink'] = deltaNextLink(c, mapping, {
         pageNumber: pageNumber + 1,
@@ -6320,6 +6329,9 @@ export function createRecordHandlers({
       columnSet: { allColumns: false, columns: [] },
     };
     const submitted = payload(mapping, structuredClone(body), Boolean(key.row), c.embedded);
+    // The write that follows leaves its file columns out as well (dataverse-files.mjs ignoreFileValue).
+    if (!c.portal)
+      for (const name of Object.keys(submitted)) if (fileColumnKind(mapping, name) === 'file') delete submitted[name];
     checkUpsertBinds(c, mapping, submitted, key.row);
     // A collection bind associates rows; it sets no column.
     const scalars = Object.fromEntries(

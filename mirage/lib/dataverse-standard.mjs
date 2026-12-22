@@ -122,13 +122,15 @@ export const standardPartyLists = (logical) =>
 // writes.r12-note-attachment-removed-by-patch). An activity's _regardingobjectid_value brings no regardingobjecttypecode
 // (live cov10-writes/1797692952815 task reads), so this is a fact of the note table, not of a lookup's type column.
 // Selecting either appointment endpoint includes the all-day flag (cov14-window-select/1797787490008
-// appointments.scheduledstart, appointments.scheduledend and appointments.both).
+// appointments.scheduledstart, appointments.scheduledend and appointments.both). An email's description brings its safe copy
+// and whether it is unsafe (recorded 2026-12-22, two runs).
 const SELECTED_WITH = new Map([
-  ['annotation', new Map([['_objectid_value', 'objecttypecode']])],
-  ['appointment', new Map(WINDOW.map((name) => [name, 'isalldayevent']))],
+  ['annotation', new Map([['_objectid_value', ['objecttypecode']]])],
+  ['appointment', new Map(WINDOW.map((name) => [name, ['isalldayevent']]))],
+  ['email', new Map([['description', ['isunsafe', 'safedescription']]])],
 ]);
-/** The column a $select of this standard table's column also answers, or null. */
-export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? null;
+/** The columns a $select of this standard table's column also answers. */
+export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? [];
 
 // Lookups the platform answers without the referenced row's name: a note's or an attachment's regarding object (live
 // cov2-cross cross.std-annotation-row, cov2-odata-query r2.standard.annotationsByRegarding, cov9-writes/1797673579065

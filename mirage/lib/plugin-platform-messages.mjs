@@ -11,7 +11,11 @@ import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
-import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
+import {
+  pluginExecutionLifetime,
+  pluginInvocationDepth,
+  pluginInvocationSdkParent,
+} from './plugin-execution-lifetime.mjs';
 import {
   pluginDepthFault,
   pluginImage,
@@ -1116,6 +1120,37 @@ function initializedEntity(store, body, parameters) {
   return recordToSdkEntity(store, logical, values);
 }
 
+const asynchronousOperation = (name) =>
+  new DataError(
+    `The ${name} operation is asynchronous; a plug-in's synchronous SDK Execute cannot wait for it.`,
+    501,
+    'LocalPluginSdkUnsupported',
+  );
+// An async function, or one bound with bind: refused before the message's steps and the handler run.
+const isAsyncHandler = (handler) => handler[Symbol.toStringTag] === 'AsyncFunction';
+
+// Runs an operation's handler for a caller that cannot wait. Any other handler that answers a promise, or opens a store
+// transaction (whose answer is one), is refused when it does: its execution is closed, so what it does later cannot
+// reach the organization either.
+function answerNow(store, name, run) {
+  const refusal = () => asynchronousOperation(name);
+  const execution = pluginExecutionLifetime(store, undefined, undefined, { refuseTransaction: refusal });
+  let answer;
+  try {
+    answer = execution.run(run);
+  } catch (error) {
+    execution.close('refused');
+    throw error;
+  }
+  if (typeof answer?.then === 'function') {
+    execution.close('refused');
+    Promise.resolve(answer).catch(() => {});
+    throw refusal();
+  }
+  execution.answered();
+  return answer;
+}
+
 /**
  * IOrganizationService.Execute of a message that is a registered Web API action or function of the same name (its
  * Microsoft.Crm.Sdk.Messages request): the message's pipeline runs at the caller's depth + 1 (PreValidation,
@@ -1142,6 +1177,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
   const identity = { id: user.systemuserid, systemUserId: user.systemuserid, admin: true };
   const values = operationValues(store, contract, parameters, op);
   const bound = operationBound(store, target, op);
+  if (isAsyncHandler(op.main)) throw asynchronousOperation(name);
   const origin = api.origin ?? 'http://localhost',
     version = 'v9.2',
     url = new URL(`${origin}/api/data/${version}/${name}`);
@@ -1183,11 +1219,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
     bypassCustomPlugins: options.bypassCustomPlugins === true,
     bypassCustomAsync: options.bypassCustomAsync === true,
     main: () => {
-      const answer = op.main(context);
-      if (typeof answer?.then === 'function') {
-        answer.catch(() => {});
-        fail(`The ${name} operation is asynchronous; a plug-in's synchronous SDK Execute cannot wait for it.`);
-      }
+      const answer = answerNow(store, name, () => op.main(context));
       const body = answer?.body && typeof answer.body === 'object' && !Buffer.isBuffer(answer.body) ? answer.body : {};
       if (contract?.response) return contract.response(store, body, parameters);
       return Object.fromEntries(

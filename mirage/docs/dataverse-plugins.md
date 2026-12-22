@@ -498,7 +498,8 @@ answers its typed response class (`WhoAmIResponse`), a generic one the base `Org
   carries `RelatedEntities` as a deep insert; Retrieve answers `RelatedEntitiesQuery`.
 - A value for a file column in Create, Update, Upsert or a `*Multiple` request is ignored without an error, as recorded.
 - `UnMaskedData` on Retrieve and RetrieveMultiple, under the Web API's `CanReadUnmasked` rule.
-- Web API actions and functions with a synchronous handler, `AddToQueue` among them.
+- Web API actions and functions with a synchronous handler, `AddToQueue` among them. Any other one, such as `SendEmail`,
+  is refused with 501 `LocalPluginSdkUnsupported` before its steps run, and writes nothing.
 - BulkDelete (`BulkDeleteRequest`, a `QueryExpression[]` QuerySet): answers `BulkDeleteResponse.JobId` at once, as
   [Learn](https://learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.bulkdeleterequest) documents. The run-as
   user needs `prvBulkDelete` and Read and Delete on each queried table. The Bulk Delete system job (`asyncoperation`

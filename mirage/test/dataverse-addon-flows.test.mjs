@@ -88,6 +88,8 @@ const handlerPack = {
   dataverseMessages: {
     RunDesktopFlow: async (ctx) => {
       await gate;
+      // JSON has no form for a BigInt, so these outputs cannot be stored.
+      if (ctx.args.inputs === 'unstorable') return { status: 'Succeeded', outputs: { count: 1n } };
       return { status: 'Succeeded', outputs: { echo: ctx.args.inputs ?? null } };
     },
   },
@@ -97,6 +99,7 @@ describe('desktop flow messages over HTTP', () => {
   let api;
   let store;
   let token;
+  const logged = [];
 
   // A started API with the given packs and the seed rows. Returns its store and token; the main API's pair is kept in the vars.
   async function start(packs) {
@@ -116,7 +119,7 @@ describe('desktop flow messages over HTTP', () => {
     const started = await startDataverseApi({
       store: seeded,
       settings,
-      log: () => {},
+      log: (...entry) => logged.push(entry),
       extensions: [...EXTENSIONS, addonHandlerExtension(addonHandlers(packs))],
     });
     const response = await fetch(`${started.origin}/${started.tenantId}/oauth2/v2.0/token`, {
@@ -163,6 +166,12 @@ describe('desktop flow messages over HTTP', () => {
     return { status: result.status, body: text ? JSON.parse(text) : null };
   }
 
+  const file = (set, key, column, init = {}) =>
+    fetch(`${api.origin}/api/data/${VERSION}/${set}(${key})/${column}`, {
+      ...init,
+      headers: { authorization: `Bearer ${token}`, ...init.headers },
+    });
+
   it('every flow message is declared in $metadata', async () => {
     const metadata = await (
       await fetch(`${api.origin}/api/data/${VERSION}/$metadata`, { headers: { authorization: `Bearer ${token}` } })
@@ -204,8 +213,25 @@ describe('desktop flow messages over HTTP', () => {
     await store.scheduler.drain();
     assert.equal(store.scheduler.status().pending, 0);
     assert.equal(session().statuscode, 4);
-    assert.equal(session().outputs, '{"echo":"{\\"a\\":1}"}');
+    // outputs is a file column: its content is read as a file.
+    const outputs = await file('flowsessions', result.body.flowsessionId, 'outputs/$value');
+    assert.equal(outputs.status, 200);
+    assert.equal(await outputs.text(), '{"echo":"{\\"a\\":1}"}');
     assert.ok(session().completedon);
+  });
+
+  it('a run whose outputs cannot be stored fails instead of staying Running', async () => {
+    const result = await call('workflows', W.handled, 'RunDesktopFlow', {
+      ...RUN_REQUIRED,
+      inputs: 'unstorable',
+      connectionType: 1,
+    });
+    assert.equal(result.status, 200);
+    await store.scheduler.drain();
+    const session = rowOf('flowsession', 'flowsessionid', result.body.flowsessionId);
+    assert.equal(session.statuscode, 8);
+    assert.ok(session.completedon);
+    assert.ok(logged.some(([message]) => message === 'desktop flow run result was not stored'));
   });
 
   it('run without a handler is FeatureNotEnabled', async () => {
@@ -248,6 +274,12 @@ describe('desktop flow messages over HTTP', () => {
     assert.equal(copy.statecode, 0);
     assert.notEqual(copy.workflowid, W.saveAs);
     assert.ok(rowOf('workflow', 'workflowid', W.saveAs), 'the source stays');
+    const uploaded = await file('desktopflowmodules', MODULE, 'data', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'module.txt' },
+      body: 'module content',
+    });
+    assert.equal(uploaded.status, 204);
     const module = await call('desktopflowmodules', MODULE, 'SaveAsDesktopFlowModule', {
       desktopFlowModuleName: 'Invented module copy',
     });
@@ -256,6 +288,12 @@ describe('desktop flow messages over HTTP', () => {
       rowOf('desktopflowmodule', 'desktopflowmoduleid', module.body.desktopflowmoduleid).name,
       'Invented module copy',
     );
+    // The copy has a file of its own: deleting it leaves the one of the source.
+    const copied = await file('desktopflowmodules', module.body.desktopflowmoduleid, 'data/$value');
+    assert.equal(await copied.text(), 'module content');
+    const removed = await file('desktopflowmodules', module.body.desktopflowmoduleid, 'data', { method: 'DELETE' });
+    assert.equal(removed.status, 204);
+    assert.equal(await (await file('desktopflowmodules', MODULE, 'data/$value')).text(), 'module content');
   });
 
   it('add required components adds the flow to its solutions with the required components', async () => {

@@ -900,9 +900,9 @@ test('ExecuteTransaction rolls every write back and names the faulted index', as
   // The detail is an OrganizationServiceFault typed as ExecuteTransactionFault (i:type); FaultedRequestIndex is its member in xrm/7.1.
   assert.match(
     res.body,
-    /<OrganizationServiceFault xmlns="http:\/\/schemas.microsoft.com\/xrm\/2011\/Contracts"[^>]* i:type="o:ExecuteTransactionFault">/,
+    /<OrganizationServiceFault xmlns="http:\/\/schemas.microsoft.com\/xrm\/2011\/Contracts"[^>]* i:type="a:ExecuteTransactionFault">/,
   );
-  assert.match(res.body, /<o:FaultedRequestIndex>1<\/o:FaultedRequestIndex>/);
+  assert.match(res.body, /<a:FaultedRequestIndex>1<\/a:FaultedRequestIndex>/);
   assert.deepEqual(
     t.store.state.tables.widget.map((row) => row.name),
     ['existing'],

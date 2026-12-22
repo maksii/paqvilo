@@ -33,7 +33,7 @@ function fixtureState({ seeded = 0, versioned = [] }) {
     ...extra,
   });
   state.mappings.x_item = table('x_item');
-  state.mappings.x_part = table('x_part', { tableType: 'Elastic', relationships: {} });
+  state.mappings.x_part = table('x_part', { tableType: 'Elastic', ownership: 'UserOwned', relationships: {} });
   state.mappings.x_part.alternateKeys = [builtInKey('x_partid')];
   state.tables.x_item = [
     ...Array.from({ length: seeded }, (_, i) => ({ x_itemid: id(i + 1), x_name: `r${i + 1}` })),
@@ -193,10 +193,11 @@ test('a delta of an elastic table tracks the row of each partition on its own, i
     [id(1), 'q', 'changed'],
   ]);
   assert.deepEqual(Object.keys(first[0]).sort(), ['@odata.context', 'id', 'reason']);
-  // The row answers every column, although the tracked read selected one.
+  // The row answers every column that has a value, although the tracked read selected one.
   const whole = (await sim.send('GET', 'x_parts')).json.value.find((part) => part.x_name === 'changed');
   assert.ok('modifiedon' in whole && 'versionnumber' in whole);
-  assert.deepEqual(first[1], whole);
+  assert.equal(whole._x_parentid_value, null);
+  assert.deepEqual(first[1], Object.fromEntries(Object.entries(whole).filter(([, value]) => value !== null)));
 
   // Changed and then deleted in one partition: one entry. Page by page the answer is the same.
   await rename(2, 'p', 'changed');
@@ -216,6 +217,36 @@ test('a delta of an elastic table tracks the row of each partition on its own, i
   assert.equal(both.length, 2);
   assert.deepEqual(both[0], both[1]);
   assert.deepEqual(await changes(), []);
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs: the columns of a changed entry and of a list with $select
+test('a changed row of an elastic table keeps its owner, and a list with $select answers its version', async (t) => {
+  const sim = await start(t, {});
+  const row = `x_parts(x_partid=${id(1)},partitionid='p')`;
+  const written = await sim.send('PATCH', row, { x_name: 'first' });
+  assert.ok(written.status < 300, written.text);
+  const { delta } = await client(sim, 'x_part').first(100);
+  const owner = async () => (await sim.send('GET', row)).json._ownerid_value;
+  const before = await owner();
+  assert.ok(before);
+  // The partition's row is replaced by an upsert: what the request leaves out is gone, but not the owner.
+  assert.ok((await sim.send('PATCH', row, { x_name: 'changed' })).status < 300);
+  assert.equal(await owner(), before);
+  const [change] = (await sim.send('GET', delta)).json.value;
+  assert.deepEqual(
+    Object.keys(change)
+      .filter((name) => !name.includes('@'))
+      .sort(),
+    [
+      ...['_createdby_value', '_modifiedby_value', '_ownerid_value', '_owningbusinessunit_value', 'createdon'],
+      ...['modifiedon', 'partitionid', 'versionnumber', 'x_name', 'x_partid'],
+    ],
+  );
+  const { value } = (await sim.send('GET', `x_parts?$select=x_name&$filter=x_partid eq ${id(1)}`)).json;
+  assert.deepEqual(
+    value.map(({ '@odata.etag': etag, ...columns }) => columns),
+    [{ x_name: 'changed', x_partid: id(1), versionnumber: change.versionnumber }],
+  );
 });
 
 test('a tracked read of an elastic table keeps its place among the partitions of one key while rows are written', async (t) => {

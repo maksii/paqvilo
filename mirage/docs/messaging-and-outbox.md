@@ -212,7 +212,8 @@ connector ID for an action without a reference. Read the entries with `GET /_sim
 
 - `SendEmail` with `IssueSend` false captures an `email` entry `delivered`; with `IssueSend` true it is `queued`. Both
   run inside the message's transaction, so a rolled-back send captures nothing. `IssueSend` false on an email that is
-  already sent changes nothing and captures no second entry.
+  already sent changes nothing and captures no second entry. The entry's subject ends with the
+  [tracking token](dataverse-api.md) that the send adds.
 - Addresses come from the email's `sender`, `torecipients`, `cc`, `bcc` and its `activityparty` rows (participation
   types 1–4); the body is `description` as HTML; `source` is `{ kind: 'SendEmail', id }`; attachments are listed as
   `{ name, contentType, size, key: null }` and their bytes stay where the row's storage keeps them.

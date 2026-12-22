@@ -622,8 +622,9 @@ export function executeResponse({ responseType, namespace, responseName, results
  * the detail is still an OrganizationServiceFault element (xrm/2011, the element WCF reads FaultException<T> from), typed
  * by i:type as ExecuteTransactionFault (xrm/7.1, DataContract name "ExecuteTransactionFault"). Its base
  * members come first, then FaultedRequestIndex, the derived member. Without i:type WCF falls back to a plain FaultException.
- * The i and o prefixes are declared on the fault element: WCF reads the detail without the envelope's declarations, so an
- * i:type prefix declared only on the root resolves to no namespace ("contains data of the ':ExecuteTransactionFault' data contract").
+ * The prefix of xrm/7.1 is a there, as recorded (2026-12-22, two runs). It and i are declared on the fault element: WCF
+ * reads the detail without the envelope's declarations, so an i:type prefix declared only on the root resolves to no
+ * namespace ("contains data of the ':ExecuteTransactionFault' data contract").
  */
 export function fault({
   errorCode,
@@ -635,9 +636,9 @@ export function fault({
 }) {
   if (!Number.isInteger(errorCode)) throw new TypeError('fault errorCode must be a signed integer');
   const transaction = faultedRequestIndex != null;
-  const typeAttr = transaction ? ' i:type="o:ExecuteTransactionFault"' : '';
-  const derivedNs = transaction ? ` xmlns:o="${NS.o}"` : '';
-  const derived = transaction ? `<o:FaultedRequestIndex>${faultedRequestIndex}</o:FaultedRequestIndex>` : '';
+  const typeAttr = transaction ? ' i:type="a:ExecuteTransactionFault"' : '';
+  const derivedNs = transaction ? ` xmlns:a="${NS.o}"` : '';
+  const derived = transaction ? `<a:FaultedRequestIndex>${faultedRequestIndex}</a:FaultedRequestIndex>` : '';
   return envelope(
     '<s:Fault><faultcode>s:Client</faultcode><faultstring xml:lang="en-US">' +
       esc(message) +

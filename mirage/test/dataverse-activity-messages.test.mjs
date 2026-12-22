@@ -161,7 +161,12 @@ describe('activity, email and queue messages', () => {
     emailId = await draft('Quarterly figures');
     pendingEmailId = await draft('Pending one');
     assert.equal(
-      (await act(`emails(${pendingEmailId})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: true })).status,
+      (
+        await act(`emails(${pendingEmailId})/Microsoft.Dynamics.CRM.SendEmail`, {
+          IssueSend: true,
+          TrackingToken: 'CRM:0000001',
+        })
+      ).status,
       200,
     );
     faxId = idIn(await act('faxes', { subject: 'Invoice fax' }));
@@ -262,11 +267,19 @@ describe('activity, email and queue messages', () => {
         }
         assert.equal((await patch(id, { prioritycode: 2 })).status, 204);
         const before = structuredClone(rowOf('email', 'activityid', id));
-        assert.deepEqual([before.subject, before.description], [`Closed ${name}`, 'Draft body']);
-        assert.equal((await sendNow(id)).status, 200);
+        // The send of an email without a token ends the subject with a new one.
+        const tracked = (row) => assert.equal(row.subject, `Closed ${name} ${row.trackingtoken}`);
+        if (name === 'sent') tracked(before);
+        else assert.equal(before.subject, `Closed ${name}`);
+        assert.equal(before.description, 'Draft body');
+        const answer = await sendNow(id);
+        assert.equal(answer.status, 200);
         assert.deepEqual(stateOf(id), [1, 3]);
         const row = rowOf('email', 'activityid', id);
         assert.ok(row.senton);
+        assert.match(row.trackingtoken, /^CRM:\d{7}$/);
+        tracked(row);
+        assert.equal(answer.json.Subject, row.subject);
         if (name === 'sent') assert.deepEqual(row, before);
         assert.equal((await patch(id, { statecode: 0, statuscode: 1 })).status, 204);
         assert.equal((await patch(id, { subject: 'Changed', description: 'Changed' })).status, 204);
@@ -274,6 +287,42 @@ describe('activity, email and queue messages', () => {
         assert.ok((await close(id)).status < 300);
         assert.equal((await request('DELETE', `emails(${id})`, appToken)).status, 204);
       });
+    it('a read that selects the description answers the safe copy too', async () => {
+      const id = await draft('Read');
+      const read = async (select) => {
+        const { json } = await request('GET', `emails(${id})?$select=${select}`, appToken);
+        return Object.fromEntries(Object.entries(json).filter(([key]) => !key.includes('@') && key !== 'activityid'));
+      };
+      const safe = (text) =>
+        `<html>\r\n<head>\r\n<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\r\n</head>\r\n<body>\r\n${text}\r\n</body>\r\n</html>\r\n`;
+      const expected = (text) => ({ description: text, isunsafe: 0, safedescription: safe(text) });
+      assert.deepEqual(await read('description'), expected('Draft body'));
+      assert.deepEqual(await read('subject'), { subject: 'Read' });
+      assert.equal((await patch(id, { description: 'Other' })).status, 204);
+      assert.deepEqual(await read('description'), expected('Other'));
+    });
+    it('an email sent again after it was reopened keeps its token', async () => {
+      const id = await draft('Twice');
+      const { Subject } = (await sendNow(id)).json;
+      assert.equal((await patch(id, { statecode: 0, statuscode: 1 })).status, 204);
+      assert.equal((await sendNow(id)).json.Subject, Subject);
+    });
+    // @test-kind unproven: no recording sends an email whose subject has no room for the token
+    it('an email with the longest subject is sent, and its subject makes room for the token', async () => {
+      const answer = await sendNow(await draft('s'.repeat(800)));
+      assert.equal(answer.status, 200, JSON.stringify(answer.json));
+      assert.match(answer.json.Subject, /^s{788} CRM:\d{7}$/);
+      assert.equal(answer.json.Subject.length, 800);
+    });
+    it('a token is not used twice after the last number was given', async () => {
+      const id = await draft('Last');
+      const last = { IssueSend: false, TrackingToken: 'CRM:9999999' };
+      assert.equal((await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, last)).status, 200);
+      const tokens = [];
+      for (const name of ['One', 'Two']) tokens.push((await sendNow(await draft(name))).json.Subject.split(' ')[1]);
+      assert.notEqual(tokens[0], tokens[1]);
+      assert.equal((await request('DELETE', `emails(${id})`, appToken)).status, 204);
+    });
   });
 
   it('BackgroundSendEmail returns the pending emails and changes none', async () => {
@@ -470,7 +519,7 @@ describe('activity, email and queue messages', () => {
       return response.json.TrackingToken;
     };
     const first = await token('Quarterly figures');
-    assert.match(first, /^CRM:\d{4}$/);
+    assert.match(first, /^CRM:\d{7}$/);
     assert.equal(await token('Quarterly figures'), first);
   });
 

@@ -10,6 +10,7 @@ import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.
 import { fieldKind, guidKey } from './dataverse-values.mjs';
 import { parseNumericLiteral } from './exact-numeric.mjs';
 
+import { fileColumnKind } from './dataverse-files.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { parseEntityReference } from './data.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
@@ -318,6 +319,8 @@ function restore(api) {
     api.principals.authorize({ user: c.user, entity: logical, operation: 'create', row: root.row, mapping });
     const override = target.mapping.logicalName === REFERENCE ? {} : overrideRow(api, c, mapping, input.Target ?? {});
     authorizeOverride(api, c, mapping, root.row[mapping.idColumn], override);
+    // The row comes back with its own files: a value for a file column is left out, as in every write.
+    for (const name of Object.keys(override)) if (fileColumnKind(mapping, name) === 'file') delete override[name];
     const snapshot = { ...root.row, ...override };
     store.assertStateStatus(mapping, snapshot, { metadata: api.metadataFields });
     const id = snapshot[mapping.idColumn];
@@ -1139,11 +1142,23 @@ function installRetentionMessages(api) {
         api.store.transact(
           () => {
             api.store.state.tables.retaineddataexcel ??= [];
-            return api.store.insertRow('retaineddataexcel', api.store.state.tables.retaineddataexcel, {
+            api.store.insertRow('retaineddataexcel', api.store.state.tables.retaineddataexcel, {
               retaineddataexcelid: id,
               name: 'Retained data',
-              excelcontent: Buffer.from(workbook).toString('base64'),
             });
+            // excelcontent is a file column: the row holds the file's id. The file name is a guess.
+            return api.records.fileContentSyncInternal(
+              { ...c, authorized: true },
+              {
+                operation: 'upload',
+                entity: 'retaineddataexcel',
+                id,
+                column: 'excelcontent',
+                fileName: 'Retained data.xls',
+                contentType: 'application/vnd.ms-excel',
+                bytes: Buffer.from(workbook),
+              },
+            );
           },
           { isolated: true },
         ),

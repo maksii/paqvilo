@@ -481,6 +481,13 @@ function operations(api) {
   // The record layer's create and update, with the caller's stamps and version; the checks above already ran.
   const createRow = (c, logical, data) => api.records.createInternal(c, logical, data, { authorized: true });
   const updateRow = (c, logical, id, data) => api.records.updateInternal(c, logical, id, data, { authorized: true });
+  // A record write leaves file columns out (dataverse-files.mjs ignoreFileValue): a file goes on its row here, inside the
+  // write that creates or updates it.
+  const putFile = (c, logical, id, file) =>
+    api.records.fileContentSyncInternal(
+      { ...c, authorized: true },
+      { operation: 'upload', entity: logical, id, ...file },
+    );
   // The store's delete of the row (cascade and recycle bin as a Web API delete has); the checks above already ran.
   const deleteRow = (c, logical, id) => api.records.removeInternal(c, logical, id, { authorized: true });
   // The open runs of a workflow, read in full before the first update, so a fault reading any run changes nothing.
@@ -496,8 +503,8 @@ function operations(api) {
     return undefined;
   };
 
-  // Clone of a row under a new id and name (SaveAs*). The copy drops the stamped columns, so the caller owns and stamps it.
-  // The cloned statecode and statuscode are guesses.
+  // Clone of a row and its files under a new id and name (SaveAs*). The copy drops the stamped columns, so the caller owns
+  // and stamps it. The cloned statecode and statuscode are guesses.
   const saveAs = (logical, nameField, responseKey) => async (c) => {
     const source = boundRow(c, logical);
     authorize(c, logical, 'read', source);
@@ -505,7 +512,11 @@ function operations(api) {
     const id = randomUUID();
     const name = argsOf(c)[nameField] ?? null;
     const copy = Object.fromEntries(Object.entries(source).filter(([column]) => !STAMPED_COLUMNS.has(column)));
-    await write(() => createRow(c, logical, { ...copy, [`${logical}id`]: id, name, statecode: 0, statuscode: 1 }));
+    const files = await api.records.filesOfRowInternal(logical, source[`${logical}id`]);
+    await write(async () => {
+      await createRow(c, logical, { ...copy, [`${logical}id`]: id, name, statecode: 0, statuscode: 1 });
+      for (const file of files) putFile(c, logical, id, file);
+    });
     return { [responseKey]: id };
   };
 
@@ -534,14 +545,31 @@ function operations(api) {
     } catch (error) {
       statuscode = 8;
       failure = error;
+      api.log?.('desktop flow run handler failed', { flowSessionId: sessionId, message: error?.message });
     }
-    await write(() =>
-      updateRow(c, 'flowsession', sessionId, {
-        statuscode,
-        completedon: stamp(),
-        outputs: outputs === null ? null : JSON.stringify(outputs),
-      }),
-    );
+    const complete = () =>
+      write(async () => {
+        await updateRow(c, 'flowsession', sessionId, { statuscode, completedon: stamp() });
+        // outputs is a file column, read with flowsessions(<id>)/outputs/$value (learn.microsoft.com/power-automate/
+        // developer/desktop-flow-public-apis, Get desktop flow outputs). The file's name is a guess.
+        if (outputs !== null)
+          putFile(c, 'flowsession', sessionId, {
+            column: 'outputs',
+            fileName: 'outputs',
+            contentType: 'application/json',
+            bytes: Buffer.from(JSON.stringify(outputs)),
+          });
+      });
+    try {
+      await complete();
+    } catch (error) {
+      // Outputs that cannot be stored fail the run: a session never stays Running after its handler ended.
+      api.log?.('desktop flow run result was not stored', { flowSessionId: sessionId, message: error?.message });
+      statuscode = 8;
+      failure = error;
+      outputs = null;
+      await complete();
+    }
     // The callback is posted to loopback only (dataverse-webhooks.mjs isLoopbackUrl); a failed post changes nothing.
     if (args.callbackUrl && isLoopbackUrl(args.callbackUrl)) {
       await tracedFetch(api.store.traces, {
@@ -555,7 +583,9 @@ function operations(api) {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ flowsessionId: sessionId, statuscode }),
         },
-      }).catch(() => {});
+      }).catch((error) =>
+        api.log?.('desktop flow run callback failed', { flowSessionId: sessionId, message: error?.message }),
+      );
     }
     span?.set({ statuscode });
     span?.output(() => ({ statuscode, outputs }));
@@ -678,7 +708,7 @@ function registerRunDesktopFlow(api, spec, { boundRow, authorize, tableOf, write
             attributes: { flowSessionId: sessionId, processId: workflow.workflowid },
           },
           (span) => runSession(c, packed, workflow, sessionId, span),
-        ).catch(() => {}),
+        ).catch((error) => api.log?.('desktop flow run failed', { flowSessionId: sessionId, message: error?.message })),
       );
       return respond(c, name, {
         flowsessionId: sessionId,

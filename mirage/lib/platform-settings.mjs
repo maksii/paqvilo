@@ -174,6 +174,8 @@ const MINUTE = 60000;
 const EMAIL = 'email';
 const safeDocument = (text) =>
   `<html>\r\n<head>\r\n<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\r\n</head>\r\n<body>\r\n${text}\r\n</body>\r\n</html>\r\n`;
+// Markup is sanitized by the platform, which is not reproduced: only plain text gets its safe copy.
+const safeCopy = (text) => (typeof text === 'string' && !text.includes('<') ? safeDocument(text) : null);
 /**
  * An activity that leaves its Open state (statecode 0) ends then: an empty actualend takes the time of the update
  * (live cov10-writes/1797692952815 writes.r10-task-closed-readback.close sets statecode 1; .closed-read answers actualend
@@ -220,6 +222,8 @@ export function stampActivityUpdate(row, changes, previous, entity, activity) {
   const end = Object.hasOwn(changes, 'scheduledend');
   const moved = start ? 'scheduledstart' : 'scheduledend';
   windowMinutes(row, (start || end) && requiresWindow(entity), start !== end ? moved : null);
+  if (entity === EMAIL && Object.hasOwn(changes, 'description') && !Object.hasOwn(changes, 'safedescription'))
+    row.safedescription = safeCopy(row.description);
   stampActivityClose(row, previous, entity);
 }
 // A calendar activity is created with its window, and no end before its start (live cov13-writes/1797727726543
@@ -251,7 +255,6 @@ export function stampActivityCreate(entity, row, activity) {
   if (entity !== EMAIL) return;
   row.isunsafe ??= 0;
   row.attachmentcount ??= 0;
-  // Markup is sanitized by the platform, which is not reproduced: only plain text gets its safe copy.
-  if (row.safedescription == null && typeof row.description === 'string' && !row.description.includes('<'))
-    row.safedescription = safeDocument(row.description);
+  const copy = row.safedescription == null ? safeCopy(row.description) : null;
+  if (copy != null) row.safedescription = copy;
 }
