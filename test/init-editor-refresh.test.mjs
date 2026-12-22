@@ -68,7 +68,11 @@ test('configuration-driven shortcuts follow browser settings and drift proposals
     tasks.tasks.some((task) => task.type === 'process' && task.label === 'Invented: dev:alpha'),
     false,
   );
-  assert.ok(tasks.tasks.some((task) => task.type === 'npm' && task.script === 'dev'));
+  const npmTasks = tasks.tasks.filter((task) => task.command === 'npm');
+  assert.ok(npmTasks.some((task) => task.args.join(' ') === 'run dev'));
+  // Windows PowerShell may refuse npm.ps1, so no task runs npm through the default terminal.
+  assert.ok(npmTasks.every((task) => task.type === 'process' && task.windows.command === 'npm.cmd'));
+  assert.ok(tasks.tasks.every((task) => task.type === 'process'));
   assert.ok(processTask.args.includes('${workspaceFolder}/paqvilo.config.yml'));
   assert.equal(JSON.stringify(tasks).includes(fx.directory), false, 'tracked tasks use portable paths');
   const launches = await readJson(path.join(fx.directory, '.vscode/launch.json'));

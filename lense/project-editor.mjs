@@ -65,8 +65,11 @@ export function editorFiles({
     .filter(([script]) => !generated.has(script))
     .map(([script]) => ({
       label: label(script) + (workflows[script] ? ' (project script)' : ''),
-      type: 'npm',
-      script,
+      // VS Code runs a task of type npm in the default terminal; there Windows PowerShell may refuse npm.ps1.
+      type: 'process',
+      command: 'npm',
+      windows: { command: 'npm.cmd' },
+      args: ['run', script],
       options: { cwd: '${workspaceFolder}' },
       problemMatcher: [],
     }));

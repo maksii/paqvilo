@@ -1,7 +1,7 @@
 # Your portal project, data packs and tests
 
 Keep your portal and business behaviour in a separate repository. Generate it with
-`npx paqvilo@^1.0.0 init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
+`npx paqvilo@1 init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
 uses `pack/`; several `--pack` options use `packs/<id>/`. The main parts of the generated project (single pack, default
 site `portal`) are:
 

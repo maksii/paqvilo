@@ -83,6 +83,9 @@ Keep `paqvilo.config.local.yml`, `*.local.yml` project files, `.env` and `.paqvi
 to `.env`; `paqvilo lense list --settings` shows every setting and its origin; `paqvilo lense list --json` exposes
 resolved paths under `resolved` (programmatic: [`resolveCatalogue`](public-api.md#resolve-editor-paths)).
 
+Save `.env` and a JSON project file as UTF-8. A byte order mark is ignored. A UTF-16 file is refused by name: `>` writes
+one in Windows PowerShell 5.1.
+
 | Variable                                                | Meaning                                                                                                            |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `PAQVILO_REPO`                                          | Portal checkout/worktree root for shared relative site sources (`--repo`)                                          |

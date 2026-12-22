@@ -18,7 +18,7 @@ In an empty folder opened in VS Code (**File > Open Folder**), run once in **Ter
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo@^1.0.0
+npm install --save-dev paqvilo@1
 npx --no-install paqvilo mirage demo --scaffold
 ```
 

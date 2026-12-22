@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { parse } from 'parse5';
+import { tempDirSync } from './fixture.mjs';
 import { parseInvocation } from './helpers/cli-inventory.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -17,6 +19,7 @@ const markdown = [
   'templates/**/*.md',
 ];
 const pages = ['site/guide.html', 'site/index.html'];
+const documents = () => fs.globSync(markdown, { cwd: root, exclude: ['**/node_modules/**', '**/obj/**', '**/bin/**'] });
 
 // Only recognize the launchers used in the guides. Leave variables and placeholders literal.
 const launcher =
@@ -152,7 +155,7 @@ test('site examples decode HTML entities and distinguish commands from inline na
 });
 
 test('the CLI accepts the syntax of documented Paqvilo commands in Markdown and on the site', (t) => {
-  const docs = fs.globSync(markdown, { cwd: root, exclude: ['**/node_modules/**', '**/obj/**', '**/bin/**'] });
+  const docs = documents();
   const checked = new Set();
   const errors = [];
   let count = 0;
@@ -178,3 +181,51 @@ test('the CLI accepts the syntax of documented Paqvilo commands in Markdown and 
     assert.ok(checked.has(file), `No commands in ${file}`);
   t.diagnostic(`Checked ${count} CLI examples in ${checked.size} documents.`);
 });
+
+// @test-kind contract: a first-use command can be pasted into PowerShell, Command Prompt and a POSIX shell alike
+test('documented install, setup and Docker commands contain nothing one of the shells reads differently', () => {
+  const errors = [];
+  for (const file of [...documents(), ...pages]) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
+    // Command Prompt, which also runs npm.cmd and npx.cmd for PowerShell, removes `^`. The release notes are not a guide.
+    if (!/[\\/]release-notes\.md$/.test(file) && source.includes('paqvilo@^')) errors.push(`${file}: paqvilo@^`);
+    if (!file.endsWith('.md')) continue;
+    for (const [, block] of source.matchAll(/^```sh\n(.*?)^```/gms)) {
+      const command = block.trimEnd();
+      // Command Prompt passes a comment on as arguments; a block of several lines is read line by line.
+      if (/^(?:npm|npx) [^\n]* #[^\n]*$/.test(command)) errors.push(`${file}: ${command}`);
+      // Only a POSIX shell continues a line at `\`, and PowerShell reads the colon of `$PWD:` as part of the name.
+      if (/^docker run /.test(command) && /\\\n|\$PWD:/.test(command)) errors.push(`${file}: ${command}`);
+    }
+  }
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: the documented way to save a JSON report from PowerShell gives a file that JSON readers accept
+test(
+  'the documented PowerShell capture saves a report as UTF-8 with its non-ASCII paths',
+  {
+    skip: process.platform !== 'win32' && 'Windows PowerShell 5.1 decodes and redirects program output in its own way',
+  },
+  (t) => {
+    const directory = tempDirSync('paqvilo-powershell-');
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const document = fs.readFileSync(path.join(root, 'docs/cli.md'), 'utf8').replaceAll('\r\n', '\n');
+    const [, block] = /^```powershell\n([^`]*?WriteAllLines[^`]*)^```/m.exec(document);
+    const report = { ok: true, sourceRoot: 'D:\\Exports\\Портал' };
+    fs.writeFileSync(path.join(directory, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+    fs.writeFileSync(
+      path.join(directory, 'npx.cjs'),
+      "process.stdout.write(require('node:fs').readFileSync('report.json'));",
+    );
+    // A console starts with the code page of the system; npx is replaced, so nothing but its output is needed.
+    fs.writeFileSync(
+      path.join(directory, 'capture.ps1'),
+      `$ErrorActionPreference = 'Stop'\r\n[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)\r\nfunction npx { node npx.cjs }\r\n${block.replaceAll('\n', '\r\n')}`,
+    );
+    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'capture.ps1'];
+    const result = spawnSync('powershell.exe', args, { cwd: directory, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'sites.json'), 'utf8')), report);
+  },
+);

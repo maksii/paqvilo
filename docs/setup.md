@@ -1,8 +1,10 @@
 # Local setup workspace
 
 ```sh
-npx --no-install paqvilo setup --open     # or `npm run configure` in a generated project or the demo
+npx --no-install paqvilo setup --open
 ```
+
+In a generated project or the demo, `npm run configure` does the same.
 
 `paqvilo setup` serves the local `/_setup/` workspace: a browser editor for the [configuration](configuration.md). It
 works before exports exist and with missing or invalid configuration, and never falls back to the toolkit's bundled

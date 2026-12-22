@@ -5,7 +5,7 @@
 populated example. These are separate workflows.
 
 ```sh
-npx paqvilo@^1.0.0 init ./my-portals --name my-portals --site customer --site partner
+npx paqvilo@1 init ./my-portals --name my-portals --site customer --site partner
 cd my-portals
 npm run setup
 npm run configure

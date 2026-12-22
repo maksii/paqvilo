@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { createSimulator } from '../server.mjs';
 import { loadProjectConfig, projectSummary } from '../lib/project-config.mjs';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
@@ -160,6 +161,57 @@ async function client(sim) {
       ...(values ? { body: JSON.stringify(values) } : {}),
     });
 }
+
+// @test-kind contract: the PowerShell request in mirage/docs/dataverse-api.md works as printed against a local API
+test(
+  'the documented PowerShell request gets a token and calls WhoAmI',
+  {
+    skip: process.platform !== 'win32' && 'Windows PowerShell 5.1 comes with Windows only',
+    timeout: SCENARIO_HANG_GUARD_MS,
+  },
+  async (t) => {
+    const document = await fs.readFile(new URL('../docs/dataverse-api.md', import.meta.url), 'utf8');
+    const block = /^```powershell\r?\n(\$ORIGIN = .*?)^```/ms.exec(document)[1];
+    const value = (name) => new RegExp(String.raw`${name} = '([^']+)'`).exec(block)[1];
+    const previous = process.env.SIM_CLIENT_SECRET;
+    process.env.SIM_CLIENT_SECRET = 'invented & secret+value';
+    t.after(() => {
+      if (previous === undefined) delete process.env.SIM_CLIENT_SECRET;
+      else process.env.SIM_CLIENT_SECRET = previous;
+    });
+    const organizationId = '44444444-4444-4444-4444-444444444444';
+    const { sim, root } = await fixture(t, {
+      runtime: { kind: 'dataverse-api' },
+      dataverse: {
+        enabled: true,
+        port: 0,
+        tenantId: value('TENANT_ID'),
+        organizationId,
+        applications: [
+          {
+            appId: value('client_id'),
+            displayName: 'Integration client',
+            secretEnvironmentVariable: 'SIM_CLIENT_SECRET',
+            roles: ['System Administrator'],
+          },
+        ],
+      },
+    });
+    const file = path.join(root, 'request.ps1');
+    await fs.writeFile(
+      file,
+      "$ErrorActionPreference = 'Stop'\n& {\n" +
+        block.replace(value('ORIGIN'), sim.dataverse.origin) +
+        '} | ConvertTo-Json -Compress\n',
+    );
+    const { stdout } = await promisify(execFile)(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file],
+      { windowsHide: true },
+    );
+    assert.equal(JSON.parse(stdout).OrganizationId, organizationId);
+  },
+);
 
 // Hang guard only: it drives a runtime, the CLI or child processes through this file's fixtures; on a loaded slow host that is slow, not hung.
 test(

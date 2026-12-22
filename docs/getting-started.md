@@ -22,7 +22,7 @@ In a new or existing project folder (run `npm init -y` only if there is no `pack
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo@^1.0.0
+npm install --save-dev paqvilo@1
 npx --no-install paqvilo --help
 npx --no-install paqvilo doctor --setup --browser msedge
 ```
@@ -196,7 +196,7 @@ See [Lense](lense.md).
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `node` or `npm` is not recognized            | Install Node.js, then reopen the terminal and editor.                                                                   |
 | PowerShell blocks `npm.ps1`                  | Use Command Prompt (VS Code terminal dropdown) for the same commands.                                                   |
-| The `paqvilo` command is missing             | Run from the folder containing `package.json`, after `npm install --save-dev paqvilo@^1.0.0`.                           |
+| The `paqvilo` command is missing             | Run from the folder containing `package.json`, after `npm install --save-dev paqvilo@1`.                                |
 | A demo folder is rejected                    | Choose a new folder with `--dir ./another-demo`.                                                                        |
 | Edge cannot launch                           | Install Edge, or add `--browser chrome`.                                                                                |
 | Mirage does not start                        | Read the failure's phase, then `.paqvilo/mirage/logs/startup-*.log`; `mirage preflight` names blocking requirements.    |

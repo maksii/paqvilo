@@ -34,6 +34,8 @@ async function project(t) {
 }
 const read = (directory, name) => fs.readFile(path.join(directory, name), 'utf8');
 const readJson = async (directory, name) => JSON.parse(await read(directory, name));
+// The package script a generated task runs through npm; undefined for a task that runs the CLI itself.
+const scriptOf = ({ command, args }) => (command === 'npm' ? args[1] : undefined);
 const checkProject = (directory, options = {}) => inspectProject(directory, { processEnv: {}, ...options });
 // Asynchronous so that independent invocations of one test run concurrently.
 const node = (args, options = {}) =>
@@ -128,9 +130,9 @@ test('multiple sites/packs, chrome, custom paths and dependency specification ar
   const launches = await readJson(first, '.vscode/launch.json');
   const labels = new Set(tasks.tasks.map((task) => task.label));
   for (const task of tasks.tasks) {
-    if (task.type === 'npm') assert.ok(manifest.scripts[task.script]);
+    assert.equal(task.type, 'process');
+    if (task.command === 'npm') assert.ok(manifest.scripts[scriptOf(task)]);
     else {
-      assert.equal(task.type, 'process');
       assert.equal(task.args[task.args.indexOf('--browser') + 1], 'chrome');
     }
   }
@@ -275,11 +277,14 @@ test('editor refresh preserves project-authored dev shortcuts while retiring exa
   await refreshEditor(directory, { processEnv: {} });
   const tasks = (await readJson(directory, '.vscode/tasks.json')).tasks;
   for (const script of ['dev:trace', 'mirage:dev:scenario', 'dev:trace:debug']) {
-    assert.equal(tasks.find((task) => task.script === script)?.type, 'npm', script);
+    assert.ok(
+      tasks.some((task) => scriptOf(task) === script),
+      script,
+    );
   }
-  assert.equal(tasks.find((task) => task.script === 'dev')?.label, 'Custom: dev (project script)');
+  assert.equal(tasks.find((task) => scriptOf(task) === 'dev')?.label, 'Custom: dev (project script)');
   assert.equal(
-    tasks.find((task) => task.script === 'dev:debug')?.label,
+    tasks.find((task) => scriptOf(task) === 'dev:debug')?.label,
     'Custom: dev:debug (project script)',
     'debug wrapper retains the customized base command',
   );
@@ -593,11 +598,9 @@ test('every generated development task parses with the CLI option parser for eac
   for (const browser of [undefined, 'msedge', 'chrome', 'chromium']) {
     const directory = await project(t);
     await prepareProject(directory, { name: 'guarded', noPack: true, browser });
-    const processTasks = (await readJson(directory, '.vscode/tasks.json')).tasks.filter(
-      (task) => task.type === 'process',
-    );
-    assert.ok(processTasks.length >= 8, 'the lense and mirage development workflows are generated as tasks');
-    for (const task of processTasks) {
+    const cliTasks = (await readJson(directory, '.vscode/tasks.json')).tasks.filter((task) => task.command === 'node');
+    assert.ok(cliTasks.length >= 8, 'the lense and mirage development workflows are generated as tasks');
+    for (const task of cliTasks) {
       const [product, ...args] = task.args.slice(1).map((arg) => arg.replace('${workspaceFolder}', directory));
       const label = `${task.label} (${browser ?? 'default browser'})`;
       // The parser and option table the CLI itself applies to these arguments, called here instead of once per task in

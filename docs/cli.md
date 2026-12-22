@@ -96,6 +96,15 @@ npx --no-install paqvilo lense resources --config './My Portal/paqvilo.config.ym
 npx --no-install paqvilo mirage preflight --project './My Portal/mirage.project.yml' --json > preflight.json 2> preflight-errors.log
 ```
 
+The output is UTF-8. PowerShell reads it in the console's code page, which garbles letters outside ASCII in paths and
+names, and in Windows PowerShell 5.1 `>` writes UTF-16, which JSON readers refuse. This form works in both versions:
+
+```powershell
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+$report = npx --no-install paqvilo lense list --json
+[IO.File]::WriteAllLines("$PWD/sites.json", $report)
+```
+
 Every JSON document has the same two fields, followed by those of the command:
 
 | Document | Fields                                                                                                     |

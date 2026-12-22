@@ -135,7 +135,7 @@ test('refresh and the completion check flag shortcuts that pass --profile mirage
   );
   // The old scripts are recognised as generated, so their tasks are the new commands rather than npm tasks.
   assert.equal(
-    tasks.some((task) => task.type === 'npm' && task.script?.startsWith('mirage:dev')),
+    tasks.some((task) => task.command === 'npm' && task.args[1].startsWith('mirage:dev')),
     false,
   );
 
