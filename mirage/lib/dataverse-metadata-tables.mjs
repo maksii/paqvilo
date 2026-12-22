@@ -442,7 +442,7 @@ function remember(state, logical, mapping, name, field) {
 // Origin guard: only a column this API created (isManaged: false, isCustomizable: true) may be changed or deleted.
 // Solution and seeded columns carry no such pair. Returns the stored source definition.
 function customColumnOf(api, logical, mapping, name) {
-  const facts = mapping.fields[name]?.columnMetadata;
+  const facts = mapping.fields?.[name]?.columnMetadata;
   if (facts?.isManaged !== false || facts?.isCustomizable !== true) {
     throw fail(`${name} is a managed Solution or system column and cannot be changed or deleted.`);
   }
@@ -481,9 +481,21 @@ function assertCalculatedFormula(attr, name) {
   if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
     throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
 }
+// Whether a name belongs to a column of the table. An import or a layer restore writes over the one a Solution defines
+// (`over`); any other create finds that name taken.
+function nameTaken(api, table, mapping, over) {
+  const present = new Set(over ? Object.keys(mapping.fields) : columnNames(ids(api), table, mapping));
+  return (name) => present.has(name) || name === mapping.idColumn;
+}
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
 // system: an elastic table's own column (partitionid, ttlinseconds): managed, not customizable, and no SchemaName prefix.
-function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
+function addColumn(
+  api,
+  mapping,
+  table,
+  attr,
+  { primary = false, system = false, imported = false, over = false } = {},
+) {
   const type = typeOf(attr);
   // A lookup is a relationship: its column comes from RelationshipDefinitions, not from an Attributes write.
   // Live cov4-operations 1797644103755 r4-lookup-column-through-attributes.
@@ -504,7 +516,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   const exported = imported && dataverseType === 'image' && schemaName.toLowerCase() === 'entityimage';
   if (!system && !exported && !SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Attribute');
   const name = schemaName.toLowerCase();
-  const taken = (n) => Object.hasOwn(mapping.fields, n) || n === mapping.idColumn;
+  const taken = nameTaken(api, table, mapping, system || imported || over);
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
   assertCalculatedFormula(attr, name);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
@@ -576,12 +588,16 @@ function userTable(api, key) {
   return found;
 }
 
+// Every column a table's metadata shows. mapping.fields alone lacks the ones a Solution or the platform defines.
+const columnNames = (service, logical, mapping) =>
+  Object.keys({ ...service.recordFields(logical, { includeNonOData: true }), ...mapping.fields });
+
 // A column by MetadataId or LogicalName='x' (MetadataId=x names x: metadataIdAsName).
 function columnNamed(api, logical, mapping, attributeId) {
   const service = ids(api);
   const key = metadataIdAsName(attributeId, 'LogicalName');
   const named = LOGICAL_KEY.exec(key)?.[1].toLowerCase();
-  const name = Object.keys(mapping.fields).find((n) =>
+  const name = columnNames(service, logical, mapping).find((n) =>
     named ? n === named : service.metadataId('attribute', logical, n).toLowerCase() === guidOf(key),
   );
   // A column that is not there, by name or by id (live cov2-operations-defs cleanup.column.*, cov12-operations
@@ -848,7 +864,8 @@ export function dropTable(api, logical) {
 }
 
 // Columns may be added to any table, Solution and seeded tables included (Dataverse allows custom columns there).
-// options.primary: the column replaces the table's primary name column (an import or layer restore of it).
+// options.primary: the column replaces the table's primary name column (an import or layer restore of it). options.over: it
+// is written over the one of its name (replaceColumn).
 function createColumn(c, key, body, options = {}) {
   const { logical, mapping } = anyTable(c.api, key);
   mapping.fields ??= {};
@@ -856,6 +873,7 @@ function createColumn(c, key, body, options = {}) {
   const name = addColumn(c.api, mapping, logical, body, {
     primary: options.primary === true,
     imported: c.imported === true,
+    over: options.over === true,
   });
   return createdDefinition(
     c,
@@ -869,7 +887,7 @@ export function replaceColumn(c, key, name, body) {
   const field = mapping.fields?.[name];
   delete mapping.fields?.[name];
   if (field?.dataverseType === 'file') delete mapping.fields[`${name}_name`]; // created with the file column
-  return createColumn(c, key, body, { primary: field?.columnMetadata?.isPrimaryName === true });
+  return createColumn(c, key, body, { primary: field?.columnMetadata?.isPrimaryName === true, over: true });
 }
 
 // PUT replaces the writable properties; the ones the body omits keep their stored value.

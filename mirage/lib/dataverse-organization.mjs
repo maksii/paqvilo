@@ -521,7 +521,11 @@ async function composeOrganizationRuntime({
   store.objectTypeCode = (logical) => metadata.objectTypeCode(logical);
   // The organization's row-version counter starts above every stored row version, so the first write through the pipeline
   // (nextRowVersion) never stamps a row with a version at or below the one it carries (a seeded or restored state).
+  // The change log goes on from there: a delete that finds the counter moved since the log began takes no version of its own,
+  // and a token issued before it would hide it.
+  await store.flushCommittedEvents?.();
   store.state.rowVersion = Math.max(Number(store.state.rowVersion ?? 0), maxRowVersion(store.state));
+  changes.rewind?.(store.state.rowVersion);
   metadata.captureObservedVersion();
   bindGlobalMetadataEpoch(store, () =>
     store.observed?.webApiGlobalMetadataVersion == null ? undefined : metadata.etag().slice(1, -1),

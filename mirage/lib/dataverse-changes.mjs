@@ -38,6 +38,12 @@ export function expiredVersionStamp() {
   return new DataError(EXPIRED_MESSAGE, 400, 'InvalidRequest', { innerCode: '0x80044352' });
 }
 
+// The version a committed row carries; null for a row without one (written by the portal and never by the pipeline).
+const storedVersion = (row) => {
+  const version = Number(row?.versionnumber ?? Number.NaN);
+  return Number.isSafeInteger(version) ? version : null;
+};
+
 // Each log takes an epoch later than any earlier log of the same store, from its own clock (no process-wide state, so a
 // fixed clock gives the same tokens in every run).
 const nextEpoch = (store, clock) =>
@@ -64,13 +70,27 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
     const revision = (lastStamp = rowVersionOf(store));
     for (const event of events) {
       const id = idOf(event.entity, event.row);
-      if (id) entries.push({ revision, entity: lower(event.entity), id, deleted: event.operation === 'delete' });
+      const deleted = event.operation === 'delete';
+      if (id) entries.push({ revision, entity: lower(event.entity), id, deleted, version: storedVersion(event.row) });
     }
     if (entries.length > limit) {
       const dropped = entries.splice(0, entries.length - limit);
       expiredBelow = Math.max(expiredBelow, dropped.at(-1).revision);
     }
   });
+
+  // The last entry of each row of `entity` logged after `revision` and up to `until`, in log order.
+  async function latest(entity, revision, until) {
+    await store.flushCommittedEvents?.();
+    if (revision < expiredBelow) throw expiredVersionStamp();
+    const found = new Map();
+    for (const entry of entries) {
+      if (entry.revision <= revision || entry.revision > until || entry.entity !== lower(entity)) continue;
+      found.delete(entry.id);
+      found.set(entry.id, entry);
+    }
+    return [...found.values()];
+  }
 
   return {
     /** Token for the current row version and this log's epoch. */
@@ -84,6 +104,7 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
         entity: lower(entity),
         id: lower(id),
         deleted: false,
+        version: lastStamp,
       });
     },
 
@@ -109,21 +130,22 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
      * row never appears in both.
      */
     async since(entity, revision, until = Infinity) {
-      await store.flushCommittedEvents?.();
-      if (revision < expiredBelow) throw expiredVersionStamp();
-      const changed = new Set(),
-        deleted = new Set();
-      for (const entry of entries) {
-        if (entry.revision <= revision || entry.revision > until || entry.entity !== lower(entity)) continue;
-        if (entry.deleted) {
-          changed.delete(entry.id);
-          deleted.add(entry.id);
-        } else {
-          deleted.delete(entry.id);
-          changed.add(entry.id);
-        }
-      }
-      return { changed: [...changed], deleted: [...deleted] };
+      const found = await latest(entity, revision, until);
+      const ids = (deleted) => found.filter((entry) => entry.deleted === deleted).map((entry) => entry.id);
+      return { changed: ids(false), deleted: ids(true) };
+    },
+
+    /**
+     * What a delta read from `revision` to `until` pages: `entries`, one { id, deleted, version } per row, the changed rows
+     * in version order and then the deleted ones. Later commits leave that list as it is, so a page resumes at a place in
+     * it. `newer` holds the ids logged after `until`, which the next delta delivers.
+     */
+    async window(entity, revision, until) {
+      const newer = new Set((await latest(entity, until, Infinity)).map((entry) => entry.id));
+      const found = await latest(entity, revision, until);
+      const changed = found.filter((entry) => !entry.deleted);
+      changed.sort((a, b) => a.revision - b.revision || (a.version ?? 0) - (b.version ?? 0));
+      return { entries: [...changed, ...found.filter((entry) => entry.deleted)], newer };
     },
 
     /** Drops the entries logged after `revision`, for a changeset rolled back to it. Flush committed events first. */
