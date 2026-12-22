@@ -94,7 +94,7 @@ test(
   'Azure SDK clients use the local Blob, Queue, Table and Service Bus endpoints',
   { timeout: 600_000, skip },
   async (t) => {
-    const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo'], {
+    const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers'], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });

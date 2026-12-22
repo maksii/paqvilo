@@ -685,13 +685,14 @@ test('a shared build is killed once every waiting caller has aborted, and a late
   assert.equal(children[0].kills, 1);
 });
 
-test('a dotnet build starts without reusable MSBuild worker nodes', async (t) => {
+test('a dotnet build leaves no reusable MSBuild worker node and no compiler server behind', async (t) => {
   const stateDirectory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'connector-script-nodes-'));
   t.after(() => fs.rm(stateDirectory, { recursive: true, force: true }));
   const { host, children } = fakeBuilds('x-invented-dotnet-build-nodes', stateDirectory);
   const building = host.prepare(INVENTED_SCRIPT, 'Invented');
   assert.equal(children[0].args[0], 'build');
-  assert.equal(children.at(0).args.filter((arg) => arg === '-nodeReuse:false').length, 1);
+  for (const argument of ['-nodeReuse:false', '-p:UseSharedCompilation=false'])
+    assert.equal(children[0].args.filter((arg) => arg === argument).length, 1, argument);
   assert.equal(children[0].options.env.MSBUILDDISABLENODEREUSE, '1');
   await finishBuild(children[0]);
   await building;

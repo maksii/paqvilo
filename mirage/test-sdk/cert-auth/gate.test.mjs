@@ -121,7 +121,7 @@ test(
   { ...T, skip: dotnetSkip },
   async (t) => {
     const buildStarted = Date.now();
-    const build = spawnSync('dotnet', ['build', PROJECT, '-c', 'Release', '-nologo'], {
+    const build = spawnSync('dotnet', ['build', PROJECT, '-c', 'Release', '-nologo', '--disable-build-servers'], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
