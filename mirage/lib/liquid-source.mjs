@@ -1,3 +1,5 @@
+import { webTemplateLookup } from './portal-records.mjs';
+
 const WORD = String.raw`\p{L}\p{Mn}\p{Nd}\p{Pc}`;
 const TAG_NAME = new RegExp(String.raw`^\s*([${WORD}]+)`, 'u');
 // Tags whose body the runtime does not tokenise (RawBlock subclasses in liquid-engine.mjs / liquid.mjs).
@@ -120,27 +122,12 @@ function tokenOf(type, name, markup, text, start, end, stack) {
 
 /**
  * The web template record that an include, render or extends name selects, as the runtime's
- * template lookup selects it (liquid.mjs createPortalRenderer findTemplate): the first record in
+ * template lookup selects it (portal-records.mjs webTemplateLookup): the first record in
  * portal.templates order whose name equals the reference exactly, else the first whose trimmed,
  * case-insensitive name equals it. Inspection reads the body of this record (by its id), never
  * `portal.templates[name]`, which the importer overwrites with the last record of that name.
  */
-export function findWebTemplate(portal, reference) {
-  if (reference == null) return undefined;
-  const wanted = String(reference);
-  const key = (value) =>
-    String(value ?? '')
-      .trim()
-      .toLowerCase();
-  let match;
-  for (const [name, template] of Object.entries(portal?.templates ?? {})) {
-    if (!template || typeof template !== 'object') continue;
-    const templateName = template.name ?? name;
-    if (templateName === wanted) return template;
-    if (match === undefined && key(templateName) === key(wanted)) match = template;
-  }
-  return match;
-}
+export const findWebTemplate = (portal, reference) => webTemplateLookup(portal)(reference);
 
 /** Hide non-executing Liquid bodies when indexing Liquid references, preserving offsets. */
 export function stripLiquidLiteralBlocks(source) {

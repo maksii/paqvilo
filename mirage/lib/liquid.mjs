@@ -18,7 +18,7 @@ import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
 import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
-import { portalRecordsOfKind } from './portal-records.mjs';
+import { portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
 import { enhancedArticlePageError, enhancedContentAccessLevels } from './content-access-levels.mjs';
 import { siteSetting, servicePages } from './redirects.mjs';
 import { reconcileFooterLogos } from './footer-capture.mjs';
@@ -2031,18 +2031,8 @@ export function createPortalRenderer(
       MANAGED_DISPLAY_NAMES[nameKey(name)] ?? (builtinSource(String(name)) !== undefined ? String(name) : undefined);
     return managed && builtinSource(managed) !== undefined ? managed : undefined;
   };
-  const findTemplate = (name) => {
-    if (name == null) return undefined;
-    const wanted = String(name);
-    let match;
-    for (const [key, template] of Object.entries(portal.templates ?? {})) {
-      if (!template || typeof template !== 'object') continue;
-      const templateName = template.name ?? key;
-      if (templateName === wanted) return template;
-      if (match === undefined && nameKey(templateName) === nameKey(wanted)) match = template;
-    }
-    return match;
-  };
+  // Read again when a render starts (liquidContextFor), so an include costs one lookup however many templates there are.
+  let findTemplate = webTemplateLookup(portal);
   /** EntityFileSystem (active web templates by name) then EmbeddedResourceFileSystem. */
   async function loadTemplateSource(name, context) {
     // A runtime template has no source reference: its render-template span is named by the include name (D-R3-14).
@@ -2977,6 +2967,7 @@ export function createPortalRenderer(
   /** Build a LiquidContext over a plain context object (contextForPage output or test data). */
   function liquidContextFor(context) {
     if (context instanceof LiquidContext) return context;
+    findTemplate = webTemplateLookup(portal);
     const metadata = context?.page?.metadata;
     const environment = applyObservedLiquidObjects(
       { ...context },
