@@ -430,12 +430,12 @@ async function presentFiles(api, state, files) {
   // Each body is decoded only when the provider takes it.
   function* fileBodies() {
     for (const [id, entry] of inlineFiles(files)) {
-      const same = present.get(id);
-      if (same === false) continue;
+      if (present.get(id) === false) continue;
       const body = Buffer.from(String(entry.data), 'base64');
       fileMoves.push({ id, data: entry.data });
       bytes += body.length;
-      if (same) continue;
+      // Equal bytes are put as well: the sweep of the state before this one may still delete the object it listed, and
+      // only a new ETag keeps the object.
       yield { key: fileKey(id), body, options: { contentType: entry.mimeType } };
     }
   }
