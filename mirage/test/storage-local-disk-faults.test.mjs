@@ -205,3 +205,24 @@ test('a staged block that cannot be kept leaves no temporary file', async (t) =>
   assert.deepEqual(await files('tmp'), []);
   await assert.rejects(provider.commit('x/blocks', ['one']), { code: 'NotFound' });
 });
+
+for (const step of ['open', 'lstat'])
+  test(`a read answers for the object as it is when another call changes it before the file's ${step}`, async (t) => {
+    const { provider } = await disk(t);
+    /** Runs `change` once, right before the read takes that step on an object's file. */
+    const before = (change) => {
+      const original = fs[step];
+      const mock = t.mock.method(fs, step, async (file, ...rest) => {
+        if (!String(file).includes(`${path.sep}objects${path.sep}`)) return original(file, ...rest);
+        mock.mock.restore();
+        await change();
+        return original(file, ...rest);
+      });
+    };
+    await provider.put('x/gone', text('gone'));
+    before(() => provider.delete('x/gone'));
+    await assert.rejects(provider.get('x/gone'), { code: 'NotFound' });
+    await provider.put('x/replaced', text('first'));
+    before(() => provider.put('x/replaced', text('second')));
+    assert.equal(await read(provider, 'x/replaced'), 'second');
+  });

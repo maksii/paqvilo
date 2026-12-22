@@ -200,6 +200,19 @@ export function createLocalDiskStorage({
       writingTemps.delete(received.temp);
     }
   };
+  // An open handle of an entry's object, which must be a regular file.
+  const openObject = async (entry) => {
+    const file = objectFile(entry.sha256);
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let regular = false;
+    try {
+      regular = (await handle.stat()).isFile() && !(await fs.lstat(file)).isSymbolicLink();
+    } finally {
+      if (!regular) await handle.close();
+    }
+    if (!regular) throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
+    return handle;
+  };
   const indexEntry = ({ size, digest, options }) => {
     sequence += 1;
     return {
@@ -362,15 +375,15 @@ export function createLocalDiskStorage({
         if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= entry.size)
           throw error('InvalidRange', 'Requested range is not satisfiable.');
       }
-      const file = objectFile(entry.sha256);
-      const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      let regular = false;
+      let handle;
       try {
-        regular = (await handle.stat()).isFile() && !(await fs.lstat(file)).isSymbolicLink();
-      } finally {
-        if (!regular) await handle.close();
+        handle = await openObject(entry);
+      } catch (error_) {
+        // Another call deleted or replaced the object after the index was read: answer for the object as it is now.
+        if (error_.code === 'ENOENT' && index.get(key) !== entry)
+          return provider.get(key, { range, ifNoneMatch, signal });
+        throw error_;
       }
-      if (!regular) throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
       const body = entry.size === 0 ? (async function* () {})() : handle.createReadStream({ start, end, signal });
       if (entry.size === 0) await handle.close();
       return {
