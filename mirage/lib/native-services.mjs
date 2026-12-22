@@ -1531,7 +1531,12 @@ export function formatDotNetDate(date, format) {
  */
 export function requestTimeZone(req, offset, now = new Date()) {
   const cookie = /(?:^|;\s*)timeZoneCode=([^;]+)/.exec(req?.headers?.cookie ?? '')?.[1];
-  const zone = cookie ? decodeURIComponent(cookie) : null;
+  let zone = null;
+  try {
+    zone = cookie ? decodeURIComponent(cookie) : null;
+  } catch {
+    // A cookie that is not valid percent-encoding names no zone.
+  }
   if (zone && validTimeZone(zone)) return zone;
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return offset !== undefined && offset !== null && offset !== '' && Number(offset) === now.getTimezoneOffset()
@@ -2986,11 +2991,7 @@ async function writeOperation(context, operation, entity, id, values) {
     fail(`Live ${operation} returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
 }
 
-async function associationOperation(context, associate, entity, id, navigation, targetEntity, targetId) {
-  if (context.config?.mode !== 'live')
-    return associate
-      ? context.store.associate(entity, id, navigation, targetId, context.identity)
-      : context.store.disassociate(entity, id, navigation, targetId, context.identity);
+async function liveAssociation(context, associate, entity, id, navigation, targetEntity, targetId) {
   const mapping = context.liveMapping(entity),
     target = context.liveMapping(targetEntity);
   const base = `/_api/${mapping.entitySet}(${encodeURIComponent(id)})/${navigation}/$ref`;
@@ -3006,6 +3007,36 @@ async function associationOperation(context, associate, entity, id, navigation, 
       );
   if (response.status >= 400)
     fail(`Live association returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
+}
+
+/**
+ * Associates (or disassociates) every related record with the target. A local request is one store transaction: a record
+ * that is missing, not permitted or refused by a rule leaves the ones before it as they were. A live portal gets one
+ * request per record, so an earlier one stays.
+ */
+async function associateRecords(context, associate, target, mapping, [navigation, relation], ids) {
+  const { store, identity } = context;
+  const live = context.config?.mode === 'live';
+  let writeOne;
+  if (relation.intersect)
+    writeOne = live
+      ? (id) => liveAssociation(context, associate, target.LogicalName, target.Id, navigation, relation.entity, id)
+      : (id) => store.changeAssociationRecordAsync(target.LogicalName, target.Id, navigation, id, identity, associate);
+  else {
+    const lookup = Object.entries(mappingFor(store, relation.entity).relationships ?? {}).find(
+      ([, rel]) => rel.many === false && rel.from === relation.to && rel.entity === canonical(target.LogicalName),
+    );
+    const values = {
+      [`${lookup?.[0] ?? relation.to}@odata.bind`]: associate ? `/${mapping.entitySet}(${target.Id})` : null,
+    };
+    writeOne = live
+      ? (id) => writeOperation(context, 'update', relation.entity, id, values)
+      : (id) => portalRecordWrites(store).update(relation.entity, id, { ...values }, identity);
+  }
+  const writeAll = async () => {
+    for (const id of ids) await writeOne(id);
+  };
+  await context.change(() => (live ? writeAll() : store.transact(writeAll, { incremental: true })));
 }
 
 function defaultStatus(metadata, entity, state) {
@@ -4296,7 +4327,8 @@ export function antiForgeryCookie(csrf) {
         !safeName(target.LogicalName) ||
         !GUID.test(String(target.Id ?? '')) ||
         !Array.isArray(related) ||
-        !related.length
+        !related.length ||
+        !related.every((entry) => GUID.test(String(entry?.Id ?? '')))
       )
         fail('Invalid_Request', 400, 'Invalid_Request');
       const mapping = mappingFor(context.store, target.LogicalName);
@@ -4304,26 +4336,14 @@ export function antiForgeryCookie(csrf) {
         ([name, rel]) => rel.many && (name === relationship.SchemaName || rel.schemaName === relationship.SchemaName),
       );
       if (!navigation) fail('Missing_Permissions_For_Operation_Exception', 403, 'RelationshipNotMapped');
-      await context.change(async () => {
-        for (const entry of related) {
-          if (!GUID.test(String(entry.Id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
-          if (navigation[1].intersect)
-            await associationOperation(
-              context,
-              normalized === 'entity-lookup-associate',
-              target.LogicalName,
-              target.Id,
-              navigation[0],
-              navigation[1].entity,
-              entry.Id,
-            );
-          else
-            await writeOperation(context, 'update', navigation[1].entity, entry.Id, {
-              [`${Object.entries(mappingFor(context.store, navigation[1].entity).relationships ?? {}).find(([, rel]) => rel.many === false && rel.from === navigation[1].to && rel.entity === canonical(target.LogicalName))?.[0] ?? navigation[1].to}@odata.bind`]:
-                normalized === 'entity-lookup-associate' ? `/${mapping.entitySet}(${target.Id})` : null,
-            });
-        }
-      });
+      await associateRecords(
+        context,
+        normalized === 'entity-lookup-associate',
+        target,
+        mapping,
+        navigation,
+        related.map((entry) => entry.Id),
+      );
       res.writeHead(204);
       res.end();
       return true;

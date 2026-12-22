@@ -10,6 +10,7 @@ import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { hashSecret } from '../lib/dataverse-auth.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { NS } from '../lib/dataverse-soap-xml.mjs';
+import { execute, pair, refValue, str, valueEl } from './support/soap-requests.mjs';
 
 const APP_ID = '22222222-2222-2222-2222-222222222222';
 const PUBLIC_APP_ID = '44444444-4444-4444-4444-444444444444';
@@ -472,6 +473,112 @@ describe('activity, email and queue messages', () => {
     assert.equal(response.json.statuscode, PENDING);
   });
 
+  describe('SendEmailFromTemplate with an email as its Target', () => {
+    const EMAIL_TYPE = { '@odata.type': 'Microsoft.Dynamics.CRM.email' };
+    const send = (Target, extra = {}, token = undefined) =>
+      act(
+        'SendEmailFromTemplate',
+        { TemplateId: templateId, Regarding: ref('accounts', accountId), Target, ...extra },
+        token,
+      );
+    const parties = (id) =>
+      rows('activityparty')
+        .filter((row) => same(refIdOf(row.activityid), id) && row.participationtypemask <= 2)
+        .map((row) => [row.participationtypemask, refIdOf(row.partyid)])
+        .sort(([a], [b]) => a - b);
+    const sent = (id) => {
+      const email = rowOf('email', 'activityid', id);
+      return [
+        email.subject,
+        email.description,
+        email.statuscode,
+        refIdOf(email.regardingobjectid),
+        refIdOf(email.templateid),
+      ];
+    };
+    const expected = () => ['Welcome Contoso Ltd', 'Dear Contoso Ltd, thanks.', PENDING, accountId, templateId];
+
+    it('sends a new email with the parties, columns and text it is given', async () => {
+      const count = rows('email').length;
+      const response = await send({
+        ...EMAIL_TYPE,
+        subject: 'Replaced',
+        prioritycode: 2,
+        email_activity_parties: [
+          { 'partyid_systemuser@odata.bind': `/systemusers(${appUserId})`, participationtypemask: 1 },
+          { 'partyid_account@odata.bind': `/accounts(${accountId})`, participationtypemask: 2 },
+        ],
+      });
+      assert.equal(response.status, 200, response.text);
+      const { activityid } = response.json;
+      assert.equal(rows('email').length, count + 1);
+      assert.deepEqual(sent(activityid), expected());
+      assert.equal(rowOf('email', 'activityid', activityid).prioritycode, 2);
+      assert.deepEqual(parties(activityid), [
+        [1, appUserId],
+        [2, accountId],
+      ]);
+    });
+
+    it('sends a stored draft itself, once', async () => {
+      for (const target of [
+        (id) => ref('emails', id),
+        (id) => ({ ...EMAIL_TYPE, activityid: id }),
+        (id) => ({ ...EMAIL_TYPE, activityid: id, prioritycode: 2 }),
+      ]) {
+        const id = await draft('Stored draft');
+        const count = rows('email').length;
+        const response = await send(target(id));
+        assert.equal(response.status, 200, response.text);
+        assert.ok(same(response.json.activityid, id));
+        assert.equal(rows('email').length, count);
+        assert.deepEqual(sent(id), expected());
+        assert.equal(rowOf('email', 'activityid', id).prioritycode, target(id).prioritycode ?? 1);
+        refused(await send(target(id)), 400, /not open/);
+      }
+    });
+
+    it('refuses a foreign draft, an absent email and a template that is absent or of another table, and leaves no email', async () => {
+      const id = await draft('Administrator draft');
+      const ownAccount = idIn(await act('accounts', { name: 'Own' }, basicToken));
+      const ownTemplate = idIn(
+        await act(
+          'templates',
+          { title: 'Own', subject: 'Own {name}', body: '', templatetypecode: 'account' },
+          basicToken,
+        ),
+      );
+      const contactTemplate = idIn(
+        await act('templates', { title: 'Contact', subject: 'x', body: '', templatetypecode: 'contact' }),
+      );
+      const own = { TemplateId: ownTemplate, Regarding: ref('accounts', ownAccount) };
+      const before = JSON.stringify(rows('email'));
+      refused(await send(ref('emails', id), own, basicToken), 403);
+      refused(await send({ ...EMAIL_TYPE, activityid: templateId }), 404);
+      refused(await send({ ...EMAIL_TYPE, subject: 'New' }, { TemplateId: accountId }), 404);
+      refused(
+        await send({ ...EMAIL_TYPE, subject: 'New' }, { TemplateId: contactTemplate }),
+        400,
+        /not for the account table/,
+      );
+      refused(await send({ '@odata.type': 'Microsoft.Dynamics.CRM.contact' }), 400);
+      // The email is created and then refused inside one transaction: nothing of it stays.
+      const { updateInternal } = store.recordPipeline;
+      store.recordPipeline.updateInternal = async () => {
+        throw new Error('refused after the create');
+      };
+      try {
+        assert.equal((await send({ ...EMAIL_TYPE, subject: 'New' })).status, 500);
+      } finally {
+        store.recordPipeline.updateInternal = updateInternal;
+      }
+      assert.equal(JSON.stringify(rows('email')), before);
+      const response = await send({ ...EMAIL_TYPE, subject: 'New' }, own, basicToken);
+      assert.equal(response.status, 200, response.text);
+      assert.ok(same(refIdOf(rowOf('email', 'activityid', response.json.activityid).ownerid), basicId));
+    });
+  });
+
   it('SendFax marks the fax Sent', async () => {
     const response = await act('SendFax', { FaxId: faxId, IssueSend: true });
     assert.equal(response.status, 204, response.text);
@@ -586,6 +693,94 @@ describe('activity, email and queue messages', () => {
     assert.equal(refIdOf(item.queueid), queueId);
     assert.equal(refIdOf(item.objectid), accountId);
     assert.equal(item.title, 'Renewal call');
+  });
+
+  describe('AddToQueue moves a record between queues', () => {
+    let first, second;
+    const add = (queue, target, extra = {}, token = undefined) =>
+      act(`queues(${queue})/Microsoft.Dynamics.CRM.AddToQueue`, { Target: target, ...extra }, token);
+    const queuesOf = (id) =>
+      rows('queueitem')
+        .filter((row) => same(refIdOf(row.objectid), id) && (row.statecode ?? 0) === 0)
+        .map((row) => [row.queueitemid, refIdOf(row.queueid)]);
+    const added = async (...args) => {
+      const response = await add(...args);
+      assert.equal(response.status, 200, response.text);
+      return response.json.QueueItemId;
+    };
+    before(async () => {
+      first = idIn(await act('queues', { name: 'First' }));
+      second = idIn(await act('queues', { name: 'Second' }));
+    });
+
+    it('a record is in one queue at a time, with or without SourceQueue', async () => {
+      const id = await draft('Queued');
+      const email = ref('emails', id);
+      for (const [queue, extra] of [
+        [first, {}],
+        [first, {}],
+        [second, {}],
+        [first, { SourceQueue: ref('queues', second) }],
+        // SourceQueue does not hold the record.
+        [second, { SourceQueue: ref('queues', queueId) }],
+        [first, { QueueItemProperties: { title: 'Again' } }],
+      ]) {
+        const item = await added(queue, email, extra);
+        assert.deepEqual(queuesOf(id), [[item, queue]]);
+      }
+      assert.equal(rowOf('queueitem', 'queueitemid', queuesOf(id)[0][0]).title, 'Again');
+      // A picked item is replaced by an unassigned one; an inactive one stays as history.
+      const [[picked]] = queuesOf(id);
+      const pick = { SystemUser: ref('systemusers', basicId), RemoveQueueItem: false };
+      assert.equal((await act(`queueitems(${picked})/Microsoft.Dynamics.CRM.PickFromQueue`, pick)).status, 204);
+      const item = await added(second, email);
+      assert.deepEqual(queuesOf(id), [[item, second]]);
+      assert.equal(rowOf('queueitem', 'queueitemid', item).workerid ?? null, null);
+      await store.transact(() => {
+        rowOf('queueitem', 'queueitemid', item).statecode = 1;
+      });
+      await added(first, email);
+      assert.ok(rowOf('queueitem', 'queueitemid', item));
+      const parallel = await Promise.all([added(first, email), added(second, email)]);
+      assert.equal(queuesOf(id).length, 1);
+      assert.ok(parallel.includes(queuesOf(id)[0][0]));
+    });
+
+    it('a received email can be in several queues, once in each', async () => {
+      const id = await draft('Received');
+      await store.transact(() => {
+        Object.assign(rowOf('email', 'activityid', id), { statecode: 1, statuscode: 4 });
+      });
+      const email = ref('emails', id);
+      await added(first, email);
+      const a = await added(first, email);
+      const b = await added(second, email);
+      assert.deepEqual(queuesOf(id), [
+        [a, first],
+        [b, second],
+      ]);
+      const c = await added(queueId, email, { SourceQueue: ref('queues', first) });
+      assert.deepEqual(queuesOf(id), [
+        [b, second],
+        [c, queueId],
+      ]);
+    });
+
+    it('a refused call leaves the record in its queue', async () => {
+      const id = await draft('Kept');
+      const item = await added(first, ref('emails', id));
+      const { createInternal } = store.recordPipeline;
+      store.recordPipeline.createInternal = async () => {
+        throw new Error('refused after the removal');
+      };
+      try {
+        assert.equal((await add(second, ref('emails', id))).status, 500);
+      } finally {
+        store.recordPipeline.createInternal = createInternal;
+      }
+      refused(await add(second, ref('emails', id), { SourceQueue: ref('queues', accountId) }), 404);
+      assert.deepEqual(queuesOf(id), [[item, first]]);
+    });
   });
 
   it('AddPrincipalToQueue adds a systemuser as a queuemembership row that RetrieveUserQueues and $expand then report', async () => {
@@ -890,5 +1085,63 @@ describe('activity, email and queue messages', () => {
     assert.equal(response.status, 200, text);
     const webToken = (await act('GetTrackingTokenEmail', { Subject: 'Quarterly figures' })).json.TrackingToken;
     assert.match(text, new RegExp(`<b:key>TrackingToken</b:key><b:value[^>]*>${webToken}<`));
+  });
+
+  it('SendEmailFromTemplate over SOAP takes the party lists and the regarding id of an SDK request', async () => {
+    const rowOfParty = (table, id) =>
+      `<a:Entity><a:Attributes>${pair('partyid', refValue(table, id))}</a:Attributes><a:LogicalName>activityparty</a:LogicalName></a:Entity>`;
+    const list = (...items) => valueEl('a:EntityCollection', `<a:Entities>${items.join('')}</a:Entities>`);
+    const send = async (id, columns) => {
+      const target = valueEl(
+        'a:Entity',
+        `<a:Attributes>${columns.join('')}</a:Attributes><a:Id>${id}</a:Id><a:LogicalName>email</a:LogicalName>`,
+      );
+      const response = await fetch(`${origin}${SOAP_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${appToken}`, 'content-type': 'text/xml; charset=utf-8' },
+        body: execute('SendEmailFromTemplateRequest', 'SendEmailFromTemplate', [
+          pair('TemplateId', valueEl('e:guid', templateId)),
+          pair('RegardingId', valueEl('e:guid', accountId)),
+          pair('RegardingType', str('account')),
+          pair('Target', target),
+        ]),
+      });
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+    };
+    const parties = (id) =>
+      rows('activityparty')
+        .filter((row) => same(refIdOf(row.activityid), id) && row.participationtypemask <= 3)
+        .map((row) => [row.participationtypemask, refIdOf(row.partyid)])
+        .sort(([a], [b]) => a - b);
+    const contactId = idIn(await act('contacts', { lastname: 'Reader' }));
+
+    await send('00000000-0000-0000-0000-000000000000', [
+      pair('from', list(rowOfParty('systemuser', appUserId))),
+      pair('to', list(rowOfParty('account', accountId))),
+    ]);
+    const created = rows('email').at(-1);
+    assert.deepEqual([created.subject, created.statuscode], ['Welcome Contoso Ltd', PENDING]);
+    assert.deepEqual(parties(created.activityid), [
+      [1, appUserId],
+      [2, accountId],
+    ]);
+
+    // A stored draft is named by the Entity's Id alone; the list it gives replaces that list only.
+    const stored = await act('emails', {
+      subject: 'Stored',
+      email_activity_parties: [
+        { 'partyid_account@odata.bind': `/accounts(${accountId})`, participationtypemask: 2 },
+        { 'partyid_account@odata.bind': `/accounts(${accountId})`, participationtypemask: 3 },
+      ],
+    });
+    const count = rows('email').length;
+    await send(idIn(stored), [pair('to', list(rowOfParty('contact', contactId)))]);
+    assert.equal(rows('email').length, count);
+    assert.equal(rowOf('email', 'activityid', idIn(stored)).statuscode, PENDING);
+    assert.deepEqual(parties(idIn(stored)), [
+      [2, contactId],
+      [3, accountId],
+    ]);
   });
 });

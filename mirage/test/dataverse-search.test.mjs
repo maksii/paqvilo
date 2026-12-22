@@ -278,6 +278,87 @@ describe('Dataverse search', () => {
     assert.equal(pharma.Attributes.name, 'Contoso Pharmaceuticals');
   });
 
+  it('answers, orders and counts owner, customer and lookup columns by the record they refer to', async () => {
+    const { store } = dv;
+    const company = (n) => `c0000000-0000-4000-8000-00000000000${n}`;
+    const reference = (n) => ({ id: company(n), logical_name: 'company', name: '' });
+    await store.transact(() => {
+      const { mappings, tables } = store.state;
+      mappings.company = {
+        logicalName: 'company',
+        entitySet: 'companies',
+        idColumn: 'companyid',
+        nameColumn: 'name',
+        fields: { name: text },
+        relationships: {},
+      };
+      tables.company = [
+        { companyid: company(1), name: 'Zeta' },
+        { companyid: company(2), name: 'Alpha' },
+      ];
+      mappings.widget.fields.buyerid = { dataverseType: 'customer', targets: ['company'] };
+      mappings.widget.relationships.buyerid_company = {
+        entity: 'company',
+        from: 'buyerid',
+        to: 'companyid',
+        many: false,
+      };
+      for (const [index, buyer] of [reference(1), reference(2), reference(1), null].entries())
+        tables.widget[index].buyerid = buyer;
+    });
+    const query = async (body) =>
+      (
+        await webCall(dv.admin, 'searchquery', {
+          search: 'contoso',
+          entities: JSON.stringify([{ ...WIDGET[0], SelectColumns: ['buyerid', 'priority'] }]),
+          ...body,
+        })
+      ).inner;
+    const ordered = await query({ orderby: JSON.stringify(['buyerid asc', 'priority desc']) });
+    assert.deepEqual(
+      ordered.Value.map((hit) => [hit.Id, hit.Attributes]),
+      [
+        [widgetId(2), 'Contoso Logistics', company(2), 1],
+        [widgetId(3), 'Fabrikam Widget', company(1), 3],
+        [widgetId(1), 'Contoso Pharmaceuticals', company(1), 2],
+      ].map(([id, name, buyerid, priority]) => [
+        id,
+        { '@search.objecttypecode': ordered.Value[0].Attributes['@search.objecttypecode'], name, buyerid, priority },
+      ]),
+    );
+    const { Facets } = await query({ search: 'contoso plain', facets: JSON.stringify(['widget:buyerid,count:10']) });
+    assert.deepEqual(Facets['widget:buyerid'], [
+      { count: 2, from: null, to: null, type: 'value', value: company(1), optionalvalue: 'Zeta' },
+      { count: 1, from: null, to: null, type: 'value', value: company(2), optionalvalue: 'Alpha' },
+    ]);
+    const empty = await query({ search: 'northwind' });
+    assert.equal(empty.Value[0].Attributes.buyerid, null);
+    // A table that lacks the column is searched with the ones that have it, its rows last and in no facet.
+    const mixed = await query({
+      entities: JSON.stringify([...WIDGET, { Name: 'gadget', SearchColumns: ['label'] }]),
+      orderby: JSON.stringify(['buyerid desc']),
+      facets: JSON.stringify(['buyerid']),
+    });
+    assert.deepEqual([mixed.Value[0].EntityName, mixed.Value.at(-1).Id], ['widget', gadgetId(1)]);
+    assert.deepEqual(
+      mixed.Facets.buyerid.map((entry) => entry.count),
+      [2, 1],
+    );
+    const suggested = await webCall(dv.admin, 'searchsuggest', {
+      search: 'cont',
+      entities: JSON.stringify(WIDGET),
+      orderby: JSON.stringify(['buyerid asc']),
+    });
+    assert.deepEqual(
+      suggested.inner.Value.map((hit) => hit.Document['@search.objectid']),
+      [widgetId(2), widgetId(1)],
+    );
+    assert.doesNotMatch(
+      JSON.stringify([ordered, Facets, mixed, suggested.inner]),
+      /FormattedValue|lookuplogicalname|_value/,
+    );
+  });
+
   it('answers suggest from the primary name with a three-character minimum', async () => {
     const suggestions = await webCall(dv.admin, 'searchsuggest', { search: 'Cont', entities: JSON.stringify(WIDGET) });
     assert.equal(suggestions.inner.Value.length, 2);

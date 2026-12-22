@@ -203,7 +203,9 @@ connector ID for an action without a reference. Read the entries with `GET /_sim
   types 1–4); the body is `description` as HTML; `source` is `{ kind: 'SendEmail', id }`; attachments are listed as
   `{ name, contentType, size, key: null }` and their bytes stay where the row's storage keeps them.
 - `BackgroundSendEmail` marks the queued entries of the emails it returns `delivered`; the email rows keep Pending Send.
-- `CreateAndSendNewEmail`, `SendEmailFromTemplate` and `SendTemplate` capture nothing.
+- `CreateAndSendNewEmail`, `SendEmailFromTemplate` and `SendTemplate` capture nothing. `SendEmailFromTemplate` sets the
+  template's subject and text on its `Target` email, new or stored, and leaves it Pending Send; an email that is not open
+  is refused.
 
 ## Service endpoint delivery
 

@@ -17,11 +17,11 @@ import {
   serviceError,
   STAMPED_COLUMNS,
 } from './dataverse-addon-common.mjs';
+import { idKey as key } from './dataverse-message-context.mjs';
 import { defaultSchedule, runJob, stageJob } from './dataverse-async.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 const invalid = (message) => new DataError(message, 400, 'InvalidRequest', { innerCode: '0x80040203' }); // native message not known
 const notFound = (logical, id) =>

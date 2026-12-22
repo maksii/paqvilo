@@ -211,10 +211,11 @@ const indexesKnowledgeNotes = (portal) =>
   flag(setting(portal, 'Search/IndexNotesAttachments'), false) &&
   flag(setting(portal, 'KnowledgeManagement/DisplayNotes'), false);
 
-/** The notes of one article through the secured annotation read, bounded like the notes service. */
-async function articleNoteRows(readProvider, identity, articleId, idColumn) {
+/** The notes of the given articles through the secured annotation read, bounded like the notes service. */
+async function noteRows(readProvider, identity, articleIds, idColumn) {
   const key = escapeXmlAttribute(idColumn);
-  const query = `<entity name="annotation"><all-attributes/><attribute name="${key}"/><filter type="and"><condition attribute="objectid" operator="eq" value="${escapeXmlAttribute(articleId)}"/></filter><order attribute="${key}"/></entity>`;
+  const values = articleIds.map((id) => `<value>${escapeXmlAttribute(id)}</value>`).join('');
+  const query = `<entity name="annotation"><all-attributes/><attribute name="${key}"/><filter type="and"><condition attribute="objectid" operator="in">${values}</condition></filter><order attribute="${key}"/></entity>`;
   const { records } = await collectFetchXmlPages({
     idColumn,
     maxPages: 4,
@@ -231,6 +232,42 @@ async function articleNoteRows(readProvider, identity, articleId, idColumn) {
     const type = row.objecttypecode?.value ?? row.objecttypecode ?? row.objectid?.logical_name;
     return !type || canonical(type) === 'knowledgearticle';
   });
+}
+
+// One query reads the notes of this many articles. When it fails (the page limit is one article's) or a note does not
+// name its article, each article of the group is read alone, so only an unreadable one is left out.
+const NOTE_ARTICLES = 100;
+async function* articleNotes(articles, mapping, prefix, context) {
+  const read = async (group) =>
+    visibleNotes(
+      await noteRows(
+        context.readProvider,
+        context.identity,
+        group.map((article) => article.id),
+        mapping.idColumn,
+      ),
+      mapping,
+      prefix,
+      context,
+    );
+  for (let start = 0; start < articles.length; start += NOTE_ARTICLES) {
+    const group = articles.slice(start, start + NOTE_ARTICLES);
+    const byArticle = group.length > 1 ? await read(group).then(notesByArticle, () => null) : null;
+    for (const article of group) {
+      if (byArticle) yield { article, rows: byArticle.get(canonical(article.id)) ?? [] };
+      else yield { article, rows: await read([article]).catch(() => null) };
+    }
+  }
+}
+function notesByArticle(rows) {
+  const byArticle = new Map();
+  for (const row of rows) {
+    const id = canonical(row.objectid?.id ?? row.objectid ?? row._objectid_value);
+    if (!id) return null;
+    if (!byArticle.has(id)) byArticle.set(id, []);
+    byArticle.get(id).push(row);
+  }
+  return byArticle;
 }
 
 async function noteBodyText(row, readable, attachmentBody, report) {
@@ -261,9 +298,8 @@ function storedNotes(store, idColumn) {
   }
 }
 
-/** The notes of one article that this visitor may see: the NotesFilter prefix and the private-note rule. */
-async function visibleArticleNotes(article, mapping, prefix, context) {
-  const rows = await articleNoteRows(context.readProvider, context.identity, article.id, mapping.idColumn);
+/** The notes among `rows` that this visitor may see: the NotesFilter prefix and the private-note rule. */
+function visibleNotes(rows, mapping, prefix, context) {
   // The visibility decision reads the stored note (its prefix and private marker), never a masked projection.
   const stored = context.config?.mode === 'live' ? new Map() : storedNotes(context.store, mapping.idColumn);
   const visible = new Set(
@@ -303,11 +339,8 @@ async function appendKnowledgeNoteHits(hits, articles, clauses, context) {
   const prefix = notesFilter(context.portal);
   const report = { binary: new Set(), unavailable: 0 };
   let unread = 0;
-  for (const article of articles) {
-    let rows;
-    try {
-      rows = await visibleArticleNotes(article, mapping, prefix, context);
-    } catch {
+  for await (const { article, rows } of articleNotes(articles, mapping, prefix, context)) {
+    if (!rows) {
       unread++;
       continue;
     }

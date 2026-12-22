@@ -501,3 +501,61 @@ test('knowledge article notes are searched only when enabled and only where the 
     assert.equal((await site.liquid({ q: 'attached' })).total, 1, 'the readable note text still matches');
   });
 });
+
+// @test-kind contract: the amount of work of one search over article notes, and which articles an unreadable read leaves out
+test('the notes of all found articles are read together, and an unreadable article alone is left out', async (t) => {
+  const { sim, liquid, diagnostics } = await syntaxSite(t, {
+    settings: [
+      ['Search/IndexNotesAttachments', 'true'],
+      ['KnowledgeManagement/DisplayNotes', 'true'],
+    ],
+  });
+  const articles = Array.from({ length: 120 }, (_, index) => id(1000 + index));
+  await sim.store.transact(() => {
+    const { knowledgearticle, annotation } = sim.store.state.tables;
+    for (const [index, article] of articles.entries()) {
+      knowledgearticle.push({
+        knowledgearticleid: article,
+        title: `Pier ${index}`,
+        content: 'mooring',
+        isinternal: false,
+        statecode: 3,
+      });
+      for (const n of [0, 1])
+        annotation.push(note(5000 + index * 2 + n, article, { subject: `Note ${index}.${n}`, notetext: '*WEB* rope' }));
+      annotation.push(note(9000 + index, article, { subject: '*PRIVATE*', notetext: '*WEB* rope' }));
+    }
+  });
+  const { store } = sim;
+  const { fetchXml, tableRows } = store;
+  let queries = new Set(),
+    scans = 0,
+    refuse = () => false;
+  store.fetchXml = function (xml, ...rest) {
+    if (/<entity name="annotation">/.test(xml)) {
+      // The read provider and the store both take the query: one group of articles is one query.
+      queries.add((xml.match(/<value>[^<]*/g) ?? []).join());
+      if (refuse(xml)) throw new Error('unreadable');
+    }
+    return fetchXml.call(this, xml, ...rest);
+  };
+  store.tableRows = function (table, ...rest) {
+    // The search's own scan of the stored notes; the query engine scans for each query as well.
+    if (table === 'annotation' && /portal-search\.mjs/.test(new Error('caller').stack.split('\n')[2])) scans += 1;
+    return tableRows.call(this, table, ...rest);
+  };
+  t.after(() => Object.assign(store, { fetchXml, tableRows }));
+  const noted = async () => {
+    queries = new Set();
+    scans = 0;
+    const { total, items } = await liquid({ q: 'rope' });
+    assert.ok(items.every((item) => /^Note \d+\.\d$/.test(item.title) && item.parent.startsWith('Pier ')));
+    return total;
+  };
+  assert.equal(await noted(), 240);
+  // 121 published articles: two groups.
+  assert.deepEqual([queries.size, scans], [2, 2]);
+  refuse = (xml) => (xml.match(/<value>/g) ?? []).length > 1 || xml.includes(articles[7]);
+  assert.equal(await noted(), 238);
+  assert.match(diagnostics(), /PORTAL_SEARCH_NOTES_UNREAD[^}]*The notes of 1 knowledge article/);
+});

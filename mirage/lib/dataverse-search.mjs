@@ -175,9 +175,17 @@ function targetsOf(api, entities, filters) {
   });
 }
 
+const FORMATTED = 'OData.Community.Display.V1.FormattedValue';
+// A lookup column is read as its id under _<column>_value, with the name of the record in the annotation. An answer takes
+// single values from the row, so no annotation reaches it.
+const lookupKey = (column) => `_${column}_value`;
+const columnValue = (row, column) => (row[column] === undefined ? row[lookupKey(column)] : row[column]);
+const lookupName = (row, column) =>
+  row[column] === undefined ? (row[`${lookupKey(column)}@${FORMATTED}`] ?? null) : null;
+
 const PAGE_PREFER = (prefer) => ({
   ...prefer,
-  annotations: null,
+  annotations: [FORMATTED],
   maxPageSize: null,
   maxPageSizeInvalid: false,
   maxPageSizeNegative: false,
@@ -289,7 +297,7 @@ function matchRow(row, columns, terms, mode) {
 function hitOf(target, row, match) {
   const attributes = { '@search.objecttypecode': objectTypeCode(target.logical) };
   for (const name of unique([target.primary, ...target.select]))
-    if (name && row[name] !== undefined) attributes[name] = row[name];
+    if (name && columnValue(row, name) !== undefined) attributes[name] = columnValue(row, name);
   // The documented query and SDK samples report ObjectTypeCode 0 beside @search.objecttypecode (the real code); kept as documented.
   return {
     Id: row[target.mapping.idColumn],
@@ -311,7 +319,9 @@ function clausesOf(list) {
   return clauses.length ? clauses : [{ key: '@search.score', desc: true }];
 }
 
-const valueOfHit = (hit, key) => (key === '@search.score' ? hit.Score : hit.row[key]);
+// A lookup column orders by the name of the record it refers to, and by its id when that has no name (a local choice).
+const valueOfHit = (hit, key) =>
+  key === '@search.score' ? hit.Score : (lookupName(hit.row, key) ?? columnValue(hit.row, key));
 
 function compareClauseValues(x, y, desc) {
   if (x == null || y == null) {
@@ -341,6 +351,7 @@ function compareHits(a, b, clauses) {
 }
 
 // Value facets over every match (before paging). The key is the spec's own head, for example "entityname" or "account:ownerid".
+// The facet of a lookup column has the id as its value and the record's name as its optional value (a local choice).
 // ponytail: values and interval options are not modelled; sort is always by count, then value.
 const facetField = (spec) => String(spec).split(',')[0].trim().split(/[:.]/).pop().toLowerCase();
 function facetsOf(hits, specs) {
@@ -353,16 +364,16 @@ function facetsOf(hits, specs) {
     const limit = Number(/count:(\d+)/.exec(options.join(','))?.[1] ?? 10) || 10;
     const counts = new Map();
     for (const hit of hits) {
-      const value = field === 'entityname' ? hit.EntityName : hit.row[field];
+      const value = field === 'entityname' ? hit.EntityName : columnValue(hit.row, field);
       if (!isScalar(value)) continue;
-      const entry = counts.get(value) ?? { value, count: 0 };
+      const entry = counts.get(value) ?? { value, count: 0, optionalvalue: lookupName(hit.row, field) };
       entry.count += 1;
       counts.set(value, entry);
     }
     out[head] = [...counts.values()]
       .sort((a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value)))
       .slice(0, limit)
-      .map(({ value, count }) => ({ count, from: null, to: null, type: 'value', value, optionalvalue: null }));
+      .map(({ value, count, optionalvalue }) => ({ count, from: null, to: null, type: 'value', value, optionalvalue }));
   }
   return out;
 }

@@ -761,7 +761,7 @@ function bulkAction(s, message, targets, rowOf) {
 
 const updateRows = (s, entities) =>
   bulkAction(s, 'UpdateMultiple', entities, (mapping, entity) => ({
-    ...plainOf(s, entity),
+    ...entityRow(s, entity),
     [mapping.idColumn]: requireId(s.api, entity, 'UpdateMultiple'),
   }));
 
@@ -776,7 +776,7 @@ function bulkKey(mapping, target) {
 
 // A row to create or upsert: named by its key attributes, as Upsert, else by its own id when it has one.
 function bulkRow(s, mapping, entity) {
-  const row = plainOf(s, entity);
+  const row = entityRow(s, entity);
   if (entity.keyAttributes?.size) Object.assign(row, bulkKey(mapping, entity));
   else if (entity.id && entity.id !== EMPTY_GUID) row[mapping.idColumn] = entity.id;
   return row;
@@ -1521,6 +1521,23 @@ const primaryTable = (api, name) => {
   }
 };
 
+const entityRow = (s, entity) => ({
+  ...attributesJson(s, entity),
+  '@odata.type': `Microsoft.Dynamics.CRM.${entity.logicalName}`,
+});
+
+// An Entity that is an argument of a message, or a party of one: its row, its key (the SDK writes Entity.Id, which need not
+// be a column too) and its party lists (an email's to, an appointment's requiredattendees) as lists of activityparty rows.
+function entityArgument(s, entity) {
+  const columns = [...(entity.attributes ?? [])];
+  const isList = ([, value]) => value?.type === 'EntityCollection';
+  const row = entityRow(s, { ...entity, attributes: new Map(columns.filter((column) => !isList(column))) });
+  for (const [name, list] of columns.filter(isList)) row[name] = plainOf(s, list).value;
+  const id = idOf(s.api, entity);
+  if (id) row[mappingOf(s.api, entity.logicalName).idColumn] = id;
+  return row;
+}
+
 // SOAP parameter value to the plain JSON a registry op reads (the Web API body shape: lookups as @odata.id, rows as columns).
 function plainOf(s, value) {
   const { api } = s;
@@ -1535,8 +1552,7 @@ function plainOf(s, value) {
   if (value?.type === 'OptionSetValue') return { Value: value.value };
   if (value?.type === 'EntityReferenceCollection')
     return value.values.map((r) => plainOf(s, { ...r, type: 'EntityReference' }));
-  if (value?.type === 'Entity')
-    return { ...attributesJson(s, value), '@odata.type': `Microsoft.Dynamics.CRM.${value.logicalName}` };
+  if (value?.type === 'Entity') return entityArgument(s, value);
   if (value?.type === 'EntityCollection') return { value: value.entities.map((e) => plainOf(s, e)) };
   if (value?.type === 'Array') return value.values;
   if (value?.type === 'QueryExpression') return queryJson(s, value.model);
