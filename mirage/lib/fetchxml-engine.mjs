@@ -472,18 +472,18 @@ function scanXmlTag(source, start) {
     else if (char === '>') {
       at++;
       break;
-    } else if (char === '<') failXmlTag(source, start, 'Malformed FetchXML element');
+    } else if (char === '<') failXmlTag(source, start, 'Malformed FetchXML element', at);
   }
   if (source[at - 1] !== '>' || quote) failXmlTag(source, start, 'Unterminated FetchXML element');
   return at;
 }
-// A quote inside a value moves the end of the tag, so the fault of an attribute comes first when there is one.
-function failXmlTag(source, start, message) {
+// A quote inside a value moves the end of the tag, so the fault of an attribute before `end` comes first when there is one.
+function failXmlTag(source, start, message, end = source.length) {
   const name = /^<([\w:-]+)/.exec(source.slice(start, start + 256));
   if (name) {
     const attributes = start + name[0].length;
     try {
-      parseXmlAttributes(source.slice(attributes), name[1], source, attributes);
+      parseXmlAttributes(source.slice(attributes, end), name[1], source, attributes);
     } catch (error) {
       if (error.details?.malformedXml) throw error;
     }
