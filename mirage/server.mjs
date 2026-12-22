@@ -1829,6 +1829,7 @@ async function startSimulator(options) {
     const publishModel = preparePermissionViews(candidate);
     if (turn) await turn();
     sourceComponentStorage?.materialize(candidate.state);
+    if (turn) await turn();
     managementStorage?.materialize(candidate.state);
     if (turn) await turn();
     const keyDiagnostics = sharedOrganization || organization ? recheckSeededKeys(candidate.state, before) : [];
