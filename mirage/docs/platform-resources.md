@@ -35,7 +35,11 @@ mirage:
   file elsewhere. `contentType` is derived from the file extension when absent.
 - Mirage rewrites `<script src>`, `<link href>` and `<iframe src>` in the page to `/_sim-local/resources/…`, keeps the
   query, and removes `integrity`, because the local file has other bytes. Elements that a page script creates and gives
-  a `src` or `href` are mapped too. Markup that a script writes with `innerHTML` is not; confinement still blocks it.
+  a `src` or `href` are mapped too, and so is markup that a script inserts: `innerHTML`, `outerHTML`,
+  `insertAdjacentHTML`, `setHTMLUnsafe`, `createContextualFragment`, `document.write`, and nodes from `DOMParser` or a
+  template when they enter the page. All other markup stays as the script wrote it.
+- Not mapped, so confinement blocks them: a tag that is split over several `document.write` calls, the `srcdoc` of a
+  frame, and markup that a script writes into the document of a frame.
 - A framed HTML file gets the page's confinement policy, and its own external references are mapped the same way. Files
   that it references relatively are not served: map them or put them in the file.
 - `standIn: telemetry` answers Application Insights, Google Tag Manager, Google Analytics and Microsoft Clarity script

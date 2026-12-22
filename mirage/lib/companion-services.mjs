@@ -193,7 +193,12 @@ function guardOutbound(plan, context) {
           `Companion service ${name} does not get ${proxies.join(', ')}: outbound: loopback-only allows no proxy, ` +
           'because a proxy forwards requests to other hosts.',
       });
-    devServer.env = guard.environment(devServer.env, devServer.command);
+    devServer.env = guard.environment(devServer.env, devServer.command, (text) =>
+      context.diagnostic?.({
+        code: 'COMPANION_OUTBOUND_NOT_BLOCKED',
+        message: `Companion service ${name}: outbound: loopback-only cannot block a part of it: ${text}.`,
+      }),
+    );
   }
   return guard;
 }
