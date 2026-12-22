@@ -1457,10 +1457,12 @@ function rawPlain(node) {
 }
 
 // Each item runs in order. A transaction runs them as one isolated store transaction (runAtomic): the first failure
-// rolls back every write and rewinds the change log, and the faulted index travels with the error.
+// rolls back every write and rewinds the change log, and the faulted index travels with the error. It takes the change slot
+// first, as a $batch does: an item that queued for the slot inside the open transaction could wait on its own caller.
 async function runMany(s, items, { continueOnError, transaction }) {
   if (!transaction) return runEach(s, items, { continueOnError, transaction });
-  return s.api.runAtomic(() => runEach(s, items, { continueOnError, transaction }));
+  const atomic = () => s.api.runAtomic(() => runEach(s, items, { continueOnError, transaction }));
+  return s.api.change ? s.api.change(atomic) : atomic();
 }
 
 async function runEach(s, items, { continueOnError, transaction }) {

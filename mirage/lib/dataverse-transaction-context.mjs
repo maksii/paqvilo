@@ -14,6 +14,14 @@ export const ownsChange = () => {
   return value === true || value?.inBatch === true;
 };
 
+/**
+ * Runs a request's writes beside a write whose CLR step waits for a service: they commit in that step's callback queue
+ * (data.mjs runPluginCallback) instead of waiting for the step. Undefined when no step waits, and for background work (no
+ * request, or an asynchronous run), which keeps its turn.
+ */
+export const besideWaitingStep = (store, fn) =>
+  organizationContext.getStore()?.mode === 'sync' ? store.runPluginCallback?.(fn) : undefined;
+
 /** pluginVisible false: the boundary is the request's own, invisible to IsInTransaction (data.mjs transact). */
 export async function runAtomic(api, fn, { pluginVisible = true } = {}) {
   const revision = api.changes?.current();

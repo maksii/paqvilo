@@ -719,12 +719,15 @@ can read that row through the Web API while the job is still In Progress (20). A
 writes committed and records Failed (31). A retry also retains earlier writes, so account for them before
 repeating a side effect. A successful run records Succeeded (30) unless the step deletes successful jobs.
 
-An independent Web API record write can commit during the wait. Mirage drains those writes before publishing
-the waiting transaction. A callback update survives a plug-in exception or sandbox timeout. Overlapping changes
-to the same row or conflicting settings fail the waiting writer with HTTP 409. This is a local conflict model.
-A callback that needs a synchronous Create's new row should run after commit. Batches and administration
-writes still take the ordinary host change queue. Direct synchronous SDK entry points from JavaScript
-still use the blocking CLR bridge.
+An independent write can commit during the wait. This covers single records, a `$batch` and its change sets, bulk
+messages such as `CreateMultiple`, `ExecuteTransaction` and other messages over SOAP, custom APIs, and portal
+`/_api` writes. Mirage drains those writes before publishing the waiting transaction. A callback write survives a
+plug-in exception or sandbox timeout. Overlapping changes to the same row or conflicting settings fail the waiting
+writer with HTTP 409. This is a local conflict model.
+
+A callback that needs a synchronous Create's new row should run after commit. Administration writes and
+background jobs still take the ordinary host change queue and wait for the step. Direct synchronous SDK entry
+points from JavaScript still use the blocking CLR bridge.
 
 #### CLR plug-in HTTP
 
