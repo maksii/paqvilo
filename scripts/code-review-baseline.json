@@ -976,6 +976,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/functions-host.mjs:functionsHostOptions",
+      "file": "mirage/functions-host.mjs",
+      "type": "exports",
+      "name": "functionsHostOptions",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
       "key": "runtime:exports:mirage/lib/admin-origin.mjs:STAFF_SESSION_ROUTE",
       "file": "mirage/lib/admin-origin.mjs",
       "type": "exports",
@@ -2870,6 +2877,34 @@
       "file": "mirage/lib/code-components.mjs",
       "type": "exports",
       "name": "nativeColumnPcfType",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-app.mjs:parseSettingsJson",
+      "file": "mirage/lib/functions-app.mjs",
+      "type": "exports",
+      "name": "parseSettingsJson",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-host.mjs:outputMessages",
+      "file": "mirage/lib/functions-host.mjs",
+      "type": "exports",
+      "name": "outputMessages",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-rpc.mjs:grpcMessages",
+      "file": "mirage/lib/functions-rpc.mjs",
+      "type": "exports",
+      "name": "grpcMessages",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-worker.mjs:crashSummary",
+      "file": "mirage/lib/functions-worker.mjs",
+      "type": "exports",
+      "name": "crashSummary",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {

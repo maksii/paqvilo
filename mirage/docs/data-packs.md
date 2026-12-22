@@ -229,6 +229,8 @@ profiles:
 
 ### Companion services
 
+To run a .NET Azure Functions project as a companion, use the [local Functions host](azure-functions.md).
+
 A companion runs **trusted local code with Mirage administration access**. Use an argument array and a working
 directory under the catalogue folder. For fixed ports use `readinessUrl` as above. For an ephemeral port use
 `port: 0` with an optional `readinessPath` (default `/`) or `readinessUrl: '${origin}/ready'`.

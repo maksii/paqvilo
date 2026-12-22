@@ -11,6 +11,7 @@ Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 | npm                      | 12.2.3; CI installs it before any package command                              | `package.json` `packageManager`, workflows                             |
 | .NET SDK                 | 11.0.100, later 11.0.1xx patches allowed                                       | `global.json` (`rollForward: latestPatch`)                             |
 | .NET SDK client gates    | `net11.0`, restored with lock files                                            | `mirage/test-sdk/*/Gate/Gate.csproj`                                   |
+| Functions worker gate    | `net10.0` (rolls forward), Functions Worker 2.52.0, restored with a lock file  | `mirage/test-sdk/functions-worker/App/App.csproj`                      |
 | Python SDK client        | CPython 3.15, locked with wheel SHA-256 hashes                                 | `mirage/test-sdk/python-dataverse/requirements.lock.txt`               |
 | CI runners               | `ubuntu-26.04`, `windows-2025`, `macos-26`; Docker arm64 on `ubuntu-26.04-arm` | workflows; `.github/actionlint.yaml` registers the Ubuntu 26.04 labels |
 | Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.76.0, ESLint 10.17.0                     | `package.json`                                                         |

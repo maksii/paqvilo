@@ -1085,7 +1085,7 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 Real clients from `mirage/test-sdk/` run against a local organization. `toolkit-client` runs in the first Mirage unit
 lane of `npm run validate`. `npm run ci:sdk:prepare` prepares the other clients (a pinned Python environment and a clone
 of Microsoft's samples under `.paqvilo/sdk-gates/`), and `npm run ci:sdk` runs all gates and fails when a client is
-missing; full validation runs it. `npm run test:sdk` runs the gates directly and skips one whose
+missing; full validation runs it. It also runs the [Azure Functions](azure-functions.md) gate, `functions-worker`. `npm run test:sdk` runs the gates directly and skips one whose
 client is not prepared.
 
 | Gate               | Client                                                                                                   | Exercises                                                                                                                       |
