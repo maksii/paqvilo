@@ -299,14 +299,14 @@ to Azure, deliver subscriptions, generate Blob events, or implement partitions, 
 
 Both hosts serve these routes; they inspect and purge the default bus only.
 
-| Route                                                 | Answer                                                                                                                          |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /_sim/api/messages`                              | `{ configured, entities: [{ entity, stats }], endpoints }`: the entities in the table plus every mapped entity.                 |
-| `GET /_sim/api/messages?entity=<name>[&max=]`         | `{ entity, messages }` from `peek` (`max` default 100, at most 1000); `<name>/$deadletterqueue` reads the dead-letter queue.    |
-| `DELETE /_sim/api/messages/<entity>`                  | `{ entity, purged }`. Needs the administration token in `x-sim-csrf` (fails closed with 403); 404 without a messaging provider. |
-| `GET /_sim/api/outbox?correlationId=&channel=&since=` | `{ configured, entries }`                                                                                                       |
-| `GET /_sim/api/outbox?summary=1`                      | List with headers only (ID, recipients, subject, channel, time, state and correlation ID). Same filters as the full list.       |
-| `GET /_sim/api/outbox/<id>`                           | One complete retained entry; 404 if it expired or was never retained.                                                           |
+| Route                                                 | Answer                                                                                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /_sim/api/messages`                              | `{ configured, entities: [{ entity, stats }], endpoints }`: the entities in the table plus every mapped entity.                      |
+| `GET /_sim/api/messages?entity=<name>[&max=]`         | `{ entity, messages }` from `peek` (`max` from 1, default 100, at most 1000); `<name>/$deadletterqueue` reads the dead-letter queue. |
+| `DELETE /_sim/api/messages/<entity>`                  | `{ entity, purged }`. Needs the administration token in `x-sim-csrf` (fails closed with 403); 404 without a messaging provider.      |
+| `GET /_sim/api/outbox?correlationId=&channel=&since=` | `{ configured, entries }`                                                                                                            |
+| `GET /_sim/api/outbox?summary=1`                      | List with headers only (ID, recipients, subject, channel, time, state and correlation ID). Same filters as the full list.            |
+| `GET /_sim/api/outbox/<id>`                           | One complete retained entry; 404 if it expired or was never retained.                                                                |
 
 Every answer, and every flow-run answer, passes through `redactSecrets`: a key that, lower-cased and without
 separators, ends in `authvalue`, `connectionstring`, `password`, `pwd`, `secret`, `token`, `apikey`, `authorization`,

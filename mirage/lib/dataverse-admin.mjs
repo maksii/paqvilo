@@ -4,6 +4,7 @@ import { dataverseSettings, GRANT_TYPES, isManagedIdentityResourceId, spaRedirec
 import { createApplicationUser, assignRoles, uuidV5 } from './dataverse-security.mjs';
 import { hashSecret, newClientSecret, certificateThumbprints } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
+import { changeWithBody } from './http-body.mjs';
 import { classicWorkflowsView, runOverride } from './dataverse-workflows.mjs';
 const error = (message, status = 400, code = 'INVALID_REQUEST') => Object.assign(new Error(message), { status, code });
 // The settings validator, with its message as the administration error.
@@ -39,6 +40,7 @@ export function createDataverseAdmin({
   change,
 }) {
   const DATAVERSE_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const changeBody = (req, work) => changeWithBody(change, () => jsonObjectBody(req), work);
   /* NOSONAR: Route dispatch shares request-local validators. */ return async (req, res, relative, options = {}) => {
     const { summary = false } = options;
     const dataverse = getDataverse();
@@ -227,8 +229,8 @@ export function createDataverseAdmin({
       throw NOT_AVAILABLE('Create a secret and use the token endpoint.');
 
     if (method === 'POST' && relative === '/dataverse/applications')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const appId = lower(body.appId ?? randomUUID());
         if (!DATAVERSE_GUID.test(appId)) throw error('appId must be a GUID.');
         // applicationid identifies one application user (dataverse-security.mjs indexes users by it), so an appId a
@@ -268,9 +270,9 @@ export function createDataverseAdmin({
     // Edits the registration's name, grants, redirect URIs and client type; secrets and certificates have their own routes.
     const [, patchAppId] = /^\/dataverse\/applications\/([^/]+)$/.exec(relative) ?? [];
     if (method === 'PATCH' && patchAppId)
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const app = requireApp(patchAppId);
-        const fields = registrationFields(await jsonObjectBody(req), { current: app });
+        const fields = registrationFields(readBody(), { current: app });
         await store.transact(() => {
           // The application user carries the display name, as it does at registration.
           if (fields.displayName !== undefined) {
@@ -285,9 +287,9 @@ export function createDataverseAdmin({
     // Run mode of a classic workflow (handler, placeholder, mock or disabled); the trigger rules are not editable here.
     const [, workflowId] = /^\/dataverse\/workflows\/([^/]+)$/.exec(relative) ?? [];
     if (method === 'PATCH' && workflowId)
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const id = lower(decodeAdminIdentifier(workflowId)).replace(/[{}]/g, '');
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         if (!classicWorkflowsView(store).some((row) => row.workflowid === id))
           throw error('Classic workflow not found.', 404, 'DATAVERSE_WORKFLOW_NOT_FOUND');
         const override = runOverride(body.mode, body.mock ?? {});
@@ -330,9 +332,9 @@ export function createDataverseAdmin({
 
     const [, certAppId] = /^\/dataverse\/applications\/([^/]+)\/certificates$/.exec(relative) ?? [];
     if (method === 'POST' && certAppId)
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const app = requireApp(certAppId);
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         // A certificate PEM keeps its X.509 fingerprints as x5t / x5t#S256 (what MSAL sends); a bare public key
         // PEM gets digests of its DER SPKI instead. The verifier accepts either PEM as the signing key.
         const pem = String(body.certificatePem ?? body.publicKeyPem ?? '');
@@ -371,9 +373,9 @@ export function createDataverseAdmin({
     // Workload identity federation: the issuer's public JWKS (kept in dataverse.federatedIssuers) and one subject per application.
     const [, federatedAppId] = /^\/dataverse\/applications\/([^/]+)\/federated-credentials$/.exec(relative) ?? [];
     if (method === 'POST' && federatedAppId)
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const app = requireApp(federatedAppId);
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         // dataverseSettings checks the shapes: an http(s) issuer, exactly one audience, public keys only in the JWKS.
         let normalized;
         try {
@@ -413,9 +415,9 @@ export function createDataverseAdmin({
         json(res, 201, credential);
       });
     if (method === 'DELETE' && federatedAppId)
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const app = requireApp(federatedAppId);
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         const index = (app.federatedCredentials ?? []).findIndex(
           (item) => item.issuer === body.issuer && item.subject === body.subject,
         );
@@ -426,8 +428,8 @@ export function createDataverseAdmin({
 
     // Managed identities become application users, as registrations do; the token endpoints read the list back.
     if (method === 'POST' && relative === '/dataverse/managed-identities')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const clientId = lower(body.clientId ?? randomUUID());
         if (!DATAVERSE_GUID.test(clientId)) throw error('clientId must be a GUID.');
         const principalId = lower(body.principalId ?? randomUUID());
@@ -531,8 +533,8 @@ export function createDataverseAdmin({
       });
 
     if (method === 'POST' && relative === '/dataverse/users')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         checkPassword(body.password);
         if (body.accessmode !== undefined && !Number.isInteger(body.accessmode))
           throw error('accessmode must be an integer.');
@@ -575,9 +577,9 @@ export function createDataverseAdmin({
 
     const [, patchUserId] = /^\/dataverse\/users\/([^/]+)$/.exec(relative) ?? [];
     if (method === 'PATCH' && patchUserId)
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         const systemuserid = decodeAdminIdentifier(patchUserId);
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         checkPassword(body.password, { allowNull: true });
         const find = () => userRows().find((user) => lower(user.systemuserid) === lower(systemuserid));
         if (!find()) throw error('User not found.', 404, 'DATAVERSE_USER_NOT_FOUND');
@@ -605,8 +607,8 @@ export function createDataverseAdmin({
 
     // Runtime environment settings: each field is optional and validated before anything is written.
     if (method === 'PATCH' && relative === '/dataverse/environment')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         for (const name of ['auditing', 'duplicateDetection', 'tdsEnabled'])
           if (body[name] !== undefined && typeof body[name] !== 'boolean') throw error(`${name} must be a boolean.`);
         if (

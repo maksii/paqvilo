@@ -346,4 +346,6 @@ test('the activity export bundle holds the activity, its audit entries, log line
   assert.equal((await refused.json()).error.code, 'InvalidActivityExport');
   const badFilter = await fetch(`${sim.url}/_sim/api/activity/export?format=bundle&status=nope`);
   assert.equal((await badFilter.json()).error.code, 'InvalidTraceFilter');
+  const badPage = await fetch(`${sim.url}/_sim/api/activity/export?format=bundle&page=abc`);
+  assert.deepEqual([badPage.status, (await badPage.json()).error.parameter], [400, 'page']);
 });

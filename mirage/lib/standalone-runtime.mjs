@@ -131,7 +131,7 @@ import {
   portalVerdict,
   sameToken,
 } from './admin-origin.mjs';
-import { requestChunks } from './http-body.mjs';
+import { changeWithBody, requestChunks } from './http-body.mjs';
 
 const fail = (message, status = 400, code = 'RuntimeRequestInvalid') =>
   Object.assign(new Error(message), { status, code });
@@ -1000,8 +1000,8 @@ function profileDefaultLocation({ setup, project }) {
       const route = /^\/(?:_sim|__sim)\/api\/operations(?:\/([^/]+))?$/.exec(url.pathname);
       if (!route || !['PATCH', 'DELETE'].includes(req.method)) return false;
       if (!adminToken || !sameToken(req.headers['x-sim-csrf'], adminToken)) throw missingCsrfToken();
+      const read = async () => (req.method === 'DELETE' ? null : readAdminBody(req));
       const host = {
-        readBody: () => readAdminBody(req),
         operations,
         store,
         initial: config,
@@ -1009,7 +1009,11 @@ function profileDefaultLocation({ setup, project }) {
         apply: (next, commit) => organizationHost.applyOperationOverrides(operationModes.effective(next), commit),
       };
       if (!route[1]) {
-        void json(res, 200, await change(() => changeOperationOverrides(host)));
+        void json(
+          res,
+          200,
+          await changeWithBody(change, read, (readBody) => changeOperationOverrides({ readBody, ...host })),
+        );
         return true;
       }
       let key;
@@ -1018,9 +1022,9 @@ function profileDefaultLocation({ setup, project }) {
       } catch {
         throw fail('Administration identifier has invalid URL encoding.');
       }
-      const items = await change(() => {
+      const items = await changeWithBody(change, read, (readBody) => {
         store.companionScope?.assertWritable('operations', [key]);
-        return changeOperationOverride({ key, method: req.method, ...host });
+        return changeOperationOverride({ key, method: req.method, readBody, ...host });
       });
       void json(res, 200, items);
       return true;

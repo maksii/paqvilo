@@ -6,6 +6,8 @@ import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { nameChoices } from './close-matches.mjs';
+import { pagedRecordsOf } from './record-tables.mjs';
+import { sourceRecordId } from './source-record-id.mjs';
 import {
   LAZY_PRESET,
   OWNED_PRESET,
@@ -135,6 +137,22 @@ export function compactBuiltinPresets(presets, library = builtinPresets) {
       return [id, preset];
     }),
   );
+}
+
+/**
+ * Gives every row of a resolved preset without an ID one, so it can be opened, changed and deleted. The ID follows from
+ * the preset, the table and the position of the row: applying the preset again makes the same row.
+ */
+export function identifyPresetRows(name, preset, mappings) {
+  for (const [entity, rows] of Object.entries(preset.tables ?? {})) {
+    // As DataStore.resolveMapping names the ID of a table without a mapping.
+    const { idColumn = `${entity}id` } = preset.mappings?.[entity] ?? mappings?.[entity] ?? {};
+    // Paged rows were written by a store, which gave each its ID.
+    if (!Array.isArray(rows) || pagedRecordsOf(rows)) continue;
+    for (const [index, row] of rows.entries())
+      if (row && !String(row[idColumn] ?? '').trim())
+        rows[index] = { ...row, [idColumn]: sourceRecordId(entity, `preset:${name}:${index}`) };
+  }
 }
 
 /** Apply a resolved preset's state sections in place (DataStore transaction body). */

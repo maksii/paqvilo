@@ -6,6 +6,10 @@ import {
 } from './persona-manager.mjs';
 import * as kit from './ui-kit.mjs';
 import { recordBaseline, recordChanges, conflictingFields, linkedRecord } from './record-edit.mjs';
+import { rowSortKey, valueContains } from './record-list.mjs';
+import { definitionPatch } from './definition-edit.mjs';
+import { parseJson, stringifyJson } from './exact-json.mjs';
+import { formatRoleNames, parseRoleNames } from './role-names.mjs';
 import {
   KPIS,
   findingsTimeline,
@@ -31,7 +35,7 @@ const escape = (value) =>
     /[&<>"']/g,
     (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char],
   );
-const json = (value) => JSON.stringify(value, null, 2);
+const json = (value) => stringifyJson(value, 2);
 const badge = (text, tone = '') => `<span class="badge ${tone}">${escape(text)}</span>`;
 // View modules: DOM-free `{ id, label, icon, hosts, requires, load(ctx), render(ctx), handle(ctx, event) }`
 // objects, plus the optional hooks `mounted(ctx)` (after each render) and `leave(ctx)` (when the view closes).
@@ -793,11 +797,22 @@ function linkedPageOptions() {
   if (!filter || link?.get('id') !== filter) return {};
   return link.has('partitionid') ? { focus: 'id', partitionid: link.get('partitionid') } : { focus: 'id' };
 }
+/** Shows another table. Its page, search and sort start again: a column of the table left behind may not exist here. */
+function selectEntity(name) {
+  if (name === selectedEntity) return;
+  const first = !selectedEntity; // a link's record ID is set before the first table is known
+  selectedEntity = name;
+  if (first) return;
+  filter = '';
+  const settings = browserFor('records');
+  settings.page = 1;
+  delete settings.sort;
+}
 async function loadRecords() {
   stopRecordRead();
   if (state?.data && !state.summaryMode) return;
   const names = entities();
-  if (!names.includes(selectedEntity)) selectedEntity = preferredEntity(names);
+  if (!names.includes(selectedEntity)) selectEntity(preferredEntity(names));
   if (!selectedEntity) return;
   const controller = new AbortController();
   recordRead = controller;
@@ -805,6 +820,7 @@ async function loadRecords() {
   recordLoading = true;
   recordError = '';
   render();
+  let unsorted = false;
   try {
     const result = await request(
       `/records/${encodeURIComponent(selectedEntity)}?` +
@@ -823,13 +839,21 @@ async function loadRecords() {
       settings.page = result.page;
     }
   } catch (error) {
-    if (recordRead === controller) recordError = error.message;
+    if (recordRead === controller) {
+      // The sorted column is gone (another import or preset): show the table in its own order.
+      unsorted = Boolean(settings.sort) && error.details?.error?.parameter === 'sort';
+      recordError = error.message;
+    }
   } finally {
     if (recordRead === controller) {
       recordRead = undefined;
       recordLoading = false;
-      if (activeView === 'records') render();
+      if (activeView === 'records' && !unsorted) render();
     }
+  }
+  if (unsorted) {
+    delete settings.sort;
+    await loadRecords();
   }
 }
 // Contacts for persona choices: one page of 20, never the whole table. When that page holds every
@@ -1114,7 +1138,7 @@ function applyRoute(view, params, segments = []) {
     stopRecordRead();
     recordError = '';
     if (params.get('entity')) {
-      selectedEntity = params.get('entity');
+      selectEntity(params.get('entity'));
       recordResult = undefined;
       browserFor('records').page = 1;
     }
@@ -1266,7 +1290,7 @@ const rowActions = (name, id, partition) => {
 };
 const objectValue = (value) => {
   if (value === undefined || value === null) return '—';
-  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+  return typeof value === 'object' ? stringifyJson(value) : String(value);
 };
 const previewValue = (value) => {
   const text = objectValue(value);
@@ -1484,7 +1508,7 @@ async function readSimResponse(response) {
   const text = await response.text();
   let result;
   try {
-    result = text ? JSON.parse(text) : {};
+    result = text ? parseJson(text) : {};
   } catch {
     throw new Error(`Simulator returned invalid JSON (${response.status}).`);
   }
@@ -1644,7 +1668,7 @@ function sessionOverrideForm() {
   const session = browserSession || {};
   const override = session.roleSource === 'override';
   const disabled = session.signedIn ? '' : ' disabled';
-  return `<section class="advanced-content"><div class="panel-heading"><h2>Simulation override</h2>${badge(override ? 'Override active' : 'No override', override ? 'amber' : '')}</div>${panelHelp('access.session-override', 'the simulation override')}${session.signedIn ? '' : '<div class="notice section-gap">Sign this browser in through the portal first.</div>'}<form id="session-override-form" class="form-grid"><div><label for="override-roles">Web roles for ${escape(session.signedIn ? session.name || session.contactId : "this browser's session")}</label><input id="override-roles" value="${escape(override ? (session.roles || []).join(', ') : '')}" placeholder="Authenticated Users, Administrators"${disabled}><p class="note field-help">Separate role names with commas.</p></div><div class="toolbar"><button class="button primary" type="submit"${disabled}>Apply override</button>${override ? '<button class="button" type="button" data-action="session-override-clear">Clear override</button>' : ''}</div></form></section>`;
+  return `<section class="advanced-content"><div class="panel-heading"><h2>Simulation override</h2>${badge(override ? 'Override active' : 'No override', override ? 'amber' : '')}</div>${panelHelp('access.session-override', 'the simulation override')}${session.signedIn ? '' : '<div class="notice section-gap">Sign this browser in through the portal first.</div>'}<form id="session-override-form" class="form-grid"><div><label for="override-roles">Web roles for ${escape(session.signedIn ? session.name || session.contactId : "this browser's session")}</label><input id="override-roles" value="${escape(override ? formatRoleNames(session.roles || [], knownRoleNames()) : '')}" placeholder="Authenticated Users, Administrators"${disabled}><p class="note field-help">${ROLE_NAMES_HELP}</p></div><div class="toolbar"><button class="button primary" type="submit"${disabled}>Apply override</button>${override ? '<button class="button" type="button" data-action="session-override-clear">Clear override</button>' : ''}</div></form></section>`;
 }
 /**
  * The classic publishing preview toggle (Enable / Disable preview): only a signed-in contact whose web roles hold the
@@ -2072,12 +2096,10 @@ function recordsAccessNote() {
 
 function records() {
   const names = entities();
-  if (!names.includes(selectedEntity)) selectedEntity = preferredEntity(names);
+  if (!names.includes(selectedEntity)) selectEntity(preferredEntity(names));
   const all = recordRows();
   const query = filter.trim().toLowerCase();
-  const rows = state.summaryMode
-    ? all
-    : all.filter((item) => !query || JSON.stringify(item).toLowerCase().includes(query));
+  const rows = state.summaryMode ? all : all.filter((item) => !query || valueContains(item, query));
   const page = state.summaryMode
     ? {
         items: all,
@@ -2137,6 +2159,7 @@ function recordsTable(rows, page, columns, mapping) {
       ...columns.map((column) => ({
         label: column,
         sortKey: column,
+        sortValue: (record) => rowSortKey(record, column),
         render: (record) =>
           `<span title="${escape(previewValue(record[column]))}">${escape(previewValue(record[column]))}</span>`,
       })),
@@ -2145,7 +2168,7 @@ function recordsTable(rows, page, columns, mapping) {
         className: 'actions',
         render: (record) => {
           const id = record[mapping.idColumn] ?? record.id;
-          if (id === undefined) return `<span class="muted">Missing ${escape(mapping.idColumn)}</span>`;
+          if (!String(id ?? '').trim()) return `<span class="muted">Missing ${escape(mapping.idColumn)}</span>`;
           const activity = hasView('activity')
             ? `<a class="button small quiet" href="#activity?${escape(new URLSearchParams({ table: selectedEntity, recordId: String(id) }))}" aria-label="Activity of record ${escape(id)}">Activity →</a>`
             : '';
@@ -2284,7 +2307,7 @@ async function saveOperation(key, value) {
   if (powerPages()) {
     await request(
       `/operations/${encodeURIComponent(key)}`,
-      value === null ? { method: 'DELETE' } : { method: 'PATCH', body: JSON.stringify(value) },
+      value === null ? { method: 'DELETE' } : { method: 'PATCH', body: stringifyJson(value) },
     );
     return;
   }
@@ -2294,7 +2317,7 @@ async function saveOperation(key, value) {
       .map((item) => [item.key, item.configuration]),
   );
   if (value !== null) overrides[key] = value;
-  await request('/config', { method: 'PATCH', body: JSON.stringify({ operations: overrides }) });
+  await request('/config', { method: 'PATCH', body: stringifyJson({ operations: overrides }) });
   await loadOperations();
 }
 /**
@@ -2891,17 +2914,22 @@ function permissionTree() {
     },
   )}${model.diagnostics?.length ? lazyJson(model.diagnostics.length + ' permission observations', model.diagnostics) : ''}</section>`;
 }
-function access() {
-  const identity = config().identity || {};
-  const roleNames = [
+const ROLE_NAMES_HELP = 'Separate role names with commas. Put a name that contains a comma in double quotes.';
+/** Every web role name the forms offer: the portal's, those of local permissions and the configured identity's. */
+function knownRoleNames() {
+  return [
     ...new Set(
       [
         ...(state.status?.webRoles || []).map((role) => (typeof role === 'string' ? role : role.name)),
         ...collection('permissions').flatMap((permission) => permission.roles || []),
-        ...(identity.roles || []),
+        ...(config().identity?.roles || []),
       ].filter(Boolean),
     ),
   ].sort(/* NOSONAR: preserve default string coercion */);
+}
+function access() {
+  const identity = config().identity || {};
+  const roleNames = knownRoleNames();
   const roleItems = roleNames
     .map(
       (role, index) =>
@@ -2962,7 +2990,7 @@ function access() {
       'manual-identity',
       'Advanced: configured identity (sign-in default and scripts)',
       () =>
-        `<section class="advanced-content"><div class="panel-heading"><h2>Configured identity</h2>${badge(identity.id || identity.contactId ? 'Authenticated' : 'Anonymous', identity.id || identity.contactId ? 'green' : '')}</div>${panelHelp('access.manual-identity', 'the configured identity')}<form id="identity-form" class="form-grid"><div class="inline-fields"><div><label for="identity-id">Contact ID</label><input id="identity-id" value="${escape(identity.contactId || identity.id || '')}" placeholder="Leave empty for anonymous">${kit.fieldHelp('identity-id', 'The contact id requests without a browser session use; empty means anonymous.')}</div><div><label for="identity-name">Display name</label><input id="identity-name" value="${escape(identity.name || '')}" placeholder="Local tester">${kit.fieldHelp('identity-name', 'The name Liquid sees as user.name for this configured identity.')}</div></div><div class="inline-fields"><div><label for="identity-account">Account ID</label><input id="identity-account" value="${escape(identity.accountId || '')}">${kit.fieldHelp('identity-account', 'The parent account id used for account-scoped table permissions.')}</div><div><label for="identity-roles">Web roles</label><input id="identity-roles" value="${escape((identity.roles || []).join(', '))}" placeholder="Authenticated Users, Administrators"><p class="note field-help">Separate role names with commas.</p></div></div>${rolePicker}<div><label for="permission-mode">Permission enforcement</label><select id="permission-mode"><option value="permissive" ${config().permissionMode !== 'enforce' ? 'selected' : ''}>Permissive sandbox</option><option value="enforce" ${config().permissionMode === 'enforce' ? 'selected' : ''}>Enforce configured permissions</option></select>${kit.fieldHelp('permission-mode', 'Permissive lets every local request through for experiments; enforce applies table permissions as the portal does.')}</div><div><button class="button primary" type="submit">Save identity</button></div></form></section>`,
+        `<section class="advanced-content"><div class="panel-heading"><h2>Configured identity</h2>${badge(identity.id || identity.contactId ? 'Authenticated' : 'Anonymous', identity.id || identity.contactId ? 'green' : '')}</div>${panelHelp('access.manual-identity', 'the configured identity')}<form id="identity-form" class="form-grid"><div class="inline-fields"><div><label for="identity-id">Contact ID</label><input id="identity-id" value="${escape(identity.contactId || identity.id || '')}" placeholder="Leave empty for anonymous">${kit.fieldHelp('identity-id', 'The contact id requests without a browser session use; empty means anonymous.')}</div><div><label for="identity-name">Display name</label><input id="identity-name" value="${escape(identity.name || '')}" placeholder="Local tester">${kit.fieldHelp('identity-name', 'The name Liquid sees as user.name for this configured identity.')}</div></div><div class="inline-fields"><div><label for="identity-account">Account ID</label><input id="identity-account" value="${escape(identity.accountId || '')}">${kit.fieldHelp('identity-account', 'The parent account id used for account-scoped table permissions.')}</div><div><label for="identity-roles">Web roles</label><input id="identity-roles" value="${escape(formatRoleNames(identity.roles || [], knownRoleNames()))}" placeholder="Authenticated Users, Administrators"><p class="note field-help">${ROLE_NAMES_HELP}</p></div></div>${rolePicker}<div><label for="permission-mode">Permission enforcement</label><select id="permission-mode"><option value="permissive" ${config().permissionMode !== 'enforce' ? 'selected' : ''}>Permissive sandbox</option><option value="enforce" ${config().permissionMode === 'enforce' ? 'selected' : ''}>Enforce configured permissions</option></select>${kit.fieldHelp('permission-mode', 'Permissive lets every local request through for experiments; enforce applies table permissions as the portal does.')}</div><div><button class="button primary" type="submit">Save identity</button></div></form></section>`,
     ) +
     permissionTree() +
     presetPicker() +
@@ -3493,6 +3521,20 @@ function accessRulesPanel() {
   })}</section>`;
 }
 
+/** A free ID from the scenario's name; a name without usable letters (another script) gives scenario-1, scenario-2, … */
+function derivedScenarioId(name) {
+  const slug = kit.scenarioSlug(name);
+  const usable = /[^.]/.test(slug);
+  const taken = new Set(collection('scenarios').map((scenario) => scenario.id));
+  if (usable && !taken.has(slug)) return slug;
+  let number = usable ? 2 : 1;
+  const candidate = () => {
+    const suffix = '-' + number;
+    return (usable ? slug : 'scenario').slice(0, 80 - suffix.length) + suffix;
+  };
+  while (taken.has(candidate())) number++;
+  return candidate();
+}
 // Three kinds of scenario: state scenarios saved here, persona-catalogue scenarios and preflight scenario files.
 function scenarioForm() {
   const presets = (state.status?.availablePresets || []).filter((preset) => !preset.unavailable);
@@ -4562,14 +4604,14 @@ function hasDataverseMutation(data) {
         let mock;
         if (mode === 'mock') {
           try {
-            mock = JSON.parse(form.querySelector('textarea').value);
+            mock = parseJson(form.querySelector('textarea').value);
           } catch {
             throw new Error('The mock result must be valid JSON.');
           }
         }
         await dataverseWrite(
           `/dataverse/workflows/${encodeURIComponent(form.dataset.dvWorkflow)}`,
-          { method: 'PATCH', body: JSON.stringify({ mode, ...(mock ? { mock } : {}) }) },
+          { method: 'PATCH', body: stringifyJson({ mode, ...(mock ? { mock } : {}) }) },
           'Run mode saved.',
         );
         break;
@@ -4827,6 +4869,7 @@ function renderShell() {
   inspectedHelp = null;
   scrollRegions.disconnect();
   renderShell();
+  moduleFor(activeView)?.replacing?.();
   $('#content').innerHTML = renderView(activeView);
   if (activeView === 'connection' || activeView === 'mappings')
     $('#content').insertAdjacentHTML(
@@ -5019,6 +5062,7 @@ function renderShell() {
     notify('This item is no longer available. Refresh the workspace.', true);
     return;
   }
+  context.original ??= item;
   editContext = context;
   clearRecordConflict();
   $('#editor-title').textContent = title;
@@ -5049,7 +5093,7 @@ function askConfirmation(title, message, action, label = 'Delete') {
 }
 
 async function saveConfig(patch, { form } = {}) {
-  await request('/config', { method: 'PATCH', body: JSON.stringify(patch) });
+  await request('/config', { method: 'PATCH', body: stringifyJson(patch) });
   // After a successful save the values come from the simulator; a failed save keeps the draft.
   if (patch.contactRoleEdit) membershipDrafts.delete(patch.contactRoleEdit.contactId);
   if (form) drafts.delete(form);
@@ -5104,7 +5148,7 @@ async function saveConfig(patch, { form } = {}) {
         else if (action === 'import')
           await request('/experiments', {
             method: 'POST',
-            body: JSON.stringify(JSON.parse($('#experiment-import').value)),
+            body: stringifyJson(parseJson($('#experiment-import').value)),
           });
         else if (action === 'export') {
           if (!preset) throw new Error('Select a preset.');
@@ -5773,24 +5817,15 @@ async function readSelectedFile(input, apply) {
   if (event.target.id === 'persona-contact') contactChosen('persona-contact', event.target.value);
   if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ event.target.hasAttribute('data-role-choice')) {
     const role = event.target.dataset.roleChoice;
-    const values = new Set(
-      $('#identity-roles')
-        .value.split(',')
-        .map((value) => value.trim())
-        .filter(Boolean),
-    );
+    const values = new Set(parseRoleNames($('#identity-roles').value, knownRoleNames()));
     if (event.target.checked) values.add(role);
     else values.delete(role);
-    $('#identity-roles').value = [...values].join(', ');
+    $('#identity-roles').value = formatRoleNames([...values], knownRoleNames());
     rememberDraft($('#identity-roles'));
   }
 
   if (event.target.id === 'entity-select') {
-    selectedEntity = event.target.value;
-    filter = '';
-    const settings = browserFor('records');
-    settings.page = 1;
-    delete settings.sort;
+    selectEntity(event.target.value);
     recordResult = undefined;
     render();
     void loadRecords();
@@ -5818,12 +5853,7 @@ document.addEventListener('input', (event) => {
   }
   rememberDraft(event.target);
   if (event.target.id === 'identity-roles') {
-    const values = new Set(
-      event.target.value
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean),
-    );
+    const values = new Set(parseRoleNames(event.target.value, knownRoleNames()));
     document.querySelectorAll('[data-role-choice]').forEach((input) => {
       input.checked = values.has(input.dataset.roleChoice);
       rememberDraft(input);
@@ -5882,7 +5912,7 @@ async function saveRecord(path, context, draft) {
   const baseline = await recordBaseline(context.mapping, context.original, patch);
   const target = context.mapping.tableType === 'Elastic' ? path + partitionQuery(context.original.partitionid) : path;
   try {
-    await request(target, { method: 'PATCH', body: JSON.stringify(patch), headers: { 'X-Sim-Record-Base': baseline } });
+    await request(target, { method: 'PATCH', body: stringifyJson(patch), headers: { 'X-Sim-Record-Base': baseline } });
   } catch (error) {
     if (error.status !== 409 || error.details?.error?.code !== 'RecordConflict') throw error;
     const latest = await request(target).catch((error_) => {
@@ -5909,7 +5939,7 @@ async function saveRecord(path, context, draft) {
     $('#editor-error').hidden = true;
     clearRecordConflict();
     const raw = $('#editor-json').value;
-    const body = name === 'environment-variable' ? { value: secret ? raw.trim() : raw } : JSON.parse(raw);
+    const body = name === 'environment-variable' ? { value: secret ? raw.trim() : raw } : parseJson(raw);
     if (!body || Array.isArray(body) || typeof body !== 'object')
       throw new Error('Enter a JSON object with named fields.');
     // The editor closes after the view behind it shows the saved values, so stale rows are never open to use.
@@ -5932,7 +5962,7 @@ async function saveRecord(path, context, draft) {
     if (configField) {
       await request('/config', {
         method: 'PATCH',
-        body: JSON.stringify({ [name]: body }),
+        body: stringifyJson({ [name]: body }),
       });
       const current = await refresh();
       $('#editor').close();
@@ -5947,7 +5977,7 @@ async function saveRecord(path, context, draft) {
     else
       await request(path, {
         method: id === undefined ? 'POST' : 'PATCH',
-        body: JSON.stringify(body),
+        body: stringifyJson(id === undefined ? body : definitionPatch(editContext, body)),
       });
     const current = await refresh();
     $('#editor').close();
@@ -6156,18 +6186,15 @@ document.addEventListener(
       await saveOperation(form.dataset.operationKey, {
         mode: form.elements.mode.value,
         status: Number(form.elements.status.value),
-        body: JSON.parse(form.elements.body.value),
-        ...(form.elements.steps ? { steps: JSON.parse(form.elements.steps.value) } : {}),
+        body: parseJson(form.elements.body.value),
+        ...(form.elements.steps ? { steps: parseJson(form.elements.steps.value) } : {}),
         ...(form.elements.localActivation?.checked ? { activation: 'local-enabled' } : {}),
       });
       drafts.delete(form.id);
       await refresh();
       notify('Local operation saved.');
     } else if (event.target.id === 'session-override-form') {
-      const roles = $('#override-roles')
-        .value.split(',')
-        .map((role) => role.trim())
-        .filter(Boolean);
+      const roles = parseRoleNames($('#override-roles').value, knownRoleNames());
       if (!roles.length) throw new Error('Enter at least one web role, or clear the override.');
       await setSessionRoles(roles);
       drafts.delete('session-override-form');
@@ -6184,10 +6211,7 @@ document.addEventListener(
             contactId: $('#identity-id').value.trim(),
             name: $('#identity-name').value.trim(),
             accountId: $('#identity-account').value.trim(),
-            roles: $('#identity-roles')
-              .value.split(',')
-              .map((role) => role.trim())
-              .filter(Boolean),
+            roles: parseRoleNames($('#identity-roles').value, knownRoleNames()),
           },
         },
         { form: 'identity-form' },
@@ -6259,7 +6283,7 @@ document.addEventListener(
       );
     } else if (event.target.id === 'scenario-form') {
       const name = $('#scenario-name').value.trim();
-      const id = $('#scenario-id').value.trim() || kit.scenarioSlug(name);
+      const id = $('#scenario-id').value.trim() || derivedScenarioId(name);
       const persona = $('#scenario-persona').value;
       const body = { id, name };
       if ($('#scenario-preset').value) body.preset = $('#scenario-preset').value;
@@ -6299,7 +6323,7 @@ document.addEventListener(
     } else if (event.target.id === 'enrichment-form') {
       let plan;
       try {
-        plan = JSON.parse($('#enrichment-plan').value);
+        plan = parseJson($('#enrichment-plan').value);
       } catch {
         throw new Error('The enrichment plan must be a JSON array of table queries.');
       }
@@ -6311,7 +6335,7 @@ document.addEventListener(
             try {
               enrichmentReport = await request('/reference/enrich', {
                 method: 'POST',
-                body: JSON.stringify({ plan }),
+                body: stringifyJson({ plan }),
               });
             } catch (error) {
               enrichmentReport = error.details ?? { error: error.message };
@@ -6327,7 +6351,7 @@ document.addEventListener(
         try {
           enrichmentReport = await request('/reference/enrich/validate', {
             method: 'POST',
-            body: JSON.stringify({ plan }),
+            body: stringifyJson({ plan }),
           });
         } catch (error) {
           enrichmentReport = error.details ?? { error: error.message };
@@ -6442,6 +6466,7 @@ function dashboardModule() {
   // The open drawer's nodes and the node payload they show: a poll re-render re-attaches them unchanged, so
   // focus (restored by id in render()) and the drawer's scroll position survive while the node's facts did not change.
   let drawer = null;
+  let held = null; // the focus and scroll position of the open drawer while a render replaces the content
   const route = '/_sim/api/dashboard';
   const active = () => activeView === 'health';
   function dashboardResponseProblem(response, body) {
@@ -6677,6 +6702,23 @@ function dashboardModule() {
         if (active()) render();
       });
   }
+  const scrolledIn = (modal) => [modal, modal.querySelector('#dashboard-drawer')];
+  const DRAWER_CONTROLS = 'a[href], button, summary';
+  /** Puts the focus and scroll position of the drawer before the render back, also when its facts were built again. */
+  function restoreDrawer(modal) {
+    if (!held) return;
+    const { modal: previous, focused, scroll } = held;
+    if (previous !== modal && previous.querySelector('#dashboard-drawer')?.dataset.nodeDetail !== selected) return;
+    const facts = (item) => [item.tagName, item.id, item.getAttribute('href'), item.textContent].join('\n');
+    if (focused === previous) modal.focus({ preventScroll: true });
+    else if (focused) {
+      const target = modal.contains(focused)
+        ? focused
+        : [...modal.querySelectorAll(DRAWER_CONTROLS)].find((item) => facts(item) === facts(focused));
+      (target ?? modal.querySelector('#dashboard-drawer-close')).focus({ preventScroll: true });
+    }
+    for (const [index, item] of scrolledIn(modal).entries()) item.scrollTop = scroll[index];
+  }
   function buildDashboardModal(node, docs) {
     const modal = document.createElement('dialog');
     modal.className = 'dm-node-modal';
@@ -6757,6 +6799,12 @@ function dashboardModule() {
         })
       );
     },
+    // Replacing the content closes the drawer, which loses the focus and the scroll position inside it.
+    replacing() {
+      const modal = drawer?.modal;
+      const focused = modal?.open && modal.contains(document.activeElement) ? document.activeElement : null;
+      held = modal?.open ? { modal, focused, scroll: scrolledIn(modal).map((item) => item.scrollTop) } : null;
+    },
     mounted(context) {
       const node = payload?.nodes?.find((item) => item.id === selected);
       const slot = document.getElementById('dashboard-node-detail');
@@ -6767,7 +6815,9 @@ function dashboardModule() {
         if (modal.open) modal.close();
         slot.replaceChildren(modal);
         modal.showModal();
+        restoreDrawer(modal);
       }
+      held = null;
       if (!node) {
         if (selected) slot?.closest('details')?.querySelector('summary')?.focus();
         selected = null;
