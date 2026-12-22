@@ -505,9 +505,11 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 answers a SOAP fault (HTTP 500):
 
 - Body operations: `Create`, `Retrieve`, `RetrieveMultiple`, `Update`, `Delete`, `Associate`, `Disassociate`.
-- Execute messages: `Upsert`, `UpdateMultiple`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`,
-  `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`, `RetrieveUserPrivileges`, `ExecuteFetch`,
-  `ExecuteMultiple`, `ExecuteTransaction`.
+- Execute messages: `Upsert`, `CreateMultiple`, `UpdateMultiple`, `UpsertMultiple`, `DeleteMultiple`, `Assign`,
+  `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`,
+  `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `ExecuteFetch`, `ExecuteMultiple`, `ExecuteTransaction`. The
+  `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
+  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
