@@ -13,8 +13,8 @@
 // lookup loops back to a visited record.
 // Not known: the native depth limit of a hierarchy walk and its error (the 100 default is a local bound), and the native
 // answer for a cyclic hierarchy (the local walk stops at the repeated record and reports HIERARCHY_CYCLE).
-// ponytail: each resolution rescans the table's rows and the relationship records; cache the parent index by store revision when a
-// hot query path needs it.
+// ponytail: each resolution rescans the table's rows and the relationship records, unless the caller passes `trees`: a Map that a
+// query asking for many rows of one table owns, which keeps both for its next row.
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
@@ -103,6 +103,16 @@ function hierarchyChildren(parents) {
   return children;
 }
 
+// The parents and children of a table's rows, from `trees` when the query that owns it has read the table already.
+function treeOf(store, logical, idColumn, lookup, trees) {
+  const name = `${logical}.${lookup}`;
+  if (trees?.has(name)) return trees.get(name);
+  const parents = hierarchyParents(store, logical, idColumn, lookup);
+  const tree = { parents, children: hierarchyChildren(parents) };
+  trees?.set(name, tree);
+  return tree;
+}
+
 /** Validates the pack export 'hierarchies': { '<table>': '<lookup column>' }. Returns lowercase names; throws TypeError on a bad entry. */
 export function validateHierarchies(map) {
   if (map === undefined) return {};
@@ -131,19 +141,18 @@ export function resolveHierarchy(
   column,
   rootId,
   direction,
-  { maxDepth = DEFAULT_MAX_DEPTH, diagnostic = null } = {},
+  { maxDepth = DEFAULT_MAX_DEPTH, diagnostic = null, trees = null } = {},
 ) {
   if (!DIRECTIONS.includes(direction)) throw new TypeError(`Unknown hierarchy direction '${direction}'.`);
   if (!Number.isInteger(maxDepth) || maxDepth < 0) throw new TypeError('maxDepth must be a non-negative integer.');
   const logical = String(table).toLowerCase();
   const lookup = String(column).toLowerCase();
   const idColumn = store.state.mappings?.[logical]?.idColumn;
-  const parents = hierarchyParents(store, logical, idColumn, lookup);
+  const { parents, children } = treeOf(store, logical, idColumn, lookup, trees);
   const root = guidKey(rootId);
   if (!root || !parents.has(root)) return new Set();
 
   const down = direction.endsWith('under');
-  const children = down ? hierarchyChildren(parents) : new Map();
   const neighbours = (id) =>
     down ? (children.get(id) ?? []) : [parents.get(id)].filter((parent) => parent && parents.has(parent));
 
@@ -182,18 +191,20 @@ function hierarchyOf(api, state, table) {
   return flagged ? { column: String(flagged.ReferencingAttribute).toLowerCase() } : null;
 }
 
-function resolveFor(api, state, table, rootId, direction) {
+function resolveFor(api, state, table, rootId, direction, trees = null) {
   const logical = String(table ?? '').toLowerCase();
-  const hierarchy = hierarchyOf(api, state, logical);
+  if (trees && !trees.has(logical)) trees.set(logical, hierarchyOf(api, state, logical));
+  const hierarchy = trees ? trees.get(logical) : hierarchyOf(api, state, logical);
   if (!hierarchy || !api.store.state.mappings?.[logical]) return null;
   return resolveHierarchy(api.store, logical, hierarchy.column, rootId, direction, {
     diagnostic: (entry) => report(state, entry),
+    trees,
   });
 }
 
 /**
  * install(api, options): options.hierarchies (else the pack export, validateHierarchies); options.diagnostic (else api.diagnostic)
- * receives each diagnostic once. Exposes api.hierarchy = { isHierarchical(table), resolve(table, rootId, direction), diagnostics(), describe() }.
+ * receives each diagnostic once. Exposes api.hierarchy = { isHierarchical(table), resolve(table, rootId, direction, trees), diagnostics(), describe() }.
  */
 function install(api, options = {}) {
   const state = stateOf(api);
@@ -201,7 +212,7 @@ function install(api, options = {}) {
   state.reporter = onceReporter(options.diagnostic ?? api.diagnostic ?? null);
   api.hierarchy = {
     isHierarchical: (table) => hierarchyOf(api, state, table),
-    resolve: (table, rootId, direction) => resolveFor(api, state, table, rootId, direction),
+    resolve: (table, rootId, direction, trees) => resolveFor(api, state, table, rootId, direction, trees),
     diagnostics: () => [...state.reporter.diagnostics],
     describe: () => describe(api),
   };

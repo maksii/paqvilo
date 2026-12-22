@@ -1,9 +1,10 @@
 // A hand-built TDS 8 client for the TDS endpoint suites (dataverse-tds-protocol, dataverse-tds-integration, trace-tds): TLS
-// first with ALPN tds/8.0 against a loopback certificate, PRELOGIN, LOGIN7 with a FEDAUTH access token, SQL_BATCH.
-// Replies are read whole; the assertions search their bytes.
+// first with ALPN tds/8.0 against a loopback certificate, PRELOGIN, LOGIN7 with a FEDAUTH access token, SQL_BATCH and RPC.
+// Replies are read whole: the assertions search their bytes or read their result sets with readTdsReply.
 import { once } from 'node:events';
 import tls from 'node:tls';
 import { TDS, createMessageReader, encodePrelogin, writeMessage } from '../../lib/dataverse-tds-framing.mjs';
+import { decodeTypedValue, encodeTypedValue } from '../../lib/dataverse-tds-types.mjs';
 
 export const utf16 = (value) => Buffer.from(value, 'utf16le');
 const u32 = (value) => {
@@ -94,4 +95,69 @@ export async function tdsLogin(port, token, ca, application) {
 export function tdsQuery(client, sql) {
   client.send(TDS.SQL_BATCH, sqlBatch(sql));
   return client.next();
+}
+
+// One sp_executesql RPC: resolves with its whole reply. params: [{ name, type, value, ... }], typed as a column of
+// dataverse-tds-types.mjs.
+export function tdsRpc(client, sql, params) {
+  const word = (value) => {
+    const bytes = Buffer.alloc(2);
+    bytes.writeUInt16LE(value);
+    return bytes;
+  };
+  const argument = (name, column, value) =>
+    Buffer.concat([Buffer.from([name.length]), utf16(name), Buffer.from([0]), encodeTypedValue(column, value)]);
+  const declaration = params.map(({ name, type }) => `${name} ${type}`).join(', ');
+  const payload = Buffer.concat([
+    sqlBatch(''),
+    word(0xffff),
+    word(10), // sp_executesql
+    word(0),
+    argument('', { type: 'nvarchar' }, sql),
+    argument('', { type: 'nvarchar' }, declaration),
+    ...params.map(({ name, value, ...column }) => argument(name, column, value)),
+  ]);
+  client.send(TDS.RPC, payload);
+  return client.next();
+}
+
+const TYPE_INFO_SIZE = { 0x28: 1, 0x6a: 4, 0x6c: 4, 0xe7: 8 };
+// The result sets of a reply: { columns: [{ name, id, max }], rows } each. id is the wire type (0xe7 nvarchar, 0xa7
+// varchar), max is set for a (max) column, and a row holds what decodeTypedValue reads. An ERROR token rejects.
+export function readTdsReply(reply) {
+  const sets = [];
+  let at = 0;
+  const columnsAt = () => {
+    const count = reply.readUInt16LE(at);
+    at += 2;
+    return Array.from({ length: count === 0xffff ? 0 : count }, () => {
+      const start = at + 6;
+      const info = reply.subarray(start, start + (TYPE_INFO_SIZE[reply[start]] ?? 2));
+      const nameAt = start + info.length;
+      const name = reply.toString('utf16le', nameAt + 1, nameAt + 1 + reply[nameAt] * 2);
+      at = nameAt + 1 + reply[nameAt] * 2;
+      return { name, id: info[0], max: info[0] === 0xe7 && info.readUInt16LE(1) === 0xffff, info };
+    });
+  };
+  while (at < reply.length) {
+    const token = reply[at++];
+    if (token === 0x81) sets.push({ columns: columnsAt(), rows: [] });
+    else if (token === 0xd1) {
+      const set = sets.at(-1);
+      set.rows.push(
+        set.columns.map(({ info }) => {
+          const typed = decodeTypedValue(Buffer.concat([info, reply.subarray(at)]));
+          at += typed.next - info.length;
+          return typed.value;
+        }),
+      );
+    } else if (token === 0xaa) {
+      const length = reply.readUInt16LE(at + 8) * 2;
+      throw Object.assign(new Error(reply.toString('utf16le', at + 10, at + 10 + length)), {
+        number: reply.readInt32LE(at + 2),
+      });
+    } else if (token === 0x79) at += 4;
+    else at += 12; // DONE, DONEPROC, DONEINPROC
+  }
+  return sets;
 }

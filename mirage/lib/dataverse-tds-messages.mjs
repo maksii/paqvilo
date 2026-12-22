@@ -2,8 +2,10 @@
 // packet framing and TLS are the protocol layer's job. RPC parameter values go through decodeTypedValue (dataverse-tds-types.mjs).
 // API:
 //   decodeSqlBatch(payload) -> { headers, sql }                     SQL_BATCH (0x01): ALL_HEADERS, then UTF-16LE text
-//   decodeRpc(payload) -> { headers, procId?, procName?, options, params: [{ name, byRef, value }] }   RPC (0x03)
+//   decodeRpc(payload) -> { headers, procId?, procName?, options, params: [{ name, byRef, value, type, ... }] }   RPC (0x03)
 //   rpcToQuery(rpc) -> { sql, params: { '@p1': value } }            sp_executesql (ProcID 10) only; others throw
+//     values follow the model in dataverse-tds-sql-functions.mjs: a decimal is { decimal: text }, a date a UTC Date
+//   rpcParameterTypes(rpc) -> { '@p1': { name, length, scale } }    the SQL type each parameter was sent as
 //   doneToken / doneProc / doneInProc({ more, error, attn, rowCount, curCmd }) -> 13-byte Buffer (0xFD / 0xFE / 0xFF)
 //   returnStatus(value = 0) -> Buffer (RETURNSTATUS 0x79)
 //   errorToken({ number, message, state, class, server, procName, line }) -> Buffer (ERROR 0xAA; alias of login's error())
@@ -99,7 +101,8 @@ export function decodeRpc(payload) {
     const status = r.u8();
     const typed = decodeTypedValue(payload, r.offset);
     r.offset = typed.next;
-    params.push({ name, byRef: (status & 0x01) !== 0, value: typed.value });
+    const { value, type, length = null, precision = null, scale = null } = typed;
+    params.push({ name, byRef: (status & 0x01) !== 0, value, type, length, precision, scale });
   }
   return {
     headers,
@@ -120,16 +123,35 @@ export function rpcToQuery(rpc) {
   // sp_executesql(@stmt, @params declaration, value...): the declaration is redundant because each value carries its type.
   const [stmt, , ...values] = rpc.params;
   if (typeof stmt?.value !== 'string') throw new TdsProtocolError('sp_executesql needs an NVARCHAR statement');
-  const params = {};
-  values.forEach((p, k) => {
-    let key;
-    if (p.name) {
-      if (p.name.startsWith('@')) key = p.name;
-      else key = `@${p.name}`;
-    } else key = `@p${k + 1}`;
-    params[key] = p.value;
-  });
-  return { sql: stmt.value, params };
+  return { sql: stmt.value, params: Object.fromEntries(values.map((p, k) => [parameterName(p, k), sqlValue(p)])) };
+}
+
+export function rpcParameterTypes(rpc) {
+  return Object.fromEntries(rpc.params.slice(2).map((p, k) => [parameterName(p, k), sqlTypeOf(p)]));
+}
+
+function parameterName({ name }, k) {
+  if (!name) return `@p${k + 1}`;
+  return name.startsWith('@') ? name : `@${name}`;
+}
+
+const EXACT_TYPES = new Set(['decimal', 'numeric', 'money']);
+const DATE_TYPES = new Set(['datetime', 'smalldatetime', 'datetime2', 'date']);
+
+// A datetime2 keeps its milliseconds; its finer digits are cut, so the last instant of a day stays in that day.
+function sqlValue({ type, value }) {
+  if (value === null) return null;
+  if (EXACT_TYPES.has(type)) return { decimal: value };
+  if (type === 'date') return new Date(`${value}T00:00Z`);
+  if (DATE_TYPES.has(type)) return new Date(`${value.replace(' ', 'T')}Z`);
+  return value;
+}
+
+// The evaluator has one date type and one exact numeric type beside money.
+function sqlTypeOf({ type, length, precision, scale }) {
+  if (DATE_TYPES.has(type)) return { name: 'DATETIME', length: null, scale: null };
+  if (type === 'decimal' || type === 'numeric') return { name: 'DECIMAL', length: precision, scale };
+  return { name: type.toUpperCase(), length, scale: null };
 }
 
 // Boolean flags become DONE status bits; rowCount undefined means no DONE_COUNT bit. type undefined is DONE (0xFD).

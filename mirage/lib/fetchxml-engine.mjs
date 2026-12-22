@@ -634,9 +634,10 @@ function validateConditionNode(node, state) {
 // A direct Dataverse read counts a row's children through the caller's hierarchy lookup (live cov-fetchxml
 // hier.rowaggregate-countchildren); other callers keep the refusal above.
 const countsChildren = (node) => node.name === 'attribute' && node.attrs.rowaggregate === 'CountChildren';
-function childCount(identity, table, attribute, id) {
+// `trees` belongs to the running query: the lookup reads the table once for all of its rows.
+function childCount(identity, table, attribute, id, trees) {
   if (id == null) return null;
-  const ids = identity?.dataverse?.hierarchy?.(table, attribute, guidKey(scalar(id)) ?? id, 'under');
+  const ids = identity?.dataverse?.hierarchy?.(table, attribute, guidKey(scalar(id)) ?? id, 'under', trees);
   return ids == null ? null : [...ids].length;
 }
 
@@ -989,6 +990,8 @@ const joinKey = (value) => {
   if (raw == null || raw === '') return null;
   return guidKey(raw) ?? (typeof raw === 'number' ? String(raw) : foldText(raw));
 };
+// A text column, or one without metadata: its stored '' is a value beside null.
+const holdsText = (definition) => [null, 'string'].includes(fieldKind(definition));
 const cookieValue = (value) => {
   const raw = scalar(value);
   if (raw == null) return '';
@@ -1772,8 +1775,9 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   const lookupName = (ref) => ctx.lookupName?.(ref) ?? ref?.name;
   // One offset for every sort key of the query: row keys (sortKeyOf) and paging-cookie cursor keys (seekIndex) use it.
   const timeZoneOffsetMinutes = Number(settings.timeZoneOffsetMinutes ?? 0);
+  // The Web API's cookie writes an empty value of a column that isn't text as a null bound, so such a row sorts as a null.
   const sortKeyOf = (value, columnDefinition) =>
-    makeSortKey(value, {
+    makeSortKey(plan.dataverseWebApi && value === '' && !holdsText(columnDefinition) ? null : value, {
       definition: columnDefinition,
       rawChoice: plan.rawChoiceOrder,
       lookupName,
@@ -1958,6 +1962,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
 
   // ---- columns
   const columns = [];
+  const hierarchyTrees = new Map();
   const outputKeys = new Map();
   // Repeating an identical <attribute> in the same entity or link-entity
   // selects that column once (exported portal templates do this and render
@@ -2040,7 +2045,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     };
     if (plan.dataverseWebApi && countsChildren(attribute)) {
       column.definition = null;
-      column.read = (source) => childCount(ctx.identity, lm.logicalName, name, source[lm.idColumn]);
+      column.read = (source) => childCount(ctx.identity, lm.logicalName, name, source[lm.idColumn], hierarchyTrees);
     }
     assertAggregateColumn(attribute, column, name);
     if (claim(key, column)) columns.push(column);
@@ -2693,7 +2698,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       if (spec.attribute === pk) return true;
       const value = spec.read(item.row.base);
       const entry = cookie.values.get(spec.attribute);
-      return entry?.last === cookieValue(value) && entry.empty === (value === '');
+      const empty = entry?.empty || (plan.dataverseWebApi && entry?.blank);
+      return entry?.last === cookieValue(value) && Boolean(empty) === (value === '');
     });
   }
 
@@ -2746,6 +2752,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   function webApiCookieColumn(spec, lastValue, firstValue) {
     const column = cookieColumnName(spec.attribute, spec.definition);
     const kind = column === spec.attribute ? null : fieldKind(spec.definition);
+    // A stored empty text is a bound of its own, last="": as a null it would place the cursor before every such row.
+    const isNullBound = (value) => isEmpty(value) && !(value === '' && holdsText(spec.definition));
     const text = (value) => {
       if (kind === 'lookup') return lookupName(value) ?? '';
       if (kind === 'choice' || kind === 'boolean')
@@ -2753,7 +2761,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       return webApiCookieValue(value, spec.definition);
     };
     const bound = (name, value) =>
-      isEmpty(value) ? ` ${name}null="1"` : ` ${name}="${xmlEscapeAttribute(text(value))}"`;
+      isNullBound(value) ? ` ${name}null="1"` : ` ${name}="${xmlEscapeAttribute(text(value))}"`;
     return `<${column}${bound('last', lastValue)}${bound('first', firstValue)} />`;
   }
 

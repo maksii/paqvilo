@@ -54,6 +54,8 @@
  *   targetType     { name, length: number | "MAX" | null, scale: number | null }
  */
 
+import { isDatepart } from './dataverse-tds-sql-functions.mjs';
+
 export class TdsSqlError extends Error {
   constructor(number, message, { pos = null, line = null, unsupported = false } = {}) {
     super(message);
@@ -805,6 +807,21 @@ function intLiteral(tok) {
   return Number(tok.value);
 }
 
+// The functions whose first argument is a datepart name: DATEADD(day, 1, createdon).
+const DATEPART_FUNCTIONS = new Set(['DATEADD', 'DATEDIFF', 'DATEPART', 'DATENAME']);
+
+// A bare name before the comma is the datepart, never a column. It becomes the text the functions read. The Web API's sql
+// option reads it as a column.
+function parseDatepart(s) {
+  const tok = peek(s);
+  if (tok?.type !== 'identifier' || tok.quoting !== 'none' || !isPunct(peek(s, 1), ',')) return null;
+  if (!isDatepart(tok.value))
+    throw new TdsSqlError(155, `'${tok.value}' is not a recognized datepart option.`, { pos: tok.pos, line: tok.line });
+  advance(s);
+  advance(s);
+  return { type: 'Literal', kind: 'string', value: tok.value, national: false };
+}
+
 // Name already consumed; the next token is "(".
 function parseCall(s, ctx, name) {
   expectPunct(s, '(');
@@ -824,6 +841,8 @@ function parseCall(s, ctx, name) {
   }
   const args = [];
   if (!isPunct(peek(s), ')')) {
+    const part = DATEPART_FUNCTIONS.has(upper) && !s.unnamedColumns ? parseDatepart(s) : null;
+    if (part) args.push(part);
     do {
       args.push(parseBinding(s, 0, ctx));
     } while (eatPunct(s, ','));

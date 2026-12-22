@@ -1895,11 +1895,13 @@ function directAdmits(idx, user, depth, row) {
 
 // A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by geometry, whoever owns the row
 // (inherited team privileges are evaluated as if the team were the caller, so a member's own row passes too).
+// A role of team privileges only reaches just the team's rows; a record filter narrows those as it narrows any other grant.
 function teamAdmits(idx, team, row, logical) {
   const owner = key(refId(row.ownerid));
-  if (team.teamOnly) return owner === team.id;
+  if (team.teamOnly && owner !== team.id) return false;
   if (team.depth === RECORD_FILTER_DEPTH)
     return recordFilterGrantAdmits(idx, null, [team.recordFilterId], logical, row);
+  if (team.teamOnly) return true;
   if (team.depth >= DEPTH.Global) return true;
   if (team.depth < DEPTH.Local) return owner === team.id;
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
@@ -1922,8 +1924,25 @@ function grantsNamed(idx, user, name, { hierarchy = false, logical = null } = {}
       // Either side reaching rows only through record filters keeps the row test on every table.
       recordFilter: filterOnly(own) || filterOnly(caller),
       admits: (row) => own.some((g) => g.admits(row)) && caller.some((g) => g.admits(row)),
+      parties: [
+        { user, grants: own },
+        { user: user.impersonator, grants: caller },
+      ],
     },
   ];
+}
+
+/**
+ * Whether one of `grants` (of grantsNamed) or a share gives the row's `right`. Under impersonation both users need the row,
+ * each by a grant of its own or by a share with it or its teams: a share with one of them says nothing about the other.
+ */
+function reachesRow(idx, user, grants, { row, logical, idColumn, right, shares = true }) {
+  const tested = admissionRow(logical, row);
+  const reaches = (party) =>
+    party.grants.some((g) => g.admits(tested)) ||
+    (shares && sharedWith(idx, key(party.user.systemuserid), row, idColumn, right));
+  if (!user.impersonator) return reaches({ user, grants });
+  return grants.some((grant) => grant.parties.every(reaches));
 }
 
 function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
@@ -1989,35 +2008,53 @@ function managerAdmits(idx, user, prefix, row) {
   return buAdmits(idx, DEPTH.Deep, key(refId(idx.users.get(owner)?.businessunitid)), key(refId(user.businessunitid)));
 }
 
-/** Business-unit-scoped hierarchy walk over `link` (a lookup column of `logical` that names the parent row). */
-function walkTree(store, logical, link, startKey, up) {
+/**
+ * A table's rows by the parent that `link` (a lookup column of `logical`) names: the parent of each row and the children of
+ * each parent, as keys. One pass over the table; `trees` (a Map one query owns, or null) keeps it for the query's next row.
+ */
+function treeOf(store, logical, link, trees = null) {
+  const name = `${logical}.${link}`;
+  if (trees?.has(name)) return trees.get(name);
   const idColumn = store.state.mappings[logical]?.idColumn ?? `${logical}id`;
-  const rows = store.tableRows(logical),
-    out = new Set();
-  const parentOf = (row) => key(refId(row[link]));
-  if (up) return walkTreeUp(rows, idColumn, startKey, parentOf, out);
-  return walkTreeDown(rows, idColumn, startKey, parentOf, out);
+  const parents = new Map(),
+    children = new Map();
+  for (const row of store.tableRows(logical)) {
+    const id = key(row[idColumn]),
+      parent = key(refId(row[link]));
+    if (!parents.has(id)) parents.set(id, parent);
+    if (!parent) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(id);
+  }
+  const tree = { parents, children };
+  trees?.set(name, tree);
+  return tree;
 }
-function walkTreeUp(rows, idColumn, startKey, parentOf, out) {
-  let current = rows.find((r) => key(r[idColumn]) === startKey);
-  for (let n = 0; current && n < HIERARCHY_LIMIT; n++) {
-    const parent = parentOf(current);
+/** The keys above or below `startKey` in the tree of `link`, at most HIERARCHY_LIMIT levels away. */
+function walkTree(store, logical, link, startKey, up, trees = null) {
+  const { parents, children } = treeOf(store, logical, link, trees);
+  return up ? walkTreeUp(parents, startKey) : walkTreeDown(children, startKey);
+}
+function walkTreeUp(parents, startKey) {
+  const out = new Set();
+  let current = startKey;
+  for (let n = 0; n < HIERARCHY_LIMIT; n++) {
+    const parent = parents.get(current);
     if (!parent || out.has(parent)) break;
     out.add(parent);
-    current = rows.find((r) => key(r[idColumn]) === parent);
+    current = parent;
   }
   return out;
 }
-function walkTreeDown(rows, idColumn, startKey, parentOf, out) {
-  let frontier = new Set(startKey ? [startKey] : []);
-  for (let level = 0; frontier.size && level < HIERARCHY_LIMIT; level++) {
-    const next = new Set();
-    for (const row of rows) {
-      const id = key(row[idColumn]);
-      if (frontier.has(parentOf(row)) && id !== startKey && !out.has(id)) {
-        out.add(id);
-        next.add(id);
-      }
+function walkTreeDown(children, startKey) {
+  const out = new Set();
+  let frontier = startKey ? [startKey] : [];
+  for (let level = 0; frontier.length && level < HIERARCHY_LIMIT; level++) {
+    const next = [];
+    for (const id of frontier.flatMap((parent) => children.get(parent) ?? [])) {
+      if (id === startKey || out.has(id)) continue;
+      out.add(id);
+      next.push(id);
     }
     frontier = next;
   }
@@ -2035,19 +2072,20 @@ function hierarchyLinkOf(store, logical) {
 
 /**
  * The identity.dataverse object for the conditions layer: the caller's user id, business unit and team ids, plus
- * hierarchy(logical, idColumn, id, mode) (null when the table has no hierarchical relationship) and userHierarchy(userId),
- * which lists the user's reports at any level. The walk follows the table's own parent lookup, not idColumn.
+ * hierarchy(logical, idColumn, id, mode, trees) (null when the table has no hierarchical relationship) and
+ * userHierarchy(userId), which lists the user's reports at any level. The walk follows the table's own parent lookup, not
+ * idColumn. `trees` is a Map a query that asks for many rows of one table owns, so the table is read once.
  */
 export function dataverseIdentity(store, user) {
   return {
     userId: user.systemuserid,
     businessUnitId: refId(user.businessunitid) ?? null,
     teamIds: teamsOfUser(store, user.systemuserid),
-    hierarchy(logical, idColumn, id, mode) {
+    hierarchy(logical, idColumn, id, mode, trees = null) {
       const link = hierarchyLinkOf(store, logical);
       if (!link) return null;
       const startKey = key(refId(id)),
-        set = walkTree(store, logical, link, startKey, mode === 'above' || mode === 'eq-or-above');
+        set = walkTree(store, logical, link, startKey, mode === 'above' || mode === 'eq-or-above', trees);
       if (mode === 'eq-or-under' || mode === 'eq-or-above') set.add(startKey);
       return set;
     },
@@ -2327,7 +2365,7 @@ export function createPrincipals(store, settings = {}) {
     const idColumn = m.idColumn ?? `${logical}id`;
     const admitting = grants.filter((g) => g.admits(admissionRow(logical, row)));
     if (admitting.length) return { m, grants: admitting, depth: deepest(admitting), privilege: name };
-    if (!sharedWith(index, key(user.systemuserid), row, idColumn, OPERATION_RIGHT[operation] ?? operation))
+    if (!reachesRow(index, user, grants, { row, logical, idColumn, right: OPERATION_RIGHT[operation] ?? operation }))
       throw accessDenied(user, operation, row, idColumn, logical);
     return { m, grants, depth: deepest(grants), privilege: name };
   }
@@ -2465,10 +2503,8 @@ export function createPrincipals(store, settings = {}) {
         return null;
       if (grants.some((g) => g.direct && g.depth >= DEPTH.Global)) return null;
       const index = idx(),
-        uid = uidOf(user),
         idColumn = m.idColumn ?? `${m.logicalName}id`;
-      return (row) =>
-        grants.some((g) => g.admits(admissionRow(m.logicalName, row))) || sharedWith(index, uid, row, idColumn, 'Read');
+      return (row) => reachesRow(index, user, grants, { row, logical: m.logicalName, idColumn, right: 'Read' });
     },
 
     /**
@@ -2562,8 +2598,7 @@ export function createPrincipals(store, settings = {}) {
         owned = ownershipOf(m.logicalName, schema, m) === 'user',
         scoped = owned || businessOwned(m.logicalName),
         flags = [];
-      const idColumn = m.idColumn ?? `${m.logicalName}id`,
-        uid = uidOf(user);
+      const idColumn = m.idColumn ?? `${m.logicalName}id`;
       for (const right of Object.keys(ACCESS_RIGHTS)) {
         const grants = grantsNamed(index, user, privilegeName(right, nounFor(m.logicalName, schema)), {
           hierarchy: Boolean(row) && owned,
@@ -2574,8 +2609,7 @@ export function createPrincipals(store, settings = {}) {
           right === 'Create' ||
           !row ||
           (!scoped && !filterOnly(grants)) ||
-          grants.some((g) => g.admits(admissionRow(m.logicalName, row))) ||
-          (shares && sharedWith(index, uid, row, idColumn, right))
+          reachesRow(index, user, grants, { row, logical: m.logicalName, idColumn, right, shares })
         )
           flags.push(`${right}Access`);
       }
