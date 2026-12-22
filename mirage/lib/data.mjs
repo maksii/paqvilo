@@ -141,6 +141,7 @@ import { recordToSdkEntity, recordToSdkReadEntity, sdkQueryParameters, executeSd
 import { isSecuredField } from './dataverse-fls.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from './plugin-sdk-query.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
+import { leadsToOneTable, withOwnerNavigation } from './reference-target.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import {
   assertPluginExecutionActive,
@@ -7277,7 +7278,7 @@ export class DataStore {
         // writes.r9-attachment-create-with-body binds objectid_activitypointer to /activitypointers(<email>), read back as an email).
         const activity = target.logicalName === ACTIVITY_VIEW ? this.activityOf(reference.id) : null;
         if (activity) target = activity.mapping;
-        if (relationship && relationship.entity !== target.logicalName && !activity) {
+        if (leadsToOneTable(relationship) && relationship.entity !== target.logicalName && !activity) {
           // The navigation decides the table. The set of the link only has to exist (dataverse-records.mjs bindOne).
           const expected = this.resolveMapping(relationship.entity);
           reportBindSet(this, mapping, navigation, target, expected);
@@ -7821,7 +7822,7 @@ export class DataStore {
     };
   }
   validateBindings(mapping, input, row, identity, previous = null, nativeContactAssociation = null, pendingParent) {
-    const relationships = this.relationshipsFor(mapping, identity);
+    const relationships = withOwnerNavigation(this.relationshipsFor(mapping, identity), input, row, identity);
     // A portal rule: a Dataverse write has already refused the binds its tables do not have.
     if (this.associationEnforced() && !identity?.dataverse)
       for (const key of Object.keys(input).filter((key) => key.endsWith('@odata.bind')))

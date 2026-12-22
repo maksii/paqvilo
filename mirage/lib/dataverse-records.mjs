@@ -15,6 +15,7 @@ import {
   payloadEntitySet,
   payloadFault,
   propertyValue,
+  navigationValueMessage,
 } from './dataverse-payload-reader.mjs';
 // Record handlers for the simulated Dataverse Web API: collections, single rows,
 // properties, navigation, $ref and collection-bound actions. The Dataverse layer
@@ -34,7 +35,7 @@ import { isConnectorDataverseSpan } from './connector-definition.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import { executeBulkRecordsAsync } from './plugin-bulk.mjs';
 import { associationRequestBinding, navigationRole } from './plugin-association.mjs';
-import { missingLookup, missingReference } from './reference-target.mjs';
+import { leadsToOneTable, missingLookup, missingReference } from './reference-target.mjs';
 import { recordToSdkEntity, recordToSdkReadEntity } from './plugin-clr.mjs';
 import { objectTypeCode, relationshipSchemaName, unreadableField } from './dataverse-metadata.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
@@ -314,7 +315,7 @@ const ignoredSystem = (key, value) => {
   if (Object.hasOwn(SYSTEM_AUDIT, key)) return value === null;
   return SYSTEM_IGNORED.has(key) && !LOOKUP_SYSTEM.has(key);
 };
-// System lookups a plain (non-bind) property may not set: Dataverse answers 0x0. Their bind forms are accepted and ignored.
+// System lookups a plain (non-bind) property may not set (plainLookupError). Their bind forms are accepted and ignored.
 const LOOKUP_SYSTEM = new Set([...Object.keys(SYSTEM_AUDIT), ...Object.keys(SYSTEM_OWNER)]);
 // A lookup value a row carries as { id, logical_name } (not a bind string, not a scalar).
 const isLookupValue = (value) =>
@@ -365,15 +366,20 @@ const unknownProperty = (key, mapping) =>
     mapping,
     `Microsoft.Crm.CrmException: Invalid property '${key}' was found in entity 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. ---> Microsoft.OData.ODataException: The property '${key}' does not exist on type 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. Make sure to only use property names that are defined by the type.`,
   );
-// A raw audit GUID targets an entity reference. Other plain lookups retain the untyped-value refusal.
-function plainLookupError(key, logical, value) {
+// A plain value for a lookup or the owner (recorded 2026-12-22, two runs): an id under _<column>_value is a direct update of
+// a reference, a value under a navigation name is a malformed navigation, and the logical name of a lookup whose navigation
+// is named otherwise is no property. An object no navigation reads keeps the untyped-value refusal.
+function plainLookupError(key, mapping, value, navigation) {
   if (LOOKUP_VALUE.test(key) && typeof value === 'string' && GUID_TEXT.test(value))
     return invalid(
       'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
       '0x80060888',
     );
+  if (!LOOKUP_VALUE.test(key) && !navigation) return unknownProperty(key, mapping);
+  if (!LOOKUP_VALUE.test(key) && value !== null && typeof value !== 'object')
+    return payloadReaderError(mapping, `Microsoft.OData.ODataException: ${navigationValueMessage(key)}`);
   return new DataError(
-    `An error occurred while validating input parameters: Microsoft.Crm.CrmException: Invalid property '${key}' was found in entity 'Microsoft.Dynamics.CRM.${logical}'. ---> Microsoft.OData.ODataException: Does not support untyped value in non-open type.`,
+    `An error occurred while validating input parameters: Microsoft.Crm.CrmException: Invalid property '${key}' was found in entity 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. ---> Microsoft.OData.ODataException: Does not support untyped value in non-open type.`,
     400,
     'InvalidRequest',
     { innerCode: '0x0' },
@@ -2504,7 +2510,7 @@ export function createRecordHandlers({
     const lookup = fieldKind(store.fieldDefinition(mapping.logicalName, key, fieldsOf)) === 'lookup';
     const deepInsert = navigationOf(mapping, key) && body[key] && typeof body[key] === 'object';
     if (LOOKUP_SYSTEM.has(key) || LOOKUP_VALUE.test(key) || (lookup && !deepInsert))
-      throw plainLookupError(key, mapping.logicalName, body[key]);
+      throw plainLookupError(key, mapping, body[key], isBindable(mapping, key));
     // A file column holds the id of its file: content sent in its place is refused (live cov-writes writes.post-file-in-json).
     if (typeof body[key] === 'string' && !GUID_TEXT.test(body[key]) && fileColumnKind(mapping, key) === 'file')
       throw invalid(`The file attribute value sent ${body[key]} is not a valid Guid.`, '0x80060888');
@@ -2567,9 +2573,15 @@ export function createRecordHandlers({
     navigation(mapping, name) {
       const rel = navigationOf(mapping, name);
       if (rel) return { many: rel.many !== false, mapping: store.resolveMapping(rel.entity) };
-      return LOOKUP_SYSTEM.has(name) && isMember(mapping, name) ? { many: false, mapping: null } : undefined;
+      return isBindable(mapping, name) ? { many: false, mapping: null } : undefined;
     },
-    column: columnType,
+    // A lookup is a property under its navigation name and as _<column>_value, never under a logical name that differs.
+    column: (mapping, name) =>
+      !LOOKUP_VALUE.test(name) &&
+      fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'lookup' &&
+      !isBindable(mapping, name)
+        ? undefined
+        : columnType(mapping, name),
     bindable: (mapping, name) => isBindable(mapping, name),
     lookup: (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'lookup',
     /** Whether a relative link names an entity set and a key, as the service's URI parser reads it. */
@@ -6096,7 +6108,8 @@ export function createRecordHandlers({
     // A lookup with one target reads the key on that target, whatever set of the service the link names (Web API and portal
     // Web API, recorded live 2026-12-22: a create, an update and an update in a change set).
     const http = c.dataverseHttpReader && !c.portal;
-    if ((http || c.portal) && rel?.many === false && rel.entity) ref.set = store.resolveMapping(rel.entity).entitySet;
+    if ((http || c.portal) && rel?.many === false && leadsToOneTable(rel))
+      ref.set = store.resolveMapping(rel.entity).entitySet;
     const target = mappingForSet(ref.set);
     ref.id = linkKeyColumns(target, ref.id, {
       native: http,

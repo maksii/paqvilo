@@ -225,6 +225,11 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   `*_substitution` attributes and names the template declares in scope (`assign`, `capture`, `for`/`tablerow`
   variables, include parameters) are not reported; `.url` of a `website.languages` loop variable is. An absent,
   unresolved or duplicated setting reports nothing.
+- `analyze` reports `PP-API-005` (warning) when a `Webapi/<table>/fields` list names a navigation property that the
+  site's page code binds only in another letter case, such as `x_region` for `"x_Region@odata.bind"`: the portal compares
+  the list case-sensitively with the name as sent and refuses the write with 403 `90040101`. A name that any list of the
+  site holds exactly, a name built at run time, a table that takes its columns from a view and a site with an unresolved
+  list report nothing.
 - `analyze` reports the Power Pages limits of a PCF manifest: a required `uses-feature` (`APP-PCF-013`, warning), a
   declared Device capture, location, barcode or file API or Utility (`APP-PCF-014`), a bound type outside the Power
   Pages field types (`APP-PCF-015`; a type group passes when one of its types is supported), more than one bound

@@ -363,7 +363,9 @@ test("one-to-many associations update the referencing row's version and modified
 // Navigation names are case-sensitive (OData): a bind on a name no relationship declares answers the undeclared-property
 // error (0x80048d19) and stores nothing, never a raw key; the declared navigation still binds.
 test('an @odata.bind on an undeclared navigation name answers 400 0x80048d19 and stores nothing', async (t) => {
-  const { app, json, rows } = await start(t);
+  // Listed in the wrong case too: a name the list does not hold exactly is refused before its navigation is read.
+  const settings = { ...SETTINGS, 'Webapi/contact/fields': 'fullname,parentcustomerid,ParentCustomerId' };
+  const { app, json, rows } = await start(t, { settings });
   // The portal /_api wraps it in its generic 9004010A envelope (webapi-handler.mjs payload errors).
   const wrong = await json('/_api/contacts', {
     method: 'POST',

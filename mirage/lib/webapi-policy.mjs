@@ -13,8 +13,9 @@ import {
   dateTimeRangeError,
 } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
-import { OWNER_COLUMNS, standardTableDef } from './dataverse-standard.mjs';
+import { OWNER_COLUMNS, SYSTEM_COLUMNS, ownershipKind, standardTableDef } from './dataverse-standard.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
+import { navigationValueMessage } from './dataverse-payload-reader.mjs';
 import {
   applyPaths,
   expressionPaths,
@@ -320,9 +321,8 @@ function webApiPermissionProfiles(portal, store, mapping) {
 
 /** Site settings apply only to the public Web API, independently of table grants. */
 // A lookup's _x_value property with a record id is passed on to Dataverse, which refuses it: 400 9004010D, cdscode and
-// inner code 0x80060888 (dec17-portal r4-demo-a-1797651533296 and r4-demo-b-1797651598687 write-lookup-value-alias:patch).
-// The same refusal answers a lookup written as a bare id under its column or navigation name: the portal hands the value to
-// Dataverse, which takes a reference only through @odata.bind. The portal's own answer to that form is not recorded.
+// inner code 0x80060888 (dec17-portal r4-demo-a-1797651533296 and r4-demo-b-1797651598687 write-lookup-value-alias:patch;
+// recorded again 2026-12-22, two runs, POST and PATCH, _ownerid_value included).
 const lookupValueWrite = () =>
   new DataError(
     'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
@@ -331,6 +331,30 @@ const lookupValueWrite = () =>
     { innerCode: '0x80060888' },
   );
 
+// A bare id under the lookup's own name is refused by the Dataverse payload reader: 400 9004010D, cdscode 0x80048d19, for a
+// navigation property (x_parent, x_Region) as for a logical name that is none (x_region beside x_Region). Recorded
+// 2026-12-22, two runs, POST and PATCH.
+const plainNavigationWrite = (name) =>
+  attachODataReaderDetails(
+    new DataError(navigationValueMessage(name), 400, 'InvalidRequest', { innerCode: '0x80048d19' }),
+    { kind: 'navigation-node', property: name },
+  );
+const undeclaredLookupWrite = (name, logicalName) =>
+  attachODataReaderDetails(
+    new DataError(
+      `The property '${name}' does not exist on type 'Microsoft.Dynamics.CRM.${logicalName}'. Make sure to only use property names that are defined by the type.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80048d19' },
+    ),
+    { kind: 'unknown-property', property: name, logicalName },
+  );
+const unknownAttribute = (attribute, table) =>
+  new DataError(`Attribute ${attribute} cannot be found for table ${table}.`, 400, 'InvalidAttribute', {
+    attribute,
+    table,
+  });
+
 // The table's Web API settings by name in any case, and the activity pointer's list (dec17-portal
 // r11-spare-setting-name-case-ab-1797696113335: WebApi/pqpcf_denied/enabled, webapi/..., WEBAPI/PQPCF_DENIED/ENABLED and
 // Webapi/Pqpcf_Denied/enabled each enabled the table, 403 90040120 instead of 404 9004010C).
@@ -338,6 +362,9 @@ function webApiSettings(portal, prefix) {
   const names = [prefix + 'enabled', prefix + 'fields', prefix + 'UseFieldsFromView', 'Webapi/activitypointer/fields'];
   return Object.fromEntries(names.map((name) => [name, siteSetting(portal, name)]));
 }
+/** A JSON scalar: a value that is neither null, a record nor a list. */
+const isPlainValue = (value) => value != null && (typeof value !== 'object' || isExactNumeric(value));
+
 // A Web API switch is on for the value true in any case with surrounding spaces, and for no other value
 // (r11-spare-setting-value-case-ab-1797696793838: True, TRUE and " true " enabled the table; 1 and yes did not within 10
 // minutes, stages one and yes).
@@ -535,13 +562,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
         storedColumn(column) ||
         storedColumn(physical);
     }
-    if (!known)
-      throw new DataError(
-        `Attribute ${column} cannot be found for table ${mapping.logicalName}.`,
-        400,
-        'InvalidAttribute',
-        { attribute: column, table: mapping.logicalName },
-      );
+    if (!known) throw unknownAttribute(column, mapping.logicalName);
   };
   const assert = (name) => {
     if (reserved(name))
@@ -828,6 +849,9 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     target.assertQuery(nested, aliases);
     for (const child of spec.expand ?? []) target.assertExpand(child, aliases);
   };
+  // A table declared organization-owned has no owner to write.
+  const ownable =
+    (ownershipKind(mapping.ownership) ?? ownershipKind(standardTableDef(mapping.logicalName)?.ownershipType)) !== 'org';
   // @odata.bind names a single-valued navigation property exactly: navigation names are
   // case-sensitive (webapi/web-api-navigation-properties) and a lookup's logical name is not
   // one (troubleshoot web-api-client-errors, 0x80048d19 for parentcustomerid@odata.bind;
@@ -836,7 +860,8 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
   // is rejected before any column check, like the malformed OData the portal answers with
   // 9004010A; a name the table doesn't have stays InvalidAttribute (90040100, assertExists).
   const assertBindNavigation = (navigation) => {
-    if (relation(navigation)) return;
+    // Every user-owned table binds its owner as ownerid, whichever navigation an export names (recorded 2026-12-22).
+    if (relation(navigation) || (navigation === 'ownerid' && ownable)) return;
     const lower = navigation.toLowerCase();
     const candidates = Object.entries(mapping.relationships ?? {})
       .filter(
@@ -901,10 +926,14 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     const lower = name.toLowerCase();
     return writeFields.has('*') || [...writeFields].some((field) => field.toLowerCase() === lower);
   };
-  const writeEntry = (name, value, operation) => {
-    const column = name.replace(/@odata\.bind$/, '');
-    if (reserved(column))
-      denied('Private simulator columns cannot be written through the public Web API.', 'WebApiPrivateField');
+  // A written property is compared with the list as it is sent: with only x_region listed, a correct x_Region@odata.bind
+  // is refused, and so is x_party_contact while x_party is listed (recorded 2026-12-22, two runs, POST and PATCH). A $ref
+  // and columns taken from a view were not recorded and keep the listing by lookup column.
+  const assertWriteListed = (column, reference) => {
+    if (!reference && !fromView) {
+      if (!writeFields.has('*') && !writeFields.has(column)) notEnabled(column, mapping.logicalName);
+      return;
+    }
     // The Web API field listing comes first when no listed name matches in any case: such a navigation in another case
     // is "not enabled" (dec17-portal item-probe-lookup bind-wrong-case-navigation, runs a and b: 403 90040101 naming
     // pqpcf_Probe, the lookup not listed).
@@ -913,9 +942,21 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     // noappend, runs a and b: 403 90040101 naming pqpcf_Probe with pqpcf_probe listed).
     if (!enabled(column, writeFields) && (portal.observed?.webApiFieldListCase === 'exact' || !listedInAnyCase(column)))
       notEnabled(column, mapping.logicalName);
+  };
+  const assertWriteName = (name, column, value, reference) => {
+    assertWriteListed(column, reference);
+    // The portal knows no attribute ownerid: a bare id under that name is its own refusal, 400 90040100 (recorded
+    // 2026-12-22, two runs, POST and PATCH).
+    if (name === 'ownerid' && isPlainValue(value)) throw unknownAttribute(name, mapping.logicalName);
     if (name.endsWith('@odata.bind')) assertBindNavigation(column);
     if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
-    assertWrittenColumnExists(column);
+    if (!ownable || (column !== 'ownerid' && column !== '_ownerid_value')) assertWrittenColumnExists(column);
+  };
+  const writeEntry = (name, value, operation, reference) => {
+    const column = name.replace(/@odata\.bind$/, '');
+    if (reserved(column))
+      denied('Private simulator columns cannot be written through the public Web API.', 'WebApiPrivateField');
+    assertWriteName(name, column, value, reference);
     if (!columnAllowed(column, operation))
       denied(
         `Column permission denies ${operation} on ${mapping.logicalName}.${column}.`,
@@ -942,19 +983,43 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
       for (const row of Array.isArray(value) ? value : [value]) target.assertWrite(row, operation);
     }
   };
-  const write = (body, operation = 'update') => {
-    for (const [name, value] of Object.entries(body)) writeEntry(name, value, operation);
-  };
-  const assertNoPlainLookup = (name, value, lookup) => {
-    if (lookup && value != null && typeof value !== 'object' && !name.endsWith('@odata.bind')) throw lookupValueWrite();
+  const write = (body, operation = 'update', { reference = false } = {}) => {
+    for (const [name, value] of Object.entries(body)) writeEntry(name, value, operation, reference);
   };
   // Whether a written property is a lookup, by its column type or, for a column without one, by its navigation.
   const isLookup = (rel, physical, definition) => {
-    // Every user-owned table has ownerid, also one whose sources do not declare it.
-    const owner = physical === 'ownerid' ? OWNER_COLUMNS.ownerid : undefined;
-    const kind = fieldKind(definition ?? store.fieldDefinition(mapping.logicalName, physical) ?? owner);
-    return kind === 'lookup' || (!kind && rel?.many === false);
+    // Every table has createdby and modifiedby, every user-owned one the owner columns, also when its sources do not
+    // declare them.
+    const columns = [SYSTEM_COLUMNS, OWNER_COLUMNS].find((group) => Object.hasOwn(group, physical));
+    const kind = fieldKind(definition ?? store.fieldDefinition(mapping.logicalName, physical) ?? columns?.[physical]);
+    return kind === 'lookup' || (!kind && (rel?.many === false || hasNavigation(physical)));
   };
+  const hasNavigation = (column) =>
+    Object.values(mapping.relationships ?? {}).some((item) => item.many === false && item.from === column);
+  // How Dataverse refuses a bare value of a lookup, with the order in which it finds the faults of one payload: a
+  // navigation is read, then undeclared names are applied, then a direct update of a reference is refused.
+  const plainLookupFault = (name, value, operation, definitions) => {
+    if (name.includes('@') || !isPlainValue(value)) return null;
+    const rel = relation(name);
+    const alias = rel ? undefined : /^_(.+)_value$/.exec(name)?.[1];
+    const physical = rel?.from ?? alias ?? name;
+    if (rel?.many === true || !isLookup(rel, physical, definitionIn(definitions, physical)))
+      return alias && GUID_PATTERN.test(value) ? { rank: 2, error: lookupValueWrite() } : null;
+    // Another text than an id under _x_value of a column this operation ignores is ignored with it.
+    if (alias && !GUID_PATTERN.test(value) && isIgnoredWrite(operation, physical, definitionIn(definitions, physical)))
+      return null;
+    if (alias) return { rank: 2, error: lookupValueWrite() };
+    // A lookup whose navigation the sources do not describe binds on its own name.
+    return rel || !hasNavigation(name)
+      ? { rank: 0, error: plainNavigationWrite(name) }
+      : { rank: 1, error: undeclaredLookupWrite(name, mapping.logicalName) };
+  };
+  const isIgnoredWrite = (operation, physical, definition) =>
+    (operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false ||
+    fetchLookup(physical);
+  const definitionIn = (definitions, physical) =>
+    definitions[physical] ??
+    definitions[Object.keys(definitions).find((key) => key.toLowerCase() === physical.toLowerCase())];
   // Dataverse ignores values invalid for this operation; portal field and
   // column permissions still apply before those immutable values are omitted.
   // https://learn.microsoft.com/power-apps/developer/data-platform/entity-attribute-metadata
@@ -962,17 +1027,8 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
     const column = name.replace(/@odata\.bind$/, '');
     const rel = relation(column);
     const physical = rel?.from ?? (/^_.*_value$/.test(column) ? column.slice(1, -6) : column);
-    const definition =
-      definitions[physical] ??
-      definitions[Object.keys(definitions).find((key) => key.toLowerCase() === physical.toLowerCase())];
-    if (!rel && column !== physical && typeof value === 'string' && GUID_PATTERN.test(value)) throw lookupValueWrite();
-    if (
-      rel?.many !== true &&
-      ((operation === 'create' ? definition?.validForCreate : definition?.validForUpdate) === false ||
-        fetchLookup(physical))
-    )
-      return { skip: true };
-    assertNoPlainLookup(name, value, isLookup(rel, physical, definition));
+    const definition = definitionIn(definitions, physical);
+    if (rel?.many !== true && isIgnoredWrite(operation, physical, definition)) return { skip: true };
     let written = value;
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object')
       written = Array.isArray(value)
@@ -991,10 +1047,15 @@ export function webApiPolicy(portal, store, entity, { expansion = false } = {}) 
       written = monthFirstWriteValue(value, portal.observed.webApiTwoDigitYearMax ?? 2049);
     return { skip: false, written };
   };
-  const prepareWrite = (body, operation = 'update') => {
-    write(body, operation);
+  const prepareWrite = (body, operation = 'update', options = {}) => {
+    write(body, operation, options);
     const definitions =
       portal.webApiEntities?.[mapping.logicalName]?.fields ?? mapping.fields ?? mapping.fieldMetadata ?? {};
+    const [refused] = Object.entries(body)
+      .map(([name, value]) => plainLookupFault(name, value, operation, definitions))
+      .filter(Boolean)
+      .toSorted((a, b) => a.rank - b.rank);
+    if (refused) throw refused.error;
     const result = {};
     for (const [name, value] of Object.entries(body)) {
       const prepared = prepareWriteValue(name, value, operation, definitions);

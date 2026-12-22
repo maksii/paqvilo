@@ -219,7 +219,7 @@ export const OBSERVED_CHOICES = {
   // preference is ignored there, as the code component host's Global read of pcf-parity summary-F answered every row.
   webApiGlobalPaging: ['maxpagesize'],
   webApiApply: ['rows-only'],
-  // A write's Web API field listing matches names exactly before the bind navigation check (dataverse-parity.md).
+  // The Web API field listing matches the navigation of a $ref exactly too; a body property always (dataverse-parity.md).
   webApiFieldListCase: ['exact'],
   // A FetchXML <all-attributes/> on a table with a column list is refused as All Columns (dataverse-parity.md).
   webApiFetchAllAttributes: ['refused'],

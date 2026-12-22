@@ -2163,8 +2163,9 @@ test('null creator navigation leaves the system stamp intact on create and updat
 });
 
 // @test-kind observation: the recorded native create with _ownerid_value answers 400 0x80060888 "CRM do not support direct update of
-// Entity Reference properties, Use Navigation properties instead."; the plain navigation forms are the local model
-test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing; its bind form is accepted and ignored', async () => {
+// Entity Reference properties, Use Navigation properties instead."; recorded 2026-12-22, two runs: a bare id under a navigation name
+// answers 400 0x80048d19 "A 'PrimitiveValue' node with non-null value was found ..."; the object form is the local model
+test('a plain lookup, owner or audit property answers 400 and writes nothing; its bind form is accepted and ignored', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'Plain' }, t.basic);
   const value = await failure(
@@ -2179,15 +2180,21 @@ test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing
     value.message,
     'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
   );
-  const refused = [
-    { name: 'x', ownerid: { id: t.admin.systemuserid, logical_name: 'systemuser' } },
-    { name: 'x', createdby: t.admin.systemuserid },
+  const untyped = [/Does not support untyped value in non-open type/, '0x0'];
+  const primitive = (name) => [
+    new RegExp(`A 'PrimitiveValue' node with non-null value was found when trying to read .* property '${name}'`),
+    '0x80048d19',
   ];
-  for (const body of refused) {
+  const refused = [
+    [{ name: 'x', ownerid: { id: t.admin.systemuserid, logical_name: 'systemuser' } }, ...untyped],
+    [{ name: 'x', ownerid: t.admin.systemuserid }, ...primitive('ownerid')],
+    [{ name: 'x', createdby: t.admin.systemuserid }, ...primitive('createdby')],
+  ];
+  for (const [body, message, innerCode] of refused) {
     const create400 = await failure(t.send('POST', `/api/data/${VERSION}/widgets`, { body, user: t.basic }));
     assert.equal(create400.status, 400);
-    assert.equal(create400.details.innerCode, '0x0');
-    assert.match(create400.message, /Does not support untyped value in non-open type/);
+    assert.equal(create400.details.innerCode, innerCode);
+    assert.match(create400.message, message);
   }
   const patch400 = await failure(
     t.send('PATCH', `/api/data/${VERSION}/widgets(${id})`, {
@@ -2196,7 +2203,7 @@ test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing
     }),
   );
   assert.equal(patch400.status, 400);
-  assert.equal(patch400.details.innerCode, '0x0');
+  assert.equal(patch400.details.innerCode, '0x80048d19');
   const row = t.store.state.tables.widget.find((item) => item.widgetid === id);
   assert.equal(lowerId(row.createdby), t.basic.systemuserid.toLowerCase());
   assert.equal(lowerId(row.ownerid), t.basic.systemuserid.toLowerCase());
