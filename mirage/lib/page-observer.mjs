@@ -55,6 +55,9 @@ const headerOf = (headers, wanted) =>
 const isLocalQuickView = (state, record) =>
   !state.isLive && record?.type === 'document' && Boolean(localQuickViewUrl(record.path, state.origin));
 
+/** Resolves with `work`, or with undefined once the page has crashed: its renderer answers nothing any more. */
+const unlessCrashed = (state, work) => Promise.race([work, state.crash.promise]);
+
 // ---- documents and frames
 
 /**
@@ -294,6 +297,12 @@ const pageHandlers = (state) => ({
     recordEnd(state, request, false);
   },
   framedetached: (frame) => cancelAbandoned(state, (request) => frameOf(request) === frame, 'frame-detached'),
+  // Requests of a crashed page never end. The crash itself fails the page.
+  crash: () => {
+    state.crash.happened = true;
+    state.crash.resolve();
+    cancelAbandoned(state, () => true, 'page-crashed');
+  },
   // A page the project opened can close itself: its open requests end with it, as those of a removed frame do.
   ...(state.opened ? { close: () => cancelAbandoned(state, () => true, 'page-closed') } : {}),
 });
@@ -519,10 +528,11 @@ async function reconcilePending(state) {
   if (!audit || !cdp) return;
   // The server read its host clock while serving: inside this bracket it is the runner's clock (not another VM's).
   const sharedHostClock = audit.hostMs >= before && audit.hostMs <= hostMonotonicMs();
-  const tree = await cdp.send('Page.getFrameTree').catch((error) => {
-    // A page the project owns can close or crash at any time; its reads then stay unexplained.
+  const answer = cdp.send('Page.getFrameTree').catch((error) => {
+    // A page the project owns can close at any time; its reads then stay unexplained.
     if (!state.opened) throw error;
   });
+  const tree = await unlessCrashed(state, answer);
   if (!tree) return;
   const currentFrames = flattenFrameTree(tree.frameTree);
   observation.finalFrameTree = currentFrames.map(({ id, parentId, loaderId }) => ({ id, parentId, loaderId }));
@@ -677,15 +687,6 @@ async function classifyConsole(state, target, expectedConsole) {
 }
 
 /**
- * Chromium aborts a script or stylesheet once its response has an error status, so the browser reports that response a
- * second time as a failed request. An allowed status covers both reports; any other network failure still counts.
- */
-const endedByAllowedStatus = (target, failure, allowedHttpStatuses) =>
-  failure.errorText === ABORTED &&
-  allowedHttpStatuses.includes(failure.correlatedResponse?.status) &&
-  ['script', 'stylesheet'].includes(target.resources[Number(failure.requestKey) - 1]?.type);
-
-/**
  * Applies the pass rules to the lists observed so far and records the explanations in `target` (the observation itself,
  * or a copy of it for a report that can be asked for again). Matched expectations count in the entries passed in.
  * @returns the names of the lists that fail the page, with the unexplained requests and responses.
@@ -702,11 +703,13 @@ async function classify(
     requests = unexpected.filter((item) => item.kind === 'network');
     responses = unexpected.filter((item) => item.kind === 'http');
   }
-  requests = requests.filter((failure) => !endedByAllowedStatus(target, failure, allowedHttpStatuses));
+  // Only the responses: Chromium also aborts a script or stylesheet that answers with an error status, and that failed
+  // request still tells a missing asset of the page from an answer the caller allows.
   responses = responses.filter((response) => !allowedHttpStatuses.includes(response.status));
   await classifyConsole(state, target, expectedConsole);
   classifyPageErrors(target, expectedPageErrors, { flow, text: state.expectedText });
   const failures = [
+    ['crashed', state.crash.happened ? [true] : []],
     ['pageErrors', target.unexpectedPageErrors],
     ['blockedRequests', target.blockedRequests],
     ['popups', target.popups],
@@ -767,6 +770,7 @@ export function createPageObserver(
     quickViewCompatibility: null,
     policyObserver: null,
     stopDocuments: null,
+    crash: { happened: false, ...Promise.withResolvers() },
     pending: new Map(),
     requestRecords: new Map(),
     proofInputs: new Map(),
@@ -788,10 +792,11 @@ export function createPageObserver(
   return {
     page,
     observation,
-    attach: () => attach(state),
+    attach: () => unlessCrashed(state, attach(state)),
     /** Hands over an event of this page that was observed before the page was known. */
     replay: (event, value) => handlers[event](value),
     active: () => activeRequests(state),
+    crashed: () => state.crash.happened,
     /** Grows with every request that starts or ends, so two equal readings enclose no request event. */
     activity: () => 2 * observation.resources.length - state.pending.size,
     pendingRequests: () => pendingRequests([...state.pending.values()]),
@@ -812,6 +817,6 @@ export function createPageObserver(
       frameEvents: state.frameEvents,
     }),
     disposePolicyObserver: () => state.policyObserver?.dispose(),
-    detach: () => detach(state),
+    detach: () => unlessCrashed(state, detach(state)),
   };
 }

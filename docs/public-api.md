@@ -455,9 +455,10 @@ try {
 
 - `origin` (required) is the portal. `expectedConsole`, `expectedPageErrors` and `allowQuickViewReloads`
   mean what they do for `runAcceptance` (an expected page error has no `flow` here), and
-  `allowedHttpStatuses` lists HTTP error statuses that do not fail the report, as in a flow; for a script
-  or stylesheet this includes the abort Chromium reports after such a response. `busySelectors` lists
-  elements that must not be visible in any frame when the page is ready.
+  `allowedHttpStatuses` lists HTTP error statuses that do not fail the report, as in a flow. A missing
+  script or stylesheet of the page still fails it with `failedRequests`, because Chromium aborts it after
+  such a response. `busySelectors` lists elements that must not be visible in any frame when the page is
+  ready.
 - Attach it before you open the first page. A page that is open already is observed from then on. After
   you open a page, `await observation.ready()` before you drive it: a request that is abandoned before
   the observation is attached has no browser evidence and counts as failed.
@@ -468,8 +469,8 @@ try {
   called again. Each entry of `pages` holds the raw lists, the `unexpected…` lists that failed it, and the
   explained ones, such as `supersededReads` and `navigationCancelledRequests`. An uncaught error, a
   `console.error`, a failed request or response, an open request, a visible busy element, an expected
-  entry nothing matched and a page that could not be observed each fail the report, and so does a report
-  without any page.
+  entry nothing matched, a page that crashed (`crashed`) and a page or new window that could not be observed
+  each fail the report, and so does a report without any page.
 - `close()` removes the listeners, page scripts and browser sessions, and leaves the context open. A later
   `result()` returns the report as of closing.
 - URLs and messages are redacted as in an acceptance report. Cookies, headers and request bodies are never

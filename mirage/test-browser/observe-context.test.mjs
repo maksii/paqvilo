@@ -22,6 +22,8 @@ const PAGES = {
   '/console-error': "<script>console.error('Sample widget: no data')</script>",
   '/missing-script': '<script src="/absent.js"></script>',
   '/missing-style': '<link rel="stylesheet" href="/absent.css">',
+  '/optional-read': "<script>fetch('/absent-rows')</script>",
+  '/optional-read-and-missing-script': `<script src="/absent.js"></script><script>fetch('/absent-rows')</script>`,
   '/broken-script': '<script src="/reset.js"></script>',
   '/busy': '<p class="loading">Loading</p>',
   '/not-busy': '<p class="loading" hidden>Loading</p>',
@@ -91,7 +93,6 @@ test('a page error, a console error, a missing script and a visible busy element
   const [response] = missing.pages[0].unexpectedResponses;
   assert.equal(response.status, 404);
   assert.equal(response.url, origin + '/absent.js');
-  assert.equal((await report('/missing-script', { allowedHttpStatuses: [404] })).result.passed, true);
 
   // The element never disappears, so the limit is what this case is about.
   const busy = await report('/busy', { busySelectors: ['.loading'] }, { timeout: 0 });
@@ -109,9 +110,12 @@ test('an allowed status gives the same verdict in observeContext and runAcceptan
   ownedFixture(t).remove(() => fs.rm(outputDir, { recursive: true, force: true }));
   const cases = [
     ['/missing-script', [], 'failedRequests, failedResponses'],
-    ['/missing-script', [404], ''],
-    ['/missing-style', [404], ''],
     ['/missing-script', [500], 'failedRequests, failedResponses'],
+    ['/optional-read', [404], ''],
+    // The abort is what tells a missing script or stylesheet of the page from an answer the flow allows.
+    ['/missing-script', [404], 'failedRequests'],
+    ['/missing-style', [404], 'failedRequests'],
+    ['/optional-read-and-missing-script', [404], 'failedRequests'],
     // No response: an allowed status does not cover a broken connection.
     ['/broken-script', [404], 'failedRequests'],
   ];
@@ -153,6 +157,32 @@ test('a read the next page supersedes does not fail, and one that is still open 
   // Which browser event ends the read depends on timing; it is explained by either one.
   const [{ navigationCancelledRequests, supersededReads }] = result.pages;
   assert.equal(navigationCancelledRequests.length + supersededReads.length, 1);
+});
+
+test('a page whose renderer crashed fails, and the observation still settles and closes', async (t) => {
+  const { origin, rowsRequested } = await portal(t);
+  const { context, observation } = await observed(t, origin, { busySelectors: ['.loading'] });
+  const page = await openPage(context, observation, origin + '/held-read');
+  await openPage(context, observation, origin + '/clean');
+  await rowsRequested;
+  const crashed = page.waitForEvent('crash', { timeout: 0 });
+  // The navigation never answers: the renderer is gone.
+  void page.goto('chrome://crash', { timeout: 0 }).catch(() => {});
+  await crashed;
+  // The read the crash left open cannot end any more, so nothing waits for it.
+  assert.equal((await observation.settle(settling)).settled, true);
+  const result = await observation.result();
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.failures, ['crashed']);
+  assert.deepEqual(
+    result.pages.map((entry) => [entry.crashed, entry.failures]),
+    [
+      [true, ['crashed']],
+      [false, []],
+    ],
+  );
+  await observation.close();
+  assert.deepEqual((await observation.result()).failures, ['crashed']);
 });
 
 test('an expected entry covers its message, and an entry nothing matched fails as stale', async (t) => {
