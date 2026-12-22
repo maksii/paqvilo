@@ -3009,34 +3009,31 @@ async function liveAssociation(context, associate, entity, id, navigation, targe
     fail(`Live association returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
 }
 
-/**
- * Associates (or disassociates) every related record with the target. A local request is one store transaction: a record
- * that is missing, not permitted or refused by a rule leaves the ones before it as they were. A live portal gets one
- * request per record, so an earlier one stays.
- */
-async function associateRecords(context, associate, target, mapping, [navigation, relation], ids) {
-  const { store, identity } = context;
-  const live = context.config?.mode === 'live';
-  let writeOne;
-  if (relation.intersect)
-    writeOne = live
-      ? (id) => liveAssociation(context, associate, target.LogicalName, target.Id, navigation, relation.entity, id)
-      : (id) => store.changeAssociationRecordAsync(target.LogicalName, target.Id, navigation, id, identity, associate);
-  else {
-    const lookup = Object.entries(mappingFor(store, relation.entity).relationships ?? {}).find(
+// The associate dialog's and the subgrid's Disassociate request for all its rows. A local request is one store
+// transaction: a row that is refused leaves none of the others changed (the hosted service was not recorded). The live
+// bridge sends one request per row, in order, and stops at the first refusal; the rows before it stay changed there.
+async function changeRelatedRecords(context, { associate, target, mapping, navigation: [name, relation], ids }) {
+  const lookup = () =>
+    Object.entries(mappingFor(context.store, relation.entity).relationships ?? {}).find(
       ([, rel]) => rel.many === false && rel.from === relation.to && rel.entity === canonical(target.LogicalName),
-    );
-    const values = {
-      [`${lookup?.[0] ?? relation.to}@odata.bind`]: associate ? `/${mapping.entitySet}(${target.Id})` : null,
-    };
-    writeOne = live
-      ? (id) => writeOperation(context, 'update', relation.entity, id, values)
-      : (id) => portalRecordWrites(store).update(relation.entity, id, { ...values }, identity);
+    )?.[0] ?? relation.to;
+  const values = relation.intersect
+    ? null
+    : { [`${lookup()}@odata.bind`]: associate ? `/${mapping.entitySet}(${target.Id})` : null };
+  if (context.config?.mode === 'live') {
+    for (const id of ids)
+      if (relation.intersect)
+        await liveAssociation(context, associate, target.LogicalName, target.Id, name, relation.entity, id);
+      else await writeOperation(context, 'update', relation.entity, id, values);
+    return;
   }
-  const writeAll = async () => {
-    for (const id of ids) await writeOne(id);
-  };
-  await context.change(() => (live ? writeAll() : store.transact(writeAll, { incremental: true })));
+  const { store, identity } = context;
+  await portalWrite(context, async (writes) => {
+    for (const id of ids)
+      if (relation.intersect)
+        await store.changeAssociationRecordAsync(target.LogicalName, target.Id, name, id, identity, associate);
+      else await writes.update(relation.entity, id, values, identity);
+  });
 }
 
 function defaultStatus(metadata, entity, state) {
@@ -4336,13 +4333,17 @@ export function antiForgeryCookie(csrf) {
         ([name, rel]) => rel.many && (name === relationship.SchemaName || rel.schemaName === relationship.SchemaName),
       );
       if (!navigation) fail('Missing_Permissions_For_Operation_Exception', 403, 'RelationshipNotMapped');
-      await associateRecords(
-        context,
-        normalized === 'entity-lookup-associate',
-        target,
-        mapping,
-        navigation,
-        related.map((entry) => entry.Id),
+      // Every entry is read before the first write: a malformed one changes nothing.
+      const ids = related.map((entry) => String(entry?.Id ?? ''));
+      if (!ids.every((id) => GUID.test(id))) fail('Invalid_Request', 400, 'Invalid_Request');
+      await context.change(() =>
+        changeRelatedRecords(context, {
+          associate: normalized === 'entity-lookup-associate',
+          target,
+          mapping,
+          navigation,
+          ids,
+        }),
       );
       res.writeHead(204);
       res.end();

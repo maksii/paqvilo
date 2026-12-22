@@ -390,7 +390,7 @@ const isPrimary = (mapping, column, def) =>
 // the exported MaxValue of a file or image column (dec17-portal r7-spare-config-ab-1797662242300
 // pages-client-upload-sizes:five-mb listed.a and listed.b: 5 MB into a column exported with MaxValue 1024 was refused and
 // nothing was stored).
-const maxBytes = (kind, def) =>
+export const maxBytes = (kind, def) =>
   Number(
     def?.MaxSizeInKB ??
       def?.columnMetadata?.MaxSizeInKB ??
