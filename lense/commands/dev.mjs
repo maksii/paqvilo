@@ -3,8 +3,7 @@ import { sourceSelectionText } from '../source-reports.mjs';
 import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
-import chokidar from 'chokidar';
-import { watchOptions } from '../watch-options.mjs';
+import { watchFiles } from '../watch-files.mjs';
 import { readLocalFileSync } from '../local-file.mjs';
 import { openBrowser, refreshPages } from '../browser.mjs';
 import { catalogueOptions, loadDevTargets } from '../config.mjs';
@@ -401,24 +400,21 @@ export function watchSources(
     if (rule.file) dirs.push(path.resolve(cfg.sourceDir, rule.file));
   }
   const watchRoots = [...new Set(dirs.map((dir) => path.resolve(dir)))];
-  const watcher = chokidar.watch(
-    watchRoots,
-    watchOptions(watchRoots, {
-      ignoreInitial: true,
-      ignored: (p) => {
-        // An explicitly selected checkout/route can itself live below an ignored directory.
-        // Ignore generated children relative to watched roots, never their parent directories.
-        const relatives = watchRoots
-          .map((root) => path.relative(root, path.resolve(p)))
-          .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-        return (
-          relatives.length > 0 &&
-          relatives.every((rel) => /(?:^|[\\/])(?:\.git|node_modules|\.portalconfig|\.paqvilo)(?:[\\/]|$)/.test(rel))
-        );
-      },
-      awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
-    }),
-  );
+  const watcher = watchFiles(watchRoots, {
+    ignoreInitial: true,
+    ignored: (p) => {
+      // An explicitly selected checkout/route can itself live below an ignored directory.
+      // Ignore generated children relative to watched roots, never their parent directories.
+      const relatives = watchRoots
+        .map((root) => path.relative(root, path.resolve(p)))
+        .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+      return (
+        relatives.length > 0 &&
+        relatives.every((rel) => /(?:^|[\\/])(?:\.git|node_modules|\.portalconfig|\.paqvilo)(?:[\\/]|$)/.test(rel))
+      );
+    },
+    awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
+  });
   const pending = new Map();
   let timer = null;
   let busy = false;
@@ -627,10 +623,7 @@ export function watchSources(
           if (roots.has(resolved) || resolved === refs || resolved.startsWith(refs + path.sep)) return true;
           return roots.has(path.dirname(resolved)) && /^(?:HEAD|packed-refs)$/.test(path.basename(resolved));
         };
-        repository = chokidar.watch(
-          [...roots],
-          watchOptions(roots, { ignoreInitial: true, ignored: (p) => !interesting(p) }),
-        );
+        repository = watchFiles([...roots], { ignoreInitial: true, ignored: (p) => !interesting(p) });
         repository.on('all', () => {
           if (closed) return;
           clearTimeout(repositoryTimer);

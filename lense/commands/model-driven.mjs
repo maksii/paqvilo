@@ -4,8 +4,7 @@ import { MODEL_DRIVEN_INSPECT_OPTIONS } from '../cli-options.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import chokidar from 'chokidar';
-import { watchOptions } from '../watch-options.mjs';
+import { watchFiles } from '../watch-files.mjs';
 import { loadProjectConfig } from '../../mirage/lib/project-config.mjs';
 import { solutionWatchFilter } from '../../mirage/lib/solution-roots.mjs';
 import { standaloneMirageConfiguration } from '../standalone-mirage.mjs';
@@ -378,6 +377,7 @@ export async function closeModelDrivenResources(steps, onError) {
     selected.envName = 'Local simulation';
   }
   progress?.phase('source discovery and Solution resources');
+  const sourcesReadAt = Date.now();
   let imported = await startupWait(importModelDrivenProject(project));
   progress?.phase('resource mappings');
   const mappings = await startupWait(readTargetMappings(targets, imported));
@@ -603,9 +603,9 @@ export async function closeModelDrivenResources(steps, onError) {
       let watchedLayers = new Set(
         imported.layers.filter((layer) => layer.type === 'directory').map((layer) => layer.dir),
       );
-      watcher = chokidar.watch(
+      watcher = watchFiles(
         [...sourceRoots, ...mapFiles],
-        watchOptions([...sourceRoots, ...mapFiles], {
+        {
           ignoreInitial: true,
           ignored: (candidate, stats) => {
             const resolved = path.resolve(candidate);
@@ -613,7 +613,8 @@ export async function closeModelDrivenResources(steps, onError) {
               ? false
               : ignoredSource(candidate, stats);
           },
-        }),
+        },
+        { since: sourcesReadAt },
       );
       watcher.on('error', onError);
       await startupWait(waitForWatcherReady(watcher));
