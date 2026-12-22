@@ -24,6 +24,7 @@ import {
   nativeRangeBounds,
   nativeNumberFormatMessage,
   nativeDateOnly,
+  dateFormatMessage,
   resolveFormRecord,
   formRichTextField,
 } from './platform.mjs';
@@ -525,6 +526,17 @@ export function formAttachmentFileProblem(
       ),
     };
   return null;
+}
+
+// Whether the server refuses an empty required column, by control kind. The page's own validators check every kind first;
+// a post reaches this rule only when page script removed them. Hosted captures cover the kinds listed here. Any other
+// kind is refused, which is this simulator's choice until it is recorded. A yes/no control always posts a value, so a
+// post without one is not recorded either.
+const EMPTY_REQUIRED_REFUSED = { text: true, picklist: true, datetime: true, integer: true, lookup: false };
+function refusesEmptyRequired(field) {
+  const kind = nativeControlKind(field);
+  // A lookup drawn as a drop-down list is another control than the captured one.
+  return EMPTY_REQUIRED_REFUSED[kind === 'lookup' && field.lookupStyle === 'dropdown' ? 'dropdown' : kind] ?? true;
 }
 
 function validateFormAttachmentCount({ count, existing, limit, required, component, text }) {
@@ -2361,7 +2373,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       field.richText && !/<img\b/i.test(String(value ?? ''))
         ? empty(richTextRequiredText(value, validationWork))
         : empty(scalar(value));
-    if (field.required && !field.hidden && !field.readOnly && requiredEmpty)
+    if (field.required && !field.hidden && !field.readOnly && requiredEmpty && refusesEmptyRequired(field))
       invalid(field, 'FormFieldRequired', field.requiredMessage || `${field.label} is a required field.`);
     // Native format CustomValidators are server-side, unlike the Web API's
     // JSON type checks. Validate before invoking either local or live providers.
@@ -2448,11 +2460,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
             ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/
             : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}$/;
         if (typeof value !== 'string' || !parseDateValue(value) || (!assigned.has(key) && !native.test(value)))
-          invalid(
-            field,
-            'FormFieldInvalid',
-            field.validationMessage || `${field.label} must have a valid date format.`,
-          );
+          invalid(field, 'FormFieldInvalid', field.validationMessage || dateFormatMessage(field.label));
       }
     }
     // Server-side counterparts of the native regular-expression and length validators.

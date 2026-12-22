@@ -201,6 +201,18 @@ export const FETCH_UNSUPPORTED_ATTRIBUTES = Object.freeze({
 const fail = (message, status = 400, code = 'InvalidFetchXml', details) => {
   throw new DataError(message, status, code, details);
 };
+// The local bound on joined rows is no Dataverse limit: the text says so and names what passed it and how to raise it. An
+// alias comes from the query and reaches HTML in an inline Liquid error, so only a plain name is repeated.
+function joinLimitMessage({ link, table, joinRows, linkRows, limit }, { named = true, counted = true } = {}) {
+  const alias = /^[\w.-]{1,128}$/.test(link) ? `"${link}" ` : '';
+  const passed = named ? `the link ${alias}to ${table}` : 'a link named in the diagnostics';
+  const counts = counted ? ` with ${linkRows} of ${joinRows} joined rows` : '';
+  return (
+    `The FetchXML joins produce more than ${limit} intermediate rows. This is a local safety limit, not a Dataverse limit; ` +
+    `${passed} passed it${counts}. Narrow the query with conditions or fewer links, or raise the platform setting ` +
+    'FetchJoinRowLimit.'
+  );
+}
 const children = (node, name) => node.children.filter((child) => child.name === name);
 const bool = (value) => /^(?:true|1)$/i.test(String(value ?? '').trim());
 // Over the Web API a fetch aggregates only for the text true (live cov-fetchxml bool.aggregate-one, bool.aggregate-upper).
@@ -1577,28 +1589,50 @@ function clusteredSumOrAverage(column, values) {
   const stats = { joinedRows: 0, earlyLimit: null };
   const joinRowLimit = Number(settings.fetchJoinRowLimit ?? FETCH_LIMITS.joinRows);
   let joinedRows = 0;
-  function countJoined(count) {
+  const linkRows = new Map();
+  function countJoined(count, link) {
     joinedRows += count;
-    if (joinedRows > joinRowLimit)
-      fail(
-        `The FetchXML joins produce more than ${joinRowLimit} intermediate rows locally; narrow the query with conditions or fewer links.`,
-        400,
-        'UnsupportedQuery',
-        { joinRows: joinedRows, limit: joinRowLimit },
-      );
+    linkRows.set(link, (linkRows.get(link) ?? 0) + count);
+    if (joinedRows > joinRowLimit) refuseJoin(link);
+  }
+  function refuseJoin(link) {
+    // Joins that table permissions add read rows the visitor may not see and remove them later: the answer to the visitor
+    // then holds no row count, and never names a link the query did not author. The diagnostic holds both.
+    const permissionLink = ctx.permissionLink?.(link) === true;
+    const failure = {
+      link: plan.aliasOf.get(link),
+      table: mappingOf.get(link).logicalName,
+      joinRows: joinedRows,
+      linkRows: linkRows.get(link),
+      limit: joinRowLimit,
+      permissionLink,
+    };
+    const message = joinLimitMessage(failure);
+    const counted = !plan.links.some((other) => ctx.permissionLink?.(other));
+    fail(joinLimitMessage(failure, { named: !permissionLink, counted }), 400, 'UnsupportedQuery', {
+      joinRows: joinedRows,
+      limit: joinRowLimit,
+      permissionDiagnostic: {
+        code: 'FETCH_JOIN_LIMIT_EXCEEDED',
+        severity: 'warning',
+        ...failure,
+        setting: 'FetchJoinRowLimit',
+        message,
+      },
+    });
   }
   function appendQualifiedRows(next, row, link, type, matches) {
     if (type === 'matchfirstrowusingcrossapply') {
       const qualifying = joinTree(matches, link);
       if (qualifying.length) {
-        countJoined(1);
+        countJoined(1, link);
         next.push(qualifying[0]);
       }
     } else if (matches.length) {
-      countJoined(matches.length);
+      countJoined(matches.length, link);
       for (const match of matches) next.push(match);
     } else if (type === 'outer') {
-      countJoined(1);
+      countJoined(1, link);
       next.push(withLink(row, plan.aliasOf.get(link), null));
     }
   }
@@ -1618,7 +1652,7 @@ function clusteredSumOrAverage(column, values) {
       // Charge the full fanout before allocating wrappers. A leaf CROSS APPLY
       // takes only its first match. A final leaf can also omit off-page rows.
       const count = crossApply ? 1 : candidates.length;
-      countJoined(count);
+      countJoined(count, link);
       const end = leaf ? Math.min(count, remaining - next.length) : count;
       for (let i = 0; i < end; i++) next.push(withLink(row, alias, candidates[i]));
     }
