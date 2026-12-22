@@ -1,7 +1,7 @@
 // Request interception on the DevTools protocol. Each paused request is answered by this module,
 // including handler failures, without relying on another network event to complete the route.
 import { watchFrameTargets } from './frame-targets.mjs';
-import { refreshUrl } from './navigation.mjs';
+import { refreshUrl, trackNavigations } from './navigation.mjs';
 import { randomUUID } from 'node:crypto';
 import { setMaxListeners } from 'node:events';
 const RESOURCE_TYPES = {
@@ -277,6 +277,7 @@ export async function interceptOrigins(
     for (const child of record.children ?? []) release(child).catch(() => {});
     if (record.late) record.page.off('domcontentloaded', record.late);
     record.cdp.off('Fetch.requestPaused', record.onPaused);
+    record.navigations?.dispose();
     // A request whose response was asked for and has not arrived stops being waited for.
     for (const waiting of record.staged?.values() ?? []) waiting.reject(new Error('Browser page closed'));
     record.staged?.clear();
@@ -347,8 +348,14 @@ export async function interceptOrigins(
     record.closing.finally(() => pendingClosures.delete(record.closing)).catch(() => {});
     return record.closing;
   };
-  const pausedListener = (record, mainDocument) => (event) => {
+  // Chromium names every request of a page and every navigation, but not a file it saves by itself (a link with the
+  // `download` attribute, Save link as). It calls that request a document of the page as well, which it never opens.
+  let namesRequests = false;
+  const pausedListener = (record, mainDocument) => (paused) => {
     const { cdp, page } = record;
+    namesRequests ||= Boolean(paused.networkId);
+    const savedFile = namesRequests && !paused.networkId && paused.resourceType === 'Document';
+    const event = savedFile ? { ...paused, resourceType: 'Other' } : paused;
     // The second pause of one request: its response, which route.response() asked to see. A response nobody waits
     // for any more (the wait ended) goes on to the browser as it is.
     if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) {
@@ -365,6 +372,7 @@ export async function interceptOrigins(
       page,
       event,
       isMainDocument,
+      navigation: isMainDocument ? record.navigations?.of(event.networkId) : undefined,
       stageResponse: () =>
         new Promise((resolve, reject) => {
           record.staged.set(event.requestId, { resolve, reject });
@@ -521,6 +529,7 @@ export async function interceptOrigins(
       return isMainDocument;
     });
     cdp.on('Fetch.requestPaused', record.onPaused);
+    record.navigations = trackNavigations(cdp);
     record.onClose = () => {
       release(record).catch(() => {});
     };
@@ -812,6 +821,7 @@ function makeRoute({
   page,
   event,
   isMainDocument,
+  navigation,
   stageResponse,
   unstageResponse,
   onFulfilled,
@@ -856,6 +866,8 @@ function makeRoute({
   };
   const route = {
     answered: false,
+    /** For a document of the tab itself: how its navigation ends (navigation.mjs trackNavigations). */
+    navigation,
     /** An opt-in owned developer tool may add a validated request header. */
     setRequestHeader(name, value) {
       if (route.answered || fetched) throw new Error('Request headers are already sent');

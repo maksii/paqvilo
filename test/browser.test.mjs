@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
@@ -921,6 +922,53 @@ test('download names cannot escape Downloads or name a Windows device', () => {
   assert.equal(safeDownloadName('CON.txt'), '_CON.txt');
   assert.equal(safeDownloadName('report?.txt'), 'report_.txt');
   assert.equal(safeDownloadName('...'), 'download');
+});
+
+// @test-kind contract: a download the file system refuses is reported with its name, folder and code; a cancelled one is not
+test('a download that cannot be written is reported, a cancelled one and one of a closed browser are not', async (t) => {
+  const home = tempDirSync('paqvilo-downloads-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const downloads = path.join(home, 'Downloads');
+  t.mock.method(os, 'homedir', () => home);
+  const page = Object.assign(new EventEmitter(), { close: async () => {} });
+  const context = Object.assign(new EventEmitter(), {
+    pages: () => [page],
+    newPage: async () => page,
+    close: async () => {},
+    cookies: async () => [],
+    clearCookies: async () => {},
+    browser: () => null,
+    newCDPSession: async () => ({ send: async () => ({ windowId: 1 }), detach: async () => {} }),
+  });
+  t.mock.method(chromium, 'launchPersistentContext', async () => context);
+  const printed = [];
+  for (const method of ['log', 'error']) t.mock.method(console, method, (line) => printed.push(line));
+  const settings = { channel: 'chromium', profileDir: 'profiles', headless: false };
+  const opened = await openBrowser({ siteName: 'contoso', envName: 'dev', origin, configDir: home, browser: settings });
+  t.after(() => opened.close());
+  const settled = async (name, saveAs) => {
+    printed.length = 0;
+    page.emit('download', { suggestedFilename: () => name, saveAs });
+    await new Promise(setImmediate);
+    return printed.join('\n');
+  };
+  const refuse = (code) => async (target) => {
+    assert.ok(fs.existsSync(target), 'the name is reserved before the download is copied');
+    throw Object.assign(new Error('copy failed: /private/tmp/browser-artifact'), code ? { code } : {});
+  };
+  assert.match(await settled('invoice.pdf', async () => {}), /^download saved to .*invoice\.pdf$/);
+  const full = await settled('report\u009b2J.pdf', refuse('ENOSPC'));
+  assert.match(full, /^download not saved: report\?2J\.pdf could not be written to /);
+  assert.ok(full.includes(downloads) && full.includes('(ENOSPC)'), full);
+  assert.doesNotMatch(full, /browser-artifact/, "the browser's own text names temporary files");
+  assert.equal(await settled('cancelled.pdf', refuse()), '');
+  assert.deepEqual(fs.readdirSync(downloads), ['invoice.pdf'], 'a failed download leaves no empty file');
+  // A folder that cannot hold files: here a file is in its place, on every platform.
+  fs.rmSync(downloads, { recursive: true });
+  fs.writeFileSync(downloads, '');
+  assert.match(await settled('invoice.pdf', async () => {}), /^download not saved: invoice\.pdf .*\(E[A-Z]+\)/);
+  context.emit('close');
+  assert.equal(await settled('late.pdf', refuse('ENOENT')), '');
 });
 
 test('unchanged session cookies do not rewrite credentials and stopping is idempotent', async (t) => {

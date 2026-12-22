@@ -1456,3 +1456,25 @@ test('a paused response that is left alone, or that nobody waits for any more, g
     ['Fetch.continueRequest'],
   );
 });
+
+// @test-kind contract: a file the browser saves by itself is no document of the page it was asked from
+test('a file saved from a link is not a document of its page, and a document without a network id still is', async (t) => {
+  const fake = fakeBrowser();
+  const tab = fake.openTab();
+  const seen = [];
+  t.after(
+    await interceptOrigin(fake.context, ORIGIN, async (route) => {
+      seen.push([route.request().resourceType(), route.request().isNavigationRequest()]);
+      await route.fulfill({ body: '' });
+    }),
+  );
+  for (const networkId of [undefined, 'named', undefined]) {
+    pause(tab, { networkId }, { method: 'GET' });
+    await setImmediate();
+  }
+  assert.deepEqual(seen, [
+    ['document', true],
+    ['document', true],
+    ['other', false],
+  ]);
+});

@@ -258,6 +258,7 @@ export function logHits(
     const hit = url === source.url ? source : { ...source, url };
     logHitNotes(hit, label, log);
     if (logVerboseHit(hit, label, verbose, log)) return;
+    if (hit.uncommitted && !shownUrls.has(hit.page)) shownUrls.set(hit.page, pageUrls.get(hit.page));
     const tally = prepareHitTally(hit, tallies, pageUrls, flush);
     if (!tally) return;
     countHitSources(hit, tally);
@@ -278,11 +279,31 @@ export function logHits(
     servedSaid = text;
     log(`${time()}  ${label}  NOTE   ${text}`);
   };
+  // The address opened no page (a download, a 204 answer): the lines after it are about the page still shown.
+  const shownUrls = new WeakMap();
+  const onCancelled = ({ page }) => {
+    if (!shownUrls.has(page)) return;
+    const url = shownUrls.get(page);
+    shownUrls.delete(page);
+    pageUrls.set(page, url);
+    const tally = tallies.get(page);
+    if (!tally) return;
+    if (tally.files + tally.blocks + tally.patches) Object.assign(tally, { url: url ?? tally.url, late: true });
+    else {
+      clearTimeout(tally.timer);
+      tallies.delete(page);
+    }
+  };
+  const onCommitted = ({ page }) => shownUrls.delete(page);
   session.on('hit', onHit);
+  session.on('navigation-cancelled', onCancelled);
+  session.on('navigation-committed', onCommitted);
   session.on('fault', onFault);
   session.on('served', onServed);
   return () => {
     session.off('hit', onHit);
+    session.off('navigation-cancelled', onCancelled);
+    session.off('navigation-committed', onCommitted);
     session.off('fault', onFault);
     session.off('served', onServed);
     for (const tally of tallies.values()) clearTimeout(tally.timer);

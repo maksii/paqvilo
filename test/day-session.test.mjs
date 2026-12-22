@@ -377,3 +377,32 @@ test("Pin HEAD waits for the watcher's browser refresh before publishing its new
   assert.equal(headReads.mock.callCount(), 1);
   assert.notEqual(s.baseline, previous);
 });
+
+// @test-kind contract: the terminal names the page that is open, not an address that opened none
+test('local files after a download are reported for the page that is still open', () => {
+  const session = Object.assign(new EventEmitter(), { cfg: { siteName: 'contoso', envName: 'dev' } });
+  const lines = [];
+  const stop = logHits(session, (line) => lines.push(line), { verbose: false, settleMs: 60_000 });
+  const page = {};
+  const file = () => session.emit('hit', { type: 'file', page, url: '/app.js', sources: [{ rel: 'app.js' }] });
+  const open = (url) => session.emit('hit', { type: 'html', page, url, navigation: true, uncommitted: true });
+  open('/start');
+  session.emit('navigation-committed', { page });
+  open('/file');
+  // Asked for by the open page while the portal still answers the download.
+  file();
+  session.emit('navigation-cancelled', { page });
+  open('/next');
+  session.emit('navigation-committed', { page });
+  open('/nothing');
+  session.emit('navigation-cancelled', { page });
+  file();
+  open('/last');
+  stop();
+  assert.deepEqual(
+    lines.map((line) => / page {3}(\S+)/.exec(line)[1]),
+    ['/start', '/start', '/next', '/next'],
+  );
+  assert.ok(lines[1].endsWith('later: 1 local file'), lines[1]);
+  assert.equal(session.eventNames().length, 0);
+});

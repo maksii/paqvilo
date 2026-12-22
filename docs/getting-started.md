@@ -186,7 +186,8 @@ npx --no-install paqvilo lense dev --config ./paqvilo.config.yml --site portal -
 ```
 
 Sign in through the portal's own sign-in with your intended account, edit an exported CSS file and save; the stylesheet
-is swapped in place (other saved files reload the affected tabs). **Online / Local** in the panel compares responses.
+is swapped in place, in same-origin frames and open web components too (other saved files reload the affected tabs).
+**Online / Local** in the panel compares responses.
 Liquid and Dataverse still run online, so portal actions change live data and server-side changes still need deployment.
 See [Lense](lense.md).
 
