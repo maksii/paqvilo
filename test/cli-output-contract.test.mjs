@@ -161,7 +161,7 @@ test('two runs over the same sources print the same report; --timings adds when 
   assert.ok(Number.isFinite(Date.parse(generatedAt)));
   assert.equal(typeof summary.timings.modelMs, 'number');
   assert.doesNotMatch(text.stdout, /^Timings:/m);
-  assert.match(timedText.stdout, /^Timings: portal \d+ ms/m);
+  assert.match(timedText.stdout, /^Timings: .*\bportal \d+ ms/m);
   assert.equal(typeof JSON.parse(timedDoctor.stdout).reports[0].elapsedMs, 'number');
   assert.doesNotMatch(doctorText.stdout, /\d ms\)/);
 });

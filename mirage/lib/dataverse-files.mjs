@@ -1719,8 +1719,9 @@ export function install(api) {
     delete data[column];
   }
 
-  // The site's own Web API and forms (c.portal) have no recording for such a value yet: null removes the file, the id of
-  // the row's own file is kept and any other id is refused, since two rows never share a file.
+  // The site's forms (c.portal) have no recording for such a value yet: null removes the file, the id of the row's own file
+  // is kept and any other id is refused, since two rows never share a file. The site's Web API leaves file columns out of a
+  // write before it gets here (webapi-policy.mjs prepareWrite).
   function beforePortalFile(c, { mapping, data, existing, column, def }) {
     if (data[column] == null) {
       data[column] = null;

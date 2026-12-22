@@ -647,8 +647,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   still removes its files; this is not recorded. Use an upload, the file messages, `DELETE` of the column or `DeleteFile`
   to change a file.
 - `null` in an image column of a Web API write removes the image.
-- The portal Web API (`/_api`) and forms keep a local choice for a file column, because no recording exists yet: `null`
-  removes the file, and the file id of another row answers 400 `0x80040203`.
+- The portal Web API (`/_api`) ignores a value for a file column too ([recorded answers](dataverse-parity.md)). Forms
+  keep a local choice, because no recording exists yet: `null` removes the file, and the file id of another row answers
+  400 `0x80040203`.
 - Downloads answer `Content-Disposition` with `filename=<name>` when the name is an HTTP token, else a quoted ASCII
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
