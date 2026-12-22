@@ -8,6 +8,7 @@ import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap
 import { runMirageCommand } from '../cli-command.mjs';
 import { preflight } from '../lib/capability-report.mjs';
 import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
+import { summarizedReport } from '../lib/source-report.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { buildAssembly } from './clr-assembly-fixture.mjs';
 import { disableSteps, pluginFixture, pluginId, registerAssemblyFile } from './plugin-fixture.mjs';
@@ -56,6 +57,12 @@ async function fixture(t, { assembly = true, dataPacks = [], uploadedAssemblies 
 }
 const unsupportedSteps = (diagnostics) =>
   diagnostics.filter((item) => item.code === UNSUPPORTED).map((item) => item.stepId);
+/** What a portal report or inspect says about steps that do not run: one finding a step. */
+const notRun = (diagnostics) =>
+  diagnostics
+    .filter((item) => /^PLUGIN_(?:STEP|TYPE)_/.test(item.code) && item.stepId)
+    .map((item) => [item.stepId, item.code, item.mode])
+    .sort(([a], [b]) => a.localeCompare(b));
 const report = async (project) => bootstrapReport(await resolveReportInputs({ project }), { noCache: true });
 /** The verdict preflight gives one step: the only plug-in statement about a portal, whose report has no plug-in sections. */
 async function stepRequirement(options, id) {
@@ -118,8 +125,28 @@ test('an image step an uploaded assembly runs has no finding; an unknown stage i
 });
 
 test('with uploadedAssemblies: placeholder the report and preflight both name the image step that does not run', async (t) => {
-  const { project, standalone, solution, portal } = await fixture(t, { uploadedAssemblies: 'placeholder' });
-  assert.deepEqual(unsupportedSteps((await report(project)).diagnostics), [UNKNOWN_STAGE_STEP]);
+  const { dir, project, standalone, solution, portal } = await fixture(t, { uploadedAssemblies: 'placeholder' });
+  const portalReport = await report(project);
+  const named = notRun(portalReport.diagnostics);
+  assert.deepEqual(unsupportedSteps(portalReport.diagnostics), [UNKNOWN_STAGE_STEP]);
+  assert.deepEqual(
+    named.filter(([id]) => [IMAGE_STEP, UNKNOWN_STAGE_STEP].includes(id)),
+    [
+      [IMAGE_STEP, 'PLUGIN_STEP_PLACEHOLDER', 'placeholder'],
+      [UNKNOWN_STAGE_STEP, UNSUPPORTED, 'placeholder'],
+    ],
+  );
+  assert.equal(new Set(named.map(([id]) => id)).size, named.length, 'one finding a step');
+  const text = formatReport(portalReport).split('\n');
+  for (const [id, code, mode] of named)
+    assert.equal(text.filter((line) => line.includes(code) && line.includes(`(${id}, ${mode})`)).length, 1, id);
+  const inspected = await inspect(dir, '--project', project);
+  assert.deepEqual(notRun(inspected.portals[0].diagnostics), named, 'inspect names the same steps');
+  assert.deepEqual(notRun((await inspect(dir, '--project', standalone)).diagnostics), named);
+  assert.equal(
+    summarizedReport(portalReport).findingSummary.codes.PLUGIN_STEP_PLACEHOLDER,
+    named.filter(([, code]) => code === 'PLUGIN_STEP_PLACEHOLDER').length,
+  );
   const result = await report(standalone);
   assert.deepEqual(unsupportedSteps(result.diagnostics), [UNKNOWN_STAGE_STEP]);
   for (const id of [IMAGE_STEP, UNKNOWN_STAGE_STEP]) {
@@ -160,6 +187,24 @@ test('an image step without an assembly or handler stays unsupported; a data-pac
   const note = partial.diagnostics.find((item) => item.code === 'PLUGIN_STEP_HANDLERS_UNRESOLVED');
   assert.match(note.message, /Invented pack failure/);
   assert.ok(unsupportedSteps(partial.diagnostics).includes(UNKNOWN_STAGE_STEP));
+});
+
+test('a portal report prints no step line when every registered step runs, and names a disabled one as information', async (t) => {
+  const { solution, project } = await fixture(t);
+  await disableSteps(solution, 5, 5);
+  const only = (steps) => steps.filter(([id]) => id !== IMAGE_STEP);
+  const disabled = await report(project);
+  assert.ok(only(notRun(disabled.diagnostics)).length);
+  assert.ok(
+    disabled.diagnostics
+      .filter((item) => item.code === 'PLUGIN_STEP_DISABLED')
+      .every((item) => item.severity === 'info'),
+  );
+  const folder = path.join(solution, 'SdkMessageProcessingSteps');
+  for (const name of await fs.readdir(folder)) if (!name.includes(IMAGE_STEP)) await fs.rm(path.join(folder, name));
+  const clean = await report(project);
+  assert.deepEqual(notRun(clean.diagnostics), []);
+  assert.doesNotMatch(formatReport(clean), /plug-in|PLUGIN_/i);
 });
 
 test('the default modes of a pack, the operations setting and a startup profile reach the report and preflight alike', async (t) => {
@@ -203,6 +248,13 @@ test('the default modes of a pack, the operations setting and a startup profile 
     const inputs = await resolveReportInputs({ config, ...selection });
     const portalReport = await bootstrapReport(inputs, { noCache: true });
     assert.equal(portalReport.pluginSteps, undefined, 'a portal report has no plug-in sections');
+    const finding = notRun(portalReport.diagnostics).filter(([id]) => id === IMAGE_STEP);
+    const code = { placeholder: 'PLUGIN_STEP_PLACEHOLDER', disabled: 'PLUGIN_STEP_DISABLED' }[expected[1]];
+    assert.deepEqual(
+      finding,
+      code ? [[IMAGE_STEP, code, expected[0]]] : [],
+      'the portal names a step that does not run',
+    );
     // The settings the portal selection resolved to, then the standalone site with the same ones (it takes no profile).
     const reports = [{ ...inputs, runtime: api }];
     if (!selection.profile) reports.push(await resolveReportInputs({ config, site: `${selection.site}Api` }));

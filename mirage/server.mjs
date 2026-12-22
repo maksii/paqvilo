@@ -77,6 +77,7 @@ import { personaContextSettings } from './lib/persona-context-settings.mjs';
 import { copyStateFiles, seedStateFile } from './lib/state-copy.mjs';
 import { carryOver, carryOverDigest } from './lib/reset-carryover.mjs';
 import { StateStorage } from './lib/state-storage.mjs';
+import { stateOutputFilter } from './lib/state-output.mjs';
 import { localStorageRoots } from './lib/storage-settings.mjs';
 import { nativeRichTextReady } from './lib/richtext-readiness.mjs';
 import { renderSettings } from './lib/render-settings.mjs';
@@ -12034,6 +12035,17 @@ async function startSimulator(options) {
       ...(settingOptionsRest.pcf?.platformLibraries ?? []),
       ...pcfLayers.map((layer) => layer.dir),
     ];
+    // Every file of a canvas app source and of a compiled code site is a source.
+    const isWholeSource = (file) =>
+      canvasWatch.contains(file) ||
+      (codeSite?.compiledDir && (file === codeSite.compiledDir || file.startsWith(codeSite.compiledDir + path.sep)));
+    const isOutput = stateOutputFilter({
+      stateFile,
+      files: storageAdapter?.dataFiles,
+      storageRoots: stateFile
+        ? localStorageRoots(settingOptionsRest.providers, path.dirname(path.resolve(stateFile)))
+        : [],
+    });
     const ignoreSource = solutionWatchFilter({
       sourceDir,
       roots: [...solutionRoots, ...clientSources],
@@ -12042,7 +12054,7 @@ async function startSimulator(options) {
         ...layers,
         ...clientSources.filter((source) => !/[.]js$/i.test(source)).map((dir) => ({ type: 'directory', dir })),
       ],
-      exclude: stateFile ? [path.dirname(path.resolve(stateFile))] : [],
+      exclude: [isOutput],
     });
     watcher = sourceWatcher(
       [
@@ -12058,9 +12070,8 @@ async function startSimulator(options) {
         ignoreInitial: true,
         ignored: (file, stats) =>
           pluginSourceKeys.has(path.resolve(file).toLowerCase()) ||
-          canvasWatch.contains(file) ||
           file === codeSite?.configFile ||
-          (codeSite?.compiledDir && (file === codeSite.compiledDir || file.startsWith(codeSite.compiledDir + path.sep)))
+          (isWholeSource(file) && !isOutput(file))
             ? false
             : ignoreSource(file, stats),
         awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },

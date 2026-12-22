@@ -323,6 +323,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Text reports print names, messages and paths of a source without control characters.
 - `mirage preflight` reports a missing .NET SDK and a stale or missing plug-in build, and accepts a standalone project
   without Solutions. `PLUGIN_STEP_UNSUPPORTED` names only the steps that this configuration cannot run.
+- `mirage bootstrap-report` for a portal and `mirage inspect` name every plug-in step that does not run, with its mode
+  and the reason, for example `PLUGIN_STEP_PLACEHOLDER`.
 - `analyze` hints at a flow input that starts with an escaped expression, such as `@@item(` (`FLOW-EXPR-003`).
 - `mirage bootstrap-report` sizes the local tables. It also accepts API and model-driven projects and lists their
   plug-in assemblies and steps.
@@ -336,6 +338,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Web API and FetchXML reads derive table metadata once.
 - A changed portal file reloads without reading the Solutions again, and pages keep answering during a full source
   reload.
+- A state file may lie in a folder with sources: edits there reload, and only the files Mirage writes are left out.
+  Before, sources in that folder did not reload.
 - Background jobs, restarts, uploads and a plain `transact()` append changed rows to the
   [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file. A
   journal that cannot be compacted is reported as `STATE_COMPACTION_FAILED`.

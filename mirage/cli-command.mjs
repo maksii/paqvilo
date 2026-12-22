@@ -641,14 +641,14 @@ async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...sou
  * gives it. `settings` selects the configuration (lib/plugin-step-report.mjs hostInputs).
  */
 async function inspectedMetadata({ portal, metadata, solutionData }, args, runtime, settings) {
-  const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+  const { hostInputs, resolvedOperations, withStepsNotRun } = await import('./lib/plugin-step-report.mjs');
   const { operations, diagnostics } = await resolvedOperations({
     ...hostInputs(args, settings),
     sources: { metadata, solutionData },
     portal,
     runtime,
   });
-  return [...withStepVerdicts(metadata.diagnostics, operations), ...diagnostics];
+  return [...withStepsNotRun(metadata.diagnostics, operations), ...diagnostics];
 }
 
 /** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
@@ -943,7 +943,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             pluginAssemblyBuilds: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblyBuilds,
             pluginAssemblySources: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblySources,
           });
-          const { hostInputs, resolvedOperations, withStepVerdicts } = await import('./lib/plugin-step-report.mjs');
+          const { hostInputs, resolvedOperations, withStepsNotRun } = await import('./lib/plugin-step-report.mjs');
           const projectRoot = project?.configFile ?? siteSettings?.configFile;
           const steps = await resolvedOperations({
             ...hostInputs(args, {
@@ -970,7 +970,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             entities: Object.keys(source.metadata.entities),
             diagnostics: [
               ...(project?.diagnostics ?? []),
-              ...withStepVerdicts(source.metadata.diagnostics, steps.operations),
+              ...withStepsNotRun(source.metadata.diagnostics, steps.operations),
               ...steps.diagnostics,
               ...source.solutionData.diagnostics,
               ...source.clientResources.diagnostics,

@@ -6,6 +6,7 @@ import { runtimeOptions, startupPresetChoice } from './config-keys.mjs';
 import { projectSummary } from './project-config.mjs';
 
 const UNSUPPORTED = 'PLUGIN_STEP_UNSUPPORTED';
+const TYPE_MISSING = 'PLUGIN_TYPE_NOT_IN_ASSEMBLY';
 const pluginSteps = (operations) => operations.filter((item) => item.kind === 'plugin-step');
 
 /** One row for each registered step, with the status and text its preflight requirement carries. */
@@ -45,6 +46,54 @@ export const withStepVerdicts = (diagnostics, operations) => [
   ...diagnostics.filter((item) => item.code !== UNSUPPORTED),
   ...stepVerdicts(operations),
 ];
+
+// The codes a runtime records when it skips such a step.
+const notRunCode = (item, status) => {
+  if (status !== 'placeholder') return { unsupported: UNSUPPORTED, disabled: 'PLUGIN_STEP_DISABLED' }[status];
+  return item.mode === 'mock' ? 'PLUGIN_STEP_SIMULATED' : 'PLUGIN_STEP_PLACEHOLDER';
+};
+const disabledMessage = (item) =>
+  item.enabled === false ? 'The registration of the step is disabled.' : 'The configuration disables the step.';
+
+function notRunFinding(item) {
+  const status = operationStatus(item);
+  return {
+    code: notRunCode(item, status),
+    ...(status === 'disabled' ? { severity: 'info' } : {}),
+    stepId: item.id,
+    name: item.name ?? null,
+    mode: item.mode,
+    sourceFile: item.sourceFile ?? null,
+    message: status === 'disabled' ? disabledMessage(item) : operationMessage(item, status),
+  };
+}
+
+/** The codes under which withStepsNotRun() names a step. */
+export const STEP_CODES = new Set([
+  UNSUPPORTED,
+  'PLUGIN_STEP_DISABLED',
+  'PLUGIN_STEP_PLACEHOLDER',
+  'PLUGIN_STEP_SIMULATED',
+  TYPE_MISSING,
+]);
+
+/**
+ * The importer's `diagnostics` with one finding for each step that does not run its logic, for whatever reason: the
+ * bootstrap report and inspect name them all. A step whose type is missing keeps the importer's finding, with its mode.
+ */
+export function withStepsNotRun(diagnostics, operations) {
+  const steps = new Map(pluginSteps(operations).map((item) => [item.id, item]));
+  const named = (item) => {
+    const step = item.code === TYPE_MISSING && steps.get(item.stepId);
+    return step ? { ...item, name: step.name ?? null, mode: step.mode } : item;
+  };
+  return [
+    ...diagnostics.filter((item) => item.code !== UNSUPPORTED).map(named),
+    ...[...steps.values()]
+      .filter((item) => operationStatus(item) !== 'satisfied' && !item.typeMissingFrom)
+      .map(notRunFinding),
+  ];
+}
 
 /** What a runtime of these settings resolves its steps with: data packs, startup preset, assembly and mode settings. */
 export function hostInputs(args, { project = null, portal = null, catalogue = null, projectRoot }) {
