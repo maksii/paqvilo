@@ -103,6 +103,24 @@ takes its marks from the locale data (uncaptured).
     no staged note. The hosted observations do not separate Create from Append.
   - An upload without a resolvable form or regarding record, such as on an insert form, stays staged in memory until
     the form saves it as a new note.
+- **Required columns.** The page's own validators check every required column, and a form that fails them sends no post.
+  When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as
+  captured on a hosted site (basic form and multistep form):
+
+  | Column kind                                                                                               | Empty value in the post                                          | Evidence                   |
+  | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------- |
+  | Single-line text                                                                                          | refused: summary "<label> is a required field.", no row is saved | hosted capture, both forms |
+  | Choice, date, whole number                                                                                | refused like text, one line per column in form order             | hosted capture, basic form |
+  | Lookup                                                                                                    | saved without the lookup; the summary never names it             | hosted capture, both forms |
+  | Yes/no                                                                                                    | the control posts its preselected No, which is saved as false    | hosted capture, basic form |
+  | Every other kind (multiline and rich text, email, decimal, float, money, choices, file, drop-down lookup) | refused like text                                                | local, unrecorded          |
+
+  The capture used columns that are business required. Mirage applies the same rule to a column made required by form
+  metadata ("Field is Required", "Force All Fields Required"). To enforce a lookup that page script may hide, check it on
+  the server, for example in a plug-in.
+
+- **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
+  {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range

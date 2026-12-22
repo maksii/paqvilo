@@ -331,7 +331,7 @@ test('native format and range errors post to the server, preserve input and reje
     'Count must be a valid integer value.',
     'Count must have a value between 0 and 100.',
     'Score must have a value between 0.00 and 100.00.',
-    'Day must have a valid date format.',
+    'Day must have a valid date format. Example: {1}',
   ];
   assert.deepEqual(
     (await response.json()).error.validationErrors.map((entry) => entry.message),
@@ -498,7 +498,7 @@ test('native hidden dates require the native round-trip representation while Dat
     assert.equal((await posted).status(), 400, value);
     const link = page.locator('.validation-summary li a:not([data-stale])');
     await link.waitFor({ state: 'visible' });
-    assert.equal(await link.textContent(), 'Appointment must have a valid date format. ');
+    assert.equal(await link.textContent(), 'Appointment must have a valid date format. Example: {1} ');
     assert.equal(app.store.snapshot().tables.sample.length, 0);
   }
   const identity = { id: 'fixture-editor', roles: ['Editor'] };

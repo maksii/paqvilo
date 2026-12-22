@@ -21,8 +21,16 @@ import {
   netCompare,
   netTypeName,
   toInt32,
-  htmlEncode,
 } from './liquid-dotnet.mjs';
+import {
+  DIRECT,
+  assignedRead,
+  filterResult,
+  filteredRead,
+  itemRequest,
+  memberRequest,
+  printedText,
+} from './liquid-request-text.mjs';
 import {
   createRenderBuffer,
   renderFragment,
@@ -516,7 +524,6 @@ function consumeRawTag(text, name, position, add) {
 }
 
 // ---- Variables and filters
-const ENCODING_FILTERS = new Set(['escape', 'h', 'escape_once', 'xml_escape']);
 export class Variable {
   constructor(markup) {
     this.markup = markup;
@@ -532,33 +539,37 @@ export class Variable {
       if (name) this.filters.push({ name, args: scan(segment, FILTER_ARG) });
     }
   }
-  /** Variable.Render(context) -> value after filters (no string conversion). */
-  async evaluate(context) {
-    if (this.name == null) return null;
+  /** Variable.Render(context) -> value after filters (no string conversion), as a read (liquid-request-text.mjs). */
+  async read(context) {
+    if (this.name == null) return { value: null, request: null };
     context.resolvedFragment = null;
     context.resolvedRecords = null;
-    let output = await context.resolve(this.name);
+    let read = await context.read(this.name);
     const fragment = context.resolvedFragment ?? getBindingFragment(context, this.name);
     context.variableFragments ??= new WeakMap();
     context.variableFragments.set(this, fragment);
-    if (!this.filters.length) return output;
-    // Filters see whether the value comes from a user or request root, the values the platform
-    // HTML-encodes on output (the json filter writes such values verbatim).
-    const roots = context.engine.autoEncodeRoots?.(context);
-    const root = /^[^.[\s]+/.exec(this.name)?.[0]?.toLowerCase();
+    if (!this.filters.length) return read;
+    // Filters see whether the value is read straight from a user or request object, whose text the platform
+    // HTML-encodes (the json filter writes such values verbatim).
     const previous = context.encodedFilterSource;
-    context.encodedFilterSource = Boolean(roots && root && roots.has(root));
+    context.encodedFilterSource = Boolean(read.request?.direct);
     // filterInput: the fragment of the value a filter receives (the variable's origin, then a filter's own output
     // fragment); a filter that renders it (liquid) leaves its output fragment in filterOutput.
     let input = fragment;
     try {
       for (const filter of this.filters) {
         const args = [];
-        for (const arg of filter.args) args.push(await context.resolve(arg));
-        context.filterInput = input && input.text === output ? input : null;
+        for (const arg of filter.args) args.push(await context.read(arg));
+        const fragment = input;
         context.filterOutput = null;
-        output = await context.invokeFilter(filter.name, output, args, this.markup);
-        input = context.filterOutput && context.filterOutput.text === output ? context.filterOutput : null;
+        read = await filteredRead(filter.name, read, args, {
+          known: context.engine.filters.has(filter.name),
+          invoke: (value, values) => {
+            context.filterInput = fragment && fragment.text === value ? fragment : null;
+            return context.invokeFilter(filter.name, value, values, this.markup);
+          },
+        });
+        input = context.filterOutput && context.filterOutput.text === read.value ? context.filterOutput : null;
       }
     } finally {
       context.encodedFilterSource = previous;
@@ -567,15 +578,14 @@ export class Variable {
     }
     context.variableFilterFragments ??= new WeakMap();
     context.variableFilterFragments.set(this, input);
-    return output;
+    return filterResult(read);
   }
   async render(context, out) {
-    const value = await this.evaluate(context);
+    const read = await this.read(context);
+    const { value } = read;
     if (context.provenance?.node && context.resolvedRecords?.length)
       context.provenance.node.recordContexts = context.resolvedRecords;
-    let text = formatOutput(value);
-    const roots = context.engine.autoEncodeRoots?.(context);
-    text = autoEncodedOutput(context, this.name, this.filters, text, roots);
+    const text = printedText(read, formatOutput(value), context.state.collecting);
     const origin = context.variableFragments?.get(this);
     // A filter that rendered its input as Liquid (| liquid) has the fragment of its own output.
     const filtered = this.filters.length ? context.variableFilterFragments?.get(this) : null;
@@ -591,18 +601,6 @@ export class Variable {
   }
 }
 
-// Power Pages 9.3.8.x+: user/request output is HTML encoded by default.
-function autoEncodedOutput(context, name, filters, text, roots) {
-  if (!(text && roots && name)) return text;
-  const root = /^[^.[\s]+/.exec(name)?.[0]?.toLowerCase();
-  const last = filters.at(-1)?.name.toLowerCase();
-  if (
-    (roots.has(root) || (context.engine.runtimeCompatibility === 'observed' && context.isEncodedVariable(name))) &&
-    !ENCODING_FILTERS.has(last)
-  )
-    return htmlEncode(text);
-  return text;
-}
 // ---- Conditions (DotLiquid Condition.cs)
 function equalVariables(left, right, clock) {
   if (left instanceof LiquidSymbol) return left.test(right);
@@ -716,7 +714,14 @@ const BLANK = new LiquidSymbol(
     (isEnumerable(value) && toList(value).length === 0),
 );
 const EMPTY = new LiquidSymbol('empty', (value) => isEnumerable(value) && toList(value).length === 0);
-const encodedAssignments = new WeakMap();
+/** Scope -> lower-case name -> what a bound value is as request text (liquid-request-text.mjs). */
+const requestBindings = new WeakMap();
+function bindRequest(scope, key, request) {
+  const name = String(key).toLowerCase();
+  if (!request) return void requestBindings.get(scope)?.delete(name);
+  if (!requestBindings.has(scope)) requestBindings.set(scope, new Map());
+  requestBindings.get(scope).set(name, request);
+}
 /** One Strainer overload from its signature text ("@context, input, format?"). */
 function parseFilterSignature(text) {
   const names = String(text)
@@ -775,24 +780,20 @@ export class LiquidContext {
     }
   }
   /** context[key] = value (innermost scope). */
-  set(key, value) {
+  set(key, value, request = null) {
     this.scopes[0].set(key, value);
+    bindRequest(this.scopes[0], key, request);
   }
   /** assign/capture/fetchxml: Scopes.Last() (outermost scope). */
-  assignGlobal(key, value) {
+  assignGlobal(key, value, request = null) {
     this.outerScope.set(key, value);
     setBindingFragment(this.outerScope, key, null);
-    encodedAssignments.get(this.outerScope)?.delete(String(key).toLowerCase());
+    bindRequest(this.outerScope, key, request);
   }
-  isEncodedVariable(markup) {
-    const root = /^[^.[\s]+/.exec(markup ?? '')?.[0]?.toLowerCase();
-    if (!root) return false;
-    for (const scope of this.scopes) if (scope.has(root)) return encodedAssignments.get(scope)?.has(root) ?? false;
-    return Boolean(this.engine.autoEncodeRoots?.(this)?.has(root));
-  }
-  markEncodedAssignment(key) {
-    if (!encodedAssignments.has(this.outerScope)) encodedAssignments.set(this.outerScope, new Set());
-    encodedAssignments.get(this.outerScope).add(String(key).toLowerCase());
+  /** The root objects whose text is HTML-encoded, or null when the site turned that off; fixed for one render. */
+  encodedRoots() {
+    if (this.state.encodedRoots === undefined) this.state.encodedRoots = this.engine.autoEncodeRoots?.(this) ?? null;
+    return this.state.encodedRoots;
   }
   /** Merged plain-object view of all variables (innermost wins) for host components. */
   snapshot() {
@@ -805,10 +806,20 @@ export class LiquidContext {
     return result;
   }
   async findVariable(key) {
-    for (const scope of this.scopes) if (scope.has(key)) return { found: true, value: scope.get(key) };
+    const name = String(key).toLowerCase();
+    for (const scope of this.scopes)
+      if (scope.has(key))
+        return { found: true, value: scope.get(key), request: requestBindings.get(scope)?.get(name) ?? null };
     for (const environment of this.environments)
-      if (environment.has(key)) return { found: true, value: environment.get(key) };
-    return { found: false, value: null };
+      if (environment.has(key))
+        return { found: true, value: environment.get(key), request: this.encodedRoots()?.has(name) ? DIRECT : null };
+    return { found: false, value: null, request: null };
+  }
+  /** Context.Resolve with what the value is as request text (liquid-request-text.mjs). */
+  async read(markup, notifyNotFound = true) {
+    this.resolvedRequest = null;
+    const value = await this.resolve(markup, notifyNotFound);
+    return { value, request: this.resolvedRequest };
   }
   /** Context.Resolve: literals, ranges, numbers and variable paths. */
   /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async resolve(
@@ -850,6 +861,7 @@ export class LiquidContext {
           );
         const range = [];
         for (let i = from; i <= to; i++) range.push(i);
+        this.resolvedRequest = null;
         return range;
       }
     } else if (/[0-9+-]/.test(first)) {
@@ -890,6 +902,13 @@ export class LiquidContext {
       return null;
     }
     let object = found.value ?? null;
+    let request = found.request;
+    const step = (member) => {
+      request = memberRequest(request, object, member);
+      object = member;
+      this.resolvedRequest = request;
+    };
+    this.resolvedRequest = request;
     for (let i = 1; i < parts.length; i++) {
       const raw = parts[i];
       const bracketed = raw.startsWith('[');
@@ -897,7 +916,7 @@ export class LiquidContext {
       if (object instanceof KeyValuePair) {
         const numeric = isNumber(part) ? Number(part) : null;
         if ((object.numericLookup && numeric === 0) || (object.namedLookup && part === 'Key')) {
-          object = object.key;
+          step(object.key);
           continue;
         }
         if (
@@ -905,30 +924,31 @@ export class LiquidContext {
           (object.namedLookup && part === 'Value') ||
           part === object.key
         ) {
-          object = object.value ?? null;
+          step(object.value ?? null);
           continue;
         }
       }
       const result = await lookupMember(object, part, this);
       if (result.found) {
-        object = result.value ?? null;
+        step(result.value ?? null);
         continue;
       }
       if (!bracketed && isEnumerable(object) && typeof part === 'string') {
         const lower = part.toLowerCase();
         if (lower === 'size') {
-          object = typeof object === 'string' ? object.length : toList(object).length;
+          step(typeof object === 'string' ? object.length : toList(object).length);
           continue;
         }
         if (lower === 'first') {
-          object = toList(object)[0] ?? null;
+          step(toList(object)[0] ?? null);
           continue;
         }
         if (lower === 'last') {
-          object = toList(object).at(-1) ?? null;
+          step(toList(object).at(-1) ?? null);
           continue;
         }
       }
+      this.resolvedRequest = memberRequest(request, object, null);
       return null;
     }
     return object ?? null;
@@ -1094,6 +1114,16 @@ export function isInfrastructureError(error) {
   const status = Number(error.status ?? error.statusCode);
   return Number.isInteger(status) && status >= 400 && status <= 599;
 }
+/** Renders the body of a tag that keeps it as text (capture, fetchxml): request text joins it as it was sent. */
+export async function collectBody(nodes, context, out) {
+  const outer = context.state.collecting;
+  context.state.collecting = true;
+  try {
+    await renderAll(nodes, context, out);
+  } finally {
+    context.state.collecting = outer;
+  }
+}
 /** Block.RenderAll: each failing node renders "Liquid error: ..." and rendering continues. */
 export async function renderAll(nodes, context, out) {
   for (let index = 0; index < nodes.length; index++) {
@@ -1253,19 +1283,14 @@ class AssignTag extends Tag {
     this.from = new Variable(found.value);
   }
   async render(context) {
-    const encoded =
-      context.engine.runtimeCompatibility === 'observed' &&
-      !this.from.filters.length &&
-      context.isEncodedVariable(this.from.name);
-    const value = await this.from.evaluate(context);
+    const { value, request } = assignedRead(await this.from.read(context));
     if (context.engine.runtimeCompatibility === 'observed' && this.from.name === 'blank' && !this.from.filters.length)
       throw new LiquidSyntaxError(
         "Object 'DotLiquid.Util.Symbol' is invalid because it is neither a built-in type nor implements ILiquidizable",
       );
-    context.assignGlobal(this.to, value);
+    context.assignGlobal(this.to, value, request);
     const fragment = !this.from.filters.length ? context.variableFragments?.get(this.from) : null;
     if (fragment) setBindingFragment(context.outerScope, this.to, fragment);
-    if (encoded) context.markEncodedAssignment(this.to);
   }
 }
 const WORD = re(`([${WC}]+)`);
@@ -1280,7 +1305,7 @@ class CaptureTag extends Block {
   }
   async render(context) {
     const buffer = createRenderBuffer(context);
-    await renderAll(this.nodeList, context, buffer);
+    await collectBody(this.nodeList, context, buffer);
     context.assignGlobal(this.to, buffer.join(''));
     setBindingFragment(context.outerScope, this.to, renderFragment(buffer));
   }
@@ -1418,7 +1443,8 @@ class ForTag extends Block {
     super.unknownTag(tag, markup, tokens);
   }
   async render(context, out) {
-    const collection = await context.resolve(this.collectionName);
+    const source = assignedRead(await context.read(this.collectionName));
+    const collection = source.value;
     if (!isEnumerable(collection)) {
       if (this.elseBlock) await context.stack(() => renderAll(this.elseBlock, context, out));
       return;
@@ -1459,6 +1485,7 @@ class ForTag extends Block {
             (item.value instanceof LiquidHash || isPlainObject(item.value))
             ? new LegacyKeyValueDrop(item.key, item.value)
             : item,
+          itemRequest(source.value, item),
         );
         context.set(
           'forloop',
@@ -1572,9 +1599,9 @@ class TableRowTag extends Block {
     super.parse(tokens);
   }
   async render(context, out) {
-    const value = await context.resolve(this.collectionName);
-    if (!isEnumerable(value)) return;
-    let collection = toList(value);
+    const source = assignedRead(await context.read(this.collectionName));
+    if (!isEnumerable(source.value)) return;
+    let collection = toList(source.value);
     const offset = this.attributes.get('offset');
     if (offset) collection = collection.slice(Math.max(0, toInt32(await context.resolve(offset.value))));
     const limit = this.attributes.get('limit');
@@ -1588,7 +1615,7 @@ class TableRowTag extends Block {
     out.push('<tr class="row1">\r\n');
     await context.stack(async () => {
       for (let index = 0; index < collection.length; index++) {
-        context.set(this.variableName, collection[index]);
+        context.set(this.variableName, collection[index], itemRequest(source.value, collection[index]));
         context.set(
           'tablerowloop',
           new LiquidHash({
@@ -1635,17 +1662,21 @@ class IncludeTag extends Tag {
   async render(context, out) {
     const partial = await this.engine.loadTemplate(context, this.templateName);
     const shortened = this.templateName.slice(1, -1);
-    const variable = await context.resolve(this.variableName ?? shortened, this.variableName != null);
+    const source = assignedRead(await context.read(this.variableName ?? shortened, this.variableName != null));
+    const variable = source.value;
     await context.stack(async () => {
-      for (const [key, value] of this.attributes) context.set(key, await context.resolve(value));
+      for (const [key, markup] of this.attributes) {
+        const { value, request } = await context.read(markup);
+        context.set(key, value, request);
+      }
       if (isEnumerable(variable)) {
         for (const item of toList(variable)) {
-          context.set(shortened, item);
+          context.set(shortened, item, itemRequest(source.value, item));
           await withRenderRecords(context, recordSourcesOf(item), () => partial.renderInto(context, out));
         }
         return;
       }
-      context.set(shortened, variable);
+      context.set(shortened, variable, source.request);
       await partial.renderInto(context, out);
     });
   }
