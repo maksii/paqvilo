@@ -687,6 +687,71 @@ public static class PaqviloPluginHost {
   public void OnCompleted(){}
   public void OnError(Exception error){}
  }
+#else
+ // The default proxy is not asked when a plug-in sets its own proxy or none. Whatever its proxy, HttpWebRequest (also below
+ // HttpClient and WebClient) takes a connection group from its ServicePoint before it resolves a name or connects, so the
+ // check is there. The address of a ServicePoint is the host of the connection: the destination, or the custom proxy.
+ // Looking up a ServicePoint to change its settings sends nothing and stays allowed. .NET Framework has no public event
+ // for this; the System.Diagnostics.DiagnosticSource package observes requests through the same two fields.
+ static FieldInfo ConnectionGroupTable;
+ static FieldInfo TableField(Type type,string name,BindingFlags scope){
+  var field=type.GetField(name,BindingFlags.NonPublic|scope);
+  if(field==null||field.FieldType!=typeof(Hashtable))throw new InvalidOperationException("The CLR host cannot limit plug-in HTTP to loopback: this .NET Framework has no "+type.Name+"."+name+".");
+  return field;
+ }
+ // Passes every call on to the table it replaces, which can already be the replacement of a diagnostics package.
+ class TableView:Hashtable,IEnumerable {
+  readonly Hashtable Inner;
+  protected TableView(Hashtable inner){Inner=inner;}
+  public override int Count{get{return Inner.Count;}}
+  public override bool IsReadOnly{get{return Inner.IsReadOnly;}}
+  public override bool IsFixedSize{get{return Inner.IsFixedSize;}}
+  public override bool IsSynchronized{get{return Inner.IsSynchronized;}}
+  public override object SyncRoot{get{return Inner.SyncRoot;}}
+  public override ICollection Keys{get{return Inner.Keys;}}
+  public override ICollection Values{get{return Inner.Values;}}
+  public override object this[object key]{get{return Inner[key];}set{Inner[key]=value;}}
+  public override void Add(object key,object value){Inner.Add(key,value);}
+  public override void Clear(){Inner.Clear();}
+  public override object Clone(){return Inner.Clone();}
+  public override bool Contains(object key){return Inner.Contains(key);}
+  public override bool ContainsKey(object key){return Inner.ContainsKey(key);}
+  public override bool ContainsValue(object value){return Inner.ContainsValue(value);}
+  public override void CopyTo(System.Array array,int index){Inner.CopyTo(array,index);}
+  public override IDictionaryEnumerator GetEnumerator(){return Inner.GetEnumerator();}
+  IEnumerator IEnumerable.GetEnumerator(){return Inner.GetEnumerator();}
+  public override void Remove(object key){Inner.Remove(key);}
+ }
+ // ServicePointManager stores each new ServicePoint here, before any request can use it.
+ sealed class ServicePoints:TableView {
+  public ServicePoints(Hashtable inner):base(inner){}
+  public override object this[object key]{
+   get{return base[key];}
+   set{
+    var reference=value as WeakReference;
+    var point=reference==null?null:reference.Target as System.Net.ServicePoint;
+    // A "ByHost:" entry (SmtpClient) has no address and never serves HttpWebRequest.
+    if(point!=null&&!((string)key).StartsWith("ByHost:",StringComparison.Ordinal))
+     ConnectionGroupTable.SetValue(point,new ConnectionGroups(point.Address,(Hashtable)ConnectionGroupTable.GetValue(point)));
+    base[key]=value;
+   }
+  }
+ }
+ // A refused request adds no group, so the next request to the same host is checked again.
+ sealed class ConnectionGroups:TableView {
+  // A copy: the address is the Uri of the first request, which a rewrite of the proxy hook can change afterwards. Its path
+  // belongs to that request only, so it is left out.
+  readonly Uri Host;
+  public ConnectionGroups(Uri address,Hashtable inner):base(inner){Host=new Uri(address.GetLeftPart(UriPartial.Authority));}
+  public override object this[object key]{
+   get{return base[key];}
+   set{
+    // .NET Framework does not ask a proxy for an address with IsLoopback, so the same addresses pass here.
+    if(!Host.IsLoopback)LocalDestination(Host,false);
+    base[key]=value;
+   }
+  }
+ }
 #endif
  static void InstallOutboundPolicy(){
   var proxy=new LoopbackProxy();
@@ -695,6 +760,10 @@ public static class PaqviloPluginHost {
   AppContext.SetSwitch("System.Net.Http.EnableActivityPropagation",true);
   System.Net.Http.HttpClient.DefaultProxy=proxy;
   DiagnosticListener.AllListeners.Subscribe(new HttpObserver());
+#else
+  ConnectionGroupTable=TableField(typeof(System.Net.ServicePoint),"m_ConnectionGroupList",BindingFlags.Instance);
+  var points=TableField(typeof(System.Net.ServicePointManager),"s_ServicePointTable",BindingFlags.Static);
+  points.SetValue(null,new ServicePoints((Hashtable)points.GetValue(null)));
 #endif
   System.Net.WebRequest.DefaultWebProxy=proxy;
  }
