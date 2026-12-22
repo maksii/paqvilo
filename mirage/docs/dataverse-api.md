@@ -481,6 +481,9 @@ answers 501 with a text that says Mirage runs it over SOAP. A custom API or a re
 answers as usual. Any other name keeps the 404, also a message that only the SDK or the platform itself uses, such as
 `RetrieveMembersTeam` or `Send`. How a hosted Web API answers those names is not recorded.
 
+When such a 404 names a platform message that Mirage does not run on the Web API, the diagnostics list
+(`/_sim/api/diagnostics`) has one `OPERATION_NOT_SIMULATED` warning with the name in `operation`. A mistyped name has none.
+
 ### Records and bulk
 
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,

@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { lockHost, processIdentity } from '../../lense/process-identity.mjs';
+import { listProcesses, lockHost, processIdentity } from '../../lense/process-identity.mjs';
 import { makeClrDirectory, releaseClrDirectory, sweepClrDirectories } from '../lib/clr-cache-owner.mjs';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
@@ -69,7 +70,7 @@ test('a folder names its owner, and the owner record goes with the last folder',
     pid: process.pid,
     identity: processIdentity(process.pid),
   });
-  assert.deepEqual(await sweepClrDirectories(root), { removed: [], held: [] }, 'the own folders stay');
+  assert.deepEqual(await sweepClrDirectories(root), { removed: [], held: [], kept: [] }, 'the own folders stay');
   await fs.rmdir(pool);
   releaseClrDirectory(pool);
   assert.deepEqual((await fs.readdir(root)).sort(), [path.basename(run), record].sort());
@@ -125,22 +126,173 @@ test(
   },
 );
 
-test('a folder without a readable owner record is removed only when no process of its time can still run', async (t) => {
-  const { root, folder, left, tags } = await cache(t);
-  // Names of an older version, a record cut short by a kill, and a folder whose record is gone.
+// The names of an older version, a record cut short by a kill, and folders whose record is gone.
+async function unowned({ folder, left }) {
   await folder(`clr-${'b'.repeat(64)}-AbCd12`);
   await folder('clr-pool-AbCd12');
   await folder('clr-run-AbCd12');
   await left('00000006', '{"host":');
   await left('00000007');
+}
+const HOUR = 60 * 60 * 1000;
+const listed = (startedAt, text, pid = 4321) => ({ pid, startedAt, text });
+const PREPARED = /^clr-[ab]+-/;
+
+test('a folder without a readable owner record is removed only when no process of its time can still run', async (t) => {
+  const site = await cache(t);
+  const { root, tags } = site;
+  await unowned(site);
   const now = Date.now();
   const before = await tags();
-  await sweepClrDirectories(root);
-  await sweepClrDirectories(root, { now: now + 30 * DAY, bootedAt: now - DAY });
-  await sweepClrDirectories(root, { now: now + 6 * DAY, bootedAt: now + 5 * DAY });
-  assert.deepEqual(await tags(), before, 'made after the computer started, or less than a week ago');
-  const { removed } = await sweepClrDirectories(root, { now: now + 8 * DAY, bootedAt: now + 5 * DAY });
+  const nothing = { removed: [], held: [] };
+  const sweep = async (options) => {
+    const { kept, ...swept } = await sweepClrDirectories(root, {
+      now,
+      bootedAt: now - DAY,
+      local: () => true,
+      ...options,
+    });
+    assert.deepEqual(swept, nothing);
+    return kept;
+  };
+  const older = async () => [listed(now - HOUR, 'node node server.mjs')];
+  const kept = await sweep({ processes: older });
+  assert.equal(kept.length, 9, 'an older Node.js process may be the owner');
+  assert.deepEqual(kept[0].pids, [4321]);
+  const unseen = await sweep({ processes: async () => null });
+  assert.deepEqual([unseen.length, unseen[0].pids], [9, []], 'the processes cannot be listed');
+  const users = { local: () => false, processes: async () => [] };
+  assert.equal((await sweep(users)).length, 9, 'a process on another computer may use them');
+  assert.equal((await sweep({ ...users, now: now + 6 * DAY, bootedAt: now + 5 * DAY })).length, 9);
+  assert.deepEqual(await tags(), before);
+  // Another computer: a week. This one: its start alone, without a look at the processes.
+  const processes = () => assert.fail('no listing is needed');
+  await sweepClrDirectories(root, { now: now + 8 * DAY, bootedAt: now + 5 * DAY, local: () => false, processes });
+  assert.deepEqual(await fs.readdir(root), []);
+  await unowned(site);
+  const { removed } = await sweepClrDirectories(root, { now, bootedAt: now + HOUR, local: () => true, processes });
   assert.equal(removed.length, 9);
+  assert.deepEqual(await fs.readdir(root), []);
+});
+
+test('after a kill the folders of an older version go at the next start, unless a process may still use them', async (t) => {
+  const site = await cache(t);
+  const { root } = site;
+  const now = Date.now();
+  const sweep = (entries, options) =>
+    sweepClrDirectories(root, {
+      now,
+      bootedAt: now - DAY,
+      local: () => true,
+      processes: async () => entries,
+      ...options,
+    });
+
+  await unowned(site);
+  // Programs that are no Node.js process, and a Node.js process that started later.
+  const others = [
+    listed(now - HOUR, 'zsh zsh -c node server.mjs'),
+    listed(now - HOUR, 'tool /opt/node_modules/tool'),
+    listed(now + HOUR, 'node /usr/local/bin/node server.mjs'),
+    listed(now - HOUR, 'node node start.mjs', process.pid),
+  ];
+  assert.equal((await sweep(others)).removed.length, 9);
+  assert.deepEqual(await fs.readdir(root), []);
+
+  await unowned(site);
+  const host = listed(
+    now,
+    `dotnet dotnet ${path.join(root, 'clr-pool-AbCd12', 'paqvilo-plugin-host.exe')} --persistent`,
+  );
+  const node = listed(now - HOUR, 'MainThread node server.mjs');
+  const later = { now: now + HOUR };
+  const beside = await sweep([host, node], later);
+  assert.ok(!beside.removed.includes('clr-pool-AbCd12'), 'a host runs from it');
+  assert.deepEqual(beside.removed.sort(), [
+    'clr-pool-00000006-AbCd12',
+    'clr-pool-00000007-AbCd12',
+    'clr-run-00000006-AbCd12',
+    'clr-run-00000007-AbCd12',
+    'clr-run-AbCd12',
+  ]);
+  assert.ok(beside.kept.every(({ name, pids }) => PREPARED.test(name) && pids[0] === 4321));
+  assert.equal(beside.kept.length, 3, 'the prepared folders of a live older version, with no host running');
+
+  // A virtual machine that shares the folder: its processes are not listed, so a host folder may be in use too.
+  await fs.mkdir(path.join(root, 'clr-run-EfGh34'));
+  const machine = [listed(0, 'com.apple.Virtualization.VirtualMachine')];
+  assert.equal((await sweep(machine, { ...later, elsewhere: () => true })).kept.length, 5);
+  assert.equal((await sweep(machine, { ...later, elsewhere: () => false })).removed.length, 5);
+  assert.deepEqual(await fs.readdir(root), []);
+});
+
+test('100 folders of an older version need one listing of the processes', async (t) => {
+  const { root, folder } = await cache(t);
+  for (let index = 0; index < 100; index++)
+    await folder(`clr-${index % 2 ? 'pool' : 'b'.repeat(64)}-Ab${String(index).padStart(4, '0')}`);
+  let listings = 0;
+  const processes = async () => {
+    listings++;
+    return [listed(0, 'launchd')];
+  };
+  const { removed } = await sweepClrDirectories(root, { bootedAt: 0, local: () => true, processes });
+  assert.deepEqual([removed.length, listings], [100, 1]);
+  assert.deepEqual(await fs.readdir(root), []);
+});
+
+test('the processes of this computer show a live user of a folder', async (t) => {
+  const { root, folder } = await cache(t);
+  const inUse = 'clr-pool-AbCd12';
+  await folder(inUse);
+  const child = spawn(process.execPath, ['-e', "console.log('up'); process.stdin.resume()", path.join(root, inUse)], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const exited = once(child, 'exit');
+  ownedFixture(t).add(() => child.kill('SIGKILL'));
+  await once(child.stdout, 'data');
+  const processes = async () => {
+    const all = await listProcesses();
+    const entry = all.find(({ pid }) => pid === child.pid);
+    assert.ok(Math.abs(entry.startedAt - Date.now()) < HOUR, 'its start time is read');
+    // Without the other programs of this computer.
+    return [entry];
+  };
+  const options = { bootedAt: 0, now: Date.now() + HOUR, local: () => true };
+  assert.deepEqual(await sweepClrDirectories(root, { ...options, processes }), { removed: [], held: [], kept: [] });
+  child.kill('SIGKILL');
+  await exited;
+  const gone = async () => (await listProcesses()).filter(({ pid }) => pid === child.pid);
+  assert.deepEqual((await sweepClrDirectories(root, { ...options, processes: gone })).removed, [inUse]);
+});
+
+test('Windows and ps listings are read', async () => {
+  const listing = (platform, stdout, status = 0) => listProcesses({ platform, run: async () => ({ status, stdout }) });
+  assert.deepEqual(
+    await listing(
+      'win32',
+      '4 1766318400000 System  \r\n88  node.exe C:\\Tools\\node.exe "C:\\Tools\\node.exe" serve\r\nnoise\r\n',
+    ),
+    [
+      { pid: 4, startedAt: 1766318400000, text: 'System' },
+      { pid: 88, startedAt: 0, text: 'node.exe C:\\Tools\\node.exe "C:\\Tools\\node.exe" serve' },
+    ],
+  );
+  const ps = '    7 Sun Dec 21 12:00:00 2025     node   node serve.mjs\n';
+  assert.deepEqual(await listing('linux', ps), [{ pid: 7, startedAt: 1766318400000, text: 'node   node serve.mjs' }]);
+  assert.equal(await listing('linux', ps, 1), null, 'a listing that failed names no process');
+  assert.equal(await listing('linux', ''), null);
+});
+
+test('a folder that Windows does not let go stays whole', async (t) => {
+  const { root, folder } = await cache(t);
+  await folder('clr-pool-AbCd12');
+  const rename = () => {
+    throw Object.assign(new Error('in use'), { code: 'EPERM' });
+  };
+  const options = { bootedAt: Date.now() + HOUR, local: () => true };
+  assert.deepEqual((await sweepClrDirectories(root, { ...options, rename })).held, ['clr-pool-AbCd12']);
+  assert.deepEqual(await fs.readdir(root), ['clr-pool-AbCd12'], 'without an owner record of this process');
+  assert.deepEqual((await sweepClrDirectories(root, options)).removed, ['clr-pool-AbCd12']);
   assert.deepEqual(await fs.readdir(root), []);
 });
 
@@ -277,3 +429,34 @@ for (const [name, host] of [
       assert.deepEqual(await folders(), []);
     },
   );
+
+test('a start names the folders of an older version that a live process may use', async (t) => {
+  const { root: dir } = await cache(t);
+  const root = path.join(dir, '.paqvilo', 'plugin-assemblies');
+  const prepared = path.join(root, `clr-${'b'.repeat(64)}-AbCd12`);
+  // The older version: a Node.js process that started before it made the folder.
+  await runningProcess(t);
+  await fs.mkdir(prepared, { recursive: true });
+  await fs.mkdir(path.join(dir, 'portal'));
+  await fs.writeFile(path.join(dir, 'portal', 'website.yml'), 'adx_websiteid: fixture\nadx_name: Invented site');
+  const app = await createSimulator({
+    sourceDir: path.join(dir, 'portal'),
+    stateFile: path.join(dir, 'state.json'),
+    projectRoot: dir,
+    port: 0,
+    watch: false,
+  });
+  ownedFixture(t).add(() => app.close());
+  // The sweep runs beside the start. The number of looks only bounds a failure.
+  let kept;
+  for (let look = 0; !kept && look < 400; look++) {
+    await delay(25);
+    const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+    kept = diagnostics.find((entry) => entry.code === 'PLUGIN_CLR_FOLDERS_KEPT');
+  }
+  assert.ok(kept, 'the kept folder is reported');
+  const { severity, folders, message } = kept;
+  assert.deepEqual([severity, folders], ['info', [prepared]]);
+  assert.ok(message.startsWith(`1 CLR folder(s) in ${root} do not name the process that made them.`), message);
+  assert.deepEqual(await fs.readdir(root), [path.basename(prepared)]);
+});

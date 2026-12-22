@@ -291,6 +291,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An SDK `EntityReference` with another table's name is accepted where the relationship has one possible target.
   `UpdateMultiple` works on rows that store `{ value, label }` choices.
 - The error of a FetchXML join that passes the local row limit names the link and the `FetchJoinRowLimit` setting.
+- A Web API call that names a platform message Mirage does not run there still answers 404. `OPERATION_NOT_SIMULATED` in the
+  diagnostics list names it once; a mistyped name has no entry.
 
 #### Plug-ins and flows
 
@@ -313,6 +315,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   pack. Preflight lists the grants each flow needs. An `execute` grant matches an action name with or without the
   `Microsoft.Dynamics.CRM.` prefix.
 - Saved background work runs after the next start is complete, so it is no longer lost or cancelled.
+- A start removes the CLR directories that ended runtimes left in `.paqvilo/plugin-assemblies`, also those of an older
+  Mirage. `PLUGIN_CLR_FOLDERS_KEPT` names the ones [a live process may still use](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).
 
 #### Checks and reports
 

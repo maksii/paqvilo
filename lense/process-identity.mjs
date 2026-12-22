@@ -163,11 +163,54 @@ function exitStatusOf(error) {
 /** execFile as a promise, with the fields of a spawnSync result that the identity reads use. */
 function runAsync(file, args, signal, env) {
   return new Promise((resolve) => {
-    const options = { encoding: 'utf8', windowsHide: true, signal, ...(env ? { env } : {}) };
+    // A listing of every process with its command line can be longer than the default limit (1 MiB).
+    const maxBuffer = 64 * 1024 * 1024;
+    const options = { encoding: 'utf8', windowsHide: true, signal, maxBuffer, ...(env ? { env } : {}) };
     execFile(file, args, options, (error, stdout) => {
       resolve({ status: exitStatusOf(error), stdout: stdout ?? '' });
     });
   });
+}
+
+// ---- the running processes
+
+// Without double quotes: they would need escaping on a Windows command line.
+const WINDOWS_LISTING =
+  'Get-CimInstance Win32_Process | ForEach-Object { ' +
+  "$at = if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { '' }; " +
+  String.raw`$text = ($_.Name, $_.ExecutablePath, $_.CommandLine -join ' ') -replace '\s+', ' '; ` +
+  "$_.ProcessId, $at, $text -join ' ' }";
+const LISTED = {
+  windows: /^(\d+) (\d*) (.*)$/,
+  // `lstart` has 24 characters in the C locale.
+  posix: /^ *(\d+) (.{24}) (.*)$/,
+};
+
+/** The processes in a listing: `startedAt` in ms, 0 when it is not known, and `text`, the program and its command line. */
+function parseProcesses(stdout, windows) {
+  return stdout
+    .split(/\r?\n/)
+    .map((line) => (windows ? LISTED.windows : LISTED.posix).exec(line))
+    .filter(Boolean)
+    .map(([, pid, started, text]) => ({
+      pid: Number(pid),
+      startedAt: (windows ? Number(started) : Date.parse(`${started} UTC`)) || 0,
+      text: text.trim(),
+    }));
+}
+
+/**
+ * Every process the operating system lists, in one read, or null when the listing failed. The command lines may hold
+ * secrets: compare them, never log or report them.
+ * `run` answers `{ status, stdout }` for a program and its arguments.
+ */
+export async function listProcesses({ platform = process.platform, run = runAsync } = {}) {
+  const windows = platform === 'win32';
+  const read = windows
+    ? await run(WINDOWS_SHELL, [...WINDOWS_SHELL_ARGUMENTS, WINDOWS_LISTING])
+    : await run(PS, ['axww', '-o', 'pid=,lstart=,ucomm=,args='], undefined, psEnvironment());
+  const listed = read.status === 0 ? parseProcesses(read.stdout, windows) : [];
+  return listed.length ? listed : null;
 }
 
 // ---- start tokens (Windows)

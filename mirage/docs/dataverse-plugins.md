@@ -608,8 +608,23 @@ re-checks the prepared files' hashes.
 
 A stop removes the directories of its runtime. A killed runtime leaves them, and the next start removes them. An
 `owner-<tag>.json` file beside them records the host, PID and start time of their process, so the directories of a running
-one stay. A directory of an older Mirage has no such record. It is removed once it is a week old and older than the last
-start of the computer.
+one stay.
+
+A directory of an older Mirage has no such record. The next start removes it when no live process can use it:
+
+- It is older than the last start of the computer.
+- It is a `clr-pool-` or `clr-run-` directory older than ten minutes, and no process has its name in its command line.
+- No Node.js process that runs now started before the directory was made.
+
+Otherwise it stays, and `PLUGIN_CLR_FOLDERS_KEPT` in the diagnostics list gives its path and the process numbers. A prepared
+directory (`clr-<hash>-`) often stays while another Node.js program runs that is older. It goes at a start after that program
+ended or the computer restarted. When no older Mirage runs, you can delete it yourself.
+
+A running virtual machine that is older than the directory (Docker Desktop, WSL) counts as a possible user, because its
+processes are not visible. On Windows that holds only for a directory made in WSL or a container.
+
+In a container, in WSL and on a network share, a directory without a record is removed once it is a week old and older than
+the last start of the system.
 
 `Microsoft.Xrm.Sdk.dll` is found through `PAQVILO_XRM_SDK` (a path; a missing file fails rather than falling back), then
 the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet packages folder (`NUGET_PACKAGES`, else
