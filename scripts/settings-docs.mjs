@@ -10,8 +10,13 @@ import { MIRAGE_SETTINGS } from '../mirage/lib/config-keys.mjs';
 const GUIDE = fileURLToPath(new URL('../docs/configuration.md', import.meta.url));
 const BEGIN = /<!-- settings-table\b[^\n]*-->/;
 const END = '<!-- /settings-table -->';
-// A Purpose cell may hold escaped pipes, so it runs to the last pipe of the line.
-const ROW = /^\|\s*`(\w+)`\s*\|[^|\n]*\|\s*(.*?)\s*\|\s*$/gm;
+const ROW_START = /^\| *`(\w+)` *\|[^|]*\|/;
+
+/** The setting and Purpose of a table line. The Purpose may hold escaped pipes, so it runs to the last pipe. */
+function rowOf(line) {
+  const start = ROW_START.exec(line);
+  return start ? [[start[1], line.slice(start[0].length, line.lastIndexOf('|')).trim()]] : [];
+}
 
 /** The purpose of a setting the guide does not list yet: its registry line, safe inside a table cell. */
 const registryPurpose = ({ doc }) => doc.replaceAll('|', String.raw`\|`).replaceAll('<', '&lt;');
@@ -22,7 +27,7 @@ export async function withSettingsTable(text, settings = MIRAGE_SETTINGS) {
   const end = text.indexOf(END);
   if (!begin || end < begin.index) throw new Error('The configuration guide has no settings table markers.');
   const start = begin.index + begin[0].length;
-  const written = new Map([...text.slice(start, end).matchAll(ROW)].map(([, key, purpose]) => [key, purpose]));
+  const written = new Map(text.slice(start, end).split(/\r?\n/).flatMap(rowOf));
   const table = [
     '| Setting | Scopes | Purpose |',
     '| --- | --- | --- |',
