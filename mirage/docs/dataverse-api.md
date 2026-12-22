@@ -274,6 +274,7 @@ mask, but the table privilege is still required. `GrantAccess` and `ModifyAccess
 an `organization` principal answers 400 `0x80040203` ("Invalid argument."). `RetrievePrincipalAccess` reports shared and
 role rights together and takes the target as a reference, not an entity:
 `systemusers(<id>)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t={"@odata.id":"widgets(<guid>)"}`.
+An empty record id answers 400 `0x80040203` ("objectId=Guid.Empty for entity=widget"), an unknown one 404 `0x80040217`.
 Cascading shares are described under [cascade](dataverse-contract-modules.md#cascade).
 
 ## Request handling
@@ -540,7 +541,9 @@ answers a SOAP fault (HTTP 500):
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
   (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way. The
   `ExecuteResult` of a generic request names no type, as recorded, so the SDK reads it as an `OrganizationResponse`. A
-  typed request gets its typed response.
+  typed request gets its typed response. The same holds for each response in `ExecuteMultiple` and `ExecuteTransaction`.
+- A failing request in `ExecuteTransaction` answers HTTP 500 with an `ExecuteTransactionFault`. In `ExecuteMultiple` the
+  fault is in its item, and `IsFaulted` is true.
 
 ### Metadata writes
 

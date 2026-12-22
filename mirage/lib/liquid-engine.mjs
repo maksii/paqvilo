@@ -176,24 +176,17 @@ export class LiquidHash {
     for (const [key, value] of this.map.values()) yield [key, value];
   }
   [Symbol.iterator]() {
-    // Without accessors (request.params) the first pair has no JSON either; what the later ones print was not recorded.
-    const silent = !this.numericPairLookup && !this.namedPairLookup;
     return [...this.map.values()]
-      .map(
-        ([key, value], index) =>
-          new KeyValuePair(key, value, this.numericPairLookup, this.namedPairLookup, silent && index === 0),
-      )
+      .map(([key, value]) => new KeyValuePair(key, value, this.numericPairLookup, this.namedPairLookup))
       [Symbol.iterator]();
   }
 }
-export class KeyValuePair {
-  constructor(key, value, numericLookup = true, namedLookup = true, silent = false) {
+class KeyValuePair {
+  constructor(key, value, numericLookup = true, namedLookup = true) {
     this.key = key;
     this.value = value;
     Object.defineProperty(this, 'numericLookup', { value: numericLookup });
     Object.defineProperty(this, 'namedLookup', { value: namedLookup });
-    /** Whether the json filter prints nothing for it. */
-    Object.defineProperty(this, 'silent', { value: silent });
   }
 }
 /** Base class for drops (DotLiquid Drop: property access, renders empty, not enumerable). */
@@ -600,7 +593,6 @@ export class Variable {
     context.variableFragments ??= new WeakMap();
     context.variableFragments.set(this, fragment);
     if (!this.filters.length) return read;
-    const previous = context.encodedFilterSource;
     // filterInput: the fragment of the value a filter receives (the variable's origin, then a filter's own output
     // fragment); a filter that renders it (liquid) leaves its output fragment in filterOutput.
     let input = fragment;
@@ -615,7 +607,6 @@ export class Variable {
         for (const arg of filter.args) args.push(await context.read(arg));
         const fragment = input;
         context.filterOutput = null;
-        context.encodedFilterSource = chain.unquotedJson;
         await chain.apply(filter.name, args, {
           known: context.engine.filters.has(filter.name),
           invoke: (value, values) => {
@@ -626,7 +617,6 @@ export class Variable {
         input = context.filterOutput && context.filterOutput.text === chain.value ? context.filterOutput : null;
       }
     } finally {
-      context.encodedFilterSource = previous;
       context.filterInput = null;
       context.filterOutput = null;
     }

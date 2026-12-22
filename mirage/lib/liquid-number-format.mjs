@@ -1,6 +1,7 @@
-// decimal.ToString(format, culture) of the .NET Framework, for the Liquid filters that take a culture (currency, format,
-// decimals, max_decimals). The culture data is the recording that the plug-in host also applies
-// (clr-sandbox-cultures.json, .NET Framework 4.8). It was recorded in the plug-in sandbox, not on a portal.
+// decimal.ToString(format, culture) of the .NET Framework, for the Liquid filters that take a culture (format, decimals,
+// max_decimals). The culture data is the recording that the plug-in host also applies (clr-sandbox-cultures.json, .NET
+// Framework 4.8). A portal wrote the same for P and C in de-DE and fr-FR, and en-US without the space before the percent
+// sign that the plug-in sandbox writes (recorded 2026-12-22); other cultures were not recorded on a portal.
 import { readFileSync } from 'node:fs';
 import { LiquidError, NetDecimal } from './liquid-dotnet.mjs';
 
@@ -14,7 +15,7 @@ const EN_US = Object.freeze({
   perMilleSymbol: '‰',
   number: { digits: 2, decimal: '.', group: ',', sizes: [3], negative: 1 },
   currency: { digits: 2, decimal: '.', group: ',', sizes: [3], negative: 0, positive: 0, symbol: '$' },
-  percent: { digits: 2, decimal: '.', group: ',', sizes: [3], negative: 0, positive: 0, symbol: '%' },
+  percent: { digits: 2, decimal: '.', group: ',', sizes: [3], negative: 1, positive: 1, symbol: '%' },
 });
 // Cultures the portal has resources for that the recording lacks: the numbers of their successors.
 const SUCCESSORS = new Map([
@@ -68,7 +69,7 @@ export function numberCulture(name) {
     // An unknown name is not kept: a page can compute any number of them.
     if (!culture)
       throw new LiquidError(
-        `Culture is not supported.\r\nParameter name: name\r\nActual value was ${name}.`,
+        `Culture is not supported.\r\nParameter name: name\r\n${name} is an invalid culture identifier.`,
         'System.Globalization.CultureNotFoundException',
       );
     cultures.set(key, culture);
@@ -376,3 +377,7 @@ export function formatNetNumber(value, format, culture = EN_US) {
   if (!standard) return customText(decimal, format, culture);
   return standardText(decimal, standard[1], standard[2] === '' ? null : Number(standard[2]), culture);
 }
+
+/** An amount as the en-US currency format writes it, with another currency symbol. */
+export const formatEnglishCurrency = (value, symbol) =>
+  formatNetNumber(value, 'C', { ...EN_US, currency: { ...EN_US.currency, symbol } });

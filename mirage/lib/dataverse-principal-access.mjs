@@ -11,16 +11,24 @@ import {
   sharedMaskOf,
 } from './plugin-platform-messages.mjs';
 
+const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
+
+/** The answer to a Target with an empty id, over the Web API and SOAP (recorded 2026-12-22). */
+export const emptyTarget = (logical) =>
+  new DataError(`objectId=Guid.Empty for entity=${logical}`, 400, 'InvalidRequest', {
+    innerCode: '0x80040203',
+    httpStatus: 400,
+  });
+
 function missingRow(logical, rowId) {
-  // The platform's own account and contact services name their table by its schema name (live open30 call.026).
+  // The platform's own account and contact services name their table by its schema name (live open30 call.026); a custom
+  // table is named by its logical name (recorded 2026-12-22).
   const own = { account: 'Account', contact: 'Contact' }[logical];
-  return own
-    ? new DataError(`Entity '${own}' With Id = ${rowId} Does Not Exist`, 404, 'NotFound', {
-        innerCode: '0x80040217',
-        httpStatus: 404,
-        service: `Microsoft.Crm.Common.ObjectModel.${own}Service`,
-      })
-    : new DataError(`${logical} With Id = ${rowId} Does Not Exist`, 404, 'NotFound', { id: rowId });
+  return new DataError(`Entity '${own ?? logical}' With Id = ${rowId} Does Not Exist`, 404, 'NotFound', {
+    innerCode: '0x80040217',
+    httpStatus: 404,
+    ...(own ? { service: `Microsoft.Crm.Common.ObjectModel.${own}Service` } : {}),
+  });
 }
 
 function accessOf({ store, principals }, { subjectTable, subjectId, context, logical }, row) {
@@ -51,6 +59,7 @@ export async function retrievePrincipalAccess(services, request) {
     logical === 'systemuser'
   )
     throw unsupportedTable('RetrievePrincipalAccess', logical);
+  if (rowId === EMPTY_GUID) throw emptyTarget(logical);
   // No Retrieve pipeline runs before RetrievePrincipalAccess (recorded native webApiNamed).
   const row = store.get(logical, rowId, context.identity, { skipPluginRead: true });
   if (!row) throw missingRow(logical, rowId);

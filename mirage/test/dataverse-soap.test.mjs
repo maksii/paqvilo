@@ -926,7 +926,7 @@ test('ExecuteTransaction answers an OrganizationResponseCollection of its item r
   );
   assert.equal(res.status, 200, res.body);
   assert.match(res.body, /<b:value i:type="o:OrganizationResponseCollection">/);
-  assert.equal([...res.body.matchAll(/<a:OrganizationResponse i:type="a:CreateResponse">/g)].length, 2);
+  assert.equal([...res.body.matchAll(/<o:OrganizationResponse i:type="a:CreateResponse">/g)].length, 2);
   assert.equal(t.store.state.tables.widget.length, 2);
 });
 
@@ -1763,7 +1763,7 @@ for (const prefix of ['l', 'o']) {
       const items =
         name === 'ExecuteMultiple'
           ? /<l:ExecuteMultipleResponseItem>/g
-          : /<a:OrganizationResponse i:type="a:CreateResponse">/g;
+          : /<o:OrganizationResponse i:type="a:CreateResponse">/g;
       assert.equal(res.body.match(items).length, 2);
     });
   }

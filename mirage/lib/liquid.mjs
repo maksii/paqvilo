@@ -2017,6 +2017,7 @@ export function createPortalRenderer(
   options = {},
 ) {
   assertKnownOptions('createPortalRenderer(portal, options)', options, [
+    'baseCurrencySymbol',
     'clock',
     'codeCatalogue',
     'entity',
@@ -2165,6 +2166,7 @@ export function createPortalRenderer(
   }
   const filterHost = {
     clock,
+    baseCurrencySymbol: options.baseCurrencySymbol,
     decimalStringMultiply: (options.observed ?? portal.observed)?.liquidDecimalStringMultiply,
     timesDispatch: (options.observed ?? portal.observed)?.liquidTimesDispatch,
     filterErrors: (options.observed ?? portal.observed)?.liquidFilterErrors,

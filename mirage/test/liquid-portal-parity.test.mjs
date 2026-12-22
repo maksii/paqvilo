@@ -547,73 +547,49 @@ test('unknown filters return their input unchanged and are reported', async (t) 
   );
 });
 
-test('json writes request values verbatim and serialises other values like the local filter contract', async (t) => {
+// @test-kind observation: recorded on Power Pages, 2026-11-08 (two equal runs) and 2026-12-22: Power Pages does not have the filter, so every input comes back unchanged and nil prints nothing
+test('json hands on its input, whatever it is', async (t) => {
   const render = plain();
   const { render: page } = await setup(t);
+  const row = { name: 'a"b;a&b', code: 'P1', none: null };
+  for (const [source, expected] of [
+    ["{{ 'abc' | json }}", 'abc'],
+    ["{% assign v = 'abc' %}{{ v | json }}", 'abc'],
+    ["{{ 'a<i>&' | json }}", 'a<i>&'],
+    ["{{ 'a' | append: 'b' | json }}", 'ab'],
+    ["{{ 'abc' | upcase | json }}", 'ABC'],
+    ['{% capture c %}abc{% endcapture %}{{ c | json }}', 'abc'],
+    ['{{ 5 | json }}|{{ 1.5 | json }}', '5|1.5'],
+    ['{% assign v = true %}{{ v | json }}|{{ false | json }}', 'true|false'],
+    ['[{{ missing | json }}]|[{{ nil | json }}]', '[]|[]'],
+    ["{% assign s = 'a,b' | split: ',' %}{{ s | json }}|{{ s[0] | json }}|{{ s | json | join: ',' }}", 'ab|a|a,b'],
+    ['{{ row.name | json }}|{% assign v = row.name %}{{ v | json }}', 'a"b;a&b|a"b;a&b'],
+    ["{{ row.code | append: 'x' | json }}|[{{ row.none | json }}]", 'P1x|[]'],
+    ["{{ 'a' | json: 1 }}", 'a'],
+    ['[{{ space | json }}]', '[ \r\n\t]'],
+  ])
+    assert.equal(await render(source, { row, space: ' \r\n\t' }), expected, source);
   const echo = async (value) =>
-    (
-      await page(
-        "{{ request.params['page'] | default: 1 | json }}",
-        {},
-        value === undefined ? '/child/' : `/child/?page=${encodeURIComponent(value)}`,
-      )
-    ).html;
-  const inputs = ['-', ' - ', ' ', '"-"', '"" ""', '1.50', '[]', 'true'];
-  const outputs = [];
-  for (const input of inputs) outputs.push(await echo(input));
-  assert.deepEqual(outputs, ['-', ' - ', ' ', '&quot;-&quot;', '&quot;&quot; &quot;&quot;', '1.50', '[]', 'true']);
-  assert.deepEqual([await echo('01'), await echo('1'), await echo(undefined)], ['01', '1', '1']);
-  const reports = [
-    '{%- capture info -%}',
-    '  {%- if id -%}',
-    '    {% for item in items %}',
-    '      {%- if item.id == id -%}',
-    '        {{ item.info }}',
-    '      {%- endif -%}',
-    '    {% endfor %}',
-    '  {%- endif -%}',
-    '{%- endcapture -%}',
-    "const headerHtml = {{ info | default: '' | json  }};",
-  ].join('\r\n');
-  assert.equal(
-    await render(reports, {
-      id: '00000000-0000-0000-0000-000000000000',
-      items: [
-        { id: 'a', info: 'x' },
-        { id: 'b', info: 'y' },
-      ],
-    }),
-    'const headerHtml = "";',
+    (await page("{{ request.params['page'] | default: 1 | json }}", {}, `/child/?page=${encodeURIComponent(value)}`))
+      .html;
+  assert.deepEqual(
+    [await echo(' - '), await echo('"-"'), await echo('1.50'), await echo('01')],
+    [' - ', '&quot;-&quot;', '1.50', '01'],
   );
-  assert.equal(
-    await render("const headerHtml = {{ info | default: '' | json }};", { info: '    " "\r\n' }),
-    'const headerHtml = "" "";',
-  );
-  assert.equal(await render('{{ info | json }}', { info: '        `a\n\t"b"\n`\r\n' }), '"`a\n\t"b"\n`"');
-  assert.equal(
-    await render('[{{ s | json }}]|[{{ e | json }}]|[{{ q | json }}]', { s: ' \r\n\t', e: '', q: ' a"b ' }),
-    '[""]|[""]|["a"b"]',
-  );
-  // Booleans, numbers, nil, arrays and hashes keep the Json.NET-style serialisation; a DateTime input writes its plain
-  // output (observed hosted: liquid-json-datetime.test.mjs), one inside a hash stays an ISO date.
-  assert.equal(
-    await render('{{ t | json }}|{{ f | json }}|{{ nil | json }}|{{ 1.5 | json }}', { t: true, f: false }),
-    'true|false|null|1.5',
-  );
-  assert.equal(
-    await render('{{ list | json }}|{{ hash | json }}|{{ d | json }}', {
-      list: [1, 'a', null],
-      hash: { a: 1, b: [true], d: new Date(Date.UTC(2024, 4, 7, 7, 20, 46)) },
-      d: new Date(Date.UTC(2024, 4, 7, 7, 20, 46)),
-    }),
-    '[1,"a",null]|{"a":1,"b":[true],"d":"2024-05-07T07:20:46Z"}|5/7/2024 7:20:46 AM',
-  );
-  const loop = { name: 'x' };
-  loop.self = loop;
-  assert.equal(
-    await render('{{ v | json }}', { v: loop }),
-    "Liquid error: Self referencing loop detected for property 'self'.",
-  );
+});
+
+// @test-kind contract: the replacement the guide gives for templates that built JSON with the filter
+test('a template writes the quotation marks and escapes of a JSON text itself', async () => {
+  const source = String.raw`{% if v %}"{{ v | replace: '\\', '\\' | replace: '"', '\"' }}"{% else %}null{% endif %}`;
+  for (const v of ['a"b\\c', 'plain', null]) assert.equal(await plain()(source, { v }), JSON.stringify(v));
+});
+
+// @test-kind observation: recorded on a hosted site, 2026-11-08, two equal runs: a script value built from an empty capture gets no quotation marks
+test('json adds no quotation marks to an empty script value', async () => {
+  const source =
+    "{%- capture info -%}\r\n{% if id %}x{% endif %}\r\n{%- endcapture -%}const a = {{ info | default: '' | json }};";
+  const text = await plain()(source);
+  assert.match(text, /^const a = \s*;$/);
 });
 
 test('split follows DotLiquid StandardFilters.Split', async () => {
@@ -661,8 +637,7 @@ test('filter arguments follow the Strainer: a missing parameter without a defaul
     await render("{{ false | default: 'bar', allow_false: true }}"),
     'Liquid error: Parameter count mismatch.',
   );
-  // An Adxstudio overload with another parameter count is added next to DotLiquid's
-  // currency(input, languageTag = null); one argument selects the widest, which needs a record.
+  // currency(value, record, attribute, format = null): recorded, the first missing parameter is named.
   assert.equal(
     await render('{{ 5 | currency }}'),
     "Liquid syntax error: Error - Filter 'currency' does not have a default value for 'record' and no value was supplied",
@@ -672,17 +647,17 @@ test('filter arguments follow the Strainer: a missing parameter without a defaul
     await render(
       "{{ 'hello world' | truncate }}|{{ 5.6 | round }}|{{ 'a' | json: 1 }}|{{ 'a' | missing_filter: 1, 2 }}",
     ),
-    'hello world|6|"a"|a',
+    'hello world|6|a|a',
   );
 });
 
 test('the Strainer signature table covers the filter catalogue', () => {
   const catalogue = Object.keys(createFilters({}));
-  // json and html_safe_escape are Power Pages filters without a published signature.
-  assert.deepEqual(catalogue.filter((name) => !Object.hasOwn(FILTER_SIGNATURES, name)).sort(), [
-    'html_safe_escape',
-    'json',
-  ]);
+  // html_safe_escape is a Power Pages filter without a published signature.
+  assert.deepEqual(
+    catalogue.filter((name) => !Object.hasOwn(FILTER_SIGNATURES, name)),
+    ['html_safe_escape'],
+  );
   assert.deepEqual(
     Object.keys(FILTER_SIGNATURES).filter((name) => !catalogue.includes(name)),
     [],
@@ -1150,7 +1125,7 @@ test('Liquid inventory counts tags, filters and objects and classifies support',
   assert.equal(status(report.tags, 'for'), 'supported');
   assert.equal(status(report.tags, 'endfor'), 'structural');
   assert.equal(status(report.filters, 'escape'), 'supported');
-  assert.equal(status(report.filters, 'json'), 'supported');
+  assert.equal(status(report.filters, 'json'), 'unknown');
   assert.equal(status(report.filters, 'nosuch'), 'unknown');
   assert.equal(status(report.objects, 'request'), 'global');
   assert.equal(status(report.objects, 'forloop'), 'contextual');
@@ -1755,7 +1730,7 @@ test('request.params carries cookies below form and query values and never the r
     'page-templates/Main.pagetemplate.yml': 'adx_pagetemplateid: main\nadx_webtemplateid: main',
     'web-templates/Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
     'web-templates/Main.webtemplate.source.html':
-      '<p id="theme">{{ request.params.theme }}</p><p id="color">{{ request.params["color"] }}</p>{% assign all = request.params | json %}{{ all | escape }}',
+      '<p id="theme">{{ request.params.theme }}</p><p id="color">{{ request.params["color"] }}</p>{% capture all %}{{ request.params | json }}{% endcapture %}{{ all | escape }}',
   };
   for (const [name, body] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
@@ -1781,14 +1756,14 @@ test('request.params carries cookies below form and query values and never the r
   const page = await (await fetch(`${app.url}/?theme=light`, { headers: { cookie } })).text();
   assert.match(page, /<p id="theme">light<\/p>/);
   assert.match(page, /<p id="color">blue<\/p>/);
-  assert.match(page, /\{&quot;theme&quot;:&quot;light&quot;\}/, 'the collection holds the query value and no cookie');
-  assert.doesNotMatch(page, /&quot;theme&quot;:&quot;dark&quot;/);
+  assert.match(page, /\[theme, light\]/, 'the collection holds the query value and no cookie');
+  assert.doesNotMatch(page, /\[theme, dark\]|\[color/);
   for (const secret of [
     sessionName,
     'session-secret-7f3a',
     visitorName,
     visitor,
-    '&quot;__RequestVerificationToken&quot;',
+    '[__RequestVerificationToken',
     'antiforgery-secret-91c2',
     '-request-binding-',
     'binding-fixture-',
@@ -1796,39 +1771,6 @@ test('request.params carries cookies below form and query values and never the r
   ]) {
     assert.equal(page.includes(secret), false, `request.params exposed ${secret}`);
   }
-});
-
-// @test-kind unproven: the culture data is the .NET Framework recording of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json), not a recorded portal case.
-test('currency formats in the culture of its language argument and refuses a culture with no resources', () => {
-  const { currency } = createFilters({});
-  assert.equal(currency(10), '$10.00');
-  assert.equal(currency(10, 'en-US'), '$10.00');
-  assert.equal(currency(1234.5, 'de-DE').replaceAll(' ', ' '), '1.234,50 €');
-  assert.throws(
-    () => currency(10, 'xx-XX'),
-    (error) =>
-      error.netType === 'System.Globalization.CultureNotFoundException' &&
-      error.message.startsWith('Culture is not supported.'),
-  );
-});
-
-// @test-kind contract: en-US and the tag-less currency path give the same .NET en-US string for a negative amount.
-test('currency with en-US matches the tag-less path for a negative amount', () => {
-  const { currency } = createFilters({});
-  assert.equal(currency(-12.5, ''), '($12.50)');
-  assert.equal(currency(-12.5, 'en-US'), currency(-12.5, ''));
-});
-
-// @test-kind unproven: the recorded .NET Framework data of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json) has pattern 8 (-n $) with an ordinary space for de-DE; no portal recording covers it.
-test('de-DE negative currency puts the symbol after the number, with a space', () => {
-  const { currency } = createFilters({});
-  assert.equal(currency(-12.5, 'de-DE'), '-12,50 €');
-});
-
-// @test-kind unproven: the recorded .NET Framework data of the plug-in sandbox (mirage/lib/clr-sandbox-cultures.json) has a no-break space as the fr-FR group separator and an ordinary space before the symbol; no portal recording covers it.
-test('fr-FR negative currency puts the symbol after the number, with a space', () => {
-  const { currency } = createFilters({});
-  assert.equal(currency(-1234.5, 'fr-FR'), `-1${String.fromCharCode(0xa0)}234,50 €`);
 });
 
 // ---- Multi-select columns on the Liquid paths, and attribute_type names

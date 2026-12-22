@@ -10,7 +10,7 @@
 // mismatches raise the .NET exception that renders as "Liquid error: ...".
 import sanitize from 'sanitize-html';
 import { parseFragment, serializeOuter } from 'parse5';
-import { formatNetNumber, numberCulture } from './liquid-number-format.mjs';
+import { formatEnglishCurrency, formatNetNumber, numberCulture } from './liquid-number-format.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
@@ -44,16 +44,7 @@ import {
   safeTypeInsensitiveEqual,
   numberToNetString,
 } from './liquid-dotnet.mjs';
-import {
-  LiquidHash,
-  KeyValuePair,
-  LiquidDrop,
-  isEnumerable,
-  toList,
-  formatItem,
-  isPlainObject,
-  ownKey,
-} from './liquid-engine.mjs';
+import { LiquidHash, LiquidDrop, isEnumerable, toList, formatItem, isPlainObject, ownKey } from './liquid-engine.mjs';
 
 // ---- Strainer signatures
 /**
@@ -65,7 +56,9 @@ import {
  * (Strainer.Extend) and otherwise adds its overloads. One string per overload, in Strainer order:
  * `@context` is a Context parameter, `?` marks a parameter with a default value, and the first
  * other parameter is the filter input. LiquidContext.invokeFilter applies Strainer.Invoke's
- * argument-count rules with them; filters without an entry (json, html_safe_escape) are not checked.
+ * argument-count rules with them; filters without an entry (html_safe_escape) are not checked.
+ *
+ * Power Pages has no `json` filter: every recorded input comes back unchanged (2026-11-08 and 2026-12-22).
  */
 export const FILTER_SIGNATURES = Object.freeze({
   abs: ['@context, input'],
@@ -87,7 +80,8 @@ export const FILTER_SIGNATURES = Object.freeze({
   ceil: ['value'],
   compact: ['input'],
   concat: ['first, second'],
-  currency: ['@context, input, languageTag?', '@context, value, record, attribute, format?'],
+  // Recorded 2026-11-08 and 2026-12-22: no overload takes a culture alone.
+  currency: ['@context, value, record, attribute, format?'],
   current_sort: ['sortExpression, attribute'],
   date: ['@context, input, format'],
   date_add_days: ['date, value'],
@@ -188,7 +182,6 @@ export function createFilterSignatures(host = {}) {
   return host.filterRegistration === 'observed'
     ? {
         ...FILTER_SIGNATURES,
-        currency: ['@context, value, record, attribute, format?'],
         // Recorded natively (power-pages-recorded-20261111 wrong-arg-count-slice; followup slice-no-argument):
         // the missing parameter of slice is reported as 'start'.
         slice: ['@context, input, start, length?'],
@@ -641,69 +634,6 @@ function htmlVoidSerialization(markup) {
   return markup;
 }
 
-// ---- json output contract:
-// - a value from a user or request root (the values the platform HTML-encodes on output) passes
-//   through verbatim: untrimmed, unquoted, unescaped ('-', ' - ', '"-"', '[]', 'true', '1.50', '01');
-//   the output is then HTML-encoded like other request output;
-// - other strings lose their surrounding whitespace and are wrapped in double quotes without any
-//   escaping: a capture holding only the line breaks DotLiquid20 whitespace control leaves renders
-//   "", a stored " " renders "", and a multi-line text keeps its inner double quotes, raw newlines
-//   and tabs (no backslash);
-// - a DateTime input is written as its plain output text, unquoted ("8/27/2025 12:00:00 AM", as
-//   `{{ value }}` writes it): a hosted web template's `"{{ row.<DateTime column> | json }}"` rendered that
-//   text inside its own quotes (signed in, en-US);
-// - other values are written like Json.NET defaults: nil as null, booleans and numbers as JSON, nested
-//   arrays and objects (a DateTime inside them as an ISO date, not observed hosted); a self-referencing
-//   graph raises Json.NET's loop error.
-// Json.NET also escapes NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR.
-const JSON_EXTRA_ESCAPES = new RegExp(`[${String.fromCodePoint(0x85, 0x2028, 0x2029)}]`, 'g');
-const jsonString = (text) =>
-  JSON.stringify(text).replace(
-    JSON_EXTRA_ESCAPES,
-    (char) => String.raw`\u${char.codePointAt(0).toString(16).padStart(4, '0')}`,
-  );
-function jsonDate(date) {
-  const iso = date.toISOString();
-  return iso.endsWith('.000Z') ? `${iso.slice(0, -5)}Z` : iso;
-}
-function jsonSerialize(value, seen, property = null) {
-  if (value == null) return 'null';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (isNumber(value)) return numberToNetString(value);
-  if (isDate(value)) return jsonString(jsonDate(value));
-  if (typeof value === 'string') return jsonString(value);
-  if (typeof value !== 'object') return 'null';
-  if (seen.has(value)) {
-    const propertyMessage = property ? " for property '" + property + "'" : '';
-    throw new LiquidError(
-      'Self referencing loop detected' + propertyMessage + '.',
-      'Newtonsoft.Json.JsonSerializationException',
-    );
-  }
-  seen.add(value);
-  try {
-    return serializeComplexValue(value, seen);
-  } finally {
-    seen.delete(value);
-  }
-}
-function serializeComplexValue(value, seen) {
-  if (Array.isArray(value)) return `[${value.map((item) => jsonSerialize(item, seen)).join(',')}]`;
-  if (value instanceof KeyValuePair)
-    return `{"Key":${jsonString(String(value.key))},"Value":${jsonSerialize(value.value, seen, 'Value')}}`;
-  let entries;
-  if (value instanceof LiquidHash) entries = [...value.entries()];
-  else if (value instanceof LiquidDrop) entries = [];
-  else
-    entries = Object.entries(value).filter(
-      ([key, item]) => !key.startsWith('__') && typeof item !== 'function' && item !== undefined,
-    );
-  const serializedEntries = entries
-    .map(([key, item]) => jsonString(String(key)) + ':' + jsonSerialize(item, seen, key))
-    .join(',');
-  return '{' + serializedEntries + '}';
-}
-
 function sliceString(input, start, len) {
   let s = start,
     l = len;
@@ -802,12 +732,6 @@ function validateObservedTimes(input, operand) {
 }
 
 /** `this` is the LiquidContext for every filter. */
-// Cultures the portal ships resources for (liquid-resx.mjs) whose currency the recorded culture data lacks.
-const UNRECORDED_CURRENCIES = new Map([
-  ['sr-cyrl-cs', 'CSD'],
-  ['sr-latn-cs', 'CSD'],
-]);
-
 /** The decimal a currency filter formats: a number, or a numeric string (dollar signs and spaces ignored); null otherwise. */
 function currencyAmount(input) {
   if (isNumber(input)) return NetDecimal.from(input);
@@ -818,14 +742,14 @@ function currencyAmount(input) {
   }
 }
 
-/** currency(value, tag): the currency format of the culture; an unknown culture is refused, whatever the value. */
+/**
+ * currency(value, record, attribute). What a portal prints for it was not recorded: the second value is read as a culture
+ * name, and a record is refused.
+ */
 function currencyInCulture(input, tag) {
   const culture = numberCulture(tag);
   const amount = currencyAmount(input);
   if (amount === null) return formatItem(input);
-  const unrecorded = UNRECORDED_CURRENCIES.get(tag.toLowerCase());
-  if (unrecorded)
-    return new Intl.NumberFormat(tag, { style: 'currency', currency: unrecorded }).format(amount.toFixedString());
   return formatNetNumber(amount, 'C', culture);
 }
 
@@ -1434,14 +1358,6 @@ export function createFilters(host = {}) {
       const s = asString(input);
       return s == null ? null : webUrlEncode(s);
     },
-    json(input) {
-      if (isDate(input)) return dateToNetString(input);
-      if (input instanceof KeyValuePair && input.silent) return '';
-      if (typeof input !== 'string') return jsonSerialize(input, new Set());
-      // Recorded for text of the request and the user, whatever made it (liquid-request-text.mjs).
-      if (this?.encodedFilterSource) return input;
-      return `"${input.trim()}"`;
-    },
     xml_escape: (input) => {
       const s = asString(input);
       return s == null ? null : securityElementEscape(s);
@@ -1475,7 +1391,8 @@ export function createFilters(host = {}) {
         );
       return roundDecimal(toNetDecimal(number ?? 0), asInt(decimals)).toFixedString();
     },
-    base_currency: (value) => formatNetNumber(toNetDecimal(value ?? 0), 'C'),
+    // Recorded 2026-12-22: the symbol of the organization's base currency in the en-US format, whatever the argument says.
+    base_currency: (value) => formatEnglishCurrency(toNetDecimal(value ?? 0), host.baseCurrencySymbol?.() ?? '$'),
 
     // ---- Adxstudio UrlFilters
     add_query(url, parameterName, value) {
@@ -1567,10 +1484,7 @@ export function createFilters(host = {}) {
       return options.length ? options : null;
     },
   };
-  if (host.filterRegistration === 'observed') {
-    delete filters.json;
-    delete filters.sort_natural;
-  }
+  if (host.filterRegistration === 'observed') delete filters.sort_natural;
   return filters;
 }
 function isConvertibleForNumber(value) {

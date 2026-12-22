@@ -161,6 +161,46 @@ test('q.xml writes the Parent permission of a joined table into its link, and th
   assert.equal(counted.n?.value ?? counted.n, 4);
 });
 
+const childCount = (inner = '') =>
+  `<fetch aggregate="true"><entity name="part"><attribute name="partid" aggregate="count" alias="n"/>${inner}</entity></fetch>`;
+const counts = (result) => result.entities.map((row) => row.n?.value ?? row.n);
+
+test('a visitor who owns no parent gets the same filter, no rows and zero counts', () => {
+  const store = withContact('parent');
+  store.state.tables.contact.push({ contactid: 'nobody' });
+  const nobody = { contactId: 'nobody', roles: ['Reader'] };
+  const filter = PARENT_FILTER.replace('"person"', '"nobody"');
+  for (const link of [parts, parts.replace(' alias', ' link-type="outer" alias')]) {
+    const result = store.fetchXml(query('', link), nobody, liquid);
+    assert.ok(linkOf(result.xml).endsWith(`>${filter}</link-entity>`), result.xml);
+    assert.equal(result.entities.length, 0, link);
+  }
+  const joinedCount = `<fetch aggregate="true"><entity name="widget"><attribute name="widgetid" aggregate="count" alias="n"/>${parts}</entity></fetch>`;
+  assert.deepEqual(counts(store.fetchXml(childCount(), nobody, liquid)), [0]);
+  assert.deepEqual(counts(store.fetchXml(joinedCount, nobody, liquid)), [0]);
+  const grouped = childCount('<attribute name="kind" groupby="true" alias="g"/>');
+  assert.deepEqual(store.fetchXml(grouped, nobody, liquid).entities, []);
+});
+
+test('a child table as the root of the query reaches its parent through an outer link at the end', () => {
+  const store = withContact('parent');
+  const xml = '<fetch><entity name="part"><attribute name="kind"/><order attribute="partid"/></entity></fetch>';
+  const result = store.fetchXml(xml, reader, liquid);
+  assert.equal(
+    result.xml.replaceAll(/>\s+</g, '><'),
+    '<fetch mapping="logical" count="5000" page="1" distinct="true"><entity name="part"><attribute name="kind" />' +
+      '<order attribute="partid" /><filter type="and"><filter type="or" hint="union">' +
+      '<condition entityname="generated_alias_widget_0" attribute="owner" operator="eq" value="person" /></filter></filter>' +
+      '<link-entity name="widget" from="widgetid" to="widgetref" alias="generated_alias_widget_0" link-type="outer" />' +
+      '</entity></fetch>',
+  );
+  assert.equal(store.previewPermissionFetchXml(xml, reader, liquid).xml, result.xml);
+  assert.deepEqual(
+    result.entities.map((row) => row.kind),
+    ['a', 'a', 'b', 'b'],
+  );
+});
+
 // @test-kind contract: only the recorded shape is written: a joined table under a Global permission and the portal Web API keep their link, and so does a visitor whose contact has no row, because the filter would hide rows the permissions allow
 test('the link of a joined table stays as written outside the recorded case', () => {
   for (const [permissions, lane] of [

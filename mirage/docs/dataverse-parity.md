@@ -179,8 +179,10 @@ gets three more changes, which `q.xml` shows:
 
 When a joined table has only Parent permissions that lead to a Contact permission, `q.xml` also shows that path as a filter
 in the join: a `link-type="any"` link to the parent table and an inner link to `contact`. The rows are the same without it.
+The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
 Mirage writes the filter when the visitor's contact row exists in the local data. Joined tables with other scopes were not
-recorded; their rows are checked, but `q.xml` does not show how.
+recorded; their rows are checked, but `q.xml` does not show how. When the child is the root table of the query, `q.xml` has
+a condition on `generated_alias_<parent>_0` in a filter with `hint="union"`, and an outer link to the parent at the end.
 
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
@@ -197,7 +199,7 @@ joined row.
 | `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
 | `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query           | Recorded 2026-12-22, two runs |
 | A join under Global, Contact and Parent permissions, with and without `distinct` | Recorded 2026-12-22, two runs |
-| The Parent permission of a joined table in `q.xml`                               | Recorded 2026-12-22           |
+| The Parent permission of a joined table or of the root table in `q.xml`          | Recorded 2026-12-22           |
 | A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 

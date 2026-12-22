@@ -23,8 +23,8 @@ function readPage(queries, idColumn, labelColumn) {
   const cases = Object.entries(queries)
     .map(([variant, query]) => `{% when '${variant}' %}${query}`)
     .join('');
-  const idOutput = `{{ row.${idColumn} | json }}`;
-  const labelOutput = labelColumn ? `,"label":{{ row['${labelColumn}'] | default: '' | json }}` : '';
+  const idOutput = `"{{ row.${idColumn} }}"`;
+  const labelOutput = labelColumn ? `,"label":"{{ row['${labelColumn}'] }}"` : '';
   return (
     `{% fetchxml records %}{% case request.params.variant %}${cases}{% endcase %}{% endfetchxml %}` +
     `[{% for row in records.results.entities %}{"id":${idOutput}${labelOutput}}{% unless forloop.last %},{% endunless %}{% endfor %}]`

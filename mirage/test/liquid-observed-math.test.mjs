@@ -198,8 +198,10 @@ test('observed filter registration preserves unknown-filter passthrough and requ
     "Liquid syntax error: Error - Filter 'currency' does not have a default value for 'record' and no value was supplied|Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied",
   );
   assert.equal(
-    await renderer().renderString("{{ '<b>x</b>' | json }}|{{ 1234.5 | currency: 'en-US' }}"),
-    '"<b>x</b>"|$1,234.50',
+    await renderer().renderString(
+      "{{ '<b>x</b>' | json }}|{{ 1234.5 | currency: 'en-US' }}|{{ 'a,B' | split: ',' | sort_natural | join: ',' }}",
+    ),
+    "<b>x</b>|Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied|a,B",
   );
 });
 

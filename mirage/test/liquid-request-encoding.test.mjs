@@ -479,9 +479,9 @@ test('no filter of an output prints the markup a visitor sent, except url_decode
 // @test-kind security: a page that prints every request value never shows a cookie, of the runtime or of any application on this machine, nor the server variables a hosted site adds; the hosted output is recorded and deliberately not followed.
 test('request.params as a whole holds no cookie, in any output', async (t) => {
   const forms = [
-    ['{{ request.params | json }}', '{"q":"a"}'],
-    ['{{ params | json }}', '{"q":"a"}'],
-    ['{% assign r = request.params %}{{ r | json }}', '{"q":"a"}'],
+    ['{{ request.params | json }}', '[q, a]'],
+    ['{{ params | json }}', '[q, a]'],
+    ['{% assign r = request.params %}{{ r | json }}', '[q, a]'],
     ['{% for p in request.params %}{{ p | json }}.{% endfor %}', '.'],
     ['{{ request.params | size }}', '1'],
     ['{% for p in request.params %}{{ p[0] }}{{ p }}.{% endfor %}', '.'],
@@ -527,6 +527,7 @@ test('url_decode in an output prints no markup from the address, a changed user 
   for (const head of [
     ...['url', 'path_and_query', 'query', 'raw_url', 'raw_url_encode'].map((name) => `request.${name}`),
     'user.name | strip',
+    'user.name | json',
     'user.tags.first',
     'params | json',
   ])
@@ -566,17 +567,16 @@ test('the first item of request.params prints nothing, as json too', async () =>
     assert.equal(await render(`{% for p in request.params limit: 1 %}({{ p${filter} }}){% endfor %}`), '()', filter);
 });
 
-// @test-kind security: the JSON of a later item of request.params was not recorded, so it stays encoded like that of the whole collection
-test('a later item of request.params prints encoded as json', async () => {
+// @test-kind security: a later item of request.params prints with json what it prints without it, and no markup
+test('a later item of request.params prints no markup as json', async () => {
   const renderer = createPortalRenderer(EMPTY_PORTAL, { observed: {} });
   const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ w: 'a&b', q: SENT })}`);
-  const item = `{&quot;Key&quot;:&quot;q&quot;,&quot;Value&quot;:&quot;\\${ONCE}|tail&quot;}`;
   for (const source of [
     '{% for p in request.params offset: 1 %}{{ p | json }}{% endfor %}',
     '{% for p in params offset: 1 %}{% capture c %}{{ p | json }}{% endcapture %}{{ c }}{% endfor %}',
     '{% for p in params offset: 1 %}{% assign j = p | json %}{{ j }}{% endfor %}',
   ])
-    assert.equal(await renderer.renderString(source, context), item, source);
+    assert.equal(await renderer.renderString(source, context), '', source);
 });
 
 // @test-kind security+observation: a visitor's text in a fetchxml body must not change the query; recorded live 2026-12-22, two equal runs, to be inserted as sent there are only a parameter as a filter argument, after an assign with a filter and as an include parameter, so every other form stays encoded
