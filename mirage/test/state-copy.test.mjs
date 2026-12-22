@@ -328,6 +328,30 @@ test('of two copies into one folder at once, one succeeds and keeps all of its d
   await Promise.all(Array.from({ length: 40 }, (_, index) => round(index)));
 });
 
+test(
+  'a copy leaves the process free while Windows protects the key file',
+  { skip: process.platform !== 'win32' && 'only Windows starts a program for it' },
+  async (t) => {
+    const dir = await folder(t);
+    const from = await plainState(path.join(dir, 'one'));
+    const programs = () => process.getActiveResourcesInfo().includes('ProcessWrap');
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+    // The first copy also starts the program that reads this process's start time, once; let it end.
+    await copyState(from, path.join(dir, 'first', 'a.json'));
+    while (programs()) await turn();
+    let copying = true,
+      seen = false;
+    const copied = copyState(from, path.join(dir, 'copy', 'a.json')).finally(() => (copying = false));
+    while (copying) {
+      seen ||= programs();
+      await turn();
+    }
+    await copied;
+    assert.ok(seen, 'this process ran while the program protected the key');
+    assert.equal(await fs.readFile(path.join(dir, 'copy', 'mirage-vault.key'), 'utf8'), 'key of one');
+  },
+);
+
 test('the copy after a killed one leaves the data of a state that came into the folder since', async (t) => {
   const dir = await folder(t);
   const stateFile = await plainState(path.join(dir, 'one'));
