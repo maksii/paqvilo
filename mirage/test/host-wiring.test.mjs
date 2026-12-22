@@ -199,7 +199,6 @@ const PORTAL_ONLY = [
   '/live',
   '/reset',
   '/reload',
-  '/mappings',
   '/plugins',
   '/permissions',
   '/endpoints',
@@ -218,6 +217,7 @@ const SHARED = [
   '/status',
   '/dataverse',
   '/operations',
+  '/mappings',
 ];
 
 const docPaths = (docs) => Object.fromEntries(Object.entries(docs).map(([key, link]) => [key, link.path]));

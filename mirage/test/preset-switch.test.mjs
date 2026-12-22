@@ -120,7 +120,7 @@ test('protected switches refuse a stale table or preset and never generate the s
   assert.equal((await read()).lastAppliedPreset, null);
 });
 
-test('minimal receipts distinguish startup, scenario and manual switches without changing the legacy response', async (t) => {
+test('minimal receipts distinguish startup, scenario and manual switches beside the full response', async (t) => {
   const { app, read, post } = await start(t, { preset: 'first' });
   const before = await read();
   assert.deepEqual(before.lastAppliedPreset, { id: 'first', via: 'startup' });
@@ -138,10 +138,10 @@ test('minimal receipts distinguish startup, scenario and manual switches without
   assert.deepEqual(scenario.lastAppliedPreset, { id: 'first', via: 'scenario' });
   assert.equal((await post('/presets/first/apply', { applyConfiguration: true })).status, 404);
   assert.deepEqual((await read()).lastAppliedPreset, scenario.lastAppliedPreset);
-  const legacy = await client(app, '/__sim/api').post('/presets/second/apply');
-  assert.equal(legacy.data.data.item[0].name, 'private body');
-  assert.deepEqual(legacy.data.status.lastAppliedPreset, { id: 'second', via: 'manual' });
-  assert.equal(legacy.data.status.activeConfigurationPreset.id, 'limits');
+  const full = await client(app, '/__sim/api').post('/presets/second/apply?full=1');
+  assert.equal(full.data.data.item[0].name, 'private body');
+  assert.deepEqual(full.data.status.lastAppliedPreset, { id: 'second', via: 'manual' });
+  assert.equal(full.data.status.activeConfigurationPreset.id, 'limits');
   assert.equal((await read()).activeScenario.id, 'other');
 });
 

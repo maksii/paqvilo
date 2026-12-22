@@ -838,7 +838,7 @@ test('a route error with a non-string code is answered as a 500 and the runtime 
   const { call } = await setup(t, { packs: [pack] });
   const read = await call(`/__sim/api/presets/${presetId}`);
   assert.equal(read.status, 500);
-  assert.equal(read.json.error.code, 'SIMULATOR_ERROR');
+  assert.equal(read.json.error.code, 'InternalError');
   assert.equal(read.json.error.message, 'Preset body cannot be cloned.');
   assert.equal((await call('/__sim/api/status')).status, 200, 'the runtime still answers after the failed read');
 });

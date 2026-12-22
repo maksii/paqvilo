@@ -225,15 +225,16 @@ await sim.signOut();
 command started for the site (including dynamic ports), else the configured port; an in-process `createSimulator` is not
 recorded there, so pass its `url` as `origin`. It checks its source folder, confines every origin to loopback, and
 never starts or stops a runtime. When something other than a Mirage runtime answers there (another server on the port,
-a portal), it fails with `code` `RuntimeNotMirage`, naming what answered. Writes send CSRF automatically. `timeoutMs`
+a portal), it fails with `code` `RuntimeNotMirage`, naming what answered. Writes send CSRF automatically: the token is
+read at connection, and again only after a 403 from a runtime that was restarted at the same origin. `timeoutMs`
 (default 30000; 0 = none) bounds each admin call and is inherited by `createSession` when it is 0–300000.
 
-| Group         | Methods                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime       | `status()`, `identity()` ([which Mirage](../mirage/docs/runtime-identity.md): instance, name, version, sources' branch), `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness)) |
-| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                                                                                                      |
-| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `transportDiagnostics()`                                                                        |
-| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                                                                                         |
+| Group         | Methods                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime       | `status()`, `identity()` ([which Mirage](../mirage/docs/runtime-identity.md): instance, name, version, sources' branch), `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness))                                                          |
+| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                                                                                                                                                               |
+| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `operations()`, `setOperation(key, patch)`, `setOperations(map, { uploadedAssemblies })`, `plugins()`, `setPluginRules(rules)`, `transportDiagnostics()` |
+| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                                                                                                                                                  |
 
 Configuration values follow [configuration experiments](../mirage/docs/configuration-experiments.md);
 site and snippet values are strings, `null` removes the effective entry and a reset restores the source.
@@ -243,9 +244,21 @@ runtimes. Configuration assignments and resets retry once when the fetch cause c
 `transportDiagnostics()` returns the last 32 `RUNTIME_CONFIGURATION_RETRY` records without identifiers or
 values. Preset application, experiment creation, refresh, record writes and submissions are never replayed.
 
+`operations()` lists the [backend operations](../mirage/docs/operations.md): plug-in steps, cloud flows and server logic,
+each with its `key` and `mode`. `setOperation(key, { mode: 'placeholder' })` replaces the override of one and `null` resets
+it. `setOperations(map, { uploadedAssemblies: 'placeholder' })` changes several at once: `map` (or `null`) has an override
+or `null` per key, and `uploadedAssemblies` (`clr`, `placeholder`, `default`) covers every step that runs an uploaded
+assembly. Both answer the receipt of
+[`PATCH /_sim/api/operations`](../mirage/docs/operations.md#change-several-operations-at-once).
+
+`plugins()` lists the declarative plug-in rules of a Power Pages runtime. `setPluginRules({ ruleA: false })` switches the
+named rules together and answers `{ batchId }`; it is not repeated after a lost connection.
+
 Evidence reads return sanitized data without headers or row bodies:
 
-- A visitor's `json()` returns `traceId`; `audit({ correlationId: traceId })` lists its nested requests.
+- A visitor's `json()` returns `traceId` (the `X-Trace-Id` header, `null` while tracing is off) and `auditId`
+  (`X-Sim-Trace-Id`). `trace.tree(traceId)` reads its spans and `audit({ traceId })` its audit entries;
+  `audit({ correlationId: auditId })` lists its nested requests.
   `audit`/`exportAudit({ traceId })` take one id, a comma list or an array of at most 200;
   `diagnostics({ traceId })` narrows findings and the portal request ring.
 - Filters: `visitorId`, `sessionKey` (`contact:<id>`, `visitor:<id>`; both accept a hexadecimal prefix of
@@ -320,7 +333,7 @@ try {
 `contactId` for an anonymous visitor (membership roles are the default). `timeoutMs` (0–300000, default
 30000; 0 = none) bounds each request. Methods: `session()`, `signIn(contactId, { roles })`, `signOut()`,
 `setRoles(rolesOrNull)`, `request(path, fetchOptions)`, `json(path, { method, body, headers, signal })`
-(returns `{ status, traceId, body }`), `witness({ tables })` and `close()`. Web API writes get the verification header
+(returns `{ status, traceId, auditId, body }`), `witness({ tables })` and `close()`. Web API writes get the verification header
 automatically; identity changes and `close()` refuse while the visitor has pending requests. Requests are
 confined to portal paths on loopback, cannot override identity headers and refuse live runtime execution.
 Session descriptions omit cookie values.
