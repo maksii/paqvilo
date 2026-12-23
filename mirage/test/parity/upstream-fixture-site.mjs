@@ -153,6 +153,10 @@ const DATE_COLUMNS = [
   ['ctso_moment', 'Moment', 'DateAndTime', 'UserLocal'],
   ['ctso_fixed', 'Fixed', 'DateAndTime', 'TimeZoneIndependent'],
 ];
+// The columns of a parent that may name the visitor, one per permission path.
+const PATHS = Array.from({ length: 30 }, (_, index) => index + 1);
+const pathNumber = (n) => String(n).padStart(2, '0');
+const pathColumn = (n) => `ctso_c${pathNumber(n)}`;
 
 const mappings = () => ({
   contact: {
@@ -406,6 +410,21 @@ const mappings = () => ({
     },
     { ...one('ctso_row', 'ctso_upjrow'), ...one('ctso_visitor', 'contact') },
   ),
+  // The tables of the permission path recording (list-j-paths): parents with thirty lookups to a contact, and children
+  // read through them.
+  ctso_upwparent: table(
+    'ctso_upwparent',
+    'ctso_upwparents',
+    Object.fromEntries(PATHS.map((n) => [pathColumn(n), lookup('contact')])),
+    Object.assign({}, ...PATHS.map((n) => one(pathColumn(n), 'contact'))),
+  ),
+  ctso_upwchild: table(
+    'ctso_upwchild',
+    'ctso_upwchildren',
+    { ctso_parent: lookup('ctso_upwparent'), ctso_team: lookup('ctso_upwteam') },
+    { ...one('ctso_parent', 'ctso_upwparent'), ...one('ctso_team', 'ctso_upwteam') },
+  ),
+  ctso_upwteam: table('ctso_upwteam', 'ctso_upwteams'),
   // The tables of the hidden column recording (list-g-data): parts of an item with a secured text column.
   ctso_uphitem: table(
     'ctso_uphitem',
@@ -612,6 +631,7 @@ const tables = () => ({
     }),
   ),
   ctso_upgdate: [],
+  ...pathRows(),
   ...limitedRows(),
   ...hiddenRows(),
 });
@@ -662,6 +682,30 @@ const limitedRows = () => ({
   ]),
 });
 
+// Pnn names the visitor in its column nn only, PB in the first two and P00 in none. Rnn is the child of Pnn, BOTH of PB
+// and NONE of P00.
+const pathRows = () => {
+  const visitor = ref(9001, 'contact', 'Invented visitor');
+  const parents = [[0, 'P00', []], ...PATHS.map((n) => [n, `P${pathNumber(n)}`, [n]]), [50, 'PB', [1, 2]]];
+  const childOf = { P00: 'NONE', PB: 'BOTH' };
+  return {
+    ctso_upwparent: parents.map(([n, name, columns]) =>
+      row('ctso_upwparent', 2100 + n, {
+        ctso_name: name,
+        ...Object.fromEntries(columns.map((column) => [pathColumn(column), visitor])),
+      }),
+    ),
+    ctso_upwchild: parents.map(([n, name]) =>
+      row('ctso_upwchild', 2200 + n, {
+        ctso_name: childOf[name] ?? name.replace('P', 'R'),
+        ctso_parent: ref(2100 + n, 'ctso_upwparent', name),
+        ctso_team: name === 'P03' ? ref(2301, 'ctso_upwteam', 'TA') : null,
+      }),
+    ),
+    ctso_upwteam: [row('ctso_upwteam', 2301, { ctso_name: 'TA' })],
+  };
+};
+
 // The items and parts of the hidden column recording. The fourth item has no part.
 const hiddenRows = () => ({
   ctso_uphitem: [1, 2, 3, 4].map((n) => row('ctso_uphitem', 750 + n, { ctso_name: `I${n}` })),
@@ -709,6 +753,20 @@ const bills = (operations) => () => [
     relationship: { entity: 'ctso_upbill', from: 'ctso_bill', to: 'ctso_upbillid' },
   }),
 ];
+// The first `count` paths to a child: a contact permission on the parent per column, and over each a parent permission on
+// the child, all through the child's one lookup. The recordings above the limit could read the teams too.
+const paths = (count, teams) => () => [
+  ...FAMILY.global(),
+  ...PATHS.slice(0, count).flatMap((n) => [
+    permission(2400 + n, 'ctso_upwparent', READ, { scope: 'contact', field: pathColumn(n) }),
+    permission(2450 + n, 'ctso_upwchild', READ, {
+      scope: 'parent',
+      parentPermissionId: upstreamId(2400 + n),
+      relationship: { entity: 'ctso_upwparent', from: 'ctso_parent', to: 'ctso_upwparentid' },
+    }),
+  ]),
+  ...(teams ? [permission(2499, 'ctso_upwteam', READ)] : []),
+];
 // The permissions on the parent and child tables, which the recordings changed between their phases.
 const FAMILY = {
   global: () => [permission(130, 'ctso_upparent', EDIT), permission(131, 'ctso_upchild', READ)],
@@ -737,6 +795,9 @@ const FAMILY = {
   'bills-write-read': bills(['update', 'read']),
   'bills-create': bills(['create']),
   'bills-nothing': bills([]),
+  'paths-2': paths(2, false),
+  'paths-15': paths(15, true),
+  'paths-16': paths(16, true),
   // No case names the visitor (siteTables clears them).
   'cases-unowned': () => FAMILY.global(),
   // The parts of one item (hiddenOrderRows).
@@ -821,6 +882,9 @@ const SETTINGS = {
   ...web('ctso_upjrow', 'ctso_upjrowid,ctso_name,ctso_code,ctso_num'),
   ...web('ctso_upjdet', 'ctso_upjdetid,ctso_name,ctso_code,ctso_num,ctso_row'),
   ...web('ctso_upjown', 'ctso_upjownid,ctso_name,ctso_code,ctso_num,ctso_row,ctso_visitor'),
+  ...web('ctso_upwparent', 'ctso_upwparentid,ctso_name'),
+  ...web('ctso_upwchild', 'ctso_upwchildid,ctso_name,ctso_parent,ctso_team'),
+  ...web('ctso_upwteam', 'ctso_upwteamid,ctso_name'),
 };
 
 // ---- The forms

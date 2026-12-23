@@ -1,0 +1,2957 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-dataverse-query",
+  "suite": "upstream-permission-paths",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Reads of a table with 2, 15 and 16 Parent permissions through one lookup, each over a Contact permission of its own on the parent table: OData lists, $count, $filter, $expand and rows by id, FetchXML rows and counts alone and with one authored join through the portal Web API and Liquid fetchxml with the query sent, and Liquid entities by id. Recorded 2026-12-23 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-permission-paths-a",
+      "sha256": "cbacd099e20c687643ec32f731cd752e6d0c481e80b42e71af9f25320d0bcace",
+      "capturedAt": "2026-12-23"
+    },
+    {
+      "id": "upstream-permission-paths-b",
+      "sha256": "c5a27b4a2caf60cba5e96c6351dac7c559ab3186efb446f948a8f478b4a9b524",
+      "capturedAt": "2026-12-23"
+    }
+  ],
+  "cases": [
+    {
+      "id": "15:by-id-BOTH:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002250)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)/$entity",
+          "@odata.etag": "<version>",
+          "ctso_name": "BOTH",
+          "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:by-id-NONE:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002200)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_upwchild table."
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:by-id-R01:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002201)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)/$entity",
+          "@odata.etag": "<version>",
+          "ctso_name": "R01",
+          "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:by-id-R15:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002215)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)/$entity",
+          "@odata.etag": "<version>",
+          "ctso_name": "R15",
+          "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:count-team1:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%20aggregate%3D%22true%22%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_upwchildid%22%20alias%3D%22n%22%20aggregate%3D%22count%22%20%2F%3E%3Clink-entity%20name%3D%22ctso_upwteam%22%20from%3D%22ctso_upwteamid%22%20to%3D%22ctso_team%22%20link-type%3D%22outer%22%20alias%3D%22o1%22%3E%3C%2Flink-entity%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8004430d"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:count-team1:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upwchild\"><attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" /><link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" link-type=\"outer\" alias=\"o1\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "ROWS": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" alias=\"o1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:count:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%20aggregate%3D%22true%22%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_upwchildid%22%20alias%3D%22n%22%20aggregate%3D%22count%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "@generated_alias_ctso_upwparent_0.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_1.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_2.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_3.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_4.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_5.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_6.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_7.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_8.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_9.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_10.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_11.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_12.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_13.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_14.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "value": [
+            {
+              "n@OData.Community.Display.V1.AttributeName": "ctso_upwchildid",
+              "n@OData.Community.Display.V1.FormattedValue": "16",
+              "n": 16
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:count:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upwchild\"><attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "16;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:entity-BOTH:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002250"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "yes",
+          "N": "BOTH"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:entity-NONE:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002200"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "no",
+          "N": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:entity-R01:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002201"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "yes",
+          "N": "R01"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:entity-R15:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002215"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "yes",
+          "N": "R15"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:list-count:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$count=true"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@odata.count": 16,
+          "@Microsoft.Dynamics.CRM.totalrecordcount": 16,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R03",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002203"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R04",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002204"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R05",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002205"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R06",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002206"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R07",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002207"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R08",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002208"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R09",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002209"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R10",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002210"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R11",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002211"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R12",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002212"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R13",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002213"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R14",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002214"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:list-expand-team:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$expand=ctso_team(%24select%3Dctso_name)"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name,ctso_team(ctso_name))",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R03",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002203",
+              "ctso_team": {
+                "ctso_name": "TA",
+                "ctso_upwteamid": "c5c5c5c5-0000-4000-8000-000000002301"
+              }
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R04",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002204",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R05",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002205",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R06",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002206",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R07",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002207",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R08",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002208",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R09",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002209",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R10",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002210",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R11",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002211",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R12",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002212",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R13",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002213",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R14",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002214",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215",
+              "ctso_team": null
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:list-filter:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$filter=ctso_name%20eq%20'R15'"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:list:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R03",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002203"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R04",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002204"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R05",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002205"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R06",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002206"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R07",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002207"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R08",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002208"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R09",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002209"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R10",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002210"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R11",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002211"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R12",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002212"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R13",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002213"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R14",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002214"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:parents:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwparents?$select=ctso_name&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwparents(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002101",
+              "ctso_name": "P01"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002102",
+              "ctso_name": "P02"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002103",
+              "ctso_name": "P03"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002104",
+              "ctso_name": "P04"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002105",
+              "ctso_name": "P05"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002106",
+              "ctso_name": "P06"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002107",
+              "ctso_name": "P07"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002108",
+              "ctso_name": "P08"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002109",
+              "ctso_name": "P09"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002110",
+              "ctso_name": "P10"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002111",
+              "ctso_name": "P11"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002112",
+              "ctso_name": "P12"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002113",
+              "ctso_name": "P13"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002114",
+              "ctso_name": "P14"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002115",
+              "ctso_name": "P15"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002150",
+              "ctso_name": "PB"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:rows:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "@generated_alias_ctso_upwparent_0.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_1.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_2.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_3.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_4.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_5.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_6.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_7.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_8.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_9.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_10.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_11.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_12.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_13.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_14.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "value": [
+            {
+              "ctso_name": "BOTH"
+            },
+            {
+              "ctso_name": "R01"
+            },
+            {
+              "ctso_name": "R02"
+            },
+            {
+              "ctso_name": "R03"
+            },
+            {
+              "ctso_name": "R04"
+            },
+            {
+              "ctso_name": "R05"
+            },
+            {
+              "ctso_name": "R06"
+            },
+            {
+              "ctso_name": "R07"
+            },
+            {
+              "ctso_name": "R08"
+            },
+            {
+              "ctso_name": "R09"
+            },
+            {
+              "ctso_name": "R10"
+            },
+            {
+              "ctso_name": "R11"
+            },
+            {
+              "ctso_name": "R12"
+            },
+            {
+              "ctso_name": "R13"
+            },
+            {
+              "ctso_name": "R14"
+            },
+            {
+              "ctso_name": "R15"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:rows:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upwchild\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "16",
+          "ROWS": "BOTH;R01;R02;R03;R04;R05;R06;R07;R08;R09;R10;R11;R12;R13;R14;R15;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:team1:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3Clink-entity%20name%3D%22ctso_upwteam%22%20from%3D%22ctso_upwteamid%22%20to%3D%22ctso_team%22%20link-type%3D%22outer%22%20alias%3D%22o1%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3C%2Flink-entity%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8004430d"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "15:team1:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upwchild\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" link-type=\"outer\" alias=\"o1\"><attribute name=\"ctso_name\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-15"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "ROWS": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" alias=\"o1\" link-type=\"outer\">\n      <attribute name=\"ctso_name\" />\n    </link-entity>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:by-id-BOTH:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002250)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:by-id-NONE:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002200)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:by-id-R01:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002201)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:by-id-R16:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002216)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:count-team1:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%20aggregate%3D%22true%22%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_upwchildid%22%20alias%3D%22n%22%20aggregate%3D%22count%22%20%2F%3E%3Clink-entity%20name%3D%22ctso_upwteam%22%20from%3D%22ctso_upwteamid%22%20to%3D%22ctso_team%22%20link-type%3D%22outer%22%20alias%3D%22o1%22%3E%3C%2Flink-entity%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8004430d"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:count-team1:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upwchild\"><attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" /><link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" link-type=\"outer\" alias=\"o1\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "ROWS": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_15\" attribute=\"ctso_c16\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" alias=\"o1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_15\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:count:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%20aggregate%3D%22true%22%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_upwchildid%22%20alias%3D%22n%22%20aggregate%3D%22count%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8004430d"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:count:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upwchild\"><attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "ROWS": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_15\" attribute=\"ctso_c16\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_15\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:entity-BOTH:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002250"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "no",
+          "N": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:entity-NONE:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002200"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "no",
+          "N": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:entity-R01:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002201"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "no",
+          "N": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:entity-R16:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002216"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "no",
+          "N": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:list-count:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$count=true"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@odata.count": 17,
+          "@Microsoft.Dynamics.CRM.totalrecordcount": 17,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R03",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002203"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R04",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002204"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R05",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002205"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R06",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002206"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R07",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002207"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R08",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002208"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R09",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002209"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R10",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002210"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R11",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002211"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R12",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002212"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R13",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002213"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R14",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002214"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R16",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002216"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:list-expand-team:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$expand=ctso_team(%24select%3Dctso_name)"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name,ctso_team(ctso_name))",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R03",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002203",
+              "ctso_team": {
+                "ctso_name": "TA",
+                "ctso_upwteamid": "c5c5c5c5-0000-4000-8000-000000002301"
+              }
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R04",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002204",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R05",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002205",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R06",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002206",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R07",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002207",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R08",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002208",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R09",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002209",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R10",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002210",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R11",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002211",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R12",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002212",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R13",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002213",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R14",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002214",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215",
+              "ctso_team": null
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R16",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002216",
+              "ctso_team": null
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:list-filter:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$filter=ctso_name%20eq%20'R16'"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R16",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002216"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:list:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R03",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002203"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R04",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002204"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R05",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002205"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R06",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002206"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R07",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002207"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R08",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002208"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R09",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002209"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R10",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002210"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R11",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002211"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R12",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002212"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R13",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002213"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R14",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002214"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R15",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002215"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R16",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002216"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:parents:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwparents?$select=ctso_name&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwparents(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002101",
+              "ctso_name": "P01"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002102",
+              "ctso_name": "P02"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002103",
+              "ctso_name": "P03"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002104",
+              "ctso_name": "P04"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002105",
+              "ctso_name": "P05"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002106",
+              "ctso_name": "P06"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002107",
+              "ctso_name": "P07"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002108",
+              "ctso_name": "P08"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002109",
+              "ctso_name": "P09"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002110",
+              "ctso_name": "P10"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002111",
+              "ctso_name": "P11"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002112",
+              "ctso_name": "P12"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002113",
+              "ctso_name": "P13"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002114",
+              "ctso_name": "P14"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002115",
+              "ctso_name": "P15"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002116",
+              "ctso_name": "P16"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002150",
+              "ctso_name": "PB"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:rows:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8004430d"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:rows:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upwchild\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "ROWS": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_15\" attribute=\"ctso_c16\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_15\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:team1:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3Clink-entity%20name%3D%22ctso_upwteam%22%20from%3D%22ctso_upwteamid%22%20to%3D%22ctso_team%22%20link-type%3D%22outer%22%20alias%3D%22o1%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3C%2Flink-entity%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8004430d"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "16:team1:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upwchild\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" link-type=\"outer\" alias=\"o1\"><attribute name=\"ctso_name\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-16"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "ROWS": "Liquid error: Exception has been thrown by the target of an invocation.",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_2\" attribute=\"ctso_c03\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_3\" attribute=\"ctso_c04\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_4\" attribute=\"ctso_c05\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_5\" attribute=\"ctso_c06\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_6\" attribute=\"ctso_c07\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_7\" attribute=\"ctso_c08\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_8\" attribute=\"ctso_c09\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_9\" attribute=\"ctso_c10\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_10\" attribute=\"ctso_c11\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_11\" attribute=\"ctso_c12\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_12\" attribute=\"ctso_c13\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_13\" attribute=\"ctso_c14\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_14\" attribute=\"ctso_c15\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_15\" attribute=\"ctso_c16\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwteam\" from=\"ctso_upwteamid\" to=\"ctso_team\" alias=\"o1\" link-type=\"outer\">\n      <attribute name=\"ctso_name\" />\n    </link-entity>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_2\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_3\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_4\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_5\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_6\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_7\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_8\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_9\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_10\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_11\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_12\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_13\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_14\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_15\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:by-id-BOTH:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002250)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)/$entity",
+          "@odata.etag": "<version>",
+          "ctso_name": "BOTH",
+          "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:by-id-NONE:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002200)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_upwchild table."
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:by-id-R01:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002201)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)/$entity",
+          "@odata.etag": "<version>",
+          "ctso_name": "R01",
+          "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:by-id-R02:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren(c5c5c5c5-0000-4000-8000-000000002202)?$select=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)/$entity",
+          "@odata.etag": "<version>",
+          "ctso_name": "R02",
+          "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:count:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%20aggregate%3D%22true%22%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_upwchildid%22%20alias%3D%22n%22%20aggregate%3D%22count%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "@generated_alias_ctso_upwparent_0.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_1.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "value": [
+            {
+              "n@OData.Community.Display.V1.AttributeName": "ctso_upwchildid",
+              "n@OData.Community.Display.V1.FormattedValue": "3",
+              "n": 3
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:count:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upwchild\"><attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "3;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_upwchildid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:entity-BOTH:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002250"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "yes",
+          "N": "BOTH"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:entity-NONE:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002200"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "no",
+          "N": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:entity-R01:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002201"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "yes",
+          "N": "R01"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:entity-R02:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% assign e = entities['ctso_upwchild'][request.params.id] %}F[{% if e %}yes{% else %}no{% endif %}] N[{{ e.ctso_name }}]",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002202"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "yes",
+          "N": "R02"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:list-count:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$count=true"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@odata.count": 3,
+          "@Microsoft.Dynamics.CRM.totalrecordcount": 3,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:list-filter:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name&$filter=ctso_name%20eq%20'R02'"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:list:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?$select=ctso_name&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "BOTH",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002250"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R01",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002201"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "R02",
+              "ctso_upwchildid": "c5c5c5c5-0000-4000-8000-000000002202"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:parents:odata",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwparents?$select=ctso_name&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwparents(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "value": [
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "P01",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002101"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "P02",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002102"
+            },
+            {
+              "@odata.etag": "<version>",
+              "ctso_name": "PB",
+              "ctso_upwparentid": "c5c5c5c5-0000-4000-8000-000000002150"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:rows:fetchXml",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_upwchildren?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upwchild%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "@odata.context": "<origin>/_api/$metadata#ctso_upwchildren(ctso_name)",
+          "@Microsoft.Dynamics.CRM.totalrecordcount": -1,
+          "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": false,
+          "@Microsoft.Dynamics.CRM.globalmetadataversion": "<version>",
+          "@generated_alias_ctso_upwparent_0.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "@generated_alias_ctso_upwparent_1.OData.Community.Display.V1.CurrentEntityField": "ctso_parent",
+          "value": [
+            {
+              "ctso_name": "BOTH"
+            },
+            {
+              "ctso_name": "R01"
+            },
+            {
+              "ctso_name": "R02"
+            }
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "2:rows:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upwchild\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}{{ e.n }}{% if e['o1.ctso_name'] %}/{{ e['o1.ctso_name'] }}{% endif %};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {},
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        },
+        "family": "paths-2"
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "3",
+          "ROWS": "BOTH;R01;R02;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upwchild\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upwparent_0\" attribute=\"ctso_c01\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n        <condition entityname=\"generated_alias_ctso_upwparent_1\" attribute=\"ctso_c02\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_0\" link-type=\"outer\" />\n    <link-entity name=\"ctso_upwparent\" from=\"ctso_upwparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upwparent_1\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}
