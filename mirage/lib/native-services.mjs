@@ -2714,7 +2714,7 @@ function sendAccessDenied(res) {
 const HTTP_ERROR = Symbol.for('paqvilo.mirage.httpError');
 /** The text of the platform's 500 body for a failed grid query, null when the failure keeps Mirage's own answer. */
 function gridQueryFailure(error, secure) {
-  // An entity list shows the text of Dataverse for too many joins (recorded 2026-12-23, seen once). Subgrids and lookup
+  // An entity list shows the text of Dataverse for too many joins (recorded 2026-12-23, two runs). Subgrids and lookup
   // dialogs are not recorded.
   if (secure.t === 'list' && error?.details?.innerCode === '0x8004430d') return reportedLinkBudget(error.details);
   // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's 500 body;

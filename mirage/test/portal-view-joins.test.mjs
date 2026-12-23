@@ -1,4 +1,4 @@
-// @test-kind observation: seen once, 2026-12-23, on a Power Pages site: views of a list, subgrids and an entityview that join tables with other permissions
+// @test-kind observation: recorded 2026-12-23, two equal full runs, on a Power Pages site: views of a list, subgrids and an entityview that join tables with other permissions
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseXmlDocument } from '../lib/fetchxml-engine.mjs';

@@ -441,7 +441,7 @@ test('fifteen Parent permissions whose parents grant only Write work in every re
   assert.equal(await page('/one/'), 'one[Both]found');
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: the entity list of a page under two and under sixteen Parent permissions
+// @test-kind observation: recorded live 2026-12-23: the entity list of a page under sixteen Parent permissions in two runs, under two seen once
 test('an entity list over the join limit renders and its data request answers the text of Dataverse', async (t) => {
   const allowed = await openLimitSite(t, 2);
   const listed = await allowed.list('/list/');
@@ -864,7 +864,7 @@ const referencePages = {
 };
 
 for (const pipeline of [null, 'native-classic'])
-  // @test-kind observation: recorded live 2026-12-23: 15 Parent permissions on a joined table fail in two runs; that 14 fail and 13 work was seen once
+  // @test-kind observation: recorded live 2026-12-23, two runs: 13 Parent permissions on a joined table work, 14 and 15 fail
   test(`each permission of a joined table costs two links, and $expand of it still works (${pipeline ?? 'default'})`, async (t) => {
     const reads = async (count) => {
       const { api, page } = await openReferenceSite(t, count, pipeline);
@@ -899,7 +899,7 @@ for (const pipeline of [null, 'native-classic'])
     }
   });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: one web role for each path, and half of the parent permissions without Read
+// @test-kind observation: recorded live 2026-12-23, two runs: one web role for each path, and half of the parent permissions without Read
 test('permission paths of different web roles, half of them without Read on the parent, each add their join', (t) => {
   const across = (count) => {
     const store = open(t, ...sameLookup(count));

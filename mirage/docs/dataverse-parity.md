@@ -307,10 +307,10 @@ answers 400 `9004010D` with `cdscode` `0x8004430d`, also with `$count` or `$filt
 steps adds three filter links and a many-to-many path two, so 9 and 13 such permissions are the most that fit (inferred).
 
 A permission of a joined table costs two links in the join of the query. With 15 Parent permissions on the joined table the
-`fetchXml` and Liquid reads fail (recorded 2026-12-23, two runs); 14 fail and 13 work (seen once). An `$expand` of the same lookup works.
+`fetchXml` and Liquid reads fail, with 14 too, and 13 work (recorded 2026-12-23, two runs). An `$expand` of the same lookup works.
 
 The data request of an entity list answers 500 with the text of Dataverse, `Number of link entity: 16 exceed limit 15.
-isReport=False.`, and the page still shows its grid (seen once, 2026-12-23).
+isReport=False.`, and the page still shows its grid (recorded 2026-12-23, two runs).
 
 A Parent permission counts the same when its parent permission grants no Read, only Write (seen once, 2026-12-23).
 
@@ -351,9 +351,9 @@ joined row.
 | A join to a table without a permission, or without Read on it                      | Recorded 2026-12-23, two runs |
 | A join by a visitor whose permission of the joined table reaches no row            | Inferred: no rows             |
 | A joined column of a list, for a table with a Contact permission                   | Recorded 2026-12-23, two runs |
-| The other joins of lists, all joins of subgrids and `entityview`                   | Seen once, 2026-12-23         |
-| Search, sort by a joined column and pages of a list with a join                    | Seen once, 2026-12-23         |
-| The names in the lookup controls of a form, and its quick view form                | Seen once, 2026-12-23         |
+| The other joins of lists, all joins of subgrids and `entityview`                   | Recorded 2026-12-23, two runs |
+| Search, sort by a joined column and pages of a list with a join                    | Recorded 2026-12-23, two runs |
+| The names in the lookup controls of a form, and its quick view form                | Recorded 2026-12-23, two runs |
 | Link types and lambdas, as described above                                         | Recorded 2026-12-23, two runs |
 | Column names of joins without an alias                                             | Recorded 2026-12-23, two runs |
 | An aggregate ordered by a column, over a table that the visitor may not read       | Recorded 2026-12-23, two runs |
@@ -365,7 +365,7 @@ joined row.
 | Two Parent permissions through a relationship with many parents, rows and counts   | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                           | Seen once, 2026-12-23         |
 | 27 and 28 Parent permissions in an OData list, 15 on a joined table                | Recorded 2026-12-23, two runs |
-| 13 and 14 Parent permissions on a joined table, one web role per path              | Seen once, 2026-12-23         |
+| 13 and 14 Parent permissions on a joined table, one web role per path              | Recorded 2026-12-23, two runs |
 | Two-step and many-to-many paths in an OData list                                   | Inferred: the same limit      |
 | Two Parent permissions whose paths begin with the same join                        | Seen once, 2026-12-23         |
 | Two Parent permissions over one many-to-many relationship, rows and counts         | Seen once, 2026-12-23         |
