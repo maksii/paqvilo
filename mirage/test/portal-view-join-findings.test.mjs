@@ -131,17 +131,18 @@ for (const [pipeline, observed] of Object.entries({ default: undefined, 'native-
   });
 }
 
-test('a lookup dialog shows rows that the visitor may not read only with a finding', async (t) => {
+// @test-kind observation: recorded 2026-12-24, two agreeing runs: the lookup dialog of a basic form shows the joined column of a foreign row
+test('a lookup dialog reports the joined table that every visitor can read', async (t) => {
   const lookupView = view(join('x_case'));
   const read = async (options) => {
     const site = await joinedViewSite(t, { lookupView, ...options });
     const { rows, tables } = await outcome(site, () => site.lookupDialog());
     return [rows, tables];
   };
-  assert.deepEqual(await read({}), [['F1/X1', 'F2', 'F3'], []]);
-  assert.deepEqual(await read({ observed: NATIVE }), [['F1/X1', 'F2/X3', 'F3'], ['x_case']]);
+  for (const observed of [undefined, NATIVE])
+    assert.deepEqual(await read({ observed }), [['F1/X1', 'F2/X3', 'F3'], ['x_case']]);
   const global = (state) => state.permissions.push(grant('cases', 'x_case', 'global'));
-  assert.deepEqual(await read({ observed: NATIVE, edit: global }), [['F1/X1', 'F2/X3', 'F3'], []]);
+  assert.deepEqual(await read({ edit: global }), [['F1/X1', 'F2/X3', 'F3'], []]);
 });
 
 test('a download and a list feed show rows that the visitor may not read only with a finding', async (t) => {

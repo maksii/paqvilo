@@ -248,7 +248,8 @@ lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an 
 
 ##### Joined tables of lists, subgrids and entityview
 
-The view of a list, a subgrid or an `entityview` gets no permission filter for a table that it joins. A permission on the
+The view of a list, a subgrid, an `entityview` or the lookup dialog of a form (recorded 2026-12-24, two runs) gets no
+permission filter for a table that it joins. A permission on the
 joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
 rows that the visitor may not read, also when the visitor has no permission on that table. A view that only filters on the
 joined table, or joins it with an inner join, lists rows by such values. The finding `PERMISSION_VIEW_JOIN_UNCHECKED` names
@@ -266,13 +267,13 @@ column from the view.
 - A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
   view form of such a lookup is checked.
 
-The default pipeline keeps the permissions of the joined table where nothing was recorded: lookup and associate dialogs, the
+The default pipeline keeps the permissions of the joined table where nothing was recorded: associate dialogs, the
 portal search, calendar feeds, CSV and Excel downloads, dataset code components, a join inside a join, a many-to-many join,
 a join back to the listed table, a link in a `<filter>`, and enhanced authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site
 shows in the cases above is not recorded. `PERMISSION_VIEW_JOIN_UNCHECKED` names the view and each joined table that is
-read without a check, also a table joined inside a join or in a `<filter>`, and also in lookup and associate dialogs,
+read without a check, also a table joined inside a join or in a `<filter>`, and also in associate dialogs,
 lookups shown as a list of choices, the portal search, calendar feeds, downloads, list OData feeds and dataset code
 components. It does not name:
 

@@ -1148,10 +1148,11 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
 }
 
 /**
- * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23). Lookup and associate dialogs,
- * the portal search and the grid of a dataset code component are not recorded.
+ * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23, the lookup dialog 2026-12-24).
+ * Associate dialogs, the portal search and the grid of a dataset code component are not recorded.
  */
-const isViewGrid = (model, context) => ['list', 'subgrid', 'entityview'].includes(model.kind) && !context.secure?.pcf;
+const isViewGrid = (model, context) =>
+  ['list', 'subgrid', 'entityview', 'lookup'].includes(model.kind) && !context.secure?.pcf;
 
 /**
  * What the portal does with the tables that the view of a grid joins: 'unchecked' reads their rows without a table
@@ -1162,7 +1163,7 @@ const JOINED_TABLE_READS = {
   list: 'unchecked', // recorded 2026-12-23, as the next two
   subgrid: 'unchecked',
   entityview: 'unchecked',
-  lookup: null,
+  lookup: 'unchecked', // the dialog of a basic form (recorded 2026-12-24, two runs)
   associate: null,
   view: null, // the portal search
   codeComponent: null, // a dataset code component, which can send conditions of its own

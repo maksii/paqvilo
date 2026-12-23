@@ -261,12 +261,29 @@ test('a list that joins a table reports it once for each query, unless its permi
   assert.match(reported[0].message, /joins x_acct.*every visitor of the list can see or test the rows of x_acct/);
 });
 
-// @test-kind security+unproven: the lookup dialog, enhanced authorization, a join inside a join, a join back to the listed table and a link in a filter are not recorded, so each keeps the permissions of the joined table
-test('reads of a joined table that are not recorded stay closed', async (t) => {
-  const picker = await joinedViewSite(t, { lookupView: joinedViews.x_case });
-  assert.deepEqual(answer(await picker.lookupDialog()), [['F1/X1', 'F2', 'F3'], 3]);
-  assert.deepEqual(answer(await picker.lookupDialog({ search: 'X1' })), [['F1/X1'], 1]);
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  // @test-kind security+observation: recorded 2026-12-24, two agreeing runs, with the same view: a Global table that joins a table with Contact scope by an outer join
+  test(`the lookup dialog of a form shows the joined column as a list does (${pipeline})`, async (t) => {
+    const { lookupDialog } = await joinedViewSite(t, { lookupView: joinedViews.x_case, observed });
+    const listed = await lookupDialog();
+    assert.deepEqual(answer(listed), [all, 3]);
+    const [link] = elements(rootOf(listed.sent), 'link-entity');
+    assert.deepEqual(
+      link.children.map(({ name }) => name),
+      ['attribute'],
+      'the join has no permission filter',
+    );
+    for (const search of ['X1', 'X3', '*X3']) assert.deepEqual(answer(await lookupDialog({ search })), [[], 0], search);
+    assert.deepEqual(answer(await lookupDialog({ search: 'F1' })), [['F1/X1'], 1]);
+    assert.deepEqual(answer(await lookupDialog({ search: '*2' })), [['F2/X3'], 1]);
+    const sorted = await lookupDialog({ sortExpression: 'j.x_name DESC' });
+    assert.deepEqual([sorted.rows.toSorted(), elements(rootOf(sorted.sent), 'order')], [all, []]);
+    const { rows, body } = await lookupDialog({ page: 2, pageSize: 1 });
+    assert.deepEqual([rows, body.ItemCount, body.PageCount, body.MoreRecords], [['F2/X3'], 3, 3, true]);
+  });
 
+// @test-kind security+unproven: enhanced authorization, a join inside a join, a join back to the listed table and a link in a filter are not recorded, so each keeps the permissions of the joined table
+test('reads of a joined table that are not recorded stay closed', async (t) => {
   const enhanced = await joinedViewSite(t, { views: joinedViews, enhanced: true });
   assert.deepEqual(answer(await enhanced.list('x_case')), [['F1/X1', 'F2', 'F3'], 3]);
   assert.deepEqual(await enhanced.findings(CODE), []);
@@ -296,8 +313,8 @@ test('reads of a joined table that are not recorded stay closed', async (t) => {
   assert.deepEqual(answer(await site.list('back')), [['F1', 'F3/F1'], 2]);
 });
 
-// @test-kind security+unproven: only lists, subgrids and entityview are recorded, so no other grid asks the store to open its joins
-test('only a list, a subgrid and an entityview ask to read joined tables unchecked', async () => {
+// @test-kind security+unproven: only lists, subgrids, entityview and lookup dialogs are recorded, so no other grid asks the store to open its joins
+test('only a list, a subgrid, an entityview and a lookup dialog ask to read joined tables unchecked', async () => {
   const views = [{ id: 'v', name: 'View', fetchXml: joinedViews.x_case.fetchXml, fields: [] }];
   const base = { entity: 'x_ref', idColumn: 'x_refid', settings: {}, userFilters: {}, filter: {}, views };
   const related = { cell: { id: 'Grid' }, relationship: { many: true }, calendar: { start: 'x_start', end: 'x_end' } };
@@ -313,9 +330,10 @@ test('only a list, a subgrid and an entityview ask to read joined tables uncheck
     await executeGridQuery({ ...base, ...related, kind }, request, { ...context, ...extra });
     return given;
   };
-  for (const kind of ['list', 'subgrid', 'entityview']) assert.deepEqual(await asked(kind), [{ name: 'View' }], kind);
+  for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
+    assert.deepEqual(await asked(kind), [{ name: 'View' }], kind);
   // The portal search reads views of the kind "view".
-  for (const kind of ['lookup', 'associate', 'view']) assert.deepEqual(await asked(kind), [null], kind);
+  for (const kind of ['associate', 'view']) assert.deepEqual(await asked(kind), [null], kind);
   assert.deepEqual(await asked('list', { download: true }), [null]);
   // A dataset code component sends conditions of its own, which could test every column of the joined rows.
   assert.deepEqual(await asked('list', {}, { secure: { pcf: true } }), [null]);

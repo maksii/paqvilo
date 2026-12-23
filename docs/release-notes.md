@@ -321,15 +321,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   set `observed.tablePermissionOrphans: closed`. With `unrestricted`, rows with an empty parent lookup are now returned too.
   A child permission without its own web role stays closed, as on a hosted site. So do
   [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents), such as writes.
-- A list, a subgrid and an `entityview` now show the joined columns of their view also for rows that the visitor may not
+- A list, a subgrid, an `entityview` and the lookup dialog of a form now show the joined columns of their view also for rows that the visitor may not
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
   which names the view and the table, and remove the join and its column where the values must stay hidden.
 - With `tablePermissionQueryPipeline: native-classic`, Mirage checks no joined table of a view, also in nested joins, links
-  in a filter, lookup dialogs, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
+  in a filter, associate dialogs, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
   these tables. The rows did not change. Check the views it names, and remove a join that shows values that must stay
   hidden.
-- The search of a list, a subgrid or an `entityview` looks only at columns of the listed table, and a sort by a joined
+- The search of a list, a subgrid, an `entityview` or a lookup dialog looks only at columns of the listed table, and a sort by a joined
   column is accepted but does not order the rows. Correct tests that search or sort by a joined column.
 - A list or a subgrid that is asked for the page after its last one answers the rows of the last page under the requested
   page number, as on a hosted site; Mirage answered no rows. Any later page has no rows. In a grid record, the columns of joined tables follow all columns of the

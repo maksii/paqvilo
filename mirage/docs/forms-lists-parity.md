@@ -411,7 +411,7 @@ takes its marks from the locale data (uncaptured).
   The suffix appears in the layout column's `Name` and the rendered header. The target attribute's metadata keeps
   its own label. A column override's `DisplayName` replaces the entire heading, followed in precedence by an explicit
   cell label. Joins without a known lookup label keep the target label alone.
-- A list, a subgrid and an `entityview` show the joined columns of a view for rows that the visitor may not read, and the
+- A list, a subgrid, an `entityview` and a lookup dialog show the joined columns of a view for rows that the visitor may not read, and the
   finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
   a sort by a joined column sends no order. See
   [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).

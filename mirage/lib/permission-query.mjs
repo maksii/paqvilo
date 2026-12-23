@@ -363,7 +363,7 @@ function reportViewJoins(context, grants) {
   for (const [table, links] of Map.groupBy(reported, (link) => tableOf(link.attrs.name))) {
     if (selectPermissionGrants(context, table, 'read').some(readsEveryRow)) continue;
     const reason = links.some((link) => open.get(link))
-      ? 'The portal applies no table permission to a joined table of a list, subgrid or entityview'
+      ? 'The portal applies no table permission to a joined table of a list, subgrid, entityview or lookup dialog'
       : 'With tablePermissionQueryPipeline native-classic, Mirage applies no table permission to this join, and what a hosted site does here is not recorded';
     context.diagnostics.push({
       code: 'PERMISSION_VIEW_JOIN_UNCHECKED',
