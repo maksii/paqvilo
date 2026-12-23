@@ -103,10 +103,11 @@ async function openSite(t, state, pipeline, files = {}, options = {}) {
   });
   ownedFixture(t).add(() => app.close());
   const { cookieHeader: cookie } = app.signIn(contact.id, { roles: ['Member'] });
-  const read = async (route) => {
-    const response = await fetch(`${app.url}/_api/x_children${route}`, { headers: { cookie } });
+  const api = async (route) => {
+    const response = await fetch(`${app.url}/_api/${route}`, { headers: { cookie } });
     return { status: response.status, body: await response.json() };
   };
+  const read = (route) => api(`x_children${route}`);
   const page = async (route) => {
     const response = await fetch(app.url + route, { headers: { cookie } });
     assert.equal(response.status, 200);
@@ -124,7 +125,7 @@ async function openSite(t, state, pipeline, files = {}, options = {}) {
     });
     return { status: response.status, body: await response.json() };
   };
-  return { app, read, page, list };
+  return { app, api, read, page, list };
 }
 
 for (const pipeline of [null, 'native-classic'])
@@ -738,6 +739,189 @@ test('two permission paths over one many-to-many relationship, or with different
     links: 4,
     aliases: ['x_child_0', 'x_child_1', 'x_parent_0', 'x_team_0'],
   });
+});
+
+/** `count` contact columns of the parent table, and a Parent permission through one lookup for each. */
+const sameLookup = (count) => {
+  const columns = Array.from({ length: count }, (_, index) => `x_c${index + 1}`);
+  return [columns, columns.map((column) => [column, 'x_parent'])];
+};
+
+for (const pipeline of [null, 'native-classic'])
+  // @test-kind observation: recorded live 2026-12-23, seen once: 28 Parent permissions of one step; that 27 still answer follows from the limit of Dataverse, measured there twice
+  test(`an OData list with more than 27 filter links of permissions is refused (${pipeline ?? 'default'})`, async (t) => {
+    const allowed = await openLimitSite(t, 27, pipeline);
+    await assertLists(allowed.read);
+    assert.deepEqual(await budgetFindings(allowed.app), []);
+    const { app, read } = await openLimitSite(t, 28, pipeline);
+    for (const options of ['', '&$count=true', "&$filter=x_name eq 'Both'"])
+      assert.deepEqual(await read(`?$select=x_name${options}`), budgetError, options);
+    const [finding] = await budgetFindings(app);
+    assert.deepEqual(
+      [finding.setting, finding.limit, finding.generatedLinks, finding.repeatedJoins[0].permissions.length],
+      ['FetchLinkAndFilterLimit', 27, 28, 28],
+    );
+  });
+
+// @test-kind unproven: inferred from the number of links of each path and the limit that Dataverse was measured with; no such list was recorded through the portal
+test('an OData list counts three filter links for a path of two steps and two for a many-to-many path', (t) => {
+  const refused = (count, shape) => {
+    const store = open(t, ...sameLookup(count));
+    const { state } = store;
+    const root = shape(state, count);
+    try {
+      store.assertListQuery(root, visitor);
+      return null;
+    } catch ({ details }) {
+      return [details.innerCode, details.setting];
+    }
+  };
+  const path = (index, entity, parentPermissionId, relationship) => ({
+    id: `${entity}-${index}`,
+    entity,
+    scope: 'parent',
+    parentPermissionId,
+    roles: ['Member'],
+    operations: ['read'],
+    relationship,
+  });
+  const twoSteps = (state, count) => {
+    state.mappings.x_line = table('x_lines', 'x_lineid');
+    const up = { entity: 'x_child', from: 'x_child', to: 'x_childid', many: false };
+    for (let index = 0; index < count; index++) state.permissions.push(path(index, 'x_line', `child-${index}`, up));
+    return 'x_line';
+  };
+  const manyToMany = (state, count) => {
+    state.mappings.x_note = table('x_notes', 'x_noteid');
+    state.mappings.x_note_parent = { entitySet: 'x_note_parents', idColumn: 'x_note_parentid', isIntersect: true };
+    const through = {
+      entity: 'x_parent',
+      from: 'x_noteid',
+      to: 'x_parentid',
+      many: true,
+      intersect: { entity: 'x_note_parent', from: 'x_noteid', to: 'x_parentid' },
+    };
+    for (let index = 0; index < count; index++)
+      state.permissions.push(path(index, 'x_note', `parent-x_c${index + 1}`, through));
+    return 'x_note';
+  };
+  const limit = ['0x8004430d', 'FetchLinkAndFilterLimit'];
+  assert.deepEqual([refused(9, twoSteps), refused(10, twoSteps)], [null, limit]);
+  assert.deepEqual([refused(13, manyToMany), refused(14, manyToMany)], [null, limit]);
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: the filter of an OData list with three permissions, and the flat one of a query with joins
+test('an OData list nests the or of more than two permissions to the left', (t) => {
+  const store = open(t, ...sameLookup(3));
+  const { xml } = store.portalODataQuery(
+    store.resolveMapping('x_child'),
+    { $select: 'x_name' },
+    visitor,
+    { portalRequest: true },
+    { anyGrantOrder: true },
+  );
+  assert.match(xml, /<attribute name="x_name" \/><filter type="or"><filter type="or">(?!<filter type="or">)/);
+  assert.equal((xml.match(/<filter type="or">/g) ?? []).length, 2);
+  // The inner pair ends before the third permission begins.
+  const [, pair, third] =
+    /<filter type="or"><filter type="or">(.*)<\/filter>(<filter type="and">.*)<\/filter><\/entity>/.exec(xml);
+  const columns = (text) => [...text.matchAll(/attribute="(x_c\d)"/g)].map(([, column]) => column);
+  assert.deepEqual([columns(pair), columns(third)], [['x_c1', 'x_c2'], ['x_c3']]);
+  const joined = store.fetchXml(authoredList, visitor, liquid).xml;
+  assert.equal((joined.match(/<filter type="or"/g) ?? []).length, 1);
+});
+
+/** A table with a Global permission and a lookup to the child table, which has `count` Parent permissions. */
+function openReferenceSite(t, count, pipeline) {
+  const { state } = open(t, ...sameLookup(count));
+  const child = (tail) => ({ id: id(tail), logical_name: 'x_child' });
+  state.mappings.x_ref = {
+    ...table('x_refs', 'x_refid'),
+    fields: { x_child: { dataverseType: 'lookup', targets: ['x_child'] } },
+    relationships: { x_child: { entity: 'x_child', from: 'x_child', to: 'x_childid', many: false } },
+  };
+  state.tables.x_ref = [
+    { x_refid: id('d1'), x_name: 'Own', x_child: child('b1') },
+    { x_refid: id('d2'), x_name: 'Foreign', x_child: child('b4') },
+  ];
+  state.permissions.push({ id: 'refs', entity: 'x_ref', scope: 'global', roles: ['Member'], operations: ['read'] });
+  return openSite(t, state, pipeline, {
+    ...referencePages,
+    'RefEnabled.sitesetting.yml': 'adx_name: Webapi/x_ref/enabled\nadx_value: true',
+    'RefFields.sitesetting.yml': 'adx_name: Webapi/x_ref/fields\nadx_value: x_refid,x_name,x_child',
+  });
+}
+const referenceJoin = (type) =>
+  `<fetch><entity name="x_ref"><attribute name="x_name"/><order attribute="x_name"/><link-entity name="x_child" from="x_childid" to="x_child" alias="c" link-type="${type}"><attribute name="x_name"/></link-entity></entity></fetch>`;
+const referenceCount =
+  '<fetch aggregate="true"><entity name="x_ref"><attribute name="x_refid" alias="total" aggregate="count"/><link-entity name="x_child" from="x_childid" to="x_child" alias="c"/></entity></fetch>';
+const referencePages = {
+  'refs.webpage.yml':
+    'adx_webpageid: refs\nadx_name: refs\nadx_partialurl: refs\nadx_parentpageid: home\nadx_pagetemplateid: refs',
+  'refs.pagetemplate.yml': 'adx_pagetemplateid: refs\nadx_webtemplateid: refs\nadx_usewebsiteheaderandfooter: false',
+  'refs.webtemplate.yml': 'adx_webtemplateid: refs\nadx_name: refs',
+  'refs.webtemplate.source.html': `{% fetchxml q %}${referenceJoin('inner')}{% endfetchxml %}[{{ q.results.entities.size }}]`,
+};
+
+for (const pipeline of [null, 'native-classic'])
+  // @test-kind observation: recorded live 2026-12-23, seen once: 15 Parent permissions on a joined table; 13 and 14 follow from the limit that Dataverse was measured with
+  test(`each permission of a joined table costs two links, and $expand of it still works (${pipeline ?? 'default'})`, async (t) => {
+    const reads = async (count) => {
+      const { api, page } = await openReferenceSite(t, count, pipeline);
+      const fetched = [referenceJoin('inner'), referenceJoin('outer'), referenceCount].map((xml) =>
+        api(`x_refs?fetchXml=${encodeURIComponent(xml)}`),
+      );
+      const expanded = await api('x_refs?$select=x_name&$orderby=x_name&$expand=x_child($select=x_name)');
+      assert.equal(expanded.status, 200, JSON.stringify(expanded.body));
+      assert.deepEqual(
+        expanded.body.value.map((row) => [row.x_name, row.x_child?.x_name ?? null]),
+        [
+          ['Foreign', null],
+          ['Own', 'Both'],
+        ],
+      );
+      return { fetched: await Promise.all(fetched), html: await page('/refs/') };
+    };
+    const { fetched, html } = await reads(13);
+    assert.deepEqual(
+      fetched.map(({ status, body }) => [status, body.value.length, body.value[0].total ?? null]),
+      [
+        [200, 1, null],
+        [200, 2, null],
+        [200, 1, 1],
+      ],
+    );
+    assert.equal(html, '[1]');
+    for (const count of [14, 15]) {
+      const over = await reads(count);
+      assert.deepEqual(over.fetched, [budgetError, budgetError, budgetError], String(count));
+      assert.equal(over.html, `[${invocationError}]`, String(count));
+    }
+  });
+
+// @test-kind observation: recorded live 2026-12-23, seen once: one web role for each path, and half of the parent permissions without Read
+test('permission paths of different web roles, half of them without Read on the parent, each add their join', (t) => {
+  const across = (count) => {
+    const store = open(t, ...sameLookup(count));
+    const role = (key) => `Role ${key}`;
+    for (const permission of store.state.permissions) {
+      const number =
+        permission.entity === 'x_parent'
+          ? Number(permission.field.slice('x_c'.length))
+          : Number(permission.id.slice('child-'.length)) + 1;
+      permission.roles = [role(number)];
+      if (permission.entity === 'x_parent' && number % 2) permission.operations = ['update'];
+    }
+    const roles = Array.from({ length: count }, (_, index) => role(index + 1));
+    return () => store.fetchXml(authoredList, { ...visitor, roles }, liquid);
+  };
+  const { entities, xml } = across(15)();
+  assert.deepEqual(
+    entities.map((row) => row.x_name),
+    ['Both'],
+  );
+  assert.equal(generated(xml), 15);
+  assert.throws(across(16), ({ details }) => details.innerCode === '0x8004430d' && details.ordinaryLinks === 16);
 });
 
 // @test-kind contract: the details of the error hold the size of the whole query and the setting that was passed; the text stops at the limit

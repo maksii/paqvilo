@@ -2534,13 +2534,16 @@ function withOrderedColumns(params) {
  * name of the table itself (recorded 2026-12-23, two runs, for a listed column that both tables have). Any other one keeps
  * the related row's value.
  */
-function withOwnOrder(params, mapping, policy) {
+function withOwnOrder({ store, deps }, params, mapping, policy) {
   const orderby = params.get('$orderby');
   if (!orderby?.includes('/')) return params;
+  // A field setting can list a name that the table does not have.
+  const listedColumn = (column) =>
+    policy.readable(column) && store.fieldDefinition(mapping.logicalName, column, deps.metadata) != null;
   const own = orderby.split(',').map((part) => {
     const [path, ...direction] = part.trim().split(/\s+/);
     const [navigation, column, ...rest] = path.split('/');
-    const sorts = column && !rest.length && ownRelationship(mapping, navigation) && policy.readable(column);
+    const sorts = column && !rest.length && ownRelationship(mapping, navigation) && listedColumn(column);
     return sorts ? [column, ...direction].join(' ') : part;
   });
   const read = new URLSearchParams(params);
@@ -2572,11 +2575,17 @@ function permissionPredicateColumns(t, mapping) {
   return columns;
 }
 
+// Only the list of a table was recorded over the limit of filter links, not the rows of a navigation or an $apply.
+function assertListLimit({ store, deps }, mapping, { apply, ids }) {
+  if (!apply && !ids) store.assertListQuery(mapping.logicalName, deps.identity);
+}
+
 async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
   const { store, deps } = t;
   assertCollectionQuery(t, mapping, policy, t.url.searchParams);
   const url = selectedUrl(t.url, policy);
   const apply = url.searchParams.has('$apply');
+  assertListLimit(t, mapping, { apply, ids });
   const predicate = permissionPredicateColumns(t, mapping);
   // The platform's @odata.nextLink of a permission-filtered read embeds the permission predicate as a $filter
   // ("(_<lookup>_value eq <contact>)"), so following it is column-checked like any $filter: hosted session F1 (API-02c,
@@ -2592,7 +2601,7 @@ async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, id
   }
   const result = await store.query(
     mapping.logicalName,
-    withOrderedColumns(withOwnOrder(paging.params, mapping, policy)),
+    withOrderedColumns(withOwnOrder(t, paging.params, mapping, policy)),
     deps.identity,
     paging,
     queryOptions(t, ids ? { ids } : {}),

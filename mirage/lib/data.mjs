@@ -10123,22 +10123,41 @@ export class DataStore {
     };
   }
   /**
+   * The portal sends an OData list with a filter for each path of the table permissions. Over the limit of joins and filter
+   * links that query fails (recorded 2026-12-23 with 28 Parent permissions of one step, seen once; other paths are inferred
+   * from their links). A permission whose filter has no recorded form is not counted.
+   */
+  assertListQuery(entity, identity = {}) {
+    if (identity.admin || this.state.settings.permissionMode === 'permissive') return;
+    const mapping = this.resolveMapping(entity);
+    if (this.portalProviderAnswer(mapping.logicalName)) return;
+    const query = this.observedODataQuery(mapping, { $select: mapping.idColumn }, identity, {});
+    if (!query) return;
+    try {
+      planFetch(parseFetchXml(query.xml), {
+        profile: 'webapi',
+        limits: this.querySettings().fetchLimits,
+        generatedAnyAllAliases: query.generatedAnyAllAliases,
+        linkBudgetError: this.observed?.fetchLinkBudgetError,
+      });
+    } catch (error) {
+      if (error.details?.innerCode !== '0x8004430d') throw error;
+      const { grantPaths } = this.recordCheckQuery(mapping, '', identity);
+      const note =
+        ' The portal sends an OData list with filter links for each permission, so the table cannot be listed.';
+      const finding = this.permissionJoinFinding(mapping.logicalName, { ...query, grantPaths }, error, note);
+      error.details = { ...error.details, permissionDiagnostic: finding };
+      throw error;
+    }
+  }
+  /**
    * The portal checks a read of one row with a query that has a join for each path of the table permissions. Over the join
    * budget that query fails, whichever row is read (recorded 2026-12-23, two runs).
    */
   assertRecordCheckQuery(entity, id, identity = {}) {
     if (identity.admin || this.state.settings.permissionMode === 'permissive') return;
     const mapping = this.resolveMapping(entity);
-    const key = xmlEscapeAttribute(mapping.idColumn);
-    const query = compilePermissionFetchXml(
-      `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${key}"/><filter><condition attribute="${key}" operator="eq" value="${xmlEscapeAttribute(String(id))}"/></filter></entity></fetch>`,
-      {
-        permissions: this.portalPermissions ?? this.state.permissions,
-        identity,
-        mappings: this.state.mappings,
-        rules: this.rules.bind(this),
-      },
-    );
+    const query = this.recordCheckQuery(mapping, id, identity);
     try {
       planFetch(parseFetchXml(query.xml), { profile: 'webapi', limits: this.querySettings().fetchLimits });
     } catch (error) {
@@ -10154,6 +10173,18 @@ export class DataStore {
         },
       );
     }
+  }
+  recordCheckQuery(mapping, id, identity) {
+    const key = xmlEscapeAttribute(mapping.idColumn);
+    return compilePermissionFetchXml(
+      `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${key}"/><filter><condition attribute="${key}" operator="eq" value="${xmlEscapeAttribute(String(id))}"/></filter></entity></fetch>`,
+      {
+        permissions: this.portalPermissions ?? this.state.permissions,
+        identity,
+        mappings: this.state.mappings,
+        rules: this.rules.bind(this),
+      },
+    );
   }
   previewPermissionFetchXml(xml, identity = {}, options = {}) {
     const authoredXml = xml,

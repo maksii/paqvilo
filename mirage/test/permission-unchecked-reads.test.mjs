@@ -316,6 +316,8 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     assert.deepEqual(await refs('$orderby=x_none/x_name desc'), unreadable('x_none'));
     assert.deepEqual(await refs('$orderby=x_case/x_name'), ['F1', 'F2', 'F3']);
     assert.deepEqual(await refs('$orderby=x_case/x_name desc'), ['F3', 'F2', 'F1']);
+    // The settings list x_acct for x_ref too, which has no such column. The case of F2 is foreign and counts as empty.
+    assert.deepEqual(await refs('$orderby=x_case/x_acct'), ['F2', 'F3', 'F1']);
   });
 
   test(`the next link of an expanded collection carries the permission filter (${pipeline})`, async (t) => {
