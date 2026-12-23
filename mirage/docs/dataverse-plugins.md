@@ -58,8 +58,7 @@ the Solution's list. A disabled step stops running, a deleted step is removed, a
 takes its pipeline position (stage, then rank) like a Solution step. Mirage stores plug-in packages, assemblies, types,
 steps and images with the `sdkmessage` and `sdkmessagefilter` rows they reference.
 
-**Validation** answers with these codes, taken from native captures (the isolation-mode refusal was captured for a
-package-owned assembly and is assumed for the others):
+**Validation** answers with these codes, taken from native captures:
 
 | Case                                                                                | Answer                                                                                                                                                    |
 | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -75,9 +74,14 @@ package-owned assembly and is assumed for the others):
 | Duplicate typename in an assembly                                                   | `0x8004417c`                                                                                                                                              |
 | Type that is not one of the assembly's plug-in or workflow activity types           | `0x8004418b` "PluginType [..] not found in PluginAssembly [..]"                                                                                           |
 | Deleting a plug-in type a step uses (assemblies and packages likewise)              | `0x8004f01f`; the step survives                                                                                                                           |
-| Isolation mode other than sandbox                                                   | 403 `0x80040256` "Action failed for assembly '<identity>': No publisher is found, assembly must be registered in isolation."                              |
+| Assembly without a package: isolation mode None (1) or left out on create           | 403 `0x80040256` "'<name>' is not allowed to be registered in full-trust mode, assembly must be registered in isolation."                                 |
+| Assembly without a package: isolation mode External (3)                             | `0x8004417d` "The given plugin assembly source type is not supported for isolated plugin assemblies."                                                     |
+| Assembly of a package: isolation mode other than sandbox                            | 403 `0x80040256` "Action failed for assembly '<identity>': No publisher is found, assembly must be registered in isolation."                              |
 | Assembly content over 16 MB; source type other than database                        | `0x8004418f`; `0x8004417d`                                                                                                                                |
 | Step registration without `prvCreateSdkMessageProcessingStep` and `prvReadSolution` | 403 `0x80040220` naming `prvReadSolution`; with the former, `prvReadSolution` is not needed (the lookups still need their Append and AppendTo privileges) |
+
+Send `isolationmode` 2 when you create an assembly: without the column Dataverse refuses it, recorded on 2026-12-23 in two
+runs. What a later change of the isolation mode of such an assembly answers is not recorded; here it gets the same answers.
 
 A step without a stage is accepted. Images on SetState, SetStateDynamicEntity (EntityMoniker), GrantAccess (Target)
 and DeleteMultiple (Targets) are refused, as are asynchronous-stage, filtering-attribute and image-type combinations the

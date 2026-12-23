@@ -584,7 +584,13 @@ describe('plug-in registration over HTTP', () => {
   it('builds the assembly, type and step chain; refuses to delete the assembly or type while a step uses it', async () => {
     const assembly = await call('pluginassemblies', {
       method: 'POST',
-      body: { name: 'Contoso.Probe', version: '2.0.0.0', culture: 'neutral', publickeytoken: 'fedcba9876543210' },
+      body: {
+        isolationmode: 2,
+        name: 'Contoso.Probe',
+        version: '2.0.0.0',
+        culture: 'neutral',
+        publickeytoken: 'fedcba9876543210',
+      },
     });
     assert.equal(assembly.status, 204);
     const probeAssembly = idFromLocation(assembly);
@@ -633,14 +639,26 @@ describe('plug-in registration over HTTP', () => {
     const error = await errorOf(
       await call('pluginassemblies', {
         method: 'POST',
-        body: { name: 'Contoso.Plugins', version: '1.0.0.9', culture: 'neutral', publickeytoken: '0123456789abcdef' },
+        body: {
+          isolationmode: 2,
+          name: 'Contoso.Plugins',
+          version: '1.0.0.9',
+          culture: 'neutral',
+          publickeytoken: '0123456789abcdef',
+        },
       }),
     );
     // The Web API envelope writes the hex code in lower case; the module keeps the documented spelling.
     assert.equal(error.code.toLowerCase(), '0x8004417b');
     const other = await call('pluginassemblies', {
       method: 'POST',
-      body: { name: 'Contoso.Plugins', version: '2.0.0.0', culture: 'neutral', publickeytoken: '0123456789abcdef' },
+      body: {
+        isolationmode: 2,
+        name: 'Contoso.Plugins',
+        version: '2.0.0.0',
+        culture: 'neutral',
+        publickeytoken: '0123456789abcdef',
+      },
     });
     assert.equal(other.status, 204);
   });
@@ -648,7 +666,7 @@ describe('plug-in registration over HTTP', () => {
   it('takes the identity from supplied content over HTTP, and refuses unsigned content with 0x80081114', async () => {
     const created = await call('pluginassemblies', {
       method: 'POST',
-      body: { name: 'ignored', version: '0.0.0.1', content: SIGNED },
+      body: { isolationmode: 2, name: 'ignored', version: '0.0.0.1', content: SIGNED },
     });
     assert.equal(created.status, 204);
     const row = await (await call(`pluginassemblies(${idFromLocation(created)})`)).json();
@@ -659,14 +677,14 @@ describe('plug-in registration over HTTP', () => {
     const unsigned = await errorOf(
       await call('pluginassemblies', {
         method: 'POST',
-        body: { name: 'Contoso.Unsigned', version: '1.0.0.0', content: UNSIGNED },
+        body: { isolationmode: 2, name: 'Contoso.Unsigned', version: '1.0.0.0', content: UNSIGNED },
       }),
     );
     assert.equal(unsigned.code.toLowerCase(), '0x80081114');
     const helpers = await errorOf(
       await call('pluginassemblies', {
         method: 'POST',
-        body: { name: 'Contoso.Helpers', version: '1.0.0.0', content: HELPERS },
+        body: { isolationmode: 2, name: 'Contoso.Helpers', version: '1.0.0.0', content: HELPERS },
       }),
     );
     assert.equal(helpers.code.toLowerCase(), '0x8004418b');
@@ -780,7 +798,7 @@ describe('plug-in registration: unit rules and mirror shape', () => {
     await assert.rejects(run('plugintype', 'create', { name: 'x' }), {
       message: "The 'typename' attribute is required.",
     });
-    await assert.rejects(run('pluginassembly', 'create', { name: 'Contoso.Nov' }), {
+    await assert.rejects(run('pluginassembly', 'create', { isolationmode: 2, name: 'Contoso.Nov' }), {
       message: "The 'version' attribute is required.",
     });
   });
@@ -972,7 +990,10 @@ describe('plug-in registration: pipeline', () => {
   });
   async function createType(typename, assemblyName) {
     const assembly = idFromLocation(
-      await call('pluginassemblies', { method: 'POST', body: { name: assemblyName, version: '1.0.0.0' } }),
+      await call('pluginassemblies', {
+        method: 'POST',
+        body: { isolationmode: 2, name: assemblyName, version: '1.0.0.0' },
+      }),
     );
     return idFromLocation(
       await call('plugintypes', {
@@ -1415,14 +1436,14 @@ describe('plug-in registration: assembly content and plug-in types', () => {
 
   it('supplied content sets the name, version, culture, token and major and minor, so a content-only create works', async () => {
     const { run } = await registry();
-    const data = { name: 'Ignored', version: '9.9.9.9', content: SIGNED };
+    const data = { isolationmode: 2, name: 'Ignored', version: '9.9.9.9', content: SIGNED };
     await run('pluginassembly', 'create', data);
     assert.deepEqual(
       [data.name, data.version, data.culture, data.major, data.minor],
       ['Contoso.Signed', '1.2.3.4', 'en-US', 1, 2],
     );
     assert.equal(data.publickeytoken, tokenOf(fakePublicKey));
-    const bare = { content: SIGNED };
+    const bare = { isolationmode: 2, content: SIGNED };
     await run('pluginassembly', 'create', bare);
     assert.equal(bare.name, 'Contoso.Signed');
   });
@@ -1430,22 +1451,48 @@ describe('plug-in registration: assembly content and plug-in types', () => {
   // @test-kind contract: the isolation refusal names the assembly by its content identity, or "unknown", never "undefined"
   it('the isolation-mode refusal of a content-only create names the identity its content carries', async () => {
     const { run } = await registry();
-    await assert.rejects(run('pluginassembly', 'create', { content: SIGNED, isolationmode: 1 }), (error) =>
+    const packaged = { 'packageid@odata.bind': `/pluginpackages(${PACKAGE})` };
+    await assert.rejects(run('pluginassembly', 'create', { content: SIGNED, isolationmode: 1, ...packaged }), (error) =>
       error.message.startsWith(
         `Action failed for assembly 'Contoso.Signed, Version=1.2.3.4, Culture=en-US, PublicKeyToken=${tokenOf(fakePublicKey)}': No publisher is found`,
       ),
     );
     await assert.rejects(
-      run('pluginassembly', 'create', { isolationmode: 1 }),
+      run('pluginassembly', 'create', { isolationmode: 1, ...packaged }),
       (error) =>
         error.message ===
         "Action failed for assembly 'unknown, Version=unknown, Culture=neutral, PublicKeyToken=null': No publisher is found, assembly must be registered in isolation.",
     );
   });
 
+  // @test-kind observation: recorded on a hosted environment (2026-12-23, two runs): creates of an assembly that no package owns, with the isolation mode None, left out and External
+  it('an assembly no package owns is refused outside the sandbox, also when the create names no isolation mode', async () => {
+    const { run } = await registry();
+    const fullTrust = (name) => [
+      403,
+      '0x80040256',
+      `'${name}' is not allowed to be registered in full-trust mode, assembly must be registered in isolation.`,
+    ];
+    const assembly = { name: 'Contoso.Other', version: '1.0.0.0', culture: 'neutral', sourcetype: 0 };
+    for (const [change, expected] of [
+      [{ isolationmode: 1 }, fullTrust('Contoso.Other')],
+      [{}, fullTrust('Contoso.Other')],
+      [{ isolationmode: 1, sourcetype: 1, path: 'Contoso.Other.dll' }, fullTrust('Contoso.Other')],
+      [{ isolationmode: 1, name: undefined, content: SIGNED }, fullTrust('Contoso.Signed')],
+      [
+        { isolationmode: 3 },
+        [400, '0x8004417D', 'The given plugin assembly source type is not supported for isolated plugin assemblies.'],
+      ],
+    ])
+      await assert.rejects(run('pluginassembly', 'create', { ...assembly, ...change }), (error) => {
+        assert.deepEqual([error.status, error.details.innerCode, error.message], expected, JSON.stringify(change));
+        return true;
+      });
+  });
+
   it('content that declares no plug-in or workflow activity, or is not an assembly, is refused with 0x8004418b', async () => {
     const { run } = await registry();
-    const data = (content) => ({ name: 'x', version: '1.0.0.0', content });
+    const data = (content) => ({ isolationmode: 2, name: 'x', version: '1.0.0.0', content });
     await assert.rejects(
       run('pluginassembly', 'create', data(HELPERS)),
       (error) => error.details?.innerCode === '0x8004418b',
@@ -1459,7 +1506,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
   it('unsigned content is refused with 0x80081114 unless a package owns the assembly', async () => {
     const { run } = await registry();
     await assert.rejects(
-      run('pluginassembly', 'create', { name: 'x', version: '1.0.0.0', content: UNSIGNED }),
+      run('pluginassembly', 'create', { isolationmode: 2, name: 'x', version: '1.0.0.0', content: UNSIGNED }),
       (error) =>
         error.details?.innerCode === '0x80081114' && error.message === 'Plug-in assembly is not strong name signed.',
     );
@@ -1550,10 +1597,14 @@ describe('plug-in registration: assembly content and plug-in types', () => {
       (error) => error.details?.innerCode === '0x8004417C',
     );
     const assembly = { name: 'Contoso.Other', version: '1.0.0.0' };
-    // Evidence: native N3 package trial (native-trial/n3-package.json): PATCH isolationmode of an assembly answers 403 0x80040256 "Action failed for assembly
-    // '<full name>': No publisher is found, assembly must be registered in isolation."
+    // Evidence: native N3 package trial (native-trial/n3-package.json): PATCH isolationmode of a package's assembly answers 403 0x80040256 "Action failed for
+    // assembly '<full name>': No publisher is found, assembly must be registered in isolation."
     await assert.rejects(
-      run('pluginassembly', 'create', { ...assembly, isolationmode: 1 }),
+      run('pluginassembly', 'create', {
+        ...assembly,
+        isolationmode: 1,
+        'packageid@odata.bind': `/pluginpackages(${PACKAGE})`,
+      }),
       (error) =>
         error.status === 403 &&
         error.details?.innerCode === '0x80040256' &&
@@ -1561,7 +1612,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
           "Action failed for assembly 'Contoso.Other, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null': No publisher is found, assembly must be registered in isolation.",
     );
     await assert.rejects(
-      run('pluginassembly', 'create', { ...assembly, sourcetype: 1 }),
+      run('pluginassembly', 'create', { ...assembly, isolationmode: 2, sourcetype: 1 }),
       (error) => error.details?.innerCode === '0x8004417D',
     );
     await run('pluginassembly', 'create', { ...assembly, isolationmode: 2, sourcetype: 0 });

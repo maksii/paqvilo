@@ -1018,8 +1018,8 @@ const base64Bytes = (content) => {
   return Math.floor((content.length * 3) / 4) - padding;
 };
 
-// The display name of an assembly a refusal names: the row's identity columns, else the identity its content carries
-// (a content-only create is refused before the content sets the columns), else "unknown" for each missing part.
+// The identity of an assembly a refusal names: the row's identity columns, else the identity its content carries (a
+// content-only create is refused before the content sets the columns), else "unknown" for the name and the version.
 function refusedAssemblyIdentity(row) {
   let { name, version, culture, publickeytoken } = row;
   if (name == null && typeof row.content === 'string' && row.content !== '') {
@@ -1031,26 +1031,48 @@ function refusedAssemblyIdentity(row) {
       // Unreadable content: the identity stays unknown.
     }
   }
-  return `${name ?? 'unknown'}, Version=${version ?? 'unknown'}, Culture=${culture ?? 'neutral'}, PublicKeyToken=${publickeytoken ?? 'null'}`;
+  name ??= 'unknown';
+  return {
+    name,
+    fullName: `${name}, Version=${version ?? 'unknown'}, Culture=${culture ?? 'neutral'}, PublicKeyToken=${publickeytoken ?? 'null'}`,
+  };
+}
+
+const SANDBOX_ISOLATION = 2;
+const EXTERNAL_ISOLATION = 3;
+const unsupportedSourceType = () =>
+  fail('The given plugin assembly source type is not supported for isolated plugin assemblies.', '0x8004417D');
+/**
+ * Refuses an isolation mode other than Sandbox, the only one online. An assembly of its own was recorded on 2026-12-23 in two
+ * runs: a create without the column is refused like None (1), also with a source type of its own, and External (3) with the
+ * text of the source type. A change of an existing one was recorded for an assembly a package owns only (N3 package trial),
+ * which has another text; for any other assembly it is assumed to answer as its create.
+ */
+function assertSandboxIsolation(data, existing) {
+  const row = { ...existing, ...data };
+  const packaged = ref(data, existing, 'packageid') != null;
+  const mode = data.isolationmode ?? null;
+  if (mode === null && (packaged || (existing && data.isolationmode === undefined))) return;
+  if (Number(mode) === SANDBOX_ISOLATION) return;
+  if (!packaged && Number(mode) === EXTERNAL_ISOLATION) throw unsupportedSourceType();
+  const { name, fullName } = refusedAssemblyIdentity(row);
+  throw new DataError(
+    packaged
+      ? `Action failed for assembly '${fullName}': No publisher is found, assembly must be registered in isolation.`
+      : `'${name}' is not allowed to be registered in full-trust mode, assembly must be registered in isolation.`,
+    403,
+    'Forbidden',
+    { innerCode: '0x80040256' },
+  );
 }
 
 function validateAssembly({ store, data, existing }) {
   const val = (column) => valueOf(data, existing, column);
-  // Codes and texts follow the documented error table (PluginAssemblyContentSizeExceeded, InvalidAssemblySourceType,
-  // InvalidPluginRegistrationConfiguration for an isolation mode other than Sandbox, the only mode online).
+  // Codes and texts follow the documented error table (PluginAssemblyContentSizeExceeded, InvalidAssemblySourceType).
   if (typeof val('content') === 'string') validateAssemblyContentSize(val('content'));
+  assertSandboxIsolation(data, existing);
   if (data.sourcetype !== undefined && data.sourcetype !== null && Number(data.sourcetype) !== 0)
-    throw fail('The given plugin assembly source type is not supported for isolated plugin assemblies.', '0x8004417D');
-  // Native (N3 package trial, a package-owned assembly) refuses an isolation mode other than sandbox with 403 0x80040256
-  // naming the assembly; other assemblies are assumed to answer the same.
-  if (data.isolationmode !== undefined && data.isolationmode !== null && Number(data.isolationmode) !== 2) {
-    throw new DataError(
-      `Action failed for assembly '${refusedAssemblyIdentity({ ...existing, ...data })}': No publisher is found, assembly must be registered in isolation.`,
-      403,
-      'Forbidden',
-      { innerCode: '0x80040256' },
-    );
-  }
+    throw unsupportedSourceType();
   // Supplied content sets the identity, so a content-only create works. Strong-name signing is required unless a package owns it.
   if (typeof data.content === 'string' && data.content !== '') {
     const facts = assemblyContent(data.content);

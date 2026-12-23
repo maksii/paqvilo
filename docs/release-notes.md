@@ -524,6 +524,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Plug-ins, flows and companions
 
+- Creating a row in `pluginassemblies` without `isolationmode` is now refused with 403 `0x80040256`, as recorded online.
+  Add `"isolationmode": 2` to scripts that register assemblies. An assembly that no package owns gets a new error text.
 - The default HTTP clients of CLR plug-ins refuse external destinations. Route them to a local service with
   [`pluginOutbound`](../mirage/docs/dataverse-plugins.md#clr-plug-in-http). On Windows this also covers requests with
   their own proxy setting; remove it from a mapped request.
