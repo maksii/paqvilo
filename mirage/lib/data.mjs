@@ -25,6 +25,7 @@ import {
   nativeFormPartyTarget,
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
+import { identityOf } from './object-identity.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
 import { recordPresetVersion } from './preset-version.mjs';
 import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
@@ -316,6 +317,12 @@ function withoutParentBind(relationships, value, column) {
   const binds = new Set([column, ...navigations].map((name) => name + '@odata.bind'));
   return Object.fromEntries(Object.entries(value).filter(([key]) => !binds.has(key)));
 }
+// Everything that started while a transaction ran keeps its frame for as long as it lives: the timer of a waiting flow
+// run, a worker, a socket. The frame lets go of the state here, so none of them keeps a version of the tables in memory.
+const closeFrame = (frame) => {
+  frame.closed = true;
+  frame.working = frame.base = frame.tracker = frame.callbacks = frame.detach = frame.isolate = null;
+};
 const lazyBackup = (backup) => backup instanceof LazyBackup || backup instanceof PromotedBackup;
 // Closes the lazy backup a replaced rollback point held (a promoted one closes the backup it wraps); a whole copy has nothing to close.
 const closeBackup = (backup) => {
@@ -440,6 +447,13 @@ function readsNameIndex(steps, mapping) {
 const portalZoneOffset = (zone) => {
   if (!portalZones.has(zone)) portalZones.set(zone, zoneOffsetFunction(zone));
   return portalZones.get(zone);
+};
+// The frame a new one of `store` opens in. Closed frames of the same store are left out: the new one hides them, and a
+// timer that arms the next one inside its own transaction would otherwise add one ancestor each time.
+const enclosingFrame = (store) => {
+  let frame = transactionFrames.getStore();
+  while (frame?.closed && frame.store === store) frame = frame.parent;
+  return frame;
 };
 const transactionFrameOf = (store, { closed = false } = {}) => {
   for (let frame = transactionFrames.getStore(); frame; frame = frame.parent)
@@ -2297,8 +2311,9 @@ export class DataStore {
    */
   tablesRevision(tables) {
     const site = this.dataRevision().split('.')[1];
-    if (this.tablesStateSeen !== this.state) {
-      this.tablesStateSeen = this.state;
+    const state = identityOf(this.state);
+    if (this.tablesStateSeen !== state) {
+      this.tablesStateSeen = state;
       this.tableEpoch = (this.tableEpoch ?? 0) + 1;
     }
     let key = `${this.tableEpoch ?? 0}.${site}`;
@@ -3049,7 +3064,7 @@ export class DataStore {
     };
     const answer = await this.withOperationContext(
       async () => {
-        frame.parent = transactionFrames.getStore();
+        frame.parent = enclosingFrame(this);
         transactionFrames.enterWith(frame);
         this.stateTracker = null;
         this.rowTransaction = null;
@@ -3065,8 +3080,7 @@ export class DataStore {
           return { error };
         } finally {
           this.isolatedCount -= 1;
-          frame.closed = true;
-          frame.working = null;
+          closeFrame(frame);
         }
       },
       { fresh: true },
@@ -3666,8 +3680,7 @@ export class DataStore {
         return transactionFrames.run(frame, fn);
       } finally {
         this.isolatedCount--;
-        frame.closed = true;
-        frame.working = null;
+        closeFrame(frame);
       }
     });
   }
@@ -3790,11 +3803,11 @@ export class DataStore {
           try {
             if (privateInitialization) startupDigest = this.#startupDigestNow();
           } catch (error) {
-            frame.closed = true;
+            closeFrame(frame);
             this.#failStartup();
             throw error;
           }
-          frame.parent = transactionFrames.getStore();
+          frame.parent = enclosingFrame(this);
           transactionFrames.enterWith(frame);
           composing?.resolve();
           // An isolated transaction works on a private copy of the committed state and publishes it at commit: a fork that
@@ -4004,9 +4017,7 @@ export class DataStore {
             this.committedEventCandidates = previousEvents;
             if (isolated) this.isolatedCount -= 1;
             if (Object.is(this.#inPlace, frame)) this.#inPlace = null;
-            frame.closed = true;
-            frame.working = null;
-            frame.tracker = null;
+            closeFrame(frame);
           }
         },
         { fresh: true },
@@ -4028,6 +4039,7 @@ export class DataStore {
   /** Makes the working copy of an isolated transaction the committed state. */
   #publish(frame, service = false) {
     this._state = frame.working;
+    this.sectionSnapshot = null; // copies of sections of the state that this one replaces
     if (!service) this.#recordCommits++;
   }
   async #saveCommit() {
@@ -4551,8 +4563,7 @@ export class DataStore {
         ? (this.committedEventCandidates ?? []).slice(0, boundary.eventCount)
         : [...(this.committedEventCandidates ?? [])],
       traces = [...(boundary.pluginTraceRows?.values() ?? [])].map((row) => clone(row));
-    frame.closed = true;
-    frame.working = null;
+    closeFrame(frame);
     this.isolatedCount--;
     transactionFrames.enterWith(lane.previous.frame);
     this.pluginReadLane = previous ?? null;

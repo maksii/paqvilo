@@ -28,6 +28,7 @@ import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
 import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './lib/pack-state.mjs';
+import { identityOf } from './lib/object-identity.mjs';
 import { recordPresetRules } from './lib/pack-rules.mjs';
 import { recordPresetVersion } from './lib/preset-version.mjs';
 import {
@@ -7438,9 +7439,10 @@ async function startSimulator(options) {
   function siteTables() {
     const { portal } = sources();
     const cache = siteTables.cache,
+      state = identityOf(store.state),
       stored = Object.hasOwn(store.state.tables ?? {}, contactRoleIntersection(portal).table);
-    if (cache?.portal !== portal || cache?.state !== store.state || cache?.stored !== stored)
-      siteTables.cache = { portal, state: store.state, stored, value: buildSiteTables(portal, store.state) };
+    if (cache?.portal !== portal || cache?.state !== state || cache?.stored !== stored)
+      siteTables.cache = { portal, state, stored, value: buildSiteTables(portal, store.state) };
     return siteTables.cache.value;
   }
   // observed.serverLogicResponse "hosted" (dec17-portal serverlogic-*, demo runs a and b): the hosted envelope is

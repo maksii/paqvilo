@@ -27,9 +27,21 @@ export const storeOperationFields = [
   'pluginODataChangeset',
 ];
 
+// Work the operation started keeps this frame for as long as it lives (a timer, a worker): a closed frame lets go of the
+// values, which hold the rollback copy and the row journal of a transaction.
+const close = (frame) => {
+  frame.closed = true;
+  frame.values = null;
+};
+// The nearest operation that still runs. A timer that arms the next one inside its own operation (a flow that polls)
+// would otherwise add one closed ancestor each time.
+const running = () => {
+  let frame = operations.getStore();
+  while (frame?.closed) frame = frame.parent;
+  return frame;
+};
 const active = (store) => {
-  for (let frame = operations.getStore(); frame; frame = frame.parent)
-    if (frame.store === store && !frame.closed) return frame;
+  for (let frame = running(); frame; frame = frame.parent) if (frame.store === store && !frame.closed) return frame;
   return null;
 };
 const values = (store) => {
@@ -53,19 +65,19 @@ export const outsideStoreOperations = (fn) => operations.run(null, fn);
  * starts. Closed asynchronous ancestors never supply a later request's state. */
 export function withStoreOperationContext(store, fn, { fresh = false } = {}) {
   if (!fresh && active(store)) return fn();
-  const frame = { store, parent: operations.getStore(), values: { ...values(store) }, closed: false };
+  const frame = { store, parent: running(), values: { ...values(store) }, closed: false };
   let result;
   try {
     result = operations.run(frame, fn);
     if (typeof result?.then === 'function')
       return Promise.resolve(result).finally(() => {
-        frame.closed = true;
+        close(frame);
       });
     return result;
   } catch (error) {
-    frame.closed = true;
+    close(frame);
     throw error;
   } finally {
-    if (typeof result?.then !== 'function') frame.closed = true;
+    if (typeof result?.then !== 'function') close(frame);
   }
 }

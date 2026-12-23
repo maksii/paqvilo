@@ -16,6 +16,7 @@ import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
+import { identityOf } from './object-identity.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
 import { mergedGlobalOptionSets, fieldsWithStandard } from './dataverse-standard.mjs';
@@ -42,13 +43,6 @@ import {
 import { OUTBOX_MAPPING, OUTBOX_TABLE } from './outbox.mjs';
 import { FLOW_RUN_TABLE } from './flow-runs.mjs';
 
-// A stable number per state object: a replaced state (restore, reset) never reuses a cached derivation.
-const stateIds = new WeakMap();
-let nextStateId = 0;
-const stateKey = (state) => {
-  if (!stateIds.has(state)) stateIds.set(state, ++nextStateId);
-  return stateIds.get(state);
-};
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 // The organization's internal tables (the one registration seam): table -> its own mapping, or null for a standard table
 // whose mapping the standard metadata supplies. The organization composes them in its startup transaction, before any
@@ -367,7 +361,8 @@ async function composeOrganizationRuntime({
     changeLog: () => store.state.dataverse?.metadataLog ?? [],
     extraCsdl: () => operations.csdlFragments(),
     // Commits advance dataRevision; a replaced state or a table added outside a commit changes the other parts.
-    revision: () => `${store.dataRevision()}|${stateKey(store.state)}|${Object.keys(store.state.mappings).length}`,
+    // A replaced state (restore, reset) never reuses a cached derivation: its object has another number.
+    revision: () => `${store.dataRevision()}|${identityOf(store.state)}|${Object.keys(store.state.mappings).length}`,
   });
   // One change log per API: the record handlers read it, a rolled-back changeset rewinds it and a reset expires its tokens.
   const changes = createChangeLog(store, { clock });

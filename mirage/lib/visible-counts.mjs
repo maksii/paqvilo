@@ -1,6 +1,7 @@
 // How many rows of each table a visitor reads, for the administration state. Counting checks the permissions of every
 // row, and every administration view loads the state, so the counts are kept until something they depend on changes.
 import { DataStore } from './data.mjs';
+import { identityOf } from './object-identity.mjs';
 
 // Visitors remembered at once; more than that starts over.
 const MAX_VISITORS = 32;
@@ -24,7 +25,9 @@ export function createVisibleCounter(store) {
   function keptFor(identity, sources) {
     if (!repeatable()) return new Map();
     const authorization = store.portalAuthorization;
-    const now = [store.dataRevision(), store.state, permissionsNow(), store.observed, authorization, ...sources];
+    const parts = [store.dataRevision(), store.state, permissionsNow(), store.observed, authorization, ...sources];
+    // By identity: the counts must not keep a replaced state in memory until somebody counts again.
+    const now = parts.map(identityOf);
     if (!sameParts(basis, now) || visitors.size >= MAX_VISITORS) visitors.clear();
     basis = now;
     const visitor = JSON.stringify([identity, authorization?.mappingFailed(identity) ?? false]);

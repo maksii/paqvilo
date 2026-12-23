@@ -6,6 +6,7 @@ import {
   recordIdOf,
   restoreRecordRow,
 } from './record-tables.mjs';
+import { identityOf } from './object-identity.mjs';
 import { privateRecordEqual, privateRecordEqualAsync } from './record-clone.mjs';
 import {
   partContainer,
@@ -97,7 +98,7 @@ export class RowTransaction {
     this.entries = [];
     const cached = reuse ? store.sectionSnapshot : null;
     if (reuse) store.sectionSnapshot = null;
-    const valid = cached?.state === state && cached.revision === store.revision;
+    const valid = cached?.state === identityOf(state) && cached.revision === store.revision;
     const reused = {},
       fresh = {};
     const tracker = store.stateTracker;
@@ -245,7 +246,7 @@ export class RowTransaction {
   reusableSections() {
     if (!this.compared || this.promoted) return null;
     return {
-      state: this.state,
+      state: identityOf(this.state),
       sections: new Map([...this.unchanged].map((key) => [key, { value: this.state[key], copy: this.metadata[key] }])),
     };
   }

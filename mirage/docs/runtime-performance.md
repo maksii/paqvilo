@@ -70,6 +70,21 @@ query indexes, private copies of a transaction and tables with many short values
 4 GB, so the rule matters above roughly 900 MB of in-memory rows, on a machine with little memory, or when several
 runtimes share one process.
 
+The size covers a start, jobs with waiting flow runs, the startup preset applied again and a reset. In a measurement
+with 401,000 rows in 30 generated tables of 27 columns, `inMemoryBytes` was 282 MB, so the rule gives 1,640 MB:
+
+| Startup preset  | After the start | After three changesets | After the preset | After the reset | Largest heap after a full collection |
+| --------------- | --------------: | ---------------------: | ---------------: | --------------: | -----------------------------------: |
+| `load()`        |          607 MB |                 967 MB |           618 MB |          618 MB |                             1,452 MB |
+| `createOwned()` |          511 MB |                 534 MB |           523 MB |          522 MB |                               983 MB |
+
+A preset with `load()` stays in memory beside the state. Use
+[`createOwned()`](data-packs.md) for a large generated one.
+
+The runtime holds one version of each table: the newest. A flow run that waits for a time or an approval, a timer, a
+plug-in host or a connection that began inside a transaction keeps no earlier version. Used heap after a garbage
+collection therefore stays level during a long session, however many flow runs wait. If it grows with every job, report it.
+
 - Set `mirage.nodeHeapMb` in the catalogue or project, or pass `--node-heap MB` to `mirage start`, `dev` or `serve`
   ([start commands and limits](../../docs/configuration.md#start-commands-and-limits)).
 - A runtime embedded with `createSimulator()` shares the heap of its process: start that process with

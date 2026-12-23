@@ -1,4 +1,5 @@
 import { untracked, untrackedMember } from './state-tracking.mjs';
+import { identityOf } from './object-identity.mjs';
 import { createHash } from 'node:crypto';
 import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { isProjectedColumn } from './model-driven-storage.mjs';
@@ -256,11 +257,12 @@ const mappedTableReads = (metadata, mappings) =>
 export function createMappedTables({ revision, readEpoch, tracker } = {}) {
   let last = null;
   return (metadata, state) => {
-    const current = revision?.() ?? null;
-    if (current !== null && last?.metadata === metadata && last.state === state && last.revision === current)
+    const current = revision?.() ?? null,
+      stateId = identityOf(state);
+    if (current !== null && last?.metadata === metadata && last.state === stateId && last.revision === current)
       return last.value;
     const epoch = readEpoch?.() ?? null;
-    if (epoch !== null && last?.epoch === epoch && last.metadata === metadata && last.state === state)
+    if (epoch !== null && last?.epoch === epoch && last.metadata === metadata && last.state === stateId)
       return last.value;
     const seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0,
       tracking = tracker?.() ?? null;
@@ -283,7 +285,7 @@ export function createMappedTables({ revision, readEpoch, tracker } = {}) {
       };
     }
     last.tracked = tracking?.covers(state) ? tracking.id : null;
-    last.state = state;
+    last.state = stateId;
     last.revision = current;
     last.epoch = epoch;
     return last.value;
@@ -301,12 +303,12 @@ export function createCommittedMetadata({ store, read }) {
   // `store.revision` counts commits. `dataRevision` also follows the site tables, which `read` does not use and which
   // differ for every candidate of a reload.
   const valid = (base) =>
-    last !== null && last.base === base && last.state === store.state && last.revision === store.revision;
+    last !== null && last.base === base && last.state === identityOf(store.state) && last.revision === store.revision;
   return {
     current(base) {
       // The state of an open transaction has no revision yet.
       if (store.inTransaction()) return read();
-      if (!valid(base)) last = { base, state: store.state, revision: store.revision, value: read() };
+      if (!valid(base)) last = { base, state: identityOf(store.state), revision: store.revision, value: read() };
       return last.value;
     },
     carrier() {
@@ -357,12 +359,12 @@ export function createSolutionMetadataOverlay({
       if (epoch.lastRevision !== revision) epoch.resolved = false;
       epoch.lastRevision = revision;
     }
-    if (reusable && epoch.resolved && epoch.base === base && epoch.state === state) return epoch.value;
+    if (reusable && epoch.resolved && epoch.base === base && epoch.state === identityOf(state)) return epoch.value;
     const finish = (value) => {
       if (reusable) {
         epoch.resolved = true;
         epoch.base = base;
-        epoch.state = state;
+        epoch.state = identityOf(state);
         epoch.value = value;
         epoch.token = {};
       }
@@ -755,7 +757,7 @@ export function createSolutionMetadataOverlay({
           };
       const close = () => {
         epoch.closed = true;
-        epoch.value = undefined;
+        epoch.base = epoch.value = undefined;
         if (parent) parent.resolved = false;
       };
       return readEpoch.run(epoch, () => {

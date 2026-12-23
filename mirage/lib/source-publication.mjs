@@ -19,8 +19,10 @@ export function createSourcePublication(live) {
       try {
         return await scope.run(publication, work);
       } finally {
-        // Background work started meanwhile (a job runner, a timer) keeps this context: from here on it reads what is in force.
+        // Background work started meanwhile (a job runner, a timer) keeps this context: from here on it reads what is in force,
+        // and does not keep the candidate in memory after later reloads.
         publication.open = false;
+        publication.candidate = null;
       }
     },
   };

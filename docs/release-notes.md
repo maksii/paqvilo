@@ -1074,7 +1074,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   flow runs and deletes are much faster and copy far less of the state.
 - Restarts and reloads reuse parsed sources, state files stay small, and server logic keeps its memory when Node.js
   preloads modules. Resets, transactions and wide tables use much less time and memory; the
-  [heap rule](../mirage/docs/runtime-performance.md) gives measured values.
+  [heap rule](../mirage/docs/runtime-performance.md#table-sizes-and-heap) gives measured values.
+- A flow run that waits no longer keeps an old version of the tables in memory. Before, every job that started a waiting
+  run added up to the size of the tables it changed until the run ended, and a large project needed a restart or ran out
+  of memory at a reset. Plug-in hosts, timers and the row counts of the administration keep no old version either. If you
+  raised `mirage.nodeHeapMb` for this reason, you can go back to the value of the heap rule.
 - A start no longer counts the rows each visitor can read. The counts are made when the administration state is read, so
   a large project starts faster. `status.permissionModel.visibleCounts` of `simulator.state()` holds the counts of the
   moment you first read it: read it before you change data that you compare with.

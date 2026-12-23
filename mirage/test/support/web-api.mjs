@@ -152,7 +152,7 @@ export async function clientCredentialsSoap(api, appId, secret) {
     });
 }
 
-async function clientCredentialsToken(api, appId, secret) {
+export async function clientCredentialsToken(api, appId, secret) {
   const response = await fetch(`${api.origin}/${api.tenantId}/oauth2/v2.0/token`, {
     method: 'POST',
     body: new URLSearchParams({
