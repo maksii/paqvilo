@@ -316,6 +316,19 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 
 `csrf`, `appsToken`, `portalToken` and `cookieHeader` give access to the runtime. Do not log them.
 
+`store.create(table, data, identity)`, `store.update(table, id, data, identity)` and
+`store.upsert(table, key, data, identity)` change rows. The key of `upsert` is a primary key, or a key text as the Web
+API writes it in a URL, such as `x_code='K1'`:
+
+- When a row holds the key, `upsert` updates it and returns `created: false`. Otherwise it creates the row and returns
+  `created: true`. A row created by an alternate key gets a new primary key, and the key columns that the data does not
+  name come from the key. An elastic upsert replaces the row, and the key text wins over the data.
+- With `{ ifMatch }`, `upsert` never creates: a missing row answers 404 `NotFound`.
+- A key text that is malformed, or that names no active alternate key of the table, answers 400 `InvalidKey`.
+- Where the primary key column is a `uniqueidentifier`, a new row needs a GUID. Braces are removed. `upsert` answers
+  400 `InvalidQuery` for another key, and `create` answers 400 `InvalidValue` for another value in the data. Rows that
+  presets, datasets and state files load are not checked.
+
 ## Bind project packs once
 
 ```js

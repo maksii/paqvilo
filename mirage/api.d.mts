@@ -582,6 +582,10 @@ export class DataStore {
     identity?: RecordIdentity,
     options?: JsonObject,
   ): Promise<JsonObject>;
+  /**
+   * Updates the row that `id` names, or creates it. `id` is a primary key or a key text of an alternate key, such as
+   * `x_code='K1'`. Resolves with `{ created, row }`.
+   */
   upsert(
     entity: string,
     id: string,

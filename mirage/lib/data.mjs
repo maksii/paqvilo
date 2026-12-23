@@ -8536,6 +8536,21 @@ export class DataStore {
     // Caller-owned audit and ownership columns (Dataverse layer); merged after coercion, only when passed.
     const systemColumns = this.systemColumnsFor(options.systemColumns, m, input);
     if (systemColumns) Object.assign(row, systemColumns);
+    if (row[m.idColumn] != null) {
+      const value = row[m.idColumn];
+      // Worded as the conversion of a column value (coerceRecord), which the Web API paths run before this.
+      const refuse = () =>
+        new DataError(
+          `Cannot convert the literal '${String(value)}' to the expected type 'Edm.Guid'.`,
+          400,
+          'InvalidValue',
+          {
+            innerCode: '0x80048d19',
+          },
+        );
+      row[m.idColumn] = this.storedPrimaryKey(m, value, options.metadata, refuse);
+      if (own(pluginTarget, m.idColumn)) pluginTarget[m.idColumn] = row[m.idColumn];
+    }
     const suppliedPrimary = row[m.idColumn] != null,
       suppliedEmptyPrimary = !isElastic(m) && row[m.idColumn] === '00000000-0000-0000-0000-000000000000';
     if (
@@ -9240,6 +9255,8 @@ export class DataStore {
   /**
    * PATCH semantics: update an existing record, or create it with the
    * supplied key. If-Match prevents creation; If-None-Match: * prevents update.
+   * The key is a primary key or the key text of findByKey. A create by another
+   * key takes the key columns the data lacks from it and gets a new primary key.
    */
   async upsert(entity, id, data, identity = {}, options = {}) {
     return this.transact(() => this.upsertRecordAsync(entity, id, data, identity, options), { incremental: true });
@@ -9254,19 +9271,60 @@ export class DataStore {
   *upsertSteps(entity, id, data, identity = {}, options = {}) {
     const m = this.resolveMapping(entity);
     if (isElastic(m)) return yield* this.elasticUpsertSteps(entity, id, data, identity, options);
+    const key = this.upsertKey(m, id);
     const rows = this.state.tables[m.logicalName] ?? [];
-    const existing =
-      rows[this.rowIndex(m, rows, id, { ...options, partitionId: options.partitionId ?? data.partitionid })];
+    // A key text that found no row names no primary key.
+    const absent = key.columns && key.id == null;
+    const existing = absent
+      ? undefined
+      : rows[this.rowIndex(m, rows, key.id, { ...options, partitionId: options.partitionId ?? data.partitionid })];
     this.assertPrecondition(m, existing ?? null, options);
     if (existing || options.ifMatch != null)
       return {
         created: false,
-        row: yield* this.updateSteps(entity, id, data, identity, options),
+        row: yield* this.updateSteps(entity, absent ? id : key.id, data, identity, options),
       };
+    const values = absent
+      ? { ...key.columns, ...data }
+      : { ...data, [m.idColumn]: key.id == null ? key.id : this.upsertPrimaryKey(m, key.id, id, options.metadata) };
     return {
       created: true,
-      row: yield* this.createSteps(entity, { ...data, [m.idColumn]: id }, identity, options),
+      row: yield* this.createSteps(entity, values, identity, options),
     };
+  }
+  /**
+   * The row that an upsert addresses. A key text of another key than the primary one is answered by its columns and,
+   * when a row holds them, by that row's primary key. findByKey refuses a key that is not declared.
+   */
+  upsertKey(mapping, id) {
+    const parts = typeof id === 'string' ? parseKeySegment(id) : null;
+    if (!parts) return { id };
+    const primary =
+      Object.hasOwn(parts, mapping.idColumn) &&
+      Object.keys(parts).every((name) => name === mapping.idColumn || (name === 'partitionid' && isElastic(mapping)));
+    if (primary) return { id: parts[mapping.idColumn], partitionid: parts.partitionid };
+    const row = this.findByKey(mapping, id, { readOnly: true });
+    return { id: row?.[mapping.idColumn], partitionid: row?.partitionid, columns: parts };
+  }
+  /** The primary key of a row that an upsert creates, refused as the Web API refuses such a key. */
+  upsertPrimaryKey(mapping, value, key, metadata) {
+    return this.storedPrimaryKey(
+      mapping,
+      value,
+      metadata,
+      () => new DataError(`The key ${key} is not a valid GUID.`, 400, 'InvalidQuery'),
+    );
+  }
+  /**
+   * A primary key that a caller names for a new row. A uniqueidentifier column stores a GUID, without braces; `refuse`
+   * words the answer to any other value. A column of another type, or of none, keeps the value.
+   */
+  storedPrimaryKey(mapping, value, metadata, refuse) {
+    if (typeof value === 'string' && GUID_PATTERN.test(value)) return value;
+    if (fieldKind(this.fieldDefinition(mapping.logicalName, mapping.idColumn, metadata)) !== 'guid') return value;
+    const bare = /^\{(.*)\}$/s.exec(String(value))?.[1];
+    if (bare !== undefined && GUID_PATTERN.test(bare)) return bare;
+    throw refuse();
   }
   /** Elastic Upsert replaces the payload and raises Upsert, without dispatching Create or Update. */
   elasticUpsertRecord(entity, id, data, identity = {}, options = {}) {
@@ -9280,17 +9338,28 @@ export class DataStore {
     const mapping = this.resolveMapping(entity);
     this.assertWritable(mapping.logicalName);
     const rows = (this.state.tables[mapping.logicalName] ??= []);
-    const index = this.rowIndex(mapping, rows, id, {
-      ...options,
-      partitionId: options.partitionId ?? data.partitionid,
-    });
+    const key = this.upsertKey(mapping, id);
+    const index =
+      key.columns && key.id == null
+        ? -1
+        : this.rowIndex(mapping, rows, key.id, {
+            ...options,
+            partitionId: key.partitionid ?? options.partitionId ?? data.partitionid,
+          });
     const previous = index < 0 ? null : rows[index];
     this.assertPrecondition(mapping, previous, options);
-    this.assertAllowed(mapping.logicalName, previous ? 'update' : 'create', previous ?? data, identity);
-    const row = this.normalizeRecord(mapping, data, identity, dataverseFields(options));
-    row[mapping.idColumn] = previous?.[mapping.idColumn] ?? parseKeySegment(id)?.[mapping.idColumn] ?? id;
-    row.partitionid ??= previous?.partitionid ?? options.partitionId ?? null;
-    if (previous && !samePartition(row.partitionid, previous.partitionid))
+    if (!previous && options.ifMatch != null) throw new DataError('Record not found', 404, 'NotFound');
+    // The upsert replaces the row, so it keeps the values of the key that names it, as the Web API upsert writes them.
+    const values = { ...data, ...key.columns };
+    this.assertAllowed(mapping.logicalName, previous ? 'update' : 'create', previous ?? values, identity);
+    const row = this.normalizeRecord(mapping, values, identity, dataverseFields(options));
+    const named = key.id ?? row[mapping.idColumn];
+    row[mapping.idColumn] =
+      previous?.[mapping.idColumn] ??
+      (named == null ? this.ids.uuid() : this.upsertPrimaryKey(mapping, named, id ?? named, options.metadata));
+    const partition = previous ? previous.partitionid : key.partitionid;
+    row.partitionid ??= partition ?? options.partitionId ?? null;
+    if ((previous || partition != null) && !samePartition(row.partitionid, partition))
       throw new DataError('The partitionid value of an elastic table row cannot be changed.', 400, 'InvalidRequest');
     if (options.coerce) this.coerceRecord(mapping, row, options);
     assertElasticRecord(row);
@@ -9300,7 +9369,7 @@ export class DataStore {
     keepOwner(row, previous);
     Object.assign(row, this.systemColumnsFor(options.systemColumns, mapping, row));
     const target = clone(row),
-      attributes = Object.keys(data);
+      attributes = Object.keys(values);
     yield [mapping, 'upsert', 10, target, row, previous, identity, attributes, options];
     yield [mapping, 'upsert', 20, target, row, previous, identity, attributes, options];
     this.validateBindings(mapping, data, row, identity, previous);
