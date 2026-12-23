@@ -144,6 +144,7 @@ const NAMED = {
 };
 const ORDERS_OF_CUSTOMER = 'ctso_customer_ctso_upcustomer_ctso_uporder';
 const CHILDREN_OF_PARENT = 'ctso_parent_ctso_upparent_ctso_upchild';
+const DETAILS_OF_ROW = 'ctso_row_ctso_upjrow_ctso_upjdet';
 const PARTS_OF_ITEM = 'ctso_item_ctso_uphitem_ctso_uphpart';
 // [column, label, format, behaviour]
 const DATE_COLUMNS = [
@@ -382,7 +383,12 @@ const mappings = () => ({
   ),
   // The tables of the recording of a limited FetchXML query (list-j-joins): rows and details every visitor reads, and
   // rows of the visitor.
-  ctso_upjrow: table('ctso_upjrow', 'ctso_upjrows', { ctso_code: text, ctso_num: { dataverseType: 'int' } }),
+  ctso_upjrow: table(
+    'ctso_upjrow',
+    'ctso_upjrows',
+    { ctso_code: text, ctso_num: { dataverseType: 'int' } },
+    { [DETAILS_OF_ROW]: { entity: 'ctso_upjdet', from: 'ctso_upjrowid', to: 'ctso_row', many: true } },
+  ),
   ctso_upjdet: table(
     'ctso_upjdet',
     'ctso_upjdets',
