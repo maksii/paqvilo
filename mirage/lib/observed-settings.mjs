@@ -71,7 +71,6 @@ const DEFAULTS = {
   siteUserGenerativeAi: 'enabled',
   siteVisibility: 'public',
   subgridLabelMarkup: 'sanitized',
-  tablePermissionOrphans: 'closed',
   tablePermissionQueryPipeline: 'row-filtered',
   webApiAntiForgery: 'decryption-401',
   webApiCdsErrorCode: 'cdscode',

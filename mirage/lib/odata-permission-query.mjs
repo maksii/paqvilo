@@ -1,6 +1,6 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
-import { grantsRight, PARENT_OF_READ, permissionOrderGraphFingerprint } from './permission-query.mjs';
+import { grantsRight, PARENT_OF_READ, permissionOrderGraphFingerprint, readsEveryRow } from './permission-query.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 
@@ -38,6 +38,8 @@ export function estimatedLinks(grant, permissions) {
   const seen = new Set();
   for (let current = grant; current?.scope === 'parent' && !seen.has(current);) {
     seen.add(current);
+    // The chain ends below an inactive permission.
+    if (current.observedOrphanParent || current.observedOrphanAncestor?.field) break;
     steps.push(current.relationship);
     current = byId.get(key(current.parentPermissionId ?? current.parentId));
   }
@@ -268,7 +270,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
   const selected = readGrants(permissions, identity, rules);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
   let grants = selected(table);
-  const global = bypass || identity.admin || grants.some((grant) => (grant.scope ?? 'global') === 'global');
+  // A permission below an inactive parent sends no filter either (recorded 2026-12-23, two runs).
+  const global = bypass || identity.admin || grants.some(readsEveryRow);
   if (!global && !grants.length)
     throw new DataError(`Table permission denies read on ${table}`, 403, 'PermissionDenied');
   if (grantOrder && grantOrder.normalizedGraphHash !== permissionOrderGraphFingerprint(permissions))
@@ -384,6 +387,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     const visited = new Set([...visiting, key(grant.id)]);
     if (grant.enabled === false || grant.observedOrphanParent)
       fail('Inactive/orphan OData parent conversion requires native evidence.');
+    // Two levels below an inactive permission. The OData query is not recorded; the FetchXML one has this condition.
+    if (grant.observedOrphanAncestor?.field) return condition(grant.observedOrphanAncestor.field, 'not-null');
     if (grant.scope === 'parent') {
       const parent = byId.get(key(grant.parentPermissionId ?? grant.parentId));
       const relation = grant.relationship;

@@ -1,0 +1,146 @@
+/*
+ * Parent permissions below a permission that is switched off (inactive) in the portal export.
+ *
+ * Recorded on a hosted site with the chain account permission <- step <- leaf (2026-12-23): the conditions of a chain end at
+ * the inactive level.
+ * - The level directly below it asks for nothing: every row is open to each visitor who holds that permission (two runs).
+ * - Each level further down asks for a filled lookup to the level above it (one run, three levels).
+ * - A permission without a web role of its own lives from the role of its parent only while that parent is active. Directly
+ *   below the inactive level it has no effect, and neither has a permission below it (one run).
+ *
+ * observed.tablePermissionOrphans: by default Mirage does the same for reads. "unrestricted" also keeps what it did before
+ * the recording in the cases below that say so. "closed" keeps the tables closed.
+ */
+const quoted = (rule) => `"${rule.name || rule.id}"`;
+const NOT_KNOWN = 'what the live site does then is not recorded.';
+
+function unknownRelationship({ rule }) {
+  const relationship = rule.relationshipName
+    ? `No selected Solution defines its relationship "${rule.relationshipName}"`
+    : 'It names no relationship';
+  return `${relationship}, so Mirage cannot tell which rows of ${rule.entity} the live site shows.`;
+}
+const connects = (relationship, from, to) =>
+  relationship.type === 'one-to-many' &&
+  relationship.referencingEntity === from.entity &&
+  relationship.referencedEntity === to.entity;
+
+/**
+ * The cases that no recording covers, each with its own condition. They stay closed; remove an entry when a recording shows
+ * that the live site opens the table there too. `unrestricted`: whether that setting opens the case, as before.
+ */
+const NOT_RECORDED = [
+  { when: ({ relationship }) => !relationship, why: unknownRelationship, unrestricted: () => false },
+  {
+    when: ({ relationship }) => relationship.type === 'many-to-many',
+    why: ({ rule, parent }) =>
+      `Its relationship from ${rule.entity} to ${parent.entity} is many-to-many, and ${NOT_KNOWN}`,
+    unrestricted: ({ above }) => Boolean(above),
+  },
+  {
+    // The lookup is on the parent table.
+    when: ({ relationship, rule, parent }) => !connects(relationship, rule, parent),
+    why: ({ rule, parent }) =>
+      `Its relationship is no lookup from ${rule.entity} to ${parent.entity}, and ${NOT_KNOWN}`,
+    unrestricted: ({ above }) => Boolean(above),
+  },
+  {
+    when: ({ rule }) => !(rule.operations ?? ['read']).includes('read'),
+    why: ({ rule }) => `${quoted(rule)} does not give Read, and ${NOT_KNOWN}`,
+    unrestricted: () => true,
+  },
+  {
+    when: ({ enhancedAuthorization }) => enhancedAuthorization,
+    why: () => `The site uses enhanced authorization, and ${NOT_KNOWN}`,
+    unrestricted: () => true,
+  },
+  {
+    when: ({ above }) => above?.effect === 'unknown',
+    why: ({ parent }) => `For its parent permission ${quoted(parent)}, ${NOT_KNOWN}`,
+    unrestricted: () => true,
+  },
+];
+
+/** What the live site does: 'none', 'unknown', 'all' rows or the rows with a 'filled' lookup to the parent table. */
+function effectOf(facts, gap) {
+  const { above, ownRoleIds } = facts;
+  if (above ? above.effect === 'none' : !ownRoleIds.length) return 'none';
+  if (gap) return 'unknown';
+  return above ? 'filled' : 'all';
+}
+
+function liveSite(facts, effect, gap) {
+  const { rule, parent, above, relationship } = facts;
+  if (effect === 'none')
+    return above
+      ? `Its parent permission ${quoted(parent)} has no effect, so ${quoted(rule)} has none either.`
+      : `${quoted(rule)} has no active web role of its own, so it has no effect.`;
+  if (effect === 'unknown') return gap.why(facts);
+  const holders = `to every visitor who holds the permission ${quoted(rule)}`;
+  if (effect === 'all') return `The live site then shows ALL rows of ${rule.entity} ${holders}.`;
+  const rows = `all rows of ${rule.entity} with a filled ${relationship.referencingAttribute} lookup, whoever they belong to,`;
+  if (above.depth > 1)
+    return `A chain this deep is not recorded. By the recorded rule the live site shows ${rows} ${holders}, if the lookups above are filled too.`;
+  if (!facts.ownRoleIds.length)
+    return `${quoted(rule)} has no active web role of its own, which is not recorded here. By the recorded rule it has the role of ${quoted(parent)}, and the live site shows ${rows} ${holders}.`;
+  return `The live site then shows ${rows} ${holders}.`;
+}
+
+/** Why Mirage keeps the permission closed although the live site opens it, or null. */
+function closedBecause({ rule, parent, above, setting, switchedOff }) {
+  if (switchedOff) return `the local copy of ${quoted(rule)} is switched off`;
+  if (setting === 'closed') return 'observed.tablePermissionOrphans is "closed"';
+  return above && !above.open ? `its parent permission ${quoted(parent)} is closed in Mirage` : null;
+}
+
+function mirageAnswer(facts, effect, open) {
+  if (effect === 'none') return '';
+  if (!open) {
+    const reason = effect === 'unknown' ? null : closedBecause(facts);
+    return reason ? ` Mirage keeps the table closed, because ${reason}.` : ' Mirage keeps this permission closed.';
+  }
+  if (facts.setting === 'unrestricted')
+    return effect === 'unknown'
+      ? ' Mirage opens it, because observed.tablePermissionOrphans is "unrestricted".'
+      : ' Mirage does the same.';
+  const writes = (facts.rule.operations ?? []).some((operation) => operation !== 'read');
+  return ` Mirage does the same.${writes ? ' Its create, write, delete and append rights are not recorded, and Mirage refuses them.' : ''}`;
+}
+
+/**
+ * What the inactive permission `inactive` does to the permission `rule` below it: `{ open, effect, depth, inactive, message }`.
+ * The other facts: `parent` (the direct parent permission), `above` (what this function gave for that parent, or null when it
+ * is the inactive one), `ownRoleIds` (the active web roles that the export gives the permission itself), `relationship` (its
+ * relationship metadata), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans) and `switchedOff` (the local
+ * copy was switched off in the administration).
+ */
+export function accessBelowInactive(facts) {
+  const { rule, inactive, above } = facts;
+  const depth = (above?.depth ?? 0) + 1;
+  const gap = NOT_RECORDED.find((item) => item.when(facts));
+  const effect = effectOf(facts, gap);
+  const allowed = effect !== 'none' && (!gap || (facts.setting === 'unrestricted' && gap.unrestricted(facts)));
+  const open = allowed && closedBecause(facts) === null;
+  const place = above
+    ? `The permission ${quoted(inactive)}, ${depth} levels above ${quoted(rule)},`
+    : `The parent permission ${quoted(inactive)} of ${quoted(rule)}`;
+  const advice =
+    effect === 'none'
+      ? `Switch ${quoted(inactive)} on if visitors need ${quoted(rule)}.`
+      : `Switch ${quoted(rule)} off too, or switch ${quoted(inactive)} on.`;
+  return {
+    open,
+    effect,
+    depth,
+    inactive,
+    message: `${place} is switched off in the portal export. ${liveSite(facts, effect, gap)}${mirageAnswer(facts, effect, open)} ${advice}`,
+  };
+}
+
+/** Why a permission stays closed whose parent permission Mirage does not find: `exported` tells whether the export has it. */
+export function missingParentReason(rule, exported) {
+  if (!rule.parentPermissionId) return 'The parent-scope permission names no parent permission.';
+  if (exported)
+    return `The parent permission of ${quoted(rule)} is in the portal export but not in the local permissions. Mirage keeps this permission closed.`;
+  return `The parent permission of ${quoted(rule)} (${rule.parentPermissionId}) is not in this portal export, so Mirage cannot tell which rows it covers and keeps this permission closed. Export the parent permission too.`;
+}

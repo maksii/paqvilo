@@ -19,7 +19,16 @@ export const PARENT_OF_READ = 'parent-of-read';
 export const parentRight = (operation) =>
   operation === 'read' || operation === PARENT_OF_READ ? PARENT_OF_READ : 'read';
 /** Whether the rights of a permission answer an operation, or what a read asks of a parent permission. */
-export const grantsRight = (grant, right) => right === PARENT_OF_READ || (grant.operations ?? ['read']).includes(right);
+export const grantsRight = (grant, right) => {
+  // By default an inactive permission opens only reads of the tables below it (inactive-parent.mjs).
+  const { readsOnly } = grant.observedOrphanParent ?? grant.observedOrphanAncestor ?? {};
+  if (readsOnly && right !== 'read' && right !== PARENT_OF_READ) return false;
+  return right === PARENT_OF_READ || (grant.operations ?? ['read']).includes(right);
+};
+/** Whether `right` through this permission meets every row of its table: a read below an inactive parent permission. */
+export const opensEveryRow = (grant, right) => right === 'read' && Boolean(grant.observedOrphanParent?.field);
+/** Whether a permission lets the visitor read every row of its table. */
+export const readsEveryRow = (grant) => (grant.scope ?? 'global') === 'global' || opensEveryRow(grant, 'read');
 
 // XmlWriter shape of native FetchExpression requests. Unknown
 // attributes retain source order after known fields; their native ordering
@@ -257,7 +266,7 @@ function reportAnyLinks(context, grants) {
   const links = withNestedLinks(anyFilterLinks(context.tree)).filter((link) => context.uncheckedLinks.has(link));
   const tables = new Set(links.map((link) => context.tableOf(link.attrs.name)));
   for (const table of tables)
-    if (!selectPermissionGrants(context, table, 'read').some((grant) => (grant.scope ?? 'global') === 'global'))
+    if (!selectPermissionGrants(context, table, 'read').some(readsEveryRow))
       context.diagnostics.push({
         code: 'PERMISSION_ANY_LINK_UNCHECKED',
         severity: 'warning',
@@ -352,8 +361,7 @@ function reportViewJoins(context, grants) {
   const pairs = manyToManyJoins(context);
   const reported = joins.filter((link) => !onlyLeadsOn(pairs, link) && !hasCheckedPairs(pairs, link));
   for (const [table, links] of Map.groupBy(reported, (link) => tableOf(link.attrs.name))) {
-    if (selectPermissionGrants(context, table, 'read').some((grant) => (grant.scope ?? 'global') === 'global'))
-      continue;
+    if (selectPermissionGrants(context, table, 'read').some(readsEveryRow)) continue;
     const reason = links.some((link) => open.get(link))
       ? 'The portal applies no table permission to a joined table of a list, subgrid or entityview'
       : 'With tablePermissionQueryPipeline native-classic, Mirage applies no table permission to this join, and what a hosted site does here is not recorded';
@@ -367,7 +375,9 @@ function reportViewJoins(context, grants) {
   }
 }
 /** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */
-function writeDistinct({ tree, diagnostics, forceScopedDistinct, defaultDistinct, defaultGlobalDistinct }, grantIds) {
+function writeDistinct(context, grantIds) {
+  const { tree, diagnostics, forceScopedDistinct, defaultDistinct, defaultGlobalDistinct } = context;
+  if (meetsEveryRow(context, grantIds)) return;
   const global = grantIds.some((grant) => (grant.scope ?? 'global') === 'global');
   if (forceScopedDistinct && !global) {
     if (/^(?:false|0)$/i.test(String(tree.attrs.distinct ?? '')))
@@ -379,12 +389,15 @@ function writeDistinct({ tree, diagnostics, forceScopedDistinct, defaultDistinct
     tree.attrs.distinct = 'true';
   } else if (defaultDistinct && (defaultGlobalDistinct || !global)) tree.attrs.distinct ??= 'true';
 }
+/** A read that one of its permissions opens below an inactive parent has no distinct and no join (recorded 2026-12-23, two runs). */
+const meetsEveryRow = ({ operation }, grants) => grants.some((grant) => opensEveryRow(grant, operation));
 function finishPermissionQuery(context, permissionGranted, grantIds = []) {
   const { tree, root, forceScopedDistinct, operation, unscopedCreate } = context;
   if (
     context.normalizeQuery &&
     permissionGranted &&
     !grantIds.some((grant) => (grant.scope ?? 'global') === 'global') &&
+    !meetsEveryRow(context, grantIds) &&
     !forceScopedDistinct &&
     /^(?:false|0)$/i.test(String(tree.attrs.distinct ?? ''))
   )
@@ -473,7 +486,7 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
   const link = context.authoredLinks[ordinal];
   if (!link) throw new DataError('Authored permission link ordinal is invalid.', 400, 'InvalidPermission');
   const linkedGrants = orderedGrants(link.attrs.name, selectPermissionGrants(context, link.attrs.name, 'read'));
-  if (linkedGrants.some((grant) => (grant.scope ?? 'global') === 'global')) return;
+  if (linkedGrants.some(readsEveryRow)) return;
   if (!addLinkedAlternatives(context, link, linkedGrants))
     throw new DataError('Table permission denies the authored linked table.', 403, 'PermissionDenied', {
       operation: 'read',
@@ -512,7 +525,7 @@ function writeLinkFilters(context) {
 
 function needsLinkFilter(context, table, grants) {
   if (!grants.length) return !context.rowsChecked && context.holdsUnusableGrant(table);
-  if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) return false;
+  if (grants.some(readsEveryRow)) return false;
   return !(context.rowsChecked && grants.some((grant) => principalMissing(context, grant)));
 }
 
@@ -672,8 +685,12 @@ function compileScopedPermissionPaths(context, grants, rank) {
     for (const link of context.authoredLinks.filter((link) => link.attrs.alias))
       sequence.set(link.attrs.name, (sequence.get(link.attrs.name) ?? 0) + 1);
   const state = { aliases, sequence, byId, links: [], conditions: [], seenPaths: new Set(), accepted: [] };
-  for (const grant of grants) addScopedGrantPath(context, state, grant);
-  if (!state.conditions.length) return finishPermissionQuery(context, false);
+  // The recorded query keeps the permission filter without a condition. Other permissions of the table change no row then.
+  const open = grants.filter((grant) => opensEveryRow(grant, context.operation));
+  state.accepted.push(...open);
+  context.grantPaths.push(...open.map((grant) => describeGrantPath(grant, [])));
+  if (!open.length) for (const grant of grants) addScopedGrantPath(context, state, grant);
+  if (!state.accepted.length) return finishPermissionQuery(context, false);
   const permissionFilter = node('filter', { type: 'and' }, [
     node('filter', { type: 'or', hint: 'union' }, state.conditions),
   ]);
@@ -743,6 +760,9 @@ function permissionGrantPath(context, state, grant) {
 
 function permissionPathStep(context, state, current, descriptors) {
   const scope = current.scope ?? 'global';
+  // Two levels below an inactive permission a read asks for a filled lookup and joins nothing (recorded 2026-12-23).
+  if (context.operation === 'read' && current.observedOrphanAncestor?.field)
+    return { terminal: { attribute: current.observedOrphanAncestor.field, operator: 'not-null' } };
   if (current.observedOrphanParent?.field) {
     context.diagnostics.push({
       code: 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',

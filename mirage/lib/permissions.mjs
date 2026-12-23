@@ -6,6 +6,8 @@ import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
+import { grantsRight } from './permission-query.mjs';
+import { accessBelowInactive, missingParentReason } from './inactive-parent.mjs';
 import {
   compileCustomTablePermission,
   customTablePermissionDefinition,
@@ -383,6 +385,7 @@ export function buildPermissionModel(
       [...sourceDefinitions.values()].filter((rule) => rule.enabled === false).map((rule) => [rule.id, rule]),
     ),
     diagnostics = [...identityModel.diagnostics],
+    closed = new Set(),
     visiting = new Set(),
     visited = new Set();
   for (const record of portal.records ?? [])
@@ -401,7 +404,8 @@ export function buildPermissionModel(
           'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
       });
   // The first reason is the root cause; later checks add context without hiding it.
-  const disable = (rule, code, message) => {
+  const disable = (rule, code, message, details = {}) => {
+    closed.add(rule);
     if (rule.enabled === false && rule.disabledReason && rule.disabledCode) {
       rule.disabledReasons ??= [rule.disabledReason];
       if (!rule.disabledReasons.includes(message)) rule.disabledReasons.push(message);
@@ -410,7 +414,82 @@ export function buildPermissionModel(
     rule.enabled = false;
     rule.disabledReason = message;
     rule.disabledCode = code;
-    diagnostics.push({ code, id: rule.id, entity: rule.entity, message });
+    diagnostics.push({ code, id: rule.id, entity: rule.entity, ...details, message });
+  };
+  const enhancedAuthorization =
+    Number(scalar(portalField(portal.website ?? {}, 'enhancedauthorization'))) === CUSTOM_ACCESS_ENABLED_STATE;
+  // Only the web roles that the export gives the child itself count, not those a local copy inherited.
+  const ownExportedRoles = (rule) => {
+    const local = new Set((rule.ownRoleIds ?? rule.roleIds ?? []).map(id));
+    return (sourceDefinitions.get(rule.id)?.roleIds ?? []).filter(
+      (roleId) => identityModel.roles.has(roleId) && local.has(roleId),
+    );
+  };
+  // What the export's inactive permissions do to the permissions below them (inactive-parent.mjs), by permission.
+  const belowInactive = new Map();
+  const compileBelowInactive = (rule, parent) => {
+    const above = belowInactive.get(parent) ?? null;
+    const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
+    const ownRoleIds = ownExportedRoles(rule);
+    // Mirage gives a reason when it closes a permission; the administration switches one off without.
+    const switchedOff = rule.enabled === false && !rule.disabledReason;
+    const access = accessBelowInactive({
+      rule,
+      parent,
+      above,
+      inactive: above?.inactive ?? parent,
+      ownRoleIds,
+      relationship,
+      enhancedAuthorization,
+      setting: observed?.tablePermissionOrphans,
+      switchedOff,
+    });
+    if (closed.has(rule)) access.open = false;
+    belowInactive.set(rule, access);
+    const { open, inactive, message } = access;
+    const details = {
+      severity: 'warning',
+      file: sourceDefinitions.get(rule.id)?.provenance.file ?? null,
+      permission: rule.name ?? rule.id,
+      parentPermissionId: id(rule.parentPermissionId),
+      inactiveParent: inactive.name,
+    };
+    const closedCode = above ? 'PERMISSION_PARENT_DISABLED' : 'PERMISSION_PARENT_MISSING';
+    if (switchedOff) {
+      diagnostics.push({ code: closedCode, id: rule.id, entity: rule.entity, ...details, message });
+      return { open: false, switchedOff };
+    }
+    // A stored copy can hold the reason of an earlier start.
+    if (!closed.has(rule)) {
+      rule.enabled = true;
+      delete rule.disabledReason;
+      delete rule.disabledCode;
+      delete rule.disabledReasons;
+    }
+    if (!open || closed.has(rule)) {
+      disable(rule, closedCode, message, details);
+      return { open: false };
+    }
+    // Rights other than Read are not recorded.
+    const readsOnly = observed?.tablePermissionOrphans !== 'unrestricted' && { readsOnly: true };
+    if (above) {
+      rule.observedOrphanAncestor = { permissionId: inactive.id, ...readsOnly };
+      if (above.depth === 1 && relationship.type === 'one-to-many' && relationship.referencingEntity === rule.entity)
+        rule.observedOrphanAncestor.field = relationship.referencingAttribute;
+    } else {
+      delete rule.inheritedRoles;
+      rule.roleIds = ownRoleIds;
+      rule.roles = ownRoleIds.map((roleId) => identityModel.roles.get(roleId).name);
+      rule.observedOrphanParent = { parentPermissionId: parent.id, source: 'inactive-exported-parent', ...readsOnly };
+    }
+    diagnostics.push({
+      code: 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',
+      id: rule.id,
+      entity: rule.entity,
+      ...details,
+      message,
+    });
+    return { open: true };
   };
   // Child (parent-scope) grants inherit their parent's roles (Microsoft: "These roles are
   // inherited from the parent table permission").
@@ -435,6 +514,7 @@ export function buildPermissionModel(
     visiting.add(key);
     rule.id = key;
     delete rule.observedOrphanParent;
+    delete rule.observedOrphanAncestor;
     // A recompile starts from the exported Parent scope again.
     if (rule.observedUnlinkedParent) {
       rule.scope = 'parent';
@@ -553,40 +633,18 @@ export function buildPermissionModel(
         );
       let parent = rule.scope === 'parent' ? byId.get(id(rule.parentPermissionId)) : null;
       if (rule.scope === 'parent') {
-        // This opt-in observed profile reproduces an unsafe
-        // native configuration. Only an exact inactive exported parent qualifies;
-        // missing exports, unknown relationships and cycles remain closed.
-        if (!parent && observed?.tablePermissionOrphans === 'unrestricted') {
-          parent = inactiveSourceParents.get(id(rule.parentPermissionId));
-          const ownSourceRoles = (sourceDefinitions.get(rule.id)?.roleIds ?? []).filter((roleId) =>
-            identityModel.roles.has(roleId),
-          );
-          if (parent && ownSourceRoles.length) {
-            // A configured state may already contain inherited role IDs. Only
-            // exact associations on this surviving exported child qualify.
-            rule.roleIds = ownSourceRoles;
-            rule.roles = ownSourceRoles.map((roleId) => identityModel.roles.get(roleId).name);
-            rule.observedOrphanParent = { parentPermissionId: parent.id, source: 'inactive-exported-parent' };
-            diagnostics.push({
-              code: 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',
-              id: rule.id,
-              entity: rule.entity,
-              parentPermissionId: parent.id,
-              message:
-                "The evidence-backed orphan profile reproduces native access broadening: the inactive parent stops identity restriction and the surviving child's parent lookup is tested only for not-null.",
-            });
-          } else parent = null;
-        }
-        if (!parent)
-          disable(
-            rule,
-            'PERMISSION_PARENT_MISSING',
-            rule.parentPermissionId
-              ? 'The parent permission is inactive or was not exported into this portal; a child of an ineffective parent permission does not take effect.'
-              : 'The parent-scope permission names no parent permission.',
-          );
-        else if (!rule.observedOrphanParent) {
-          compile(parent);
+        const parentId = id(rule.parentPermissionId);
+        // Only an exact inactive exported permission qualifies; a missing export, an unknown relationship and a cycle stay
+        // closed.
+        const inactive = parent ? null : inactiveSourceParents.get(parentId);
+        if (parent) compile(parent);
+        const below = inactive || belowInactive.has(parent) ? compileBelowInactive(rule, parent ?? inactive) : null;
+        // The finding gives the reason. Nothing else is checked for a permission that the administration switched off, so
+        // that it gets no other reason.
+        if (inactive || below?.open === false) parent = below.switchedOff ? null : (parent ?? inactive);
+        else if (!parent)
+          disable(rule, 'PERMISSION_PARENT_MISSING', missingParentReason(rule, sourceDefinitions.has(parentId)));
+        else {
           if (parent.enabled === false)
             disable(rule, 'PERMISSION_PARENT_DISABLED', 'The source parent permission is disabled or unresolved.');
           else if (parent.scope === 'custom')
@@ -638,7 +696,8 @@ export function buildPermissionModel(
           }
         }
       }
-      if (['contact', 'account', 'parent'].includes(rule.scope)) {
+      // Without its parent permission a relationship cannot be checked, and the reason above says so.
+      if (['contact', 'account'].includes(rule.scope) || parent) {
         if (source !== 'configured' && rule.userConfigured !== true) {
           delete rule.field;
           delete rule.relationship;
@@ -663,19 +722,6 @@ export function buildPermissionModel(
           rule.metadataSource = rel.source;
           if (rule.observedOrphanParent) rule.observedOrphanParent.field = resolved.from;
         }
-        if (
-          rule.observedOrphanParent &&
-          !(
-            rel?.type === 'one-to-many' &&
-            rel.referencingEntity === rule.entity &&
-            rel.referencedEntity === parent.entity
-          )
-        )
-          disable(
-            rule,
-            'PERMISSION_ORPHAN_PROFILE_UNQUALIFIED',
-            'The observed inactive-parent replay qualifies a child lookup to its parent; reverse or many-to-many orphan paths are not qualified and remain disabled.',
-          );
         const identityRelationship = rule.identityRelationship;
         if (unlinkedParentReplay(rule, parent, observed)) {
           // observed.tablePermissionParentWithoutRelationship unfiltered-collections: a Parent-scope grant whose export
@@ -723,10 +769,11 @@ export function buildPermissionModel(
     entity: rule.entity,
     scope: rule.scope,
     roles: rule.roles ?? [],
-    operations: rule.operations ?? [],
+    operations: (rule.operations ?? []).filter((operation) => grantsRight(rule, operation)),
     enabled: rule.enabled !== false,
     inheritedRoles: Boolean(rule.inheritedRoles),
     ...(rule.observedOrphanParent ? { observedOrphanParent: clone(rule.observedOrphanParent) } : {}),
+    ...(rule.observedOrphanAncestor ? { observedOrphanAncestor: clone(rule.observedOrphanAncestor) } : {}),
     ...(rule.ownRoleIds?.length ? { ownRoleIds: rule.ownRoleIds } : {}),
     relationshipName: rule.relationshipName,
     disabledReason: rule.disabledReason,
@@ -763,6 +810,14 @@ export function buildPermissionModel(
     diagnostics,
     settings: { associationPermissions: associationMode(source, state, permissions) },
   };
+}
+
+/** The warnings of `mirage inspect` about exported permissions below an inactive parent permission, each with its file. */
+export function inactiveParentFindings(portal, { mappings, relationships }) {
+  const state = { mappings, tables: {}, permissions: [], settings: {}, simulator: {} };
+  return buildPermissionModel(portal, state, { relationships, source: 'exported' }).diagnostics.filter(
+    (finding) => finding.inactiveParent,
+  );
 }
 
 /**

@@ -474,7 +474,8 @@ intermediate row limit applies to the remaining join work.
 
 The portal Web API validates enabled fields, column permissions and authored linked-table access before executing
 FetchXML. Generated permission links inspect relationship rows without exposing their columns. Default execution retains
-authored-table row checks. An inactive exported parent permission disables its child chain.
+authored-table row checks. An inactive exported parent permission opens the table of its child
+permission ([inactive parents](#inactive-parents)).
 
 ### Parent permissions without Read
 
@@ -595,7 +596,7 @@ confirm it on your own site before you select it.
 | `liquidFetchRights`                        | `read-only`, `native-classic`                                                             | The Liquid `right` attribute ([Liquid rights](#liquid-rights)); `read-only` ignores it. `native-classic` requires `tablePermissionQueryPipeline: "native-classic"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | The site's Liquid `right` behaviour; Create can expose a broader authored read than Read.                                                                                                                                                                  |
 | `sharePointIntegration`                    | `storage`, `off`                                                                          | `off`: the SharePoint integration is off although a `sharepointDocuments` storage route exists: `sharepointdocument` reads with a regarding condition answer 400 `0x80071017` ([SharePoint](sharepoint.md)). `storage` (default) turns it on with the route.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | The environment's SharePoint integration setting (admin center), which no export carries.                                                                                                                                                                  |
 | `tablePermissionGrantOrder`                | `{ normalizedGraphHash, tables: { <logical table>: [[permissionGuid], ...] } }`           | Orders permission alternatives the export does not order ([grant order](#grant-order)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | An order captured for the current permission graph; an order captured with all roles is not guaranteed to hold for every subset of roles.                                                                                                                  |
-| `tablePermissionOrphans`                   | `closed`, `unrestricted`                                                                  | Replays the captured inactive-parent defect ([inactive parents](#inactive-parents)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | The site's inactive-parent case. It reproduces a platform defect seen on one site; do not use it as a permission design.                                                                                                                                   |
+| `tablePermissionOrphans`                   | `closed`, `unrestricted`                                                                  | What a child permission does whose parent permission is inactive. By default its table is open for reads, as recorded. `closed` keeps it closed; `unrestricted` also keeps the cases that are not recorded open ([inactive parents](#inactive-parents)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | For `closed`, why the project wants the table closed. For `unrestricted`, the site's inactive-parent case.                                                                                                                                                 |
 | `tablePermissionParentWithoutRelationship` | `unfiltered-collections`                                                                  | Replays a captured defect: an exported Parent-scope permission that names an enabled parent permission but no relationship filters no rows. Collection reads (lists, `$expand` from the parent) read every row of the table; a keyed read, an update (a lookup bind included) or a delete through it fails with 500 `9004010A`. By default such a permission is disabled and grants nothing.                                                                                                                                                                                                                                                                                                                                                                                                   | The site's Parent-scope permission without a relationship: a list returning rows outside any parent while the keyed read of the same rows answers 500. It reproduces a platform defect; do not use it as a permission design.                              |
 | `odataPermissionQueryPipeline`             | `modeled`, `native-classic`                                                               | The captured compact FetchExpression for scalar portal OData reads ([OData permission queries](#odata-permission-queries)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Captured OData backend queries.                                                                                                                                                                                                                            |
 | `odataPermissionGrantOrder`                | Same shape as `tablePermissionGrantOrder`                                                 | Orders the OData profile's permission alternatives, separately from the Liquid ordering.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | As for `tablePermissionGrantOrder`.                                                                                                                                                                                                                        |
@@ -692,10 +693,63 @@ the mapping does not list fails with `PermissionGrantOrderUnqualified` (501; the
 
 #### Inactive parents
 
-With `tablePermissionOrphans: "unrestricted"`, a surviving child of an inactive exported parent, with explicit roles and
-a resolved many-to-one parent lookup, uses that lookup's non-null condition and the runtime records
-`PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED`. Missing parents, unresolved relationships, reverse/N:N parent traversals,
-cycles and children without explicit roles stay closed.
+Switching off only a parent permission does not switch off the permissions below it: it opens them. The conditions of the
+chain end at the inactive permission. Recorded on 2026-12-23 for a chain of an Account permission and two Parent
+permissions below it, with Liquid, `fetchXml`, portal OData lists and reads by id:
+
+| Chain                                                                         | What the visitor reads                                                                                        |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Every permission is active                                                    | Only the rows of the visitor's own chain. A permission without a web role of its own works through its parent |
+| The direct parent is inactive, the child has its own web role                 | **All rows**, also those of other accounts and rows with an empty parent lookup                               |
+| The direct parent is inactive, the child has no web role of its own           | Nothing: 403 `90040120`, and no rows in Liquid. A permission below that child reads nothing either            |
+| The parent of the parent is inactive, the two permissions below it are active | All rows whose parent lookup is filled, also those of other accounts. A row with an empty lookup is refused   |
+
+Mirage does the same by default. The second line was recorded twice, also for `$count`, aggregates and joins; the third and
+the fourth once. It does not matter whether a permission above the inactive one is active.
+
+- Directly below the inactive permission the query has no `distinct`, no join and no condition: `fetchXml` and Liquid send
+  `<filter type="and"><filter type="or" hint="union" /></filter>`, and an OData list sends no filter.
+- One level further down, `fetchXml`, Liquid and reads by id send `distinct="true"` and a `not-null` condition on the parent
+  lookup, without a join.
+
+To close the tables, switch the permissions below off too, or switch the parent permission on. `mirage inspect` lists each
+such permission with its file, and the running portal shows the same finding:
+
+| Finding                                   | Meaning                                                                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` | A permission above is inactive, and the table is open. The text says whether for all rows or for those with a filled parent lookup   |
+| `PERMISSION_PARENT_MISSING`               | The direct parent permission is inactive or missing, and the child is closed. The text says why, and whether the live site opens it  |
+| `PERMISSION_PARENT_DISABLED`              | The parent permission is closed itself, or an inactive permission is further up. The text says whether the live site opens the table |
+
+`observed.tablePermissionOrphans` changes this:
+
+- Without it, only reads are open. This is the recorded behaviour.
+- `closed` keeps the tables closed in Mirage. The live site still opens them, and the finding says so. Like every observed
+  setting it needs an `evidence` text: write why the project wants the tables closed.
+- `unrestricted` gives the same reads. It also keeps what it did before in cases that are not recorded: the other rights on
+  rows with a parent lookup, a permission without Read, enhanced authorization, and a many-to-many relationship or a lookup
+  on the parent table further down in the chain.
+
+These cases are not recorded. Mirage keeps them closed by default, and the finding says so:
+
+- The relationship to the parent table is many-to-many, or its lookup is on the parent table. Directly below the inactive
+  permission it stays closed with `unrestricted` too.
+- Create, write, delete, append and append to.
+- The permission does not give Read.
+- The site uses enhanced authorization.
+
+In these cases Mirage applies the recorded rule, but no recording confirms it:
+
+- A chain of more than three permissions. Each level that is still linked asks for a filled lookup. The form of that query
+  is not known: Mirage joins the tables in between.
+- The OData list query two or more levels below the inactive permission.
+- A permission further down that has no web role of its own, below an active parent with a role.
+- A visitor who also holds another permission on the same table. Mirage shows all rows that one of them opens.
+
+Only an inactive parent permission in the portal export counts. A parent permission that the export lacks, a relationship
+that no selected Solution defines and a cycle keep the child permission closed. So does a parent permission that you delete
+in `/_sim/`. The local copies of the exported permissions follow the same rule as the export, and a child permission that you
+switch off in `/_sim/` stays off.
 
 #### Parent-scope create
 

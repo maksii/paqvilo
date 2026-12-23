@@ -134,9 +134,11 @@ import {
   compilePermissionFetchXml,
   withNestedLinks,
   grantsRight,
+  opensEveryRow,
   openViewJoins,
   PARENT_OF_READ,
   parentRight,
+  readsEveryRow,
   permissionPathTables,
   repeatedPermissionJoins,
   serializePermissionFetchXml,
@@ -1921,7 +1923,12 @@ function concurrencyBehaviorOption(options) {
   if (scope === 'global') return true;
   if (!row) return false;
   if (scope === 'custom') return memo.customFilter(rule, mapping)(row);
-  if (rule.observedOrphanParent?.field) return field(row, rule.observedOrphanParent.field) != null;
+  // Below an inactive permission. The parent row of a write is asked with `read` too, further down the chain.
+  const direct = nextChain.size === 1;
+  if (rule.observedOrphanParent?.field)
+    return (direct && opensEveryRow(rule, operation)) || field(row, rule.observedOrphanParent.field) != null;
+  if (rule.observedOrphanAncestor?.field && (operation === PARENT_OF_READ || (direct && operation === 'read')))
+    return field(row, rule.observedOrphanAncestor.field) != null;
   if (rule.identityRelationship) return permissionIdentityRelationshipAllows(store, rule, row, identity, memo);
   const column = permissionGrantColumn(rule, mapping.idColumn);
   if (scope === 'contact' && contactlessCreate(store, operation, row, column)) return true;
@@ -7485,7 +7492,7 @@ export class DataStore {
       ),
     );
     for (const table of tables)
-      if (table && !this.rules(table, 'read', ctx.identity).some((rule) => (rule.scope ?? 'global') === 'global'))
+      if (table && !this.rules(table, 'read', ctx.identity).some(readsEveryRow))
         options.reportUncheckedRead?.({
           code: 'PERMISSION_LAMBDA_UNCHECKED',
           severity: 'warning',
@@ -10264,7 +10271,7 @@ export class DataStore {
     if (!this.sendsListQuery(entity, identity)) return;
     const table = this.resolveMapping(entity).logicalName;
     const grants = this.rules(table, 'read', identity);
-    if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) return;
+    if (grants.some(readsEveryRow)) return;
     const uncounted = grants.map((grant) => ({
       permission: grant.name ?? grant.id,
       reason,

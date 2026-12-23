@@ -134,8 +134,8 @@ export const OBSERVED_CHOICES = {
   webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
-  // Replay a recorded inactive-parent defect only for a site observed to have it.
-  // Normal exported permission graphs keep incomplete parent chains closed.
+  // A permission below an inactive parent permission: by default its table is open for reads, as recorded. "closed" keeps it
+  // closed, "unrestricted" also keeps the rights and chains that are not recorded (lib/inactive-parent.mjs).
   tablePermissionOrphans: ['closed', 'unrestricted'],
   tablePermissionParentWithoutRelationship: ['unfiltered-collections'],
   tablePermissionQueryPipeline: ['row-filtered', 'native-classic'],

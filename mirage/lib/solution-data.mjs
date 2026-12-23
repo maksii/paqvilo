@@ -689,7 +689,7 @@ function removeOldSeedRows(result, previous, seeds) {
 function resolveImportedPermissions(permissions, metadata, result) {
   const byId = new Map(permissions.map((permission) => [id(permission.id), permission]));
   const resolved = new Set();
-  resetImportedPermissions(permissions);
+  resetImportedPermissions(permissions, byId);
   for (let pass = 0; pass < permissions.length + 1; pass++) {
     let changed = false;
     for (const permission of permissions)
@@ -700,10 +700,26 @@ function resolveImportedPermissions(permissions, metadata, result) {
   return resolved;
 }
 
-function resetImportedPermissions(permissions) {
+/** Whether a permission above this one is not among the local ones, as an inactive one of the export. */
+function chainIsIncomplete(permission, byId) {
+  const seen = new Set();
+  let current = permission;
+  while (current?.scope === 'parent' && !seen.has(current)) {
+    seen.add(current);
+    current = byId.get(id(current.parentPermissionId));
+  }
+  return current === undefined;
+}
+// Mirage gives a reason when it closes a permission; the administration switches one off without. That one keeps no reason
+// in an incomplete chain: buildPermissionModel tells the two apart by it.
+const switchedOffLocally = (permission, byId) =>
+  permission.enabled === false && !permission.disabledReason && chainIsIncomplete(permission, byId);
+
+function resetImportedPermissions(permissions, byId) {
   for (const permission of permissions)
     if (
       permission.imported &&
+      !switchedOffLocally(permission, byId) &&
       permission.userConfigured !== true &&
       SCOPED.has(permission.scope) &&
       permission.metadataSource
@@ -760,7 +776,8 @@ function setUnresolvedPermissionReasons(permissions, byId, metadata) {
       permission.imported &&
       permission.enabled === false &&
       permission.userConfigured !== true &&
-      SCOPED.has(permission.scope)
+      SCOPED.has(permission.scope) &&
+      !switchedOffLocally(permission, byId)
     )
       setUnresolvedPermissionReason(permission, byId, metadata);
 }
@@ -774,7 +791,7 @@ function setUnresolvedPermissionReason(permission, byId, metadata) {
       : 'The exported permission has no relationship name for its scope.';
   else if (permission.scope === 'parent' && !parent)
     permission.disabledReason =
-      'The referenced parent permission is inactive or was not exported into this portal; Power Pages does not apply children of an ineffective parent.';
+      'The parent permission is not among the local permissions: it is inactive or missing in the portal export.';
   else if (permission.scope === 'parent' && parent.enabled === false)
     permission.disabledReason = 'The referenced parent permission is disabled or unresolved.';
   else if (!permission.roles?.length)

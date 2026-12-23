@@ -156,8 +156,19 @@ test('observed orphan access broadening requires an exact inactive exported pare
   const { portal, state, relationships } = fixture();
   const inheritedState = buildPermissionModel(portal, state, { source: 'exported', relationships }).permissions;
   portal.records.find((record) => record.id === 'company-own').adx_statecode = { value: 1 };
-  const closed = buildPermissionModel(portal, state, { source: 'exported', relationships });
+  const closed = buildPermissionModel(portal, state, {
+    source: 'exported',
+    relationships,
+    observed: { tablePermissionOrphans: 'closed' },
+  });
   assert.equal(closed.permissions.find((rule) => rule.id === 'application-edit').enabled, false);
+  // Recorded 2026-12-23, two runs: by default the child is open for reads.
+  const recorded = buildPermissionModel(portal, state, { source: 'exported', relationships });
+  const opened = recorded.permissions.find((rule) => rule.id === 'application-edit');
+  assert.equal(opened.enabled, true);
+  assert.equal(opened.observedOrphanParent.readsOnly, true);
+  assert.deepEqual(recorded.tree.find((rule) => rule.id === 'application-edit').operations, ['read']);
+  assert.equal(recorded.permissions.find((rule) => rule.id === 'application-own').enabled, false);
   const observed = { tablePermissionOrphans: 'unrestricted' };
   const replay = buildPermissionModel(portal, state, { source: 'exported', relationships, observed });
   const surviving = replay.permissions.find((rule) => rule.id === 'application-edit');
