@@ -174,6 +174,20 @@ const PATHS = {
       under(index, { entity: 'x_order', from: 'x_lineid', to: 'x_line', many: true }),
     ),
   ],
+  // The order is the child of the line and itself a child of the note.
+  twoReversed: (index) => [
+    grant(`top-${index}`, 'x_note', 'contact', { field: `x_v${index}` }),
+    grant(`up-${index}`, 'x_order', 'parent', {
+      parentPermissionId: `top-${index}`,
+      relationship: { entity: 'x_note', from: 'x_note', to: 'x_noteid' },
+    }),
+    grant(
+      `line-${index}`,
+      'x_line',
+      'parent',
+      under(index, { entity: 'x_order', from: 'x_lineid', to: 'x_line', many: true }),
+    ),
+  ],
   sameTable: (index) => [
     grant(`up-${index}`, 'x_line', 'contact', { field: `x_v${index}`, operations: ['append'] }),
     grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
@@ -267,6 +281,27 @@ test('a list with more than 15 paths names the permissions that it could not cou
   }
   // A Global permission reads the table without a filter.
   assert.deepEqual(listed(openStore(t, { reversed: 16 }, [grant('all', 'x_line', 'global')])), []);
+});
+
+test('a list with few paths is reported when the estimate for the uncounted ones passes the limit', (t) => {
+  // Two steps cost three filter links where they are recorded, so nine such paths fit and ten do not.
+  assert.deepEqual(listed(openStore(t, { twoReversed: 9 })), []);
+  const estimates = (counts, options) =>
+    listed(openStore(t, counts, [grant('notes', 'x_note', 'global')]), options).map(
+      ({ paths, countedLinks, estimatedLinks, limit }) => [paths, countedLinks, estimatedLinks, limit],
+    );
+  assert.deepEqual(estimates({ twoReversed: 10 }), [[10, 0, 30, 27]]);
+  assert.deepEqual(estimates({ lookup: 9, twoReversed: 6 }), []);
+  assert.deepEqual(estimates({ lookup: 10, twoReversed: 5 }), []);
+  // The join of a lookup in $expand counts too.
+  const lookups = [{ entity: 'x_line', from: 'x_line', to: 'x_lineid', many: false }];
+  assert.deepEqual(estimates({ twoReversed: 9 }, { table: 'x_note', lookups }), [[9, 0, 28, 27]]);
+  const [finding] = listed(openStore(t, { twoReversed: 10 }));
+  assert.deepEqual(finding.uncounted[0], {
+    permission: 'line-1',
+    reason: 'a parent table that points at its children',
+  });
+  assert.match(finding.message, /the list has 30 joins and filter links/);
 });
 
 test('the permissions of a table in $expand are counted and reported as those of the list', (t) => {

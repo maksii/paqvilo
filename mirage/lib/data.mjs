@@ -153,13 +153,14 @@ import { providerFetchQuery, providerODataFetch, providerODataRequest } from './
 import {
   compileODataPermissionQuery,
   authoredScalarODataFetch,
+  estimatedLinks,
   permissionGrantColumn,
 } from './odata-permission-query.mjs';
 import {
   passesLinkLimit,
   PERMISSION_LIMIT_CODE,
-  UNCOUNTED_LIST_PATHS,
   reportReadLimit,
+  UNCOUNTED_LIST_PATHS,
   uncountedListFinding,
 } from './permission-limit.mjs';
 import { assertPortalFetchXmlTransport } from './portal-fetch-transport.mjs';
@@ -10226,12 +10227,18 @@ export class DataStore {
       throw error;
     }
   }
-  /** One finding for each table of a list whose permissions could not all be counted, when the list has many of them. */
-  reportUncountedLists(queries, report) {
+  /**
+   * One finding for each table of a list whose permissions could not all be counted, when the list has many of them or when
+   * its `joins`, the links that are counted and the estimate for the others pass the limit together.
+   */
+  reportUncountedLists(queries, report, joins = 0) {
     if (!report) return;
+    const limit = this.querySettings().fetchLimits.linksAndFilters;
     const paths = queries.reduce((sum, query) => sum + query.paths, 0);
-    if (paths <= UNCOUNTED_LIST_PATHS) return;
     const countedLinks = queries.reduce((sum, query) => sum + query.countedLinks, 0);
+    const uncountedLinks = queries.flatMap((query) => query.uncounted).reduce((sum, { links }) => sum + links, 0);
+    const estimatedLinks = joins + countedLinks + uncountedLinks;
+    if (paths <= UNCOUNTED_LIST_PATHS && estimatedLinks <= limit) return;
     const tables = new Map(queries.filter((query) => query.uncounted.length).map((query) => [query.table, query]));
     for (const { table, paths: held, uncounted } of tables.values())
       report(
@@ -10240,7 +10247,8 @@ export class DataStore {
           paths: held,
           uncounted,
           countedLinks,
-          limit: this.querySettings().fetchLimits.linksAndFilters,
+          estimatedLinks,
+          limit,
         }),
       );
   }
@@ -10250,7 +10258,11 @@ export class DataStore {
     const table = this.resolveMapping(entity).logicalName;
     const grants = this.rules(table, 'read', identity);
     if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) return;
-    const uncounted = grants.map((grant) => ({ permission: grant.name ?? grant.id, reason }));
+    const uncounted = grants.map((grant) => ({
+      permission: grant.name ?? grant.id,
+      reason,
+      links: estimatedLinks(grant, this.portalPermissions ?? this.state.permissions),
+    }));
     this.reportUncountedLists([{ table, paths: grants.length, uncounted, countedLinks: 0 }], report);
   }
   /**
@@ -10312,6 +10324,7 @@ export class DataStore {
         countedLinks: item.permissionLinkCount,
       })),
       report,
+      joins.length,
     );
   }
   /**

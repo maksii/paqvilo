@@ -358,10 +358,13 @@ It does not count these, because the filter that the portal sends for them is no
 - a path that ends in a Global or Custom Access permission;
 - the tables of an `$expand` inside another `$expand`, and a many-to-many `$expand` by ID with more than 26 filter links.
 
-The other permissions of the table are still counted, and the list fails when they alone pass the limit. When a list has more
-than 15 permission paths and some are not counted, the info finding `PERMISSION_LIST_LIMIT_UNCHECKED` names the table, the
-permissions and the reason (`uncounted`), once for each table of a request. Such a list can fail on the hosted site although
-it works in Mirage: replace several permissions by one, or test the list there. The rows of `$apply` are not checked.
+The other permissions of the table are still counted, and the list fails when they alone pass the limit. When some are not
+counted, Mirage estimates their filter links as those of a recorded path with as many steps: 1 for one lookup, otherwise one
+more than the steps. The info finding `PERMISSION_LIST_LIMIT_UNCHECKED` appears when the list has more than 15 permission
+paths, or when the joins, the counted links and the estimate pass the limit together (`estimatedLinks`). It names the table,
+the permissions and the reason (`uncounted`), once for each table of a request. The estimate never refuses a list. Such a list
+can fail on the hosted site although it works in Mirage: replace several permissions by one, or test the list there. The rows
+of `$apply` are not checked.
 
 A permission of a joined table costs two links in the join of the query. With 15 Parent permissions on the joined table the
 `fetchXml` and Liquid reads fail, with 14 too, and 13 work (recorded 2026-12-23, two runs). An `$expand` of the same lookup works.

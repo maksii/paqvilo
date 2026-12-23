@@ -28,6 +28,22 @@ const walk = function* (element) {
 const fail = (message, path) => {
   throw new DataError(message, 501, 'ODataPermissionQueryUnsupported', path && { path });
 };
+/**
+ * The filter links that a path without a recorded filter would add if it cost as much as the recorded ones: 1 for one lookup,
+ * otherwise one more than its steps (two lookups 3, a many-to-many relationship 2).
+ */
+export function estimatedLinks(grant, permissions) {
+  const byId = new Map(permissions.map((entry) => [key(entry.id), entry]));
+  const steps = [];
+  const seen = new Set();
+  for (let current = grant; current?.scope === 'parent' && !seen.has(current);) {
+    seen.add(current);
+    steps.push(current.relationship);
+    current = byId.get(key(current.parentPermissionId ?? current.parentId));
+  }
+  if (steps.length === 1 && !steps[0]?.intersect) return 1;
+  return steps.length ? steps.length + 1 : 0;
+}
 const binaryOr = (nodes) =>
   nodes.slice(1).reduce((left, right) => node('filter', { type: 'or' }, [left, right]), nodes[0]);
 const binaryAnd = (nodes) => nodes.slice(1).reduce((left, right) => filter([left, right]), nodes[0]);
@@ -215,7 +231,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
  * Lookup Parent guards retain the native any/not-any expansion. Backend
  * navigation binding failures occur before a FetchExpression is admitted.
  * `skipUnrecorded` leaves out each permission without a recorded filter and
- * names it in `unrecorded`: the links that are known can then be counted. */
+ * names it in `unrecorded` with an estimate of its links: the links that are
+ * known can then be counted. */
 /* NOSONAR */ export function compileODataPermissionQuery(
   authoredXml,
   {
@@ -541,7 +558,11 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
       return [expression];
     } catch (error) {
       if (!skipUnrecorded || !(error instanceof DataError)) throw error;
-      unrecorded.push({ permission: grant.name ?? grant.id, reason: error.details?.path ?? error.message });
+      unrecorded.push({
+        permission: grant.name ?? grant.id,
+        reason: error.details?.path ?? error.message,
+        links: estimatedLinks(grant, permissions),
+      });
       return [];
     }
   };

@@ -58,9 +58,10 @@ export function reportReadLimit(error, diagnostic) {
 export const UNCOUNTED_LIST_PATHS = 15;
 /**
  * The finding for a list whose filter links are not all known, so that it can fail on the hosted site although it works here.
- * `uncounted` names each permission with what its path has that no recording shows.
+ * `uncounted` names each permission with what its path has that no recording shows; `estimatedLinks` counts its links as
+ * those of a recorded path with as many steps.
  */
-export function uncountedListFinding({ table, paths, uncounted, countedLinks, limit }) {
+export function uncountedListFinding({ table, paths, uncounted, countedLinks, estimatedLinks, limit }) {
   const reasons = [...new Set(uncounted.map((entry) => entry.reason))].join('; ');
   return {
     code: 'PERMISSION_LIST_LIMIT_UNCHECKED',
@@ -69,9 +70,10 @@ export function uncountedListFinding({ table, paths, uncounted, countedLinks, li
     paths,
     countedPaths: paths - uncounted.length,
     countedLinks,
+    estimatedLinks,
     limit,
     setting: 'FetchLinkAndFilterLimit',
-    uncounted,
-    message: `The limit of an OData list (${limit} joins and filter links) was not checked in full: ${uncounted.length} of the ${paths} permission paths of ${table} are not counted, because the filter that the portal sends for them is not recorded (${reasons}). On the hosted site the list can fail with 400 9004010D. Replace several permissions by one, or test the list there.`,
+    uncounted: uncounted.map(({ permission, reason }) => ({ permission, reason })),
+    message: `The limit of an OData list (${limit} joins and filter links) was not checked in full: ${uncounted.length} of the ${paths} permission paths of ${table} are not counted, because the filter that the portal sends for them is not recorded (${reasons}). If they cost as much as recorded paths of as many steps, the list has ${estimatedLinks} joins and filter links. On the hosted site the list can fail with 400 9004010D. Replace several permissions by one, or test the list there.`,
   };
 }

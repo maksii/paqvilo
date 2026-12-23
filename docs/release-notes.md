@@ -346,8 +346,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   by one, or read the expanded table on its own. A many-to-many `$expand` of a list fails when the permissions of the
   expanded table add more than 25 filter links.
 - A list with permissions that Mirage cannot count is now checked with the others alone, so it can fail where it answered.
-  Look for the new info finding `PERMISSION_LIST_LIMIT_UNCHECKED`: it names a table with many permission paths whose list
-  can fail on the hosted site although it works in Mirage. The guide lists
+  Look for the new info finding `PERMISSION_LIST_LIMIT_UNCHECKED`: it names a table whose list can fail on the hosted site although it
+  works in Mirage, because it has many permission paths or would pass the limit by an estimate. The guide lists
   [the paths that are counted](../mirage/docs/dataverse-parity.md#joins-that-permissions-add).
 - A Parent permission shows its child rows although its parent permission grants no Read. Check each such permission: to
   hide the rows, turn off Read on the child permission.
