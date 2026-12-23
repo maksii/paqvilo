@@ -339,15 +339,41 @@ test('date functions convert between Windows time zones', () => {
   invalid("convertFromUtc('2018-01-01T08:00:00Z', 'Invented Standard Time')");
 });
 
-// @test-kind unproven: .NET TimeZoneInfo reads a repeated time as standard time and refuses a skipped one; no recording shows either.
-test('a time that a clock change repeats is standard time, and one that it skips is refused', () => {
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: local times around the clock changes of four time zones
+test('a time that a clock change skips or repeats fails, and the times around it convert', () => {
+  const europe = 'W. Europe Standard Time';
   assert.deepEqual(
     ...table([
-      ["convertToUtc('2026-11-01T01:30:00', 'Pacific Standard Time')", '2026-11-01T09:30:00.0000000Z'],
-      ["convertToUtc('2026-10-25T02:30:00', 'W. Europe Standard Time')", '2026-10-25T01:30:00.0000000Z'],
+      [`convertToUtc('2026-03-29T01:59:59', '${europe}')`, '2026-03-29T00:59:59.0000000Z'],
+      [`convertToUtc('2026-03-29T03:00:00', '${europe}')`, '2026-03-29T01:00:00.0000000Z'],
+      [`convertToUtc('2026-10-25T01:59:59', '${europe}')`, '2026-10-24T23:59:59.0000000Z'],
+      [`convertToUtc('2026-10-25T03:00:00', '${europe}')`, '2026-10-25T02:00:00.0000000Z'],
+      [`convertFromUtc('2026-10-25T00:30:00Z', '${europe}')`, '2026-10-25T02:30:00.0000000'],
+      [`convertFromUtc('2026-10-25T01:30:00Z', '${europe}')`, '2026-10-25T02:30:00.0000000'],
     ]),
   );
-  invalid("convertToUtc('2026-03-08T02:30:00', 'Pacific Standard Time')");
+  for (const [zone, ...times] of [
+    [europe, '2026-03-29T02:00:00', '2026-03-29T02:30:00', '2026-10-25T02:00:00', '2026-10-25T02:30:00'],
+    ['Pacific Standard Time', '2026-03-08T02:30:00', '2026-11-01T01:30:00'],
+    ['AUS Eastern Standard Time', '2026-10-04T02:30:00', '2026-04-05T02:30:00'],
+    ['GMT Standard Time', '2026-03-29T01:30:00', '2026-10-25T01:30:00'],
+    ['Europe/Berlin', '2026-03-29T02:30:00', '2026-10-25T02:30:00'],
+  ])
+    for (const time of times)
+      for (const [name, rest] of [
+        ['convertToUtc', ''],
+        ['convertToUtc', ", 'yyyy-MM-dd HH:mm'"],
+        ['convertTimeZone', ", 'UTC'"],
+        ['convertTimeZone', ", 'Pacific Standard Time'"],
+      ])
+        assert.throws(() => value(`${name}('${time}', '${zone}'${rest})`), {
+          code: 'LocalFlowExpression',
+          message: `The template language function '${name}' was given a timestamp '${time}.0000000' that was invalid or ambiguous in the source time zone '${zone === 'Europe/Berlin' ? europe : zone}'.`,
+        });
+  assert.throws(() => value("convertToUtc('2026-07-01T12:00:00', 'Nowhere Standard Time')"), {
+    message:
+      "In the template language function 'convertToUtc', the value provided for the time zone id 'Nowhere Standard Time' was not valid. ",
+  });
 });
 
 test('date functions read and write locales, and keep a timestamp without a zone without one', () => {

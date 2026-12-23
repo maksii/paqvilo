@@ -3,6 +3,7 @@
 // maps to its IANA zone (windows-time-zones.mjs); the offsets are the ones of the local Intl database.
 import { DataError } from './data-error.mjs';
 import { dateFromTicks, dateTicks, flowDateCulture, flowTimestamp, formatTimestamp, netFormat } from './flow-dates.mjs';
+import { localTimeFailure, timeZoneFailure } from './flow-template-errors.mjs';
 import { numberCulture } from './liquid-number-format.mjs';
 import { isTimeZoneName, zoneOffsetFunction } from './portal-query-time-zone.mjs';
 import { WINDOWS_TIME_ZONES } from './windows-time-zones.mjs';
@@ -20,28 +21,30 @@ const pad = (value, width) => String(value).padStart(width, '0');
 // The guide says that a name may need its punctuation removed: E South America Standard Time.
 const plainName = (name) => name.replaceAll(/[.,()]/g, '').toLowerCase();
 const PLAIN_ZONES = new Map(Object.entries(WINDOWS_TIME_ZONES).map(([name, zone]) => [plainName(name), zone]));
-function offsetOf(name) {
-  const zone = typeof name === 'string' ? (PLAIN_ZONES.get(plainName(name)) ?? name) : '';
-  if (!isTimeZoneName(zone)) {
-    const message = (value) => `The time zone '${value}' is neither a Windows time zone name nor an IANA time zone.`;
-    throw Object.assign(new DataError(message(name), 400, 'LocalFlowExpression'), { sealed: message('(hidden)') });
-  }
+const zoneOf = (name) => (typeof name === 'string' ? (PLAIN_ZONES.get(plainName(name)) ?? name) : '');
+// The messages name a zone as Windows does, also when the flow names the IANA zone.
+const windowsName = (zone) => Object.entries(WINDOWS_TIME_ZONES).find(([, known]) => known === zone)?.[0] ?? zone;
+function offsetOf(name, caller) {
+  const zone = zoneOf(name);
+  if (!isTimeZoneName(zone)) throw timeZoneFailure(caller, name);
   return zoneOffsetFunction(zone);
 }
 const shifted = (date, minutes, unspecified) =>
   dateFromTicks(dateTicks(date) + BigInt(minutes) * 60n * TICKS_PER_SECOND, { __unspecified: unspecified });
 const fromUtc = (date, offset) => shifted(date, offset(date.getTime()), true);
-// A repeated time is in standard time, the later instant; a time that a clock change skips does not exist.
-function toUtc(date, offset, zone) {
+// A time that a clock change skips or repeats fails, as recorded on hosted flows on 2026-12-23.
+function toUtc(date, offset, zone, caller) {
   const wall = date.getTime(),
-    offsets = [offset(wall - DAY), offset(wall + DAY)].filter((minutes) => offset(wall - minutes * 60000) === minutes);
-  if (!offsets.length) fail(`The timestamp does not exist in the time zone '${zone}'.`);
-  return shifted(date, -Math.min(...offsets), false);
+    offsets = new Set(
+      [offset(wall - DAY), offset(wall + DAY)].filter((minutes) => offset(wall - minutes * 60000) === minutes),
+    );
+  if (offsets.size !== 1) throw localTimeFailure(caller, formatTimestamp(date), windowsName(zoneOf(zone)));
+  return shifted(date, -[...offsets][0], false);
 }
-function sourceTime(timestamp, zone) {
+function sourceTime(timestamp, zone, caller) {
   const date = flowTimestamp(timestamp),
-    offset = offsetOf(zone);
-  if (date.__unspecified) return toUtc(date, offset, zone);
+    offset = offsetOf(zone, caller);
+  if (date.__unspecified) return toUtc(date, offset, zone, caller);
   // A timestamp with a zone of its own is in UTC here.
   if (!isUtcName(zone))
     fail('A timestamp that names its own zone can be converted only from the source time zone UTC.');
@@ -321,10 +324,13 @@ function parseDateTime([value, locale, format]) {
 /** The functions of this module by their lower-case name, each (arguments) => value. */
 export const TIME_FUNCTIONS = {
   convertfromutc: ([timestamp, zone, format]) =>
-    formatTimestamp(fromUtc(flowTimestamp(timestamp), offsetOf(zone)), format),
-  converttoutc: ([timestamp, zone, format]) => formatTimestamp(sourceTime(timestamp, zone), format),
+    formatTimestamp(fromUtc(flowTimestamp(timestamp), offsetOf(zone, 'convertFromUtc')), format),
+  converttoutc: ([timestamp, zone, format]) => formatTimestamp(sourceTime(timestamp, zone, 'convertToUtc'), format),
   converttimezone: ([timestamp, source, target, format]) =>
-    formatTimestamp(fromUtc(sourceTime(timestamp, source), offsetOf(target)), format),
+    formatTimestamp(
+      fromUtc(sourceTime(timestamp, source, 'convertTimeZone'), offsetOf(target, 'convertTimeZone')),
+      format,
+    ),
   datedifference: ([start, end]) => constantSpan(dateTicks(flowTimestamp(end)) - dateTicks(flowTimestamp(start))),
   formattimespan: formatTimeSpan,
   parsedatetime: parseDateTime,

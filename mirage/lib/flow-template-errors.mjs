@@ -107,6 +107,25 @@ export const startsWithFailure = (value) =>
     `The template language function 'startsWith' expects its first parameter to be of type string. The provided value is of type '${flowTypeName(value)}'. ${usage('startswith')}`,
   );
 
+// A failure whose text quotes values, with the text of a run that keeps values secret.
+const quoting = (message, ...values) =>
+  Object.assign(failure(message(...values)), { sealed: message(...values.map(() => '(hidden)')) });
+/** A time zone that is not known; the recorded text ends with a space. */
+export const timeZoneFailure = (name, zone) =>
+  quoting(
+    (value) =>
+      `In the template language function '${name}', the value provided for the time zone id '${value}' was not valid. `,
+    zone,
+  );
+/** A local time that a clock change skips or repeats in its time zone. */
+export const localTimeFailure = (name, timestamp, zone) =>
+  quoting(
+    (time, value) =>
+      `The template language function '${name}' was given a timestamp '${time}' that was invalid or ambiguous in the source time zone '${value}'.`,
+    timestamp,
+    zone,
+  );
+
 // A long text is cut in the message (a local bound): the error counts against the size of the run and is logged.
 const SHOWN_TEXT = 10_000;
 const shownText = (text) =>

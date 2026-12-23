@@ -462,8 +462,8 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   no zone either: `formatDateTime('03/15/2018')` is `2018-03-15T00:00:00.0000000`. A bare time is refused. Invalid input
   fails the [expression](#failed-actions-and-expressions).
 - **Time zones and time spans.** `convertFromUtc`, `convertToUtc` and `convertTimeZone` take Windows time zone names (IANA
-  names too) and use the offsets of the local Intl database. A repeated time is standard time and a skipped one is refused
-  (both assumed). A timestamp with its own zone converts only from the source zone UTC. `parseDateTime` takes a
+  names too) and use the offsets of the local Intl database. A local time that a clock change skips or repeats fails the
+  expression, for example 02:30 on both change days of `W. Europe Standard Time` (recorded 2026-12-23). A timestamp with its own zone converts only from the source zone UTC. `parseDateTime` takes a
   timestamp, a locale and an exact format, the last two optional. `dateDifference` answers a time span such as
   `1268.00:00:00`, and `formatTimeSpan` takes the .NET formats `c`, `g`, `G` and custom ones.
 - **`ticks(timestamp)`** takes UTC `yyyy-MM-ddTHH:mm:ss[.fffffff]Z` in years 0001–9999 and returns exact 100-ns
