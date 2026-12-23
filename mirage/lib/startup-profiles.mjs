@@ -339,29 +339,33 @@ export function expandOperationGroups(settings, label) {
 }
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-/** The members of both maps; `merge` joins a map that both have, and any other member of `over` replaces that of `base`. */
-const overlaid = (base, over, merge) => ({
-  ...base,
-  ...Object.fromEntries(
-    Object.entries(over).map(([key, value]) => [
+/** A merge of two maps: a member of `over` replaces that of `base`, or joins it with the merge that `members` names. */
+const mapMerge =
+  (members = {}) =>
+  (base, over) => {
+    if (!isMap(base) || !isMap(over)) return over;
+    const merged = Object.entries(over).map(([key, value]) => [
       key,
-      isMap(value) && Object.hasOwn(base ?? {}, key) && isMap(base[key]) ? merge(base[key], value, key) : value,
-    ]),
-  ),
-});
-const byName = (base, over) => ({ ...base, ...over });
+      Object.hasOwn(members, key) ? members[key](base[key], value) : value,
+    ]);
+    return { ...base, ...Object.fromEntries(merged) };
+  };
+const byName = mapMerge();
+/** The merge of a setting that is a switch or a map: `true` switches on what `base` configures. */
+const switchMerge = (merge) => (base, over) => (over === true && isMap(base) ? base : merge(base, over));
 
 /**
  * The `providers` setting `over` on top of `base`. Storage and messaging providers, routes and service endpoints merge by
- * name, `outbox` and `azureEndpoints` by field: `azureEndpoints: false` switches the endpoints of `base` off. Anything but
- * a map is returned for the parser to refuse.
+ * name, `outbox`, `azureEndpoints` and the parts of the endpoints by field. For the endpoints and their parts `false`
+ * switches off and `true` keeps the settings of `base`. Anything but a map is returned for the parser to refuse.
  */
-export function mergeProviders(base, over) {
-  if (!isMap(over)) return over;
-  const messaging = (own, given) =>
-    overlaid(own, given, (entry, value, name) => (name === 'endpoints' ? byName(entry, value) : value));
-  return overlaid(base, over, (own, given, member) => (member === 'messaging' ? messaging : byName)(own, given));
-}
+export const mergeProviders = mapMerge({
+  storage: byName,
+  routes: byName,
+  messaging: mapMerge({ endpoints: byName }),
+  outbox: byName,
+  azureEndpoints: switchMerge(mapMerge({ storage: switchMerge(byName), serviceBus: switchMerge(byName) })),
+});
 
 // Settings a profile adds to by name; its other settings replace those of the profile it extends.
 const MERGED_SETTINGS = {

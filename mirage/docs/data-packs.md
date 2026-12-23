@@ -208,8 +208,9 @@ profiles:
 
 The settings merge over the site's `providers`. A storage or messaging provider, a route or an entry of
 `messaging.endpoints` replaces the site's entry of the same name. `outbox` and `azureEndpoints` merge by field, so
-`azureEndpoints: { serviceBus: false }` closes one endpoint of the site and `azureEndpoints: false` closes them all. The
-sites of a [shared organization](toolkit-integration.md#shared-organizations) must not set the same provider differently.
+`azureEndpoints: { serviceBus: false }` closes one endpoint of the site and `azureEndpoints: false` closes them all.
+`azureEndpoints: true` keeps the site's settings, also an endpoint that the site closes. The sites of a
+[shared organization](toolkit-integration.md#shared-organizations) must not set the same provider differently.
 
 Profiles and companion services can share operation modes and rule switches through
 [operation groups](operations.md#operation-groups). Modes that every start needs belong in

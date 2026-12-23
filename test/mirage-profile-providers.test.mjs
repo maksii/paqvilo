@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { loadCatalogue, resolveMirageConfig } from '../lense/config.mjs';
 import { createSimulator, preflight } from '../mirage/api.mjs';
-import { runtimeIdentity, runtimeOptions } from '../mirage/lib/config-keys.mjs';
+import { runtimeIdentity, runtimeOptions, withProfileProviders } from '../mirage/lib/config-keys.mjs';
 import { createServiceBusEmulatorBus } from '../mirage/lib/message-bus.mjs';
 import { sharedStartupSettings } from '../mirage/lib/shared-organization.mjs';
 import { parts, restClients } from '../mirage/test/support/azure-endpoints.mjs';
@@ -96,6 +96,49 @@ test('a profile switches endpoints of its site off, all of them or one part', as
     await simulator.close();
   }
   assert.deepEqual(seen, { site: ['development', true, true], none: null, storage: ['development', true, false] });
+});
+
+test('a profile that switches the Azure endpoints on keeps what its site configures for them', async (t) => {
+  const site = {
+    key: 'development',
+    storage: { account: 'contosofiles', provider: 'files', blobPort: 10100 },
+    serviceBus: false,
+  };
+  const open = {
+    key: 'generated',
+    storage: { provider: 'local', blobPort: 0, queuePort: 0, tablePort: 0 },
+    serviceBus: { port: 0 },
+  };
+  const own = { key: 'development', storage: { ...site.storage, queuePort: 0, tablePort: 0 }, serviceBus: null };
+  const queuePort = { ...own, storage: { ...own.storage, queuePort: 10101 } };
+  // The setting of the site, that of the profile, the result. A list is a profile and the one that extends it.
+  const cases = [
+    [site, true, own],
+    [site, { storage: true }, own],
+    [site, { storage: { queuePort: 10101 } }, queuePort],
+    [site, { serviceBus: true }, { ...own, serviceBus: { port: 0 } }],
+    [site, { storage: false }, { ...own, storage: null }],
+    [site, false, null],
+    [{ serviceBus: { port: 10102 } }, { serviceBus: true }, { ...open, serviceBus: { port: 10102 } }],
+    [true, { key: 'development', serviceBus: false }, { ...open, key: 'development', serviceBus: null }],
+    [true, { storage: { account: 'team' } }, { ...open, storage: { account: 'team', ...open.storage } }],
+    [false, true, open],
+    [undefined, true, open],
+    [site, [{ storage: { queuePort: 10101 } }, true], queuePort],
+    [site, [false, true], own],
+    [site, [{ serviceBus: true }, false], null],
+  ];
+  for (const [configured, profile, expected] of cases) {
+    const [parent, child] = [profile].flat().map((azureEndpoints) => ({ providers: { azureEndpoints } }));
+    const mirage = {
+      providers: { storage: { files: { kind: 'local-disk' } }, azureEndpoints: configured },
+      profiles: { parent, team: child ? { extends: 'parent', ...child } : parent },
+    };
+    const options = await optionsOf(t, mirage, 'team');
+    const about = JSON.stringify([configured, profile]);
+    assert.deepEqual(options.providers.azureEndpoints, expected, about);
+    assert.deepEqual(withProfileProviders(options).providers, options.providers, `applied again: ${about}`);
+  }
 });
 
 test('providers merge by name over the site, and a profile over the one it extends', async (t) => {
@@ -224,6 +267,16 @@ test('the profiles of a shared organization set one group of providers and refus
     azureEndpoints: true,
     storage: files,
   });
+  const closed = { azureEndpoints: { serviceBus: false } };
+  for (const profiles of [
+    [{ azureEndpoints: true }, closed],
+    [closed, { azureEndpoints: true }],
+  ])
+    assert.deepEqual(
+      shared(...profiles).azureEndpoints,
+      closed.azureEndpoints,
+      'the order of the sites does not matter',
+    );
   assert.equal(shared(undefined, undefined), undefined);
   assert.throws(
     () => shared({ azureEndpoints: true }, { azureEndpoints: false }),
