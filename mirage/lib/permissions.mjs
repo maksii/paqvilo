@@ -345,6 +345,12 @@ export function isSwitchedOff(rule) {
 function forgetClosing(rule) {
   for (const name of ['switchedOff', 'disabledReason', 'disabledCode', 'disabledReasons']) delete rule[name];
 }
+/** Opens a permission that Mirage closed, so that every reason is checked again. The web roles it lost may be back. */
+function reopen(rule) {
+  forgetClosing(rule);
+  rule.enabled = true;
+  if (rule.imported && !rule.roleIds?.length && rule.unresolvedRoleIds?.length) rule.roleIds = rule.unresolvedRoleIds;
+}
 /** A person switched the permission on or off: earlier reasons of Mirage no longer count. */
 export function switchPermission(rule) {
   forgetClosing(rule);
@@ -424,13 +430,7 @@ export function buildPermissionModel(
         message:
           'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
       });
-  // Every reason is checked again. The web roles that a closed permission lost may be back.
-  for (const rule of permissions) {
-    if (rule.enabled !== false || switchedOff.has(rule)) continue;
-    rule.enabled = true;
-    forgetClosing(rule);
-    if (rule.imported && !rule.roleIds?.length && rule.unresolvedRoleIds?.length) rule.roleIds = rule.unresolvedRoleIds;
-  }
+  permissions.filter((rule) => rule.enabled === false && !switchedOff.has(rule)).forEach(reopen);
   // The first reason is the root cause; later checks add context without hiding it.
   const disable = (rule, code, message, details = {}) => {
     closed.add(rule);
