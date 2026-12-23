@@ -15,7 +15,7 @@ const OUTPUT_GRACE_MS = 250;
  * read. Without it, or when it does not come, the output ends after a moment, and a caller that must know whether it is
  * whole looks for the mark. Returns `child`.
  */
-export function releaseOutputAtExit(child, { endMark = null } = {}) {
+export function releaseOutputAtExit(child, { endMark = '' } = {}) {
   let tail = '',
     exited = false,
     timer;

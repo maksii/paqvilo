@@ -1847,7 +1847,7 @@ function startClrSweep(c) {
       stopped.abort();
       const { promise, resolve } = Promise.withResolvers();
       const timer = setTimeout(resolve, CLR_SWEEP_STOP_MS);
-      swept.then(() => {
+      void swept.then(() => {
         clearTimeout(timer);
         resolve();
       });
