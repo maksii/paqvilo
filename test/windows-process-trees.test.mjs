@@ -32,7 +32,7 @@ await startCodeAppDevServers([JSON.parse(process.argv[2])], {
   output: null,
   spawnChild: (...launch) => (wrapper = spawn(...launch)),
 });
-console.log(wrapper.pid);
+console.log(String(wrapper.pid)); // a number is printed in colour where FORCE_COLOR is set
 `;
 
 async function devServer(t) {
