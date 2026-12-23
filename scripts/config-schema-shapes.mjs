@@ -142,6 +142,7 @@ const companionService = closed(
     cwd: text,
     env: environment,
     passEnv: list(passedVariable),
+    plainEnv: list(text),
     captureStderr: flag,
     stdin: choice('ignore', 'pipe'),
     outbound: choice('loopback-only'),

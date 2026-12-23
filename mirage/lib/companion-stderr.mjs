@@ -15,18 +15,21 @@ const ISSUED = 'MIRAGE_';
 
 /**
  * The mask for the output of `apps`: the credentials of the runtime, and the declared and forwarded values that can be a
- * secret (maskingOf). A log is read with its addresses, so `known` leaves out those that Mirage assigns.
+ * secret (maskingOf), without those a service names in `plainEnv`: their values stay masked only where they are also the
+ * value of another setting that is masked. A log is read with its addresses, so `known` leaves out those that Mirage
+ * assigns.
  */
 export function outputSecrets(apps, portals, { known = false } = {}) {
   const issued = portals.map((portal) => portal.csrf);
   const declared = [];
   const assigned = new Set();
-  for (const [name, value] of apps.flatMap((app) => Object.entries(app.devServer.env))) {
-    if (name === 'PORT') continue;
-    if (ASSIGNED.test(name)) assigned.add(value);
-    else if (name.startsWith(ISSUED)) issued.push(value);
-    else declared.push([name, value]);
-  }
+  for (const { devServer, plainEnv = [] } of apps)
+    for (const [name, value] of Object.entries(devServer.env)) {
+      if (name === 'PORT') continue;
+      if (ASSIGNED.test(name)) assigned.add(value);
+      else if (name.startsWith(ISSUED)) issued.push(value);
+      else if (!plainEnv.includes(name)) declared.push([name, value]);
+    }
   if (!known) return settingsMask(declared, [...issued, ...assigned]);
   return settingsMask(
     declared.filter(([, value]) => !assigned.has(value)),

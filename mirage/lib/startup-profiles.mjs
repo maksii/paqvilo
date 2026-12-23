@@ -2,6 +2,7 @@
 // This parser runs when reading a catalogue. It never loads a pack or starts a process.
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { nameChoices } from './close-matches.mjs';
 import { codeAppSettings } from './code-app-settings.mjs';
 import { companionLogFile } from './companion-log.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
@@ -77,7 +78,7 @@ const reservedName =
   /^(?:PORT|__proto__|constructor|prototype|ENV|BASH_ENV|PYTHONPATH|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|PATH|PATHEXT|COMSPEC|SYSTEMROOT)$/i;
 
 export function companionProcessOptions(
-  { passEnv = [], captureStderr = false, stdin = 'ignore', outbound, env },
+  { passEnv = [], plainEnv = [], captureStderr = false, stdin = 'ignore', outbound, env },
   field,
 ) {
   if (typeof captureStderr !== 'boolean') throw new Error(field + '.captureStderr must be boolean.');
@@ -97,7 +98,14 @@ export function companionProcessOptions(
       throw new Error(field + '.passEnv names must be distinct and cannot also be declared in env.');
     taken.add(key.toUpperCase());
   }
-  return { passEnv: [...passEnv], captureStderr, stdin, outbound };
+  const declared = [...Object.keys(env ?? {}), ...passEnv];
+  for (const key of list(plainEnv, field + '.plainEnv'))
+    if (!declared.includes(key))
+      throw new Error(
+        `${field}.plainEnv names ${JSON.stringify(key)}, which this service does not declare. ` +
+          nameChoices(key, declared, 'names in env and passEnv'),
+      );
+  return { passEnv: [...passEnv], plainEnv: [...plainEnv], captureStderr, stdin, outbound };
 }
 
 const identityVariables =
@@ -184,6 +192,7 @@ export function companions(services, at, base, outbound) {
       'cwd',
       'env',
       'passEnv',
+      'plainEnv',
       'captureStderr',
       'stdin',
       'outbound',

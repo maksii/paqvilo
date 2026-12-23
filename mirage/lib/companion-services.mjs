@@ -2,6 +2,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { companionEnvironment } from './companion-environment.mjs';
 import { captureCompanionStderr } from './companion-stderr.mjs';
+import { looksSecret } from './companion-redaction.mjs';
+import { nameChoices } from './close-matches.mjs';
 import { companionLogs } from './companion-log.mjs';
 import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
 import { outboundGuard, proxyVariables } from './outbound-guard.mjs';
@@ -67,21 +69,49 @@ async function reserve(signal) {
   }
 }
 
-function interpolate(value, urls, name, identity) {
-  // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
-  return value.replace(
-    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl|dataverseOrigin|storageConnectionString|serviceBusConnectionString)\}/g,
-    (_, key, field) => {
-      if (field !== 'origin') {
-        if (key || !identity?.[field])
-          throw new Error('Unavailable companion identity in service ' + name + ': ' + field);
-        return identity[field];
-      }
-      const url = urls.get(key ?? name);
-      if (!url) throw new Error('Unknown companion origin in service ' + name + '.');
-      return url.origin;
-    },
+const IDENTITY = new Set([
+  'clientId',
+  'clientSecret',
+  'tenantId',
+  'authorityUrl',
+  'dataverseOrigin',
+  'storageConnectionString',
+  'serviceBusConnectionString',
+]);
+// ${name} or ${service.name}. A second $ before it, as in $${name}, writes the text ${name} itself.
+const PLACEHOLDER = /\$?\$\{(?:([\w-]+)\.)?([a-z_]\w*)\}/gi;
+const ESCAPE = '$${';
+// An environment variable, written for a shell or for the program that reads the setting.
+const SHELL_NAME = /^[A-Z_][A-Z\d_]*$/;
+
+/** The refusal of a placeholder that Mirage does not know; `scope` is described at resolveTemplate. */
+function unknownPlaceholder(text, setting, { name, urls, identity }) {
+  const known = ['origin', ...Object.keys(identity), ...Array.from(urls.keys(), (service) => service + '.origin')];
+  const choices = nameChoices(text.slice(2, -1), known, 'placeholders');
+  return new Error(
+    `Unknown placeholder ${text} in ${setting} of companion service ${name}. ${choices} ` +
+      `Write $${text} for the text ${text} itself.`,
   );
+}
+
+function interpolate(value, setting, scope) {
+  const { name, urls, identity, onKept } = scope;
+  // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
+  return value.replace(PLACEHOLDER, (text, key, field) => {
+    if (text.startsWith(ESCAPE)) return text.slice(1);
+    if (field === 'origin') {
+      const url = urls.get(key ?? name);
+      if (!url) throw unknownPlaceholder(text, setting, scope);
+      return url.origin;
+    }
+    if (IDENTITY.has(field)) {
+      if (key || !identity[field]) throw new Error('Unavailable companion identity in service ' + name + ': ' + field);
+      return identity[field];
+    }
+    if (key || !SHELL_NAME.test(field)) throw unknownPlaceholder(text, setting, scope);
+    onKept(text, setting);
+    return text;
+  });
 }
 function merge(target, entries) {
   for (const [key, value] of Object.entries(entries)) {
@@ -91,12 +121,42 @@ function merge(target, entries) {
   }
 }
 
-function resolveTemplate(value, urls, name, identity) {
-  if (typeof value === 'string') return interpolate(value, urls, name, identity);
+/**
+ * `value` with the placeholders of every text in it replaced. `setting` is its place in the service. `scope` has the
+ * `name` of the service, the `urls` of the services by name, the `identity` values and `onKept(text, setting)`, which
+ * hears of each ${VARIABLE} that stays as it is.
+ */
+function resolveTemplate(value, setting, scope) {
+  if (typeof value === 'string') return interpolate(value, setting, scope);
   if (!value || typeof value !== 'object') return value;
-  const resolve = (entry) => resolveTemplate(entry, urls, name, identity);
-  if (Array.isArray(value)) return value.map(resolve);
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolve(entry)]));
+  if (Array.isArray(value)) return value.map((entry, index) => resolveTemplate(entry, `${setting}[${index}]`, scope));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, resolveTemplate(entry, `${setting}.${key}`, scope)]),
+  );
+}
+// Whether resolveTemplate puts the value of `field` into this text.
+const usesPlaceholder = (template, field) => template.replaceAll(ESCAPE, '').includes(`\${${field}}`);
+
+function shellVariableKept(context, name) {
+  return (text, setting) =>
+    context.diagnostic?.({
+      code: 'COMPANION_VARIABLE_NOT_REPLACED',
+      message:
+        `Companion service ${name} gets ${text} in ${setting} as it is written: Mirage does not replace environment ` +
+        `variables. Write $${text} if that is intended, or forward the variable with passEnv.`,
+    });
+}
+
+/** The user's word in `plainEnv` decides; a name in it that is a likely mistake is reported, never its value. */
+function reportPlainSecrets({ name, plainEnv = [] }, env, context) {
+  const secret = plainEnv.filter((key) => looksSecret(key, env[key]));
+  if (secret.length)
+    context.diagnostic?.({
+      code: 'COMPANION_PLAIN_SECRET',
+      message:
+        `Companion service ${name}: plainEnv shows ${secret.join(', ')} in its log and error output, but the name or ` +
+        'the value looks like a secret. Remove it from plainEnv unless it is none.',
+    });
 }
 
 // Service names are unique within a site, so the default path names both.
@@ -111,9 +171,10 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
   const url = urls.get(name);
   const credentials = companionCredentials(service, context, revocations);
   const dataverseOrigin = context.dataverse?.origin;
-  const resolve = (value) => resolveTemplate(value, urls, name, { dataverseOrigin });
-  const environment = (value) =>
-    resolveTemplate(value, urls, name, {
+  const scope = { name, urls, identity: { dataverseOrigin }, onKept: shellVariableKept(context, name) };
+  const resolve = (value, setting) => resolveTemplate(value, setting, scope);
+  const environment = (value, setting) => {
+    const identity = {
       clientId: credentials.MIRAGE_CLIENT_ID,
       clientSecret: credentials.MIRAGE_CLIENT_SECRET,
       tenantId: context.dataverse?.tenantId,
@@ -121,22 +182,25 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
       dataverseOrigin,
       storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
       serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
-    });
-  merge(plan.values, environment(service.environmentVariables));
+    };
+    return resolveTemplate(value, setting, { ...scope, identity });
+  };
+  merge(plan.values, environment(service.environmentVariables, 'environmentVariables'));
   for (const [schema, template] of Object.entries(service.environmentVariables)) {
     const secret = Object.entries({
       clientSecret: credentials.MIRAGE_CLIENT_SECRET,
       storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
       serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
-    }).find(([field]) => template?.includes(`\${${field}}`))?.[1];
+    }).find(([field]) => template && usesPlaceholder(template, field))?.[1];
     if (secret) plan.secretBindings.set(schema, { secret, value: plan.values[schema] });
   }
   merge(plan.rules, service.pluginRules);
-  merge(plan.operations, resolve(service.operations));
-  for (const { from, to } of service.rewrites) plan.rewrites.push({ from, to: resolve(to) });
+  merge(plan.operations, resolve(service.operations, 'operations'));
+  for (const { from, to } of service.rewrites) plan.rewrites.push({ from, to: resolve(to, 'the rewrite of ' + from) });
+  const declared = { ...companionEnvironment(service), ...environment(devServer.env, 'env') };
+  reportPlainSecrets(service, declared, context);
   const env = {
-    ...companionEnvironment(service),
-    ...environment(devServer.env),
+    ...declared,
     ...(service.dynamic && { PORT: url.port }),
     MIRAGE_COMPANION_ORIGIN: url.origin,
     MIRAGE_ORIGIN: owner.admin,
@@ -256,10 +320,18 @@ export async function startCompanions(services, context) {
         await detach?.();
       }
     })());
-  const unexpectedExit = () => {
+  const logFileOf = (app) => path.resolve(context.stateDir, app.logPath);
+  const nextStep = (app) => {
+    if (app.logPath) return `Its output is in ${logFileOf(app)}.`;
+    const lastLines = app.captureStderr
+      ? ''
+      : ', or captureStderr: true to see its last error lines when a start fails';
+    return `Set logFile: true on the service to keep its output${lastLines}.`;
+  };
+  const unexpectedExit = (failure) => {
     if (controller.signal.aborted) return;
     cancel();
-    context.onFailure();
+    context.onFailure(failure);
     if (detach) void close().catch(context.onRestoreFailure);
   };
   const releaseSignals = context.handleSignals ? onShutdownSignals(cancel) : () => {};
@@ -277,6 +349,7 @@ export async function startCompanions(services, context) {
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
         kind: 'Companion service',
+        nextStep,
         signal: controller.signal,
         inheritedEnv: Object.fromEntries(
           Object.entries(process.env).filter(([key]) => INHERITED.has(key.toUpperCase())),
@@ -303,9 +376,7 @@ export async function startCompanions(services, context) {
       /** The log files of the services that belong to one portal, by service name. */
       logFiles: (owner) =>
         Object.fromEntries(
-          plan.apps
-            .filter((app) => app.owner === owner && app.logPath)
-            .map((app) => [app.name, path.resolve(context.stateDir, app.logPath)]),
+          plan.apps.filter((app) => app.owner === owner && app.logPath).map((app) => [app.name, logFileOf(app)]),
         ),
     };
   } catch (error) {

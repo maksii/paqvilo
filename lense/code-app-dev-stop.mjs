@@ -91,6 +91,6 @@ export async function stopCodeAppDevServer(
   // Exit precedes stdio closure; descendants can still own inherited pipes.
   // Capture this promise at spawn so an early exit cannot lose the close event.
   if (!(await closedWithin(closed, STOP_HANG_GUARD_MS, schedule)))
-    throw new Error(`Code app dev server pid ${child.pid} did not close its output streams.`);
+    throw new Error(`The started server with pid ${child.pid} did not close its output streams.`);
   if (posixGroup) await groupEnded();
 }

@@ -1132,6 +1132,68 @@ test('a cancelled start of companion services is not called one of a Code App', 
     );
 });
 
+test('every start error names the kind of the process and the settings its owner has', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'code-app-kinds-')));
+  ownedFixture(t).remove(() => removeFixtureDirectory(root));
+  const service = {
+    name: 'worker',
+    dir: root,
+    localAppUrl: 'http://127.0.0.1:5389/',
+    devServer: { command: [process.execPath, '-e', 'process.exit(3)'], timeoutMs: 1000 },
+  };
+  const nextStep = (app) => `See the log of ${app.name}.`;
+  const failure = (apps, options) =>
+    startCodeAppDevServers(apps, { output: null, connect: refuseAll, ...options }).then(
+      () => assert.fail('the start must fail'),
+      (error) => error.message,
+    );
+  const expired = {
+    schedule: (callback) => {
+      callback();
+      return () => {};
+    },
+  };
+  const noProgram = { ...service, devServer: { command: [path.join(root, 'no-such-program')] } };
+  const answers = {
+    connect: (options, onResponse) =>
+      Object.assign(new EventEmitter(), { end: () => onResponse({ statusCode: 200, destroy() {} }) }),
+    reuse: false,
+  };
+  const messages = async (kind) => [
+    await failure([service], { ...kind, ...expired }),
+    await failure([service], kind),
+    await failure([noProgram], kind),
+    await failure([service, { ...service, name: 'other' }], kind),
+    await failure([{ ...service, devServer: { ...service.devServer, cwd: '..' } }], kind),
+    await failure([{ ...service, localAppUrl: 'https://outside.example.test/' }], kind),
+    await failure([service], { ...kind, ...answers }),
+  ];
+  const [late, exited, missing, shared, folder, address, taken] = await messages({
+    kind: 'Companion service',
+    nextStep,
+  });
+  assert.equal(
+    late,
+    'Companion service worker was not ready at http://127.0.0.1:5389 after waiting 1000ms. This is the start-up hang ' +
+      'guard (companionServices[].timeoutMs), which stops a server that never answers. See the log of worker.',
+  );
+  assert.equal(exited, 'Companion service worker exited (3). See the log of worker.');
+  assert.match(missing, /^Companion service worker could not start: /);
+  assert.match(shared, /^Companion services worker and other share the address .* give each service its own port\.$/);
+  assert.match(folder, /^Companion service worker cwd must stay inside the default folder of the service\.$/);
+  assert.match(address, /^Companion service worker requires a loopback http\(s\) readinessUrl /);
+  assert.equal(taken, 'Companion service worker already has a listener at http://127.0.0.1:5389.');
+  const codeApp = await messages({});
+  assert.match(
+    codeApp[0],
+    /^Code app worker dev server was not ready .* \(devServer\.timeoutMs\), .* never answers\.$/,
+  );
+  for (const message of codeApp) {
+    assert.match(message, /^Code apps? worker /);
+    assert.doesNotMatch(message, /companion/i);
+  }
+});
+
 test('startup ends on readiness however late the server answers', async (t) => {
   // Each readiness probe and each poll pause advances the mocked clock. The server answers only after 35 s have passed,
   // so start-up waits past that point for readiness.

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { companionLogFile, companionLogs } from '../mirage/lib/companion-log.mjs';
 import { outputSecrets } from '../mirage/lib/companion-stderr.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
@@ -16,6 +17,7 @@ const service = `
 import http from 'node:http';
 import fs from 'node:fs';
 http.createServer((request, response) => {
+  if (request.url === '/exit') return response.end('bye', () => process.kill(process.pid, 'SIGKILL'));
   if (request.url === '/fail') { console.log('request failed for', process.env.TOKEN); console.error('stack on stderr'); }
   response.end('ok');
 }).listen(Number(process.env.PORT), '127.0.0.1', () => fs.writeFileSync('port.txt', process.env.PORT));
@@ -84,6 +86,17 @@ test('a request-time error reaches the log with declared values masked; start an
   }
   const shown = await run(['mirage', 'start', ...target, '--profile', 'logged']);
   assert.ok(shown.stdout.includes(`log of worker: ${file}`), shown.stdout + shown.stderr);
+  // A service that ends later: the diagnostic names it, how it ended and the log with its last output.
+  const { url } = await start([...target, '--profile', 'logged']);
+  const port = await fs.promises.readFile(path.join(directory, 'port.txt'), 'utf8');
+  await (await fetch(`http://127.0.0.1:${port}/exit`)).text();
+  const status = async () => (await (await fetch(url + '/_sim/api/status')).json()).startupPreset.companionServices;
+  while ((await status()) !== 'stopped') await delay(50);
+  const { diagnostics } = await (await fetch(url + '/_sim/api/diagnostics')).json();
+  const ended = process.platform === 'win32' ? String.raw`\w+` : 'SIGKILL';
+  const { message } = diagnostics.find(({ code }) => code === 'COMPANION_SERVICE_EXITED');
+  assert.match(message, new RegExp(`stopped unexpectedly\\. Companion service worker exited \\(${ended}\\)\\. `));
+  assert.ok(message.endsWith(` Its output is in ${file}.`), message);
   assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
 });
 

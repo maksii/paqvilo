@@ -941,7 +941,10 @@ function companionStopped(runtime) {
 async function readRuntime(url, fallbackSite = null, options = {}) {
   const { runtime } = await probeRuntime(url, fallbackSite, options);
   if (companionStopped(runtime))
-    throw new Error('A companion service stopped unexpectedly. Stop Mirage before restarting the profile.');
+    throw new Error(
+      'A companion service stopped unexpectedly; COMPANION_SERVICE_EXITED in /_sim/api/diagnostics names it. ' +
+        'Stop Mirage before restarting the profile.',
+    );
   return runtime;
 }
 

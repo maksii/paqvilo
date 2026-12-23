@@ -20,9 +20,9 @@ export function companionRedactions(inputs) {
 
 // A shorter value occurs inside ordinary words and numbers.
 const SHORT = 8;
-const SECRET_NAME =
-  /key|secret|token|pass(?:word|wd|phrase|code)|pwd|credential|connection|signature|csrf|cookie|authorization|identity_?header/i;
-const ENDS_IN_PASS = /pass(?![a-z])/i; // as in DBPASS
+const SECRET_NAME = /key|secret|token|credential|connection|signature|csrf|cookie|authorization|identity_?header/i;
+// The last part finds the end of a joined name, as in DBPASS and dbpw.
+const PASSWORD_NAME = /pass(?:wo?r?d|phrase|code)|pwd|pswd|(?:pass|psw|pw)(?![a-z])/i;
 // Parts of ordinary words, so only a whole word of the name counts.
 const SECRET_WORDS = new Set([
   'sas',
@@ -31,6 +31,10 @@ const SECRET_WORDS = new Set([
   'otp',
   'pat',
   'pass',
+  'pw',
+  'psw',
+  'pwrd',
+  'pword',
   'auth',
   'bearer',
   'jwt',
@@ -44,11 +48,12 @@ const SECRET_WORDS = new Set([
 const wordsOf = (name) =>
   name
     .replace(/([a-z\d])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2') // as in PWFile
     .toLowerCase()
     .split(/[^a-z]+/);
 const namesSecret = (name) =>
   SECRET_NAME.test(name) ||
-  ENDS_IN_PASS.test(name) ||
+  PASSWORD_NAME.test(name) ||
   /^code$/i.test(name) ||
   wordsOf(name).some((word) => SECRET_WORDS.has(word));
 
@@ -64,7 +69,8 @@ function isLocalAddress(value) {
   const [host, ...segments] = value.replace(/^https?:\/\//i, '').split('/');
   return LOCAL_HOST.test(host) && segments.every((segment) => PLAIN_SEGMENT.test(segment));
 }
-// Such a value protects nothing and occurs in every address and time.
+// Such values protect nothing and occur in every line, address and time.
+const FLAG = /^(?:0|true|false|yes|no)$/i;
 const isSymbol = (value) => /^[^\p{L}\p{N}]{1,2}$/u.test(value);
 const isPlain = (value) => value.length < SHORT || PLAIN.some((form) => form.test(value)) || isLocalAddress(value);
 
@@ -73,10 +79,15 @@ const isPlain = (value) => value.length < SHORT || PLAIN.some((form) => form.tes
  * wherever it occurs when the setting was made for this process, or null: it is no secret.
  */
 export function maskingOf(name, value) {
-  if (!value || /^(?:true|false)$/i.test(value) || isSymbol(value)) return null;
+  if (!value || FLAG.test(value) || isSymbol(value)) return null;
   if (namesSecret(name) || CREDENTIAL_TEXT.test(value)) return value.length < SHORT ? 'word' : 'text';
   if (GENERATED.test(value)) return 'text';
   return isPlain(value) ? null : 'declared';
+}
+
+/** Whether a setting that is to be shown is likely a secret: by its name or its text, and more than a flag. */
+export function looksSecret(name, value) {
+  return value !== '1' && ['text', 'word'].includes(maskingOf(name, value));
 }
 
 const WORD = String.raw`[\p{L}\p{N}_]`;

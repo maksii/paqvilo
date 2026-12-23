@@ -324,6 +324,11 @@ profiles:
   loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
 - `${dataverseOrigin}` names the origin of the running Dataverse API in the same settings, such as
   `env: { API_URL: '${dataverseOrigin}/api/data/v9.2/' }`. Startup fails and names the service when the API is disabled.
+- An unknown placeholder, such as `${dataverseorigin}` or `${relay.url}`, fails startup. The error names the service, the
+  setting, close matches and the known placeholders. Write `$${name}` for the text `${name}` itself, for example
+  `LAYOUT: '$${longdate} $${message}'`. A name in capitals, such as `${HOME}`, reaches the service as it is written, for a
+  shell or program that expands it. Mirage does not replace it and reports `COMPANION_VARIABLE_NOT_REPLACED`, unless you
+  write `$${HOME}`. Other forms, such as `${HOME:-x}`, always stay as they are.
 - The child gets its declared string `env` and a limited system environment: command paths, the home, temporary and
   program folders, `DOTNET_ROOT`, `NUGET_PACKAGES`, the names of the system and processor, language and time zone.
   `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf` header, `MIRAGE_PORTAL_ORIGIN`
@@ -376,8 +381,8 @@ profiles:
   standard output and error to `mirage/companions/<site>/<name>.log` in the state directory (`.paqvilo`). A relative path
   that ends in `.log` selects another file there. Each start begins a new file, and a file that reaches 10 MB starts
   again. `mirage start` and `mirage status` print the path, and `--json` has it in `startupPreset.companionLogs`.
-  Mirage masks [secrets](#masked-values) in it. The addresses and IDs that Mirage assigns stay readable. A service may
-  still print other private data, so check a log before you share it.
+  Mirage masks [secrets](#masked-values) in it; `plainEnv` keeps ordinary settings readable. The addresses and IDs that
+  Mirage assigns stay readable. A service may still print other private data, so check a log before you share it.
 - For startup troubleshooting, `captureStderr: true` includes up to
   five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
   Mirage masks [secrets](#masked-values) and the addresses and IDs it assigns. The service may still print other private
@@ -391,7 +396,8 @@ profiles:
   Reset, import, presets and scenario switches also return HTTP 409 if they would change a controlled setting.
   Checkpoints and state exports retain the earlier values and unrelated edits. Shutdown or startup failure stops owned children.
   If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
-  reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
+  reports `startupPreset.companionServices: stopped`. The `COMPANION_SERVICE_EXITED` diagnostic names the service, its
+  exit code or signal and its log file, if it has one. Stop Mirage before restarting the profile.
 - Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
   (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. Windows gives `mirage serve` only about
   five seconds after its window is closed. Work that needs longer is cut off, so stop it with **Ctrl+C**.
@@ -421,16 +427,34 @@ passwords in URLs. For a value in `env` or `passEnv`, its name and its text deci
 | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | Eight or more characters under a name that sounds secret                                                                                        | Wherever it occurs             |
 | Fewer characters under such a name                                                                                                              | Only as a whole word or number |
-| `true`, `false`, or one or two characters without a letter or digit                                                                             | Never                          |
+| `0`, `true`, `false`, `yes`, `no`, or one or two characters without a letter or digit                                                           | Never                          |
 | Under another name: fewer than eight characters, one word of up to 19 letters, a number, a version, a date or a local address with a plain path | Never                          |
 | Any other value                                                                                                                                 | Wherever it occurs             |
 
-- A name sounds secret when it contains `key`, `secret`, `token`, `password`, `passphrase`, `pwd`, `credential`,
-  `connection`, `signature`, `csrf`, `cookie` or `authorization`, ends in `pass`, or has a word such as `sas`, `sig`, `auth`,
-  `pin`, `otp`, `pat`, `pem` or `cert`, as in `BLOB_SAS`. The name `CODE` counts too.
+- A name sounds secret when it contains `key`, `secret`, `token`, `password`, `passwd`, `passphrase`, `pwd`,
+  `credential`, `connection`, `signature`, `csrf`, `cookie` or `authorization`, ends in `pass`, `pw` or `psw`, as in
+  `DBPSW`, or has a word such as `pw`, `sas`, `sig`, `auth`, `pin`, `otp`, `pat`, `pem` or `cert`, as in `BLOB_SAS` and
+  `smtpPwFile`. The name `CODE` counts too.
 - With `MODE: local` and `RETRIES: '1'`, `http://127.0.0.1:43210 on localhost, attempt 1 of 3` stays as it is. With
   `PIN: '4711'`, `pin 4711` is masked and port `14711` is not.
 - Give a short or simple secret a name that sounds secret. Under a name such as `LOGIN` it stays readable.
+- If a masked value is no secret, list its name in `plainEnv` of the service:
+
+  ```yaml
+  companionServices:
+    - name: worker
+      command: [node, worker.mjs]
+      port: 0
+      logFile: true
+      env: { QUEUE_NAME: orders-incoming, SKIP_AUTH: '1', SMTP_PW: '4711' }
+      plainEnv: [QUEUE_NAME, SKIP_AUTH]
+  ```
+
+  Now `queue orders-incoming, attempt 1 of 3` is written unchanged, and `4711` stays masked. `plainEnv` takes names from
+  `env` and `passEnv` of the same service, spelled as there. Any other name is refused. Your list also wins for a name or
+  value that looks like a secret; the diagnostic `COMPANION_PLAIN_SECRET` then names it. A value stays masked while a
+  setting that is not listed, of this or another service in the group, has the same value and is masked. The credentials
+  Mirage issues and the common forms of credentials are always masked.
 
 #### Outbound guard
 

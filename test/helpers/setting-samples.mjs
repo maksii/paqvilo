@@ -18,6 +18,7 @@ const companionServices = [
     cwd: 'services/worker',
     env: { SAMPLE_MODE: 'local' },
     passEnv: ['SAMPLE_REGION'],
+    plainEnv: ['SAMPLE_MODE', 'SAMPLE_REGION'],
     captureStderr: true,
     stdin: 'ignore',
     outbound: 'loopback-only',

@@ -219,6 +219,124 @@ test('a malformed companion is refused by name before anything starts', async (t
   });
 });
 
+// Every reader of companion services: the options of a program, a project file and the profiles of both and of a catalogue.
+const readers = {
+  companionServices: (service, base) => parseSetting('companionServices', [service], { base })[0],
+  profiles: (service, base) =>
+    parseSetting('profiles', { team: { companionServices: [service] } }, { base }).team.companionServices[0],
+  options: (service, base) =>
+    companionOptions({ ...standalone, projectRoot: base, companionServices: [service] }).companionServices[0],
+  startupProfile: (service, base) =>
+    companionOptions({ projectRoot: base, startupProfile: { companionServices: [service] } }).startupProfile
+      .companionServices[0],
+};
+
+test('plainEnv takes the names of env and passEnv, and refuses every other name wherever services are read', () => {
+  const declared = { ...worker, env: { QUEUE_NAME: 'orders-incoming' }, passEnv: ['SAMPLE_REGION'] };
+  for (const [reader, read] of Object.entries(readers)) {
+    const plainEnv = ['QUEUE_NAME', 'SAMPLE_REGION'];
+    assert.deepEqual(read({ ...declared, plainEnv }, '/invented').plainEnv, plainEnv, reader);
+    assert.throws(() => read({ ...declared, plainEnv: ['QUEUE_NAMES'] }, '/invented'), {
+      message:
+        /companionServices\[0\]\.plainEnv names "QUEUE_NAMES", which this service does not declare\. Close matches: QUEUE_NAME\. Available names in env and passEnv: QUEUE_NAME, SAMPLE_REGION\.$/,
+    });
+    assert.throws(() => read({ ...declared, plainEnv: 'QUEUE_NAME' }, '/invented'), /plainEnv must be a list/);
+    assert.throws(() => read({ ...worker, plainEnv: [1] }, '/invented'), /plainEnv names 1, which this service/);
+  }
+});
+
+const attaching = (diagnostics) => ({
+  diagnostic: (entry) => diagnostics.push(entry),
+  attach: async () => {},
+  onFailure() {},
+  onRestoreFailure() {},
+});
+
+test('a name in plainEnv that looks like a secret is shown and reported, without its value', async (t) => {
+  const root = await workspace(t);
+  await fs.writeFile(
+    path.join(root, 'worker.mjs'),
+    FILES['worker.mjs'].replace("'token'", "process.env.QUEUE, 'token'"),
+  );
+  const env = { QUEUE: 'orders-incoming', TOKEN, SKIP_AUTH: '1' };
+  const service = { ...logged, env, plainEnv: ['QUEUE', 'TOKEN', 'SKIP_AUTH'] };
+  const sim = await createSimulator({
+    ...standalone,
+    projectRoot: root,
+    stateFile: path.join(root, 's.json'),
+    companionServices: [service],
+  });
+  ownedFixture(t).add(() => sim.close());
+  const file = path.join(root, 'worker.log');
+  while (!(await fs.readFile(file, 'utf8'))) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(await fs.readFile(file, 'utf8'), `orders-incoming token ${TOKEN}\n`);
+  const { diagnostics } = await (await fetch(sim.url + '/_sim/api/diagnostics')).json();
+  const [{ message }, ...more] = diagnostics.filter(({ code }) => code === 'COMPANION_PLAIN_SECRET');
+  assert.match(message, /^Companion service worker: plainEnv shows TOKEN in its log/);
+  assert.deepEqual([more.length, message.includes(TOKEN)], [0, false]);
+});
+
+test('an unknown placeholder fails the start with the service, the setting and the known placeholders', async (t) => {
+  const root = await workspace(t);
+  const cases = [
+    [{ env: { API_URL: '${dataverseorigin}/api' } }, '${dataverseorigin} in env.API_URL', 'dataverseOrigin'],
+    [{ env: { PEER: '${wroker.origin}' } }, '${wroker.origin} in env.PEER', 'worker.origin'],
+    [{ env: { PEER: '${worker.url}' } }, '${worker.url} in env.PEER', null],
+    [{ environmentVariables: { x_Api: 'a${orign}' } }, '${orign} in environmentVariables.x_Api', 'origin'],
+    [
+      { operations: { 'cloud-flow:x_Orders': { mode: 'mock', response: { list: ['${Origin}'] } } } },
+      '${Origin} in operations.cloud-flow:x_orders.response.list[0]',
+      'origin',
+    ],
+  ];
+  for (const [settings, place, meant] of cases)
+    for (const read of [readers.companionServices, readers.startupProfile]) {
+      const started = startCompanions([read({ ...worker, ...settings }, root)], attaching([]));
+      await assert.rejects(
+        started.then((companions) => companions.close()),
+        ({ message }) => {
+          const start = `Unknown placeholder ${place} of companion service worker. `;
+          assert.equal(message.slice(0, start.length).toLowerCase(), start.toLowerCase());
+          if (meant) assert.match(message, new RegExp(`Close matches: ${meant.replace('.', String.raw`\.`)}[.,]`));
+          assert.match(message, /Available placeholders: origin, .*dataverseOrigin.*worker\.origin\. Write \$\$\{/);
+          return true;
+        },
+      );
+    }
+  await assert.rejects(fs.stat(path.join(root, 'port.txt')), { code: 'ENOENT' });
+});
+
+test('a shell variable stays as it is written and is reported; $${...} writes any placeholder literally', async (t) => {
+  const root = await workspace(t);
+  const started = async (API_URL, environmentVariables = {}) => {
+    const diagnostics = [];
+    let values;
+    const companions = await startCompanions(
+      [readers.companionServices({ ...worker, env: { API_URL }, environmentVariables }, root)],
+      { ...attaching(diagnostics), attach: async (plan) => void (values = plan) },
+    );
+    await companions.close();
+    return { text: await fs.readFile(path.join(root, 'api.txt'), 'utf8'), diagnostics, plan: values };
+  };
+  const shell = '${VAR}/${HOME_DIR:-x}/$PLAIN/${a b}';
+  const kept = await started(shell);
+  assert.equal(kept.text, shell);
+  assert.deepEqual(
+    kept.diagnostics.map(({ code }) => code),
+    ['COMPANION_VARIABLE_NOT_REPLACED'],
+  );
+  assert.match(
+    kept.diagnostics[0].message,
+    /^Companion service worker gets \$\{VAR\} in env\.API_URL as it is written/,
+  );
+  const escaped = await started('$${VAR} $${longdate} $${origin} $${other.origin}', { x_Text: 'use $${clientSecret}' });
+  assert.equal(escaped.text, '${VAR} ${longdate} ${origin} ${other.origin}');
+  assert.deepEqual(escaped.diagnostics, []);
+  // The escaped name of a secret is a text, not a value that holds the secret.
+  assert.equal(escaped.plan.values.x_Text, 'use ${clientSecret}');
+  assert.equal(escaped.plan.secretBindings.size, 0);
+});
+
 test('parsed services pass unchanged, and stateDir wins over the folder of the state file', () => {
   const companionServices = parseSetting('companionServices', [worker], { base: '/invented' });
   const options = { ...standalone, companionServices, stateFile: 'work/s.json' };

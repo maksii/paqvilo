@@ -2537,6 +2537,7 @@
               "pattern": "^(?!(?:[Pp][Aa][Qq][Vv][Ii][Ll][Oo]|[Mm][Ii][Rr][Aa][Gg][Ee]|[Ll][Dd]|[Dd][Yy][Ll][Dd]|[Cc][Oo][Mm][Pp][Ll][Uu][Ss]|[Dd][Oo][Tt][Nn][Ee][Tt]_[Ss][Tt][Aa][Rr][Tt][Uu][Pp]|[Nn][Oo][Dd][Ee])_)(?!(?:[Pp][Oo][Rr][Tt]|__[Pp][Rr][Oo][Tt][Oo]__|[Cc][Oo][Nn][Ss][Tt][Rr][Uu][Cc][Tt][Oo][Rr]|[Pp][Rr][Oo][Tt][Oo][Tt][Yy][Pp][Ee]|[Ee][Nn][Vv]|[Bb][Aa][Ss][Hh]_[Ee][Nn][Vv]|[Pp][Yy][Tt][Hh][Oo][Nn][Pp][Aa][Tt][Hh]|[Rr][Uu][Bb][Yy][Oo][Pp][Tt]|[Pp][Ee][Rr][Ll]5[Oo][Pp][Tt]|[Jj][Aa][Vv][Aa]_[Tt][Oo][Oo][Ll]_[Oo][Pp][Tt][Ii][Oo][Nn][Ss]|[Pp][Aa][Tt][Hh]|[Pp][Aa][Tt][Hh][Ee][Xx][Tt]|[Cc][Oo][Mm][Ss][Pp][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm][Rr][Oo][Oo][Tt])$)[A-Za-z_][A-Za-z0-9_]*$"
             }
           },
+          "plainEnv": { "type": ["array", "null"], "items": { "type": "string" } },
           "captureStderr": { "type": ["boolean", "null"] },
           "stdin": { "enum": ["ignore", "pipe", null] },
           "outbound": { "enum": ["loopback-only", null] },

@@ -8,9 +8,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-function appUrl(app) {
+// How messages name a started process and its settings, by the `kind` of startCodeAppDevServers.
+const CODE_APP = 'Code App dev server';
+const WORDS = {
+  [CODE_APP]: {
+    app: 'Code app',
+    apps: 'Code apps',
+    each: 'app',
+    server: ' dev server',
+    shared: 'the dev server',
+    url: 'localAppUrl',
+    timeout: 'devServer.timeoutMs',
+    folder: 'its app directory',
+  },
+  'Companion service': {
+    app: 'Companion service',
+    apps: 'Companion services',
+    each: 'service',
+    server: '',
+    shared: 'the address',
+    url: 'readinessUrl',
+    timeout: 'companionServices[].timeoutMs',
+    folder: 'the default folder of the service',
+  },
+};
+
+function appUrl(app, words) {
   const url = codeAppLocalUrl(app.localAppUrl);
-  if (!url) throw new Error(`Code app ${app.name} requires a loopback http(s) localAppUrl without credentials.`);
+  if (!url) throw new Error(`${words.app} ${app.name} requires a loopback http(s) ${words.url} without credentials.`);
   return url;
 }
 // Every loopback spelling (localhost, 127.x.x.x, ::1, *.localhost) names one listener, so the key ignores the spelling.
@@ -20,16 +45,17 @@ function listenerKey(url) {
 }
 // Only servers Paqvilo starts are refused on a shared listener; user-run apps may point at one server.
 // `sameApp(first, app)` allows two entries on one listener that are one app.
-export function refuseSharedListeners(apps, sameApp = () => false) {
+export function refuseSharedListeners(apps, sameApp = () => false, kind = CODE_APP) {
+  const words = WORDS[kind];
   const seen = new Map();
   for (const app of apps) {
     if (!app.devServer || !app.localAppUrl) continue;
-    const url = appUrl(app),
+    const url = appUrl(app, words),
       key = listenerKey(url),
       first = seen.get(key);
     if (first && !sameApp(first, app))
       throw new Error(
-        `Code apps ${first.name} and ${app.name} share the dev server ${url.origin}; give each app its own port.`,
+        `${words.apps} ${first.name} and ${app.name} share ${words.shared} ${url.origin}; give each ${words.each} its own port.`,
       );
     seen.set(key, app);
   }
@@ -141,12 +167,12 @@ export function launchOf(
   }
   return { ...wrapper, message: { command, verbatim: false } };
 }
-function cwdOf(app) {
+function cwdOf(app, words) {
   const base = fs.realpathSync(app.dir);
   const cwd = fs.realpathSync(path.resolve(base, app.devServer.cwd ?? '.'));
   const relative = path.relative(base, cwd);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-    throw new Error(`Code app ${app.name} dev server cwd must stay inside its app directory.`);
+    throw new Error(`${words.app} ${app.name}${words.server} cwd must stay inside ${words.folder}.`);
   return cwd;
 }
 const TAIL_LINES = 5;
@@ -164,14 +190,13 @@ function outputTail() {
     },
   };
 }
-// The exit report names the command, the status and the last output lines received before the exit.
-function exitedError(app, status, tail) {
-  if (!tail) return new Error(`Companion service ${app.name} exited (${status}).`);
+const sentences = (...parts) => parts.filter(Boolean).join(' ');
+// The exit report names the status and, where the output is relayed, the command and the last output lines before the exit.
+function exitedError(app, status, tail, { words, nextStep }) {
+  const exited = `${words.app} ${app.name}${words.server} exited (${status}).`;
+  if (!tail) return new Error(sentences(exited, nextStep(app)));
   const last = tail.text();
-  return new Error(
-    `Code app ${app.name} dev server exited (${status}). Command: ${app.devServer.command.join(' ')}.` +
-      (last ? `\nLast output:\n${last}` : ''),
-  );
+  return new Error(`${exited} Command: ${app.devServer.command.join(' ')}.` + (last ? `\nLast output:\n${last}` : ''));
 }
 
 function logOutput(app, stream, output, tail) {
@@ -204,20 +229,21 @@ function logOutput(app, stream, output, tail) {
   });
 }
 
-function watchStartupChild(app, child, wrapped, isClosing, onFailure, tail) {
+function watchStartupChild(app, child, { wrapped, isClosing, onFailure, tail, report }) {
   let failure;
+  const notStarted = ({ message }) => new Error(`${report.words.app} ${app.name} could not start: ${message}`);
   if (wrapped)
     child.on('message', (message) => {
-      if (message?.type === 'error') failure = new Error(`Code app ${app.name} could not start: ${message.message}`);
-      else if (message?.type === 'exit') failure = exitedError(app, message.signal ?? message.code, tail);
+      if (message?.type === 'error') failure = notStarted(message);
+      else if (message?.type === 'exit') failure = exitedError(app, message.signal ?? message.code, tail, report);
       if (failure && !isClosing()) onFailure(failure);
     });
   child.once('error', (error) => {
-    failure = new Error(`Code app ${app.name} could not start: ${error.message}`);
+    failure = notStarted(error);
     if (!isClosing()) onFailure(failure);
   });
   child.once('exit', (code, bySignal) => {
-    failure ??= exitedError(app, bySignal ?? code, tail);
+    failure ??= exitedError(app, bySignal ?? code, tail, report);
     if (!isClosing()) onFailure(failure);
   });
   return () => failure;
@@ -235,7 +261,7 @@ function startConfiguredChild(
   app,
   command,
   cwd,
-  { platform, mirageUrl, output, captureOutput, onFailure, isClosing, owned, spawnChild, inheritedEnv, groups },
+  { platform, mirageUrl, output, captureOutput, onFailure, isClosing, owned, spawnChild, inheritedEnv, groups, report },
 ) {
   const launch = launchOf(command, cwd, { platform });
   const group = groups?.launch();
@@ -274,7 +300,7 @@ function startConfiguredChild(
     child.stdout.resume();
     child.stderr.resume();
   }
-  const getFailure = watchStartupChild(app, child, launch.wrapped, isClosing, onFailure, tail);
+  const getFailure = watchStartupChild(app, child, { wrapped: launch.wrapped, isClosing, onFailure, tail, report });
   return { getFailure, child };
 }
 
@@ -298,7 +324,7 @@ function startupError(error, signal, failure, kind) {
   });
 }
 
-// The start-up hang guard; a configured devServer.timeoutMs overrides it. It stops only a wait for a server that never
+// The start-up hang guard; a configured timeoutMs overrides it. It stops only a wait for a server that never
 // answers: readiness, a child failure and cancellation end the wait first, so elapsed time alone never fails a start.
 const CODE_APP_START_HANG_GUARD_MS = 120_000;
 const READINESS_POLL_MS = 100;
@@ -321,16 +347,19 @@ function startWatch(app, schedule) {
   return watch;
 }
 
-function throwIfGuardExpired(watch, app, url) {
+function throwIfGuardExpired(watch, app, url, { words, nextStep }) {
   if (watch.expired)
     throw new Error(
-      `Code app ${app.name} dev server was not ready at ${url.origin} after waiting ${watch.ms}ms. ` +
-        'This is the start-up hang guard (devServer.timeoutMs), which stops a server that never answers.',
+      sentences(
+        `${words.app} ${app.name}${words.server} was not ready at ${url.origin} after waiting ${watch.ms}ms.`,
+        `This is the start-up hang guard (${words.timeout}), which stops a server that never answers.`,
+        nextStep(app),
+      ),
     );
 }
 
 async function startOwnedApp(app, url, state, watch) {
-  const cwd = cwdOf(app);
+  const cwd = cwdOf(app, state.report.words);
   const command = commandOf(app);
   const { getFailure, child } = startConfiguredChild(app, command, cwd, {
     platform: state.platform,
@@ -346,6 +375,7 @@ async function startOwnedApp(app, url, state, watch) {
     owned: state.owned,
     spawnChild: state.spawnChild,
     inheritedEnv: state.inheritedEnv,
+    report: state.report,
   });
   const capture = state.captureStderr?.(app, child.stderr);
   if (capture) state.captures.set(app, capture);
@@ -353,7 +383,7 @@ async function startOwnedApp(app, url, state, watch) {
   while (!(await ready(url, state.probe, probing))) {
     throwIfStartupFailed(getFailure);
     throwIfStartupAborted(state.signal);
-    throwIfGuardExpired(watch, app, url);
+    throwIfGuardExpired(watch, app, url, state.report);
     await state.sleep(READINESS_POLL_MS);
   }
   throwIfStartupFailed(getFailure);
@@ -361,16 +391,16 @@ async function startOwnedApp(app, url, state, watch) {
 }
 
 async function startApp(app, state) {
-  const url = appUrl(app);
+  const url = appUrl(app, state.report.words);
   throwIfStartupAborted(state.signal);
   const watch = startWatch(app, state.schedule);
   try {
     const reserved = await state.releaseReservation?.(app);
     const reused = !reserved && (await ready(url, state.probe, probeSignal(state.signal, watch.abort.signal)));
     throwIfStartupAborted(state.signal);
-    throwIfGuardExpired(watch, app, url);
+    throwIfGuardExpired(watch, app, url, state.report);
     if (reused && !state.reuse)
-      throw new Error('Companion service ' + app.name + ' already has a listener at ' + url.origin + '.');
+      throw new Error(`${state.report.words.app} ${app.name} already has a listener at ${url.origin}.`);
     if (reused) state.output?.(`[code app ${app.name}] using existing ${url.origin}\n`);
     else await startOwnedApp(app, url, state, watch);
   } finally {
@@ -381,14 +411,16 @@ async function startApp(app, state) {
 /**
  * Start declared dev servers; reused listeners are never owned or stopped. `groups` (childGroupRecorder) records the
  * started process trees, so that a later start or stop can end them when this process is killed. `captureOutput(app,
- * child)` observes the output of a child from its start.
+ * child)` observes the output of a child from its start. `nextStep(app)` ends the report of a server that exited or never
+ * became ready with where its output is.
  */
 export async function startCodeAppDevServers(
   apps,
   {
     signal,
-    // What the processes are, in the message of a cancelled start.
-    kind = 'Code App dev server',
+    // What the processes are, in every message: a key of WORDS.
+    kind = CODE_APP,
+    nextStep = () => '',
     mirageUrl,
     reuse = true,
     inheritedEnv = process.env,
@@ -406,7 +438,7 @@ export async function startCodeAppDevServers(
     platform = process.platform,
   } = {},
 ) {
-  refuseSharedListeners(apps);
+  refuseSharedListeners(apps, undefined, kind);
   const owned = [];
   let closing = false;
   let firstFailure = null,
@@ -445,6 +477,7 @@ export async function startCodeAppDevServers(
     spawnChild,
     reportFailure,
     isClosing: () => closing,
+    report: { words: WORDS[kind], nextStep },
   };
   try {
     for (const app of apps)

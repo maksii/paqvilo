@@ -98,6 +98,62 @@ test('a short value under a secret name is masked where it stands alone, never i
   for (const [text, expected] of cases) assert.equal(mask.apply(text), expected ?? text);
 });
 
+test('a password name is known in any case and joined form, and its value is masked in every encoded form', () => {
+  const names = [
+    'SMTP_PW',
+    'smtpPw',
+    'SmtpPW',
+    'DBPW',
+    'dbpw',
+    'PW',
+    'PWFile',
+    'PW_1',
+    'DB_PSW',
+    'DBPSW',
+    'dbPsw',
+    'psw',
+  ];
+  names.push('DB_PASSWD', 'dbPasswd', 'DBPASSWD', 'DB_PSWD', 'DbPassPhrase', 'PASS_PHRASE', 'DB_PWRD', 'USER_PWORD');
+  for (const name of names) {
+    assert.equal(maskingOf(name, 'correcthorse'), 'text', name);
+    assert.equal(maskOf({ [name]: 'hunter2' }).apply('login with hunter2.'), 'login with [redacted].', name);
+  }
+  const mask = maskOf({ SMTP_PW: 'a "b"+c/d', DB_PSW: 'x"&y' });
+  for (const form of ['a "b"+c/d', 'a%20%22b%22%2Bc%2Fd', 'a+%22b%22%2Bc%2Fd', String.raw`a \"b\"+c/d`])
+    assert.equal(mask.apply(`<${form}>`), '<[redacted]>');
+  for (const form of ['x"&y', 'x%22%26y', String.raw`x\"&y`]) assert.equal(mask.apply(`<${form}>`), '<[redacted]>');
+  for (const name of ['PWA_MODE', 'UPWARD', 'bypassWarnings']) assert.equal(maskingOf(name, 'local'), null, name);
+});
+
+test('a flag is no secret under any name', () => {
+  for (const value of ['0', 'true', 'false', 'yes', 'no', 'No', 'TRUE'])
+    assert.equal(maskingOf('SKIP_AUTH', value), null, value);
+});
+
+test('plainEnv keeps the values of its names readable, unless a masked setting has the same value', () => {
+  const env = {
+    QUEUE_NAME: 'orders-incoming',
+    SKIP_AUTH: '1',
+    SMTP_PW: 'hunter2',
+    MIRAGE_CLIENT_SECRET: 'issued-value',
+  };
+  const text = 'queue orders-incoming, attempt 1 of 3, hunter2 issued-value';
+  const shown = (plainEnv, more = {}, others = []) =>
+    outputSecrets([{ plainEnv, devServer: { env: { ...env, ...more } } }, ...others], [], { known: true }).apply(text);
+  assert.equal(shown(undefined), 'queue [redacted], attempt [redacted] of 3, [redacted] [redacted]');
+  const plain = ['QUEUE_NAME', 'SKIP_AUTH'];
+  assert.equal(shown(plain), 'queue orders-incoming, attempt 1 of 3, [redacted] [redacted]');
+  assert.equal(shown(plain, { API_KEY: 'orders-incoming' }), 'queue [redacted], attempt 1 of 3, [redacted] [redacted]');
+  // The name belongs to one service: the same setting of another one stays masked until it is named there too.
+  const other = { devServer: { env: { QUEUE_NAME: 'orders-incoming' } } };
+  assert.equal(shown(plain, {}, [other]), 'queue [redacted], attempt 1 of 3, [redacted] [redacted]');
+  // What Mirage issues stays masked, also inside a value that is shown.
+  assert.equal(
+    shown([...plain, 'MIRAGE_CLIENT_SECRET', 'COPY'], { COPY: 'issued-value' }),
+    'queue orders-incoming, attempt 1 of 3, [redacted] [redacted]',
+  );
+});
+
 test('a short value can hold any character', () => {
   for (let code = 33; code < 127; code++) {
     const value = `a${String.fromCharCode(code)}b`;

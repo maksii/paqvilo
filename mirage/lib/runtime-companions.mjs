@@ -50,14 +50,14 @@ export async function launchRuntimeCompanions(
         message: 'Could not restore the runtime after a companion service exited.',
       }),
     handleSignals: Boolean(onShutdown),
-    onFailure: () => {
+    onFailure: (failure) => {
       for (const entry of portals) {
         if (portals.length > 1) entry.startupPreset.organizationCompanions = 'stopped';
         if (entry.services.length) entry.startupPreset.companionServices = 'stopped';
       }
       diagnostic({
         code: 'COMPANION_SERVICE_EXITED',
-        message: 'A companion service stopped unexpectedly.',
+        message: `A companion service stopped unexpectedly. ${failure.message}`,
       });
     },
   });

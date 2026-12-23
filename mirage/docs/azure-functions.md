@@ -46,7 +46,8 @@ request body over 100 MB gets 413. Set `FUNCTIONS_REQUEST_BODY_SIZE_LIMIT` to an
 
 The output shows `[redacted]` in place of connection strings, their keys, settings whose
 [name sounds secret](data-packs.md#masked-values), such as `ApiKey`, and values that look like a generated key. A value of
-fewer than eight characters is masked only as a whole word, and only when `local.settings.json` names the setting.
+fewer than eight characters is masked only as a whole word, and only when `local.settings.json` names the setting. The host
+masks these itself, so `plainEnv` of a companion service does not show them.
 
 ## Run it with Mirage
 
