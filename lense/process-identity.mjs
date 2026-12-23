@@ -1,5 +1,5 @@
-// Liveness and start identity of a process ID. Only Node built-ins are imported, so scripts/ci.mjs can use these
-// without loading the lense command module.
+// Liveness and start identity of a process ID. Only Node built-ins and child-output.mjs are imported, so scripts/ci.mjs can
+// use these without loading the lense command module.
 //
 // No read here ends on elapsed time: a loaded host answers late, not never, and a read given up early reports a
 // running process as unread. An awaited read ends with its caller's signal; a synchronous one with its helper process.
@@ -10,6 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
+import { releaseOutputAtExit } from './child-output.mjs';
 
 /**
  * The host a process number belongs to: its operating system and machine name. Records of locks and runtimes carry it,
@@ -78,6 +79,11 @@ export function isAlive(pid) {
 const WINDOWS_SHELL = 'powershell.exe';
 const WINDOWS_SHELL_ARGUMENTS = ['-NoProfile', '-NonInteractive', '-Command'];
 const PS = 'ps';
+// The last line a whole script prints. Without it the output was cut off, and what it says is not used (runAsync).
+const WINDOWS_END = 'paqvilo:end';
+const windowsScript = (script) => [...WINDOWS_SHELL_ARGUMENTS, `${script}; if (-not $?) { exit 1 }; '${WINDOWS_END}'`];
+/** PowerShell: prints `answer` and ends the script. */
+const windowsExit = (answer) => `'${answer}'; '${WINDOWS_END}'; exit`;
 
 const validPid = (pid) => Number.isInteger(pid) && pid > 0;
 // Our own PID cannot be reused while this module is running. Cache only a
@@ -87,10 +93,8 @@ const rememberIdentity = (pid, identity) => {
   if (pid === process.pid && identity) ownIdentity = identity;
   return identity;
 };
-const windowsArguments = (pid) => [
-  ...WINDOWS_SHELL_ARGUMENTS,
-  `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks`,
-];
+const windowsIdentityScript = (pid) =>
+  `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks`;
 const psArguments = (pid) => ['-o', 'lstart=', '-p', String(pid)];
 /**
  * `ps` prints `lstart` through the locale's date format (macOS: "Сб 21 лист. 23:47:31 2026" under uk_UA), so a start
@@ -138,7 +142,7 @@ export function processIdentity(pid) {
       printedIdentity(
         spawnSync(
           WINDOWS_SHELL, // NOSONAR: fixed tool name resolved through PATH by developer tooling
-          windowsArguments(pid),
+          [...WINDOWS_SHELL_ARGUMENTS, windowsIdentityScript(pid)],
           { encoding: 'utf8', windowsHide: true },
         ),
       ),
@@ -165,7 +169,7 @@ export async function processIdentityAsync(pid, { signal } = {}) {
   if (signal?.aborted || !validPid(pid)) return null;
   if (pid === process.pid && ownIdentity !== undefined) return ownIdentity;
   if (process.platform === 'win32') {
-    const result = await runAsync(WINDOWS_SHELL, windowsArguments(pid), signal);
+    const result = await runAsync(WINDOWS_SHELL, windowsScript(windowsIdentityScript(pid)), signal);
     return signal?.aborted ? null : rememberIdentity(pid, printedIdentity(result));
   }
   const proc = await procIdentityAsync(pid, signal);
@@ -181,15 +185,27 @@ function exitStatusOf(error) {
   return typeof error.code === 'number' ? error.code : null;
 }
 
-/** execFile as a promise, with the fields of a spawnSync result that the identity reads use. */
+/** The output of a script without its end line. One that was cut off says nothing, and its status is no success. */
+function wholeAnswer({ status, stdout }) {
+  const lines = stdout.trimEnd().split(/\r?\n/);
+  return lines.pop() === WINDOWS_END ? { status, stdout: lines.join('\n') } : { status: status || null, stdout: '' };
+}
+
+/**
+ * execFile as a promise, with the fields of a spawnSync result that the identity reads use. It answers when the program has
+ * exited, also while another process holds its output (child-output.mjs).
+ */
 function runAsync(file, args, signal, env) {
   return new Promise((resolve) => {
     // A listing of every process with its command line can be longer than the default limit (1 MiB).
     const maxBuffer = 64 * 1024 * 1024;
     const options = { encoding: 'utf8', windowsHide: true, signal, maxBuffer, ...(env ? { env } : {}) };
-    execFile(file, args, options, (error, stdout) => {
-      resolve({ status: exitStatusOf(error), stdout: stdout ?? '' });
+    const windows = file === WINDOWS_SHELL;
+    const child = execFile(file, args, options, (error, stdout) => {
+      const read = { status: exitStatusOf(error), stdout: stdout ?? '' };
+      resolve(windows ? wholeAnswer(read) : read);
     });
+    releaseOutputAtExit(child, windows ? { endMark: WINDOWS_END } : {});
   });
 }
 
@@ -222,15 +238,16 @@ function parseProcesses(stdout, windows) {
 
 /**
  * Every process the operating system lists, in one read, or null when the listing failed. The command lines may hold
- * secrets: compare them, never log or report them.
+ * secrets: compare them, never log or report them. An aborted signal ends the read: null.
  * `run` answers `{ status, stdout }` for a program and its arguments.
  */
-export async function listProcesses({ platform = process.platform, run = runAsync } = {}) {
+export async function listProcesses({ platform = process.platform, run = runAsync, signal } = {}) {
+  if (signal?.aborted) return null;
   const windows = platform === 'win32';
   const read = windows
-    ? await run(WINDOWS_SHELL, [...WINDOWS_SHELL_ARGUMENTS, WINDOWS_LISTING])
-    : await run(PS, ['axww', '-o', 'pid=,lstart=,ucomm=,args='], undefined, psEnvironment());
-  const listed = read.status === 0 ? parseProcesses(read.stdout, windows) : [];
+    ? await run(WINDOWS_SHELL, windowsScript(WINDOWS_LISTING), signal)
+    : await run(PS, ['axww', '-o', 'pid=,lstart=,ucomm=,args='], signal, psEnvironment());
+  const listed = !signal?.aborted && read.status === 0 ? parseProcesses(read.stdout, windows) : [];
   return listed.length ? listed : null;
 }
 
@@ -317,9 +334,10 @@ async function windowsAnswer(pid, body, signal, env) {
   if (signal?.aborted) return 'unread';
   // The handle is held from here to the end of the script: Windows cannot give the PID to another process meanwhile.
   const script =
-    `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if (-not $p) { 'gone'; exit }; ` +
-    `try { $null = $p.Handle } catch { 'unread'; exit }; if ($p.HasExited) { $p.WaitForExit(); 'gone'; exit }; ${body}`;
-  const { stdout } = await runAsync(WINDOWS_SHELL, [...WINDOWS_SHELL_ARGUMENTS, script], signal, env);
+    `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if (-not $p) { ${windowsExit('gone')} }; ` +
+    `try { $null = $p.Handle } catch { ${windowsExit('unread')} }; ` +
+    `if ($p.HasExited) { $p.WaitForExit(); ${windowsExit('gone')} }; ${body}`;
+  const { stdout } = await runAsync(WINDOWS_SHELL, windowsScript(script), signal, env);
   const answer = stdout.trim().split(/\r?\n/).at(-1);
   return WINDOWS_ANSWERS.has(answer) ? answer : 'unread';
 }
@@ -373,7 +391,7 @@ export async function endRecordedWindowsProcess(pid, recorded, { tree = false, s
   const kill = tree ? `taskkill /pid ${pid} /t /f 2>&1 | Out-Null; if ($LASTEXITCODE) { throw }` : '$p.Kill()';
   return windowsAnswer(
     pid,
-    `${ownership.body}; if (-not $ours) { 'other'; exit }; $ended = $false; try { ${kill}; $ended = $true } catch {}; ` +
+    `${ownership.body}; if (-not $ours) { ${windowsExit('other')} }; $ended = $false; try { ${kill}; $ended = $true } catch {}; ` +
       `if ($ended -or $p.HasExited) { $p.WaitForExit(); 'ended' } else { 'refused' }`,
     signal,
     ownership.env,

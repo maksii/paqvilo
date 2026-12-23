@@ -51,11 +51,11 @@ const madeElsewhere = (folder) =>
 /**
  * Answers for the entries of `root` that name no owner. `check(name)` is `{ state }`: 'unused' (certain), 'used', 'gone', or
  * 'unknown' with `pids`, the processes that may use it; the list is empty when a possible user cannot be seen from here.
- * The processes are listed once, for the first entry that needs it.
+ * The processes are listed once, for the first entry that needs it; an aborted `signal` ends that read: 'unknown'.
  */
 export function createFolderUsers(
   root,
-  { now, bootedAt, local = () => usersAreLocal(root), processes = listProcesses, elsewhere = madeElsewhere },
+  { now, bootedAt, local = () => usersAreLocal(root), processes = listProcesses, elsewhere = madeElsewhere, signal },
 ) {
   let listing, isLocal;
   const unknown = (users = []) => ({ state: 'unknown', pids: users.map((user) => user.pid) });
@@ -76,7 +76,7 @@ export function createFolderUsers(
     // No process is older than the start of its computer. A user on another computer is given a week.
     if (changedAt < (isLocal ? bootedAt : Math.min(bootedAt, now - WEEK_MS))) return { state: 'unused' };
     if (!isLocal) return unknown();
-    listing ??= processes();
+    listing ??= processes({ signal });
     const listed = await listing;
     return listed ? judge(name, changedAt, listed) : unknown();
   };

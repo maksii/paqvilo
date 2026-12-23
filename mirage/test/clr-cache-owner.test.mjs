@@ -326,6 +326,74 @@ test(
   },
 );
 
+test('an aborted sweep ends its reads and begins no further removal; the next one finishes its work', async (t) => {
+  const { root, left, folder } = await cache(t);
+  await left('0000000c', { host: lockHost(), pid: 2 ** 30, identity: 'ended' });
+  const before = await fs.readdir(root);
+  const stopped = new AbortController(),
+    begun = [];
+  // The first removal is in progress when the sweep is aborted.
+  const remove = async (file, options) => {
+    begun.push(path.basename(file));
+    stopped.abort();
+    await fs.rm(file, options);
+  };
+  assert.equal((await sweepClrDirectories(root, { remove, signal: stopped.signal })).removed.length, 1);
+  assert.equal(begun.length, 1);
+  assert.deepEqual(
+    await fs.readdir(root),
+    before.filter((name) => name !== begun[0]),
+    'the record stays with the folders that are left',
+  );
+  assert.equal((await sweepClrDirectories(root)).removed.length, 2);
+  assert.deepEqual(await fs.readdir(root), []);
+
+  await folder('clr-pool-AbCd12');
+  const reading = new AbortController();
+  const processes = ({ signal }) =>
+    new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve(null));
+      reading.abort();
+    });
+  const options = { bootedAt: 0, local: () => true, processes, signal: reading.signal };
+  assert.deepEqual(await sweepClrDirectories(root, options), { removed: [], held: [], kept: [] });
+  assert.deepEqual(await fs.readdir(root), ['clr-pool-AbCd12'], 'what was not read is not removed');
+});
+
+test('a runtime closes while the removal of an old folder never ends, and the next start removes the folder', async (t) => {
+  const { root: project } = await cache(t);
+  const folder = 'clr-pool-0000000d-AbCd12',
+    root = path.join(project, '.paqvilo/plugin-assemblies');
+  await fs.mkdir(path.join(project, 'portal'));
+  await fs.writeFile(path.join(project, 'portal/website.yml'), 'adx_websiteid: fixture\nadx_name: Invented site');
+  await fs.mkdir(path.join(root, folder), { recursive: true });
+  await fs.writeFile(path.join(root, folder, 'Contoso.Plugins.dll'), 'invented');
+  const record = { host: lockHost(), pid: 2 ** 30, identity: 'ended' };
+  await fs.writeFile(path.join(root, 'owner-0000000d.json'), JSON.stringify(record));
+  const start = async () => {
+    const app = await createSimulator({ sourceDir: path.join(project, 'portal'), projectRoot: project, watch: false });
+    ownedFixture(t).add(() => app.close());
+    return app;
+  };
+  const begun = Promise.withResolvers(),
+    { rm } = fs;
+  const stuck = t.mock.method(fs, 'rm', (file, options) => {
+    if (path.basename(String(file)) !== folder) return rm(file, options);
+    begun.resolve();
+    return new Promise(() => {});
+  });
+  const app = await start();
+  await begun.promise;
+  await app.close();
+  stuck.mock.restore();
+  assert.deepEqual((await fs.readdir(root)).sort(), [folder, 'owner-0000000d.json'], 'the owner is still on record');
+  const removed = t.mock.method(fs, 'rm');
+  const next = await start();
+  while ((await fs.readdir(root)).length) await delay(20);
+  await next.close();
+  assert.ok(removed.mock.calls.some(({ arguments: [file] }) => path.basename(String(file)) === folder));
+});
+
 test('processes that start at once leave the folders of each other alone', async (t) => {
   const { root, left } = await cache(t);
   await left('0000000a', { host: lockHost(), pid: 2 ** 30, identity: 'ended' });

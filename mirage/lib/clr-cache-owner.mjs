@@ -82,13 +82,13 @@ async function readRecord(root, tag) {
 }
 
 /** Whether the recorded process has ended. A process in doubt counts as running. */
-async function ownerEnded(record) {
+async function ownerEnded(record, signal) {
   const here = record.host === lockHost() || (Boolean(record.machine) && record.machine === machineOf());
   if (!here && isForeignHost(record.host)) return false;
   // Another host name that is not foreign: a container that has ended (process-identity.mjs).
   if (!here || !isAlive(record.pid)) return true;
   if (!record.identity) return false;
-  const identity = await processIdentityAsync(record.pid);
+  const identity = await processIdentityAsync(record.pid, { signal });
   // Null: the process ended meanwhile, or its start could not be read.
   return identity === null ? !isAlive(record.pid) : identity !== record.identity;
 }
@@ -143,21 +143,25 @@ async function removeUnowned(root, name, { remove, rename }) {
 }
 
 /** Removes the folders of a process that has ended, then its record. */
-async function sweepOwned(root, tag, names, { remove, removed, held }) {
-  for (const name of names) ((await removeFolder(path.join(root, name), remove)) ? removed : held).push(name);
+async function sweepOwned(root, tag, names, { remove, removed, held, signal }) {
+  for (const name of names) {
+    if (signal?.aborted) return;
+    ((await removeFolder(path.join(root, name), remove)) ? removed : held).push(name);
+  }
   // The record goes last, so a folder that is still held keeps the proof that its process has ended.
   if (names.every((name) => removed.includes(name)))
     await fs.rm(recordFile(root, tag), { force: true }).catch(() => {});
 }
 
 /** Removes the folders without a readable record that certainly no process uses, then the record that cannot be read. */
-async function sweepUnowned(root, tag, names, { users, removed, held, kept, ...files }) {
+async function sweepUnowned(root, tag, names, { users, removed, held, kept, signal, ...files }) {
   for (const name of names) {
     const { state, pids } = await users(name);
+    if (signal?.aborted) return;
     if (state === 'unused') ((await removeUnowned(root, name, files)) ? removed : held).push(name);
     if (state === 'unknown') kept.push({ name, pids });
   }
-  if (!tag || !names.every((name) => removed.includes(name))) return;
+  if (signal?.aborted || !tag || !names.every((name) => removed.includes(name))) return;
   if ((await users(`owner-${tag}.json`)).state === 'unused')
     await fs.rm(recordFile(root, tag), { force: true }).catch(() => {});
 }
@@ -165,14 +169,16 @@ async function sweepUnowned(root, tag, names, { users, removed, held, kept, ...f
 async function sweepOwner(root, [tag, names], sweep) {
   const record = tag ? await readRecord(root, tag) : null;
   if (!record) return sweepUnowned(root, tag, names, sweep);
-  if (await ownerEnded(record)) await sweepOwned(root, tag, names, sweep);
+  if (await ownerEnded(record, sweep.signal)) await sweepOwned(root, tag, names, sweep);
 }
 
 /**
  * Removes the CLR folders in `root` whose owner process has ended and those without a record that no process uses. Returns
  * the names it `removed`, those another process still holds open (`held`, Windows) and those without a record that a live
  * process may use (`kept`, as `{ name, pids }`); the next start tries `held` and `kept` again. It never rejects. Several
- * starts may sweep one folder at the same time. `now` and `bootedAt` are times in ms; `users` goes to createFolderUsers.
+ * starts may sweep one folder at the same time. An aborted `signal` ends its reads of processes and starts no further
+ * removal; one in progress goes on, and if this process ends first, the owner record that is still there lets the next start
+ * finish it. `now` and `bootedAt` are times in ms; `users` goes to createFolderUsers.
  */
 export async function sweepClrDirectories(
   root,
@@ -181,14 +187,24 @@ export async function sweepClrDirectories(
     bootedAt = Date.now() - os.uptime() * 1000,
     remove = fs.rm,
     rename = fsSync.renameSync,
+    signal,
     ...users
   } = {},
 ) {
   const swept = { removed: [], held: [], kept: [] };
   const folders = await foldersByTag(root);
   // Windows starts PowerShell to read a start time. Read now, it does not delay the first plug-in run (ownTag).
-  if (process.platform === 'win32') void processIdentityAsync(process.pid);
-  const sweep = { users: createFolderUsers(root, { now, bootedAt, ...users }), remove, rename, ...swept };
-  for (const owner of folders) await sweepOwner(root, owner, sweep);
+  if (process.platform === 'win32') void processIdentityAsync(process.pid, { signal });
+  const sweep = {
+    users: createFolderUsers(root, { now, bootedAt, signal, ...users }),
+    remove,
+    rename,
+    signal,
+    ...swept,
+  };
+  for (const owner of folders) {
+    if (signal?.aborted) break;
+    await sweepOwner(root, owner, sweep);
+  }
   return swept;
 }

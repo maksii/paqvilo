@@ -1830,14 +1830,42 @@ function keptClrFolders(root, kept) {
   };
 }
 
-/** Removes the CLR folders that killed runtimes left in the cache folders this host uses. Never rejects. */
-async function sweepClrFolders(c) {
+// How long a close waits for a folder removal that is in progress.
+const CLR_SWEEP_STOP_MS = 2000;
+
+/**
+ * Starts sweepClrFolders. `stop()` abandons it: nobody needs its result any more, and the next start sweeps again. The
+ * reads of processes end at once and no further folder is begun. A removal in progress gets a moment, so that it does not
+ * work in a project folder that the caller deletes next, but no sweep that does not end holds up a close.
+ */
+function startClrSweep(c) {
+  const stopped = new AbortController();
+  // A sweep that failed is repeated by the next start too.
+  const swept = sweepClrFolders(c, stopped.signal).catch(() => {});
+  return {
+    stop() {
+      stopped.abort();
+      const { promise, resolve } = Promise.withResolvers();
+      const timer = setTimeout(resolve, CLR_SWEEP_STOP_MS);
+      swept.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      return promise;
+    },
+  };
+}
+
+/** Removes the CLR folders that killed runtimes left in the cache folders this host uses. */
+async function sweepClrFolders(c, signal) {
   const roots = [uploadedClrFolder(c), ...[...c.descriptors.values()].map((descriptor) => descriptor.cacheRoot)];
   for (const root of new Set(roots.filter(Boolean).map((folder) => path.resolve(folder)))) {
+    if (signal.aborted) return;
     // A folder that does not exist yet, or one reached through a link, has nothing this host may remove.
     const canonical = await canonicalClrDirectory(root).catch(() => null);
     if (!canonical) continue;
-    const { held, kept } = await sweepClrDirectories(canonical);
+    const { held, kept } = await sweepClrDirectories(canonical, { signal });
+    if (signal.aborted) return;
     if (kept.length) c.diagnostic(keptClrFolders(canonical, kept));
     if (held.length)
       c.diagnostic({
@@ -1857,8 +1885,8 @@ function hostLifecycle(c) {
   const ready = () => runsAttached && Boolean(c.backend);
   const lifecycle = {
     async createBackend() {
-      // Beside the start, which does not wait for it; close() does.
-      c.clrSweep ??= sweepClrFolders(c);
+      // Beside the start, which does not wait for it; close() abandons it.
+      c.clrSweep ??= startClrSweep(c);
       c.backend = await createOrganizationBackend({
         store,
         items: c.pluginSteps,
@@ -2066,7 +2094,7 @@ function hostLifecycle(c) {
       (c.closing ??= (async () => {
         c.closeSteps ??= [
           () => providers.azureEndpoints?.close(), // no client request reaches a closing store
-          () => c.clrSweep,
+          () => c.clrSweep?.stop(),
           () => c.backend?.close(),
           () => releaseHostRuntimes(c),
           () => c.flowRuns.close(),
