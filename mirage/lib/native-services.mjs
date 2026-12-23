@@ -1991,11 +1991,11 @@ function includeGridStateColumns(root, tableFields) {
 
 /**
  * The answer of `read` to the page that `fetch` asks for. A list and a subgrid that have rows read the page before an empty
- * one, once (recorded 2026-12-23, two runs). An entityview was not recorded, nor were a calendar feed and a download, whose
- * `kind` is null here.
+ * one, once (recorded 2026-12-23, two runs). An entityview was not recorded, nor were a calendar feed and a download, which
+ * have no `viewOptions`.
  */
-async function readGridPage(fetch, read, kind) {
-  const stepsBack = kind === 'list' || kind === 'subgrid';
+async function readGridPage(fetch, read, { kind, viewOptions }) {
+  const stepsBack = Boolean(viewOptions) && (kind === 'list' || kind === 'subgrid');
   const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
   const page = Number(fetch.attrs.page);
   let result = await read();
@@ -2099,7 +2099,7 @@ export async function executeGridQuery(model, request, context) {
       ? undefined
       : { ...languageOption, ...parentOptions, ...viewOptions };
   const read = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
-  const { result, rows } = await readGridPage(fetch, read, viewOptions ? model.kind : null);
+  const { result, rows } = await readGridPage(fetch, read, { kind: model.kind, viewOptions });
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
   return {
