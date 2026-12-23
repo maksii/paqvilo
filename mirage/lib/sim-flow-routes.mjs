@@ -36,6 +36,13 @@ const PREFIX = /^\/(?:_sim|__sim)\/api(?=\/|$)/;
 /** The /_sim/api prefixes this router answers (status `routes`). */
 export const routes = Object.freeze(['/flow-runs', '/flow-waits', '/flow-triggers', '/connections']);
 const failure = (status, code, message) => Object.assign(new Error(message), { status, code });
+// A reset or a preset removes a run while a request goes on: there is then no run to answer with.
+function recordedRun(runs, runId, moment) {
+  const run = runs.get(runId);
+  if (run) return run;
+  const message = `A reset or a preset removed the flow run ${moment}.`;
+  throw Object.assign(failure(404, 'FlowRunNotFound', message), { runId });
+}
 
 // The approval block of an approval wait, read from the approvals provider at each answer so a response shows at once.
 // Only presentation fields leave here: connection references, tokens, details and connector payloads never do. A secure
@@ -436,13 +443,7 @@ const startError = (error, route) =>
             reply(202, { runId: null, status: 'Skipped', reason: result.reason });
             return true;
           }
-          const run = runs.get(runId);
-          // A reset or a preset removes a run while it goes on: there is no run to answer with.
-          if (!run)
-            throw Object.assign(
-              failure(404, 'FlowRunNotFound', 'A reset or a preset removed the flow run before it ended.'),
-              { runId },
-            );
+          const run = recordedRun(runs, runId, 'before it ended');
           reply(201, {
             ...run,
             journal: undefined,
@@ -496,6 +497,7 @@ const startError = (error, route) =>
             });
             // A Pending approval keeps its run waiting: the run resumes only once the approval completes.
             if (!completed) {
+              recordedRun(runs, wait.runId, 'while its wait was answered');
               reply(202, { runId: wait.runId, waitId: id, kind: wait.kind, scheduled: false, outcome: null });
               return true;
             }
@@ -504,6 +506,7 @@ const startError = (error, route) =>
           const outcome = { status: 'Succeeded', ...(outputs === undefined ? {} : { outputs }) };
           // An approval keeps its own answer; any other one is kept with the run, so a restart before the resume does not lose it.
           if (wait.kind !== 'approval') await runs.keepAnswer(wait.runId, id, outcome);
+          recordedRun(runs, wait.runId, 'while its wait was answered');
           const scheduled = runs
             .scheduler()
             .schedule(() => resumeRun(wait.runId, outcome, { waitId: id }), 0, { name: 'flow-run-resume' });
