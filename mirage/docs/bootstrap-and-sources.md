@@ -125,6 +125,10 @@ metadata and packs supply project behaviour. State writes follow the
 - A table that the Solutions no longer define, or no longer name in a relationship, is reported as
   `SOLUTION_MAPPING_REMOVED`. A platform table gets the platform's own definition back; any other table keeps an inferred
   one. Its rows stay.
+- The site's own tables (`adx_webrole` or `mspp_webrole`, for example) take their columns from the portal export. A
+  Solution that exports such a table, a data pack and the metadata API can add columns or define one of these; their
+  definition is used. A reload derives the other columns again, so a column that left the export or the Solution leaves
+  the table, and one with other values can get another type. `projected: true` marks the derived columns in the state.
 - A full reload of unchanged sources does not write the state file.
 - Every Solution re-scan (a reload, or a deployment-profile change through `PUT /_sim/api/environment/profiles`) is
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a

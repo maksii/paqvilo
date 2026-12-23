@@ -123,15 +123,16 @@ const documentTable = async (sim) => {
   return [json.PrimaryNameAttribute, columns.json.value.length];
 };
 const DOCUMENT_TABLE = ['fullname', 68];
+const LATER = {
+  '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
+  SchemaName: 'new_Later',
+  MaxLength: 20,
+  RequiredLevel: { Value: 'None' },
+  DisplayName: { LocalizedLabels: [{ Label: 'Later', LanguageCode: 1033 }] },
+};
 // A dry run refuses a real schema change, and the table stays as it was.
 async function assertSchemaRefused(sim) {
-  const created = await organization(sim, 'POST', "EntityDefinitions(LogicalName='x_item')/Attributes", {
-    '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
-    SchemaName: 'new_Later',
-    MaxLength: 20,
-    RequiredLevel: { Value: 'None' },
-    DisplayName: { LocalizedLabels: [{ Label: 'Later', LanguageCode: 1033 }] },
-  });
+  const created = await organization(sim, 'POST', "EntityDefinitions(LogicalName='x_item')/Attributes", LATER);
   assert.equal(created.status, 403, JSON.stringify(created.json));
   assert.match(created.json.error.message, /Schema changes require deep simulation/);
   assert.equal(sim.store.state.mappings.x_item.fields?.new_later, undefined);
@@ -201,11 +202,12 @@ for (const defined of [false, true])
     assert.deepEqual(mappingsOf(alone), seeded, 'standalone reload');
   });
 
-test('a second site of the organization keeps the document table at its start, its reload and a changed variable', async (t) => {
+test('a second site of the organization keeps the platform and site tables at its start, its reload and a changed variable', async (t) => {
   const site = await project(t, {
     'second/website.yml': 'adx_name: Contoso Partners\nadx_websiteid: 11111111-1111-4111-8111-111111111112\n',
     'second/web-pages/Home.webpage.yml':
       'adx_isroot: true\nadx_name: Home\nadx_partialurl: /\nadx_webpageid: 44444444-4444-4444-8444-444444444445\n',
+    ...siteEntities(['adx_webrole', 'adx_webpage'], siteColumns('adx')),
   });
   const sim = await site.start({
     simulation: { level: 'dry-run' },
@@ -371,5 +373,151 @@ for (const standalone of [false, true]) {
     await sim.close();
     sim = await site.start({ standalone });
     assert.equal(await managed(), true, 'restart');
+  });
+}
+
+// The site's own tables: Mirage projects them from the export, and a Solution can export them as tables too.
+const SITE_ID = '11111111-1111-4111-8111-111111111111';
+const MODELS = {
+  adx: {
+    extra: ['adx_webrole', 'adx_webpage'],
+    files: (key) => ({
+      'portal/webrole.yml': `- adx_name: Staff\n  adx_webroleid: 55555555-5555-4555-8555-555555555555\n  adx_key: ${key}\n`,
+    }),
+  },
+  mspp: {
+    extra: ['mspp_webrole', 'mspp_webpage', 'powerpagecomponent', 'powerpagesite'],
+    files: (key) => ({
+      'portal/website.yml': `name: Contoso\nid: ${SITE_ID}\n`,
+      'portal/web-pages/Home.webpage.yml':
+        'isroot: true\nname: Home\npartialurl: /\nid: 44444444-4444-4444-8444-444444444444\n',
+      'portal/webrole.yml': `- name: Staff\n  id: 55555555-5555-4555-8555-555555555555\n  key: ${key}\n`,
+    }),
+  },
+};
+const siteEntities = (names, columns) =>
+  Object.fromEntries(names.map((name) => [`solution/Entities/${name}/Entity.xml`, table(name, columns(name))]));
+// One column of the Solution's own, and one that the projection has a definition for.
+const siteColumns = (prefix) => () => attribute('x_extra', 'nvarchar') + attribute(`${prefix}_name`, 'nvarchar');
+
+async function siteTableProject(t, prefix) {
+  const { extra, files } = MODELS[prefix];
+  const site = await project(t, files('one'));
+  const plain = await site.start({ stateFile: undefined });
+  const names = Object.keys(mappingsOf(plain)).filter((name) => name.startsWith(`${prefix}_`));
+  await plain.close();
+  assert.ok(names.includes(`${prefix}_webrole`));
+  await site.write(siteEntities([...new Set([...names, ...extra])], siteColumns(prefix)));
+  return site;
+}
+
+for (const prefix of Object.keys(MODELS)) {
+  const role = `${prefix}_webrole`;
+
+  for (const standalone of [false, true])
+    for (const level of ['default', 'dry-run'])
+      test(`${standalone ? 'standalone' : 'portal'}, ${level}: site tables that a Solution exports stay as they started (${prefix}_)`, async (t) => {
+        const site = await siteTableProject(t, prefix);
+        const options = { standalone, ...(level === 'default' ? {} : { simulation: { level } }) };
+        let sim = await site.start(options);
+        const started = mappingsOf(sim);
+        assert.ok(started[role].fieldMetadata.x_extra);
+        if (!standalone) assert.equal(started[role].fields[`${prefix}_websiteid`].label, 'Website');
+        const written = async () =>
+          fs.stat(site.stateFile, { bigint: true }).then(
+            ({ mtimeNs }) => mtimeNs,
+            () => null,
+          );
+        const before = await written();
+        await sim.reload();
+        assert.deepEqual(mappingsOf(sim), started, 'reload');
+        await sim.close();
+        sim = await site.start(options);
+        assert.deepEqual(mappingsOf(sim), started, 'restart');
+        assert.equal(await written(), before, 'unchanged sources write no state');
+        const steps = {
+          variables: () => setUrl(sim, 'https://contoso.example/one'),
+          // The standalone host has no preset, import or reset while it runs.
+          ...(standalone
+            ? {}
+            : {
+                preset: () => sim.applyPreset('empty-local'),
+                import: async () => admin(sim, 'POST', '/state/import', await admin(sim, 'GET', '/state/export')),
+                reset: () => admin(sim, 'POST', '/reset'),
+              }),
+        };
+        for (const [name, run] of Object.entries(steps)) {
+          await run();
+          assert.deepEqual(mappingsOf(sim), started, name);
+        }
+        if (level === 'dry-run') await assertSchemaRefused(sim);
+      });
+
+  test(`changed sources give the site tables of a fresh start (${prefix}_)`, async (t) => {
+    const site = await siteTableProject(t, prefix);
+    const sim = await site.start({ watch: true });
+    assert.equal(sim.store.state.mappings[role].fields[`${prefix}_key`].dataverseType, 'nvarchar');
+    // The Solution drops x_extra and adds a column, and a column of the export has another type.
+    const columns = () => attribute('x_other', 'int');
+    await site.write({ ...MODELS[prefix].files('5'), ...siteEntities([role], columns) });
+    const fields = () => sim.store.state.mappings[role].fields;
+    const reloaded = () => fields().x_other && fields()[`${prefix}_key`].dataverseType === 'int';
+    for (let attempt = 0; !reloaded() && attempt < 400; attempt++) await new Promise((done) => setTimeout(done, 25));
+    const fresh = await site.start({ stateFile: undefined });
+    assert.deepEqual(mappingsOf(sim)[role], mappingsOf(fresh)[role]);
+    assert.equal(fields().x_extra, undefined);
+  });
+
+  test(`standalone: a changed Solution gives the site tables of a fresh start (${prefix}_)`, async (t) => {
+    const site = await siteTableProject(t, prefix);
+    const sim = await site.start({ standalone: true, watch: true });
+    await site.write(siteEntities([role], () => attribute('x_other', 'int')));
+    const columns = () => sim.store.state.mappings[role].fieldMetadata;
+    for (let attempt = 0; !columns().x_other && attempt < 400; attempt++)
+      await new Promise((done) => setTimeout(done, 25));
+    const fresh = await site.start({ standalone: true, stateFile: undefined });
+    assert.deepEqual(mappingsOf(sim)[role], mappingsOf(fresh)[role]);
+    assert.ok(columns().x_other);
+  });
+
+  test(`a state that lost the labels of its site tables gets them back at a start (${prefix}_)`, async (t) => {
+    const site = await siteTableProject(t, prefix);
+    let sim = await site.start();
+    const started = mappingsOf(sim);
+    await sim.close();
+    // An earlier version read the columns back: without a mark, and with their names as labels.
+    const state = JSON.parse(await fs.readFile(site.stateFile, 'utf8'));
+    for (const [name, field] of Object.entries(state.mappings[role].fields)) {
+      delete field.projected;
+      if (!field.columnMetadata) Object.assign(field, { label: name, sourceOriginVerified: false });
+    }
+    await fs.writeFile(site.stateFile, JSON.stringify(state));
+    sim = await site.start();
+    assert.deepEqual(mappingsOf(sim), started);
+  });
+
+  test(`a column that a pack or the metadata API adds to a site table stays (${prefix}_)`, async (t) => {
+    const site = await siteTableProject(t, prefix);
+    const mappings = { [role]: { fields: { x_packed: { dataverseType: 'int', type: 'number', label: 'Packed' } } } };
+    await site.write({
+      'pack.mjs': `export default { id: 'contoso', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => (${JSON.stringify({ packed: { name: 'Packed', description: 'Invented', mappings, tables: {} } })}) };`,
+    });
+    const packed = { dataPacks: [{ module: path.join(site.root, 'pack.mjs') }], preset: 'packed' };
+    const sim = await site.start(packed);
+    const fields = () => mappingsOf(sim)[role].fields;
+    assert.equal(fields().x_packed.label, 'Packed');
+    const created = await organization(sim, 'POST', `EntityDefinitions(LogicalName='${role}')/Attributes`, LATER);
+    assert.equal(created.status, 204, JSON.stringify(created.json));
+    const started = fields();
+    await admin(sim, 'POST', '/reload');
+    await setUrl(sim, 'https://contoso.example/one');
+    assert.deepEqual(fields(), started);
+    assert.ok(started.new_later);
+
+    const dry = await site.start({ ...packed, stateFile: undefined, simulation: { level: 'dry-run' } });
+    const declared = mappingsOf(dry);
+    assert.equal(declared[role].fields.x_packed.label, 'Packed');
+    await setUrl(dry, 'https://contoso.example/two');
+    assert.deepEqual(mappingsOf(dry), declared);
   });
 }

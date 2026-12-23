@@ -1,6 +1,7 @@
 import { untracked, untrackedMember } from './state-tracking.mjs';
 import { createHash } from 'node:crypto';
 import { editedChoices, withEditedOptions } from './column-options.mjs';
+import { isProjectedColumn } from './model-driven-storage.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifySolutionPath, parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
@@ -136,11 +137,13 @@ const layerMatches = (layer, stamp) =>
     rowsMatch(layer.entries ?? [], stamp.entries),
   );
 // The column facts a mapping field supplies: its columnMetadata, or for a field the mapping declares only by type the
-// minimal facts of that type. A column the solution already declares keeps the solution's definition.
+// minimal facts of that type. A column the solution already declares keeps the solution's definition. The
+// portal projection (model-driven-storage.mjs) can store a copy of an earlier one, so its columns count by their type only.
 const mappingFacts = (field, solutionField) => {
-  if (field?.columnMetadata) return field.columnMetadata;
+  const projected = isProjectedColumn(field);
+  if (field?.columnMetadata && !projected) return field.columnMetadata;
   if (solutionField || !field?.dataverseType) return null;
-  return { type: String(field.dataverseType).toLowerCase() };
+  return { type: String(field.dataverseType).toLowerCase(), ...(projected ? { projected } : {}) };
 };
 const mappingFieldFacts = (base, name, mapping) =>
   Object.entries(mapping?.fields ?? {}).some(([attribute, field]) =>
@@ -514,7 +517,8 @@ export function createSolutionMetadataOverlay({
           ...field,
           ...properties,
           name: attribute,
-          label: pickLabel(facts.labels, base.lcid) ?? entities[name].fields[attribute]?.label ?? attribute,
+          label:
+            pickLabel(facts.labels, base.lcid) ?? entities[name].fields[attribute]?.label ?? field.label ?? attribute,
         };
       }
       const dm = mapping?.dataverseMetadata;
@@ -538,7 +542,7 @@ export function createSolutionMetadataOverlay({
           ...field,
           ...properties,
           name: attribute,
-          label: pickLabel(properties.labels, base.lcid) ?? next.fields[attribute]?.label ?? attribute,
+          label: pickLabel(properties.labels, base.lcid) ?? next.fields[attribute]?.label ?? field.label ?? attribute,
           ...(!isDeepStrictEqual(facts, base.entities?.[name]?.fields?.[attribute]?.columnMetadata)
             ? { sourceOriginVerified: false }
             : {}),

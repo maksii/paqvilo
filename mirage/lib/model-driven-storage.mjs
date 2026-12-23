@@ -62,6 +62,24 @@ function materializeRow(state, table, preserve, previous, source) {
   return row;
 }
 
+/**
+ * Whether this projection stored the column in a mapping, copies of a Solution's columns included: `projected` marks it, and
+ * the next projection derives it again. Earlier versions stored columns without the mark that they had read back.
+ */
+export const isProjectedColumn = (field) =>
+  field?.projected === true || (field?.sourceOriginVerified === false && !field.columnMetadata);
+/** The columns of a mapping's fields that a data pack or the metadata API declares. */
+export const declaredColumns = (fields) =>
+  Object.fromEntries(Object.entries(fields ?? {}).filter(([, field]) => !isProjectedColumn(field)));
+
+// The columns keep the order they have: the metadata version of the APIs is computed from it (metadata-version.mjs).
+function materializedFields(previous, fields) {
+  const next = declaredColumns(previous);
+  for (const [name, field] of Object.entries(copy(fields))) next[name] ??= { ...field, projected: true };
+  const kept = Object.keys(previous ?? {}).filter((name) => Object.hasOwn(next, name));
+  return { ...Object.fromEntries(kept.map((name) => [name, next[name]])), ...next };
+}
+
 function materializeProjection(state, projections, entity, table) {
   if (!table.projected) return;
   const preserve = preservedColumns(table);
@@ -82,7 +100,7 @@ function materializeProjection(state, projections, entity, table) {
     nameColumn: table.nameColumn,
     ownership: table.ownership ?? previousMapping.ownership ?? 'OrganizationOwned',
     ...(table.tableType ? { tableType: table.tableType } : {}),
-    fields: { ...previousMapping.fields, ...copy(table.fields) },
+    fields: materializedFields(previousMapping.fields, table.fields),
     relationships,
     columnDefaults: {
       ...previousMapping.columnDefaults,

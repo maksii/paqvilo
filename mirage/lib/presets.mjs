@@ -6,6 +6,7 @@ import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { nameChoices } from './close-matches.mjs';
+import { declaredColumns } from './model-driven-storage.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import {
@@ -99,15 +100,19 @@ function applyExistingMappings(result, state) {
   for (const [entity, mapping] of Object.entries(result.mappings ?? {})) {
     const existing = state.mappings?.[entity];
     if (existing?.userConfigured === true) result.mappings[entity] = clone(existing);
-    else if (existing?.metadataSources?.length && !mapping.metadataSources?.length)
+    else if (existing?.metadataSources?.length && !mapping.metadataSources?.length) {
+      const { fields, ...imported } = clone(existing);
+      const declared = declaredColumns(fields);
       result.mappings[entity] = {
         ...mapping,
-        ...clone(existing),
+        ...imported,
+        ...(Object.keys(declared).length ? { fields: declared } : {}),
         relationships: {
           ...mapping.relationships,
           ...clone(existing.relationships),
         },
       };
+    }
   }
 }
 
