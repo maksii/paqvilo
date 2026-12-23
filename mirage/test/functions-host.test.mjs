@@ -2,10 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
 import { functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
 import { createLocalDispatcher } from '../lib/functions-dispatcher.mjs';
@@ -539,4 +541,110 @@ test('a request body over the limit is refused with 413', async (t) => {
   response.resume();
   assert.equal(response.statusCode, 413);
   request.destroy();
+});
+
+test('the output of the start is shown once it succeeds, in order and masked', async (t) => {
+  const { call, lines } = await start(t, {
+    env: { FAKE_PRINT: 'reading configuration\nkey is invented-secret-value\n\nconfiguration read\n' },
+    files: { 'local.settings.json': '{ "Values": { "Topic": "topic", "ApiKey": "invented-secret-value" } }' },
+  });
+  await call('POST', '/api/print', 'printed later');
+  // One pipe keeps the order: with the later line, every earlier one has arrived.
+  while (!lines.includes('output printed later')) await setImmediate(null, { signal: t.signal });
+  assert.deepEqual(
+    lines.filter((line) => line.startsWith('output ')),
+    ['reading configuration', 'key is [redacted]', '', 'configuration read', 'printed later'].map((l) => 'output ' + l),
+  );
+});
+
+test('a start that fails names its error without also printing its output', async (t) => {
+  const lines = [];
+  await assert.rejects(
+    start(t, {
+      env: { FAKE_PRINT: 'reading configuration\n', FAKE_CRASH: '1' },
+      log: (level, text) => lines.push(`${level} ${text}`),
+    }),
+    /exited \(7\)\.\nUnhandled exception\. Contoso\.ConfigurationException: invented configuration error$/,
+  );
+  assert.deepEqual(lines, []);
+});
+
+/** A worker over the Node program, its plain output lines, and how it ended. */
+async function plainWorker(t, env, directory) {
+  const lines = [];
+  const ended = Promise.withResolvers();
+  const worker = await startFunctionsWorker({
+    appRoot: directory,
+    calls: {},
+    posts: {},
+    launch: nodeLaunch(directory, env),
+    onLog: (log) => lines.push(log.output),
+    onExit: ended.resolve,
+  });
+  t.after(() => worker.close());
+  return { worker, lines, ended: ended.promise };
+}
+
+test('the output kept of a long start is bounded to its last whole lines', async (t) => {
+  const { lines } = await plainWorker(t, { FAKE_PRINT_LINES: '5000' }, await project(t));
+  const last = 'line 4999'.padEnd(100, '.');
+  while (!lines.includes(last)) await setImmediate(null, { signal: t.signal });
+  const omitted = Number(/^\[(\d+) earlier lines of the start were omitted\]$/.exec(lines[0])?.[1]);
+  assert.ok(omitted > 0, lines[0]);
+  assert.equal(omitted + lines.length - 1, 5000);
+  assert.deepEqual(
+    lines.slice(1),
+    Array.from({ length: lines.length - 1 }, (_, at) => `line ${omitted + at}`.padEnd(100, '.')),
+  );
+});
+
+/**
+ * For a fake worker that leaves a process holding its output pipes, as a function can. → { env(directory), pid() }
+ * The process is ended first when the test ends, however far it got, so that no later clean-up waits for it.
+ */
+function holder(t) {
+  let file;
+  const pid = () => Number(readFileSync(file, 'utf8'));
+  t.after(() => file && existsSync(file) && process.kill(pid()));
+  return { env: (directory) => ({ FAKE_CHILD: (file = path.join(directory, 'child.pid')) }), pid };
+}
+
+test('a stop ends the host while a process of a function runs, with the last lines of the worker', async (t) => {
+  const held = holder(t);
+  const directory = await project(t);
+  const { host, lines } = await start(t, { env: { ...held.env(directory), FAKE_LAST: 'stopping\nstopped' } });
+  const exited = Promise.withResolvers();
+  const source = Object.assign(new EventEmitter(), { stderr: { write() {} } });
+  stopOnSignals({ starting: Promise.resolve(host), stopping: new AbortController(), source, exit: exited.resolve });
+  source.emit('SIGTERM');
+  source.emit('SIGTERM');
+  assert.equal(await exited.promise, 0);
+  // The last line has no line break.
+  assert.deepEqual(lines.slice(-2), ['output stopping', 'output stopped']);
+  assert.doesNotThrow(() => process.kill(held.pid(), 0), 'the host leaves a process of a function running');
+});
+
+test('a worker that ignores its stop is killed, also while a process of a function runs', async (t) => {
+  const held = holder(t);
+  const directory = await project(t);
+  const { worker } = await plainWorker(t, { ...held.env(directory), FAKE_IGNORE_STOP: '1' }, directory);
+  await worker.close();
+  gone(worker.pid);
+  assert.doesNotThrow(() => process.kill(held.pid(), 0), 'only the worker is killed');
+});
+
+test('a worker that ends by itself names its status while a process of a function runs', async (t) => {
+  const held = holder(t);
+  const directory = await project(t);
+  const ended = Promise.withResolvers();
+  const { call } = await start(t, { env: held.env(directory), onExit: ended.resolve });
+  await call('GET', '/api/exit').catch(() => {});
+  assert.match((await ended.promise).message, /exited \(9\)/);
+});
+
+test('a crash at the start is reported while a process that the program started runs', async (t) => {
+  const held = holder(t);
+  const directory = await project(t);
+  const starting = start(t, { env: { ...held.env(directory), FAKE_CRASH: '1' } });
+  await assert.rejects(starting, /exited \(7\)\.\nUnhandled exception\./);
 });

@@ -1,10 +1,30 @@
 // A Functions worker without .NET: the worker's side of the protocol, for tests of the local Functions host.
 import fs from 'node:fs';
 import http2 from 'node:http2';
+import os from 'node:os';
 import process from 'node:process';
+import { spawn } from 'node:child_process';
 import { decodeMessage, encodeMessage } from '../../lib/functions-protobuf.mjs';
 
 const option = (name) => process.argv[process.argv.indexOf(name) + 1];
+if (process.env.FAKE_CHILD) {
+  // A process that holds the output pipes, as one that a function started does. The test ends it by its ID.
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], {
+    cwd: os.tmpdir(),
+    detached: true, // on Windows too, it outlives this process
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  child.unref();
+  fs.writeFileSync(process.env.FAKE_CHILD, String(child.pid));
+}
+// Waits until the text is written, so that it precedes the connection.
+const print = (text) => new Promise((resolve) => process.stdout.write(text, resolve));
+if (process.env.FAKE_PRINT) await print(process.env.FAKE_PRINT);
+if (process.env.FAKE_PRINT_LINES) {
+  const lines = Array.from({ length: Number(process.env.FAKE_PRINT_LINES) }, (_, at) => `line ${at}`.padEnd(100, '.'));
+  await print(lines.join('\n') + '\n');
+}
+if (process.env.FAKE_IGNORE_STOP) process.on('SIGTERM', () => {});
 if (process.env.FAKE_CRASH) {
   process.stderr.write(
     'Unhandled exception. Contoso.ConfigurationException: invented configuration error\n   at Program\n',
@@ -161,6 +181,8 @@ function receive(message) {
     send({ requestId, functionLoadResponse: { functionId: message.functionLoadRequest.functionId, result: ok } });
   else if (message.invocationRequest) invocation(requestId, message.invocationRequest);
   else if (message.workerTerminate) {
+    if (process.env.FAKE_IGNORE_STOP) return;
+    if (process.env.FAKE_LAST) process.stdout.write(process.env.FAKE_LAST);
     if (process.env.FAKE_TERMINATED)
       fs.writeFileSync(process.env.FAKE_TERMINATED, JSON.stringify(message.workerTerminate.gracePeriod));
     process.exit(0);

@@ -20,7 +20,14 @@ dotnet build -c Release
 npx --no-install paqvilo mirage functions-host --app bin/Release/net10.0
 ```
 
-The host prints its address and each function. It listens on `127.0.0.1` only.
+The host prints its address and each function. It listens on `127.0.0.1` only. What `Program.cs` writes to the console
+while it starts appears once the start of the worker has succeeded, at most the last 262,144 characters of it. A start
+that fails shows the end of that output in its error instead.
+
+Ctrl+C or `SIGTERM` stops the host. It asks the worker to stop and kills one that has not ended after 2.5 seconds. The
+host does not end a process that a function or `Program.cs` started: that process keeps running, but it can no longer
+write to the console of the worker, and many programs end when they try. When Mirage stops a companion service, it ends
+such processes as well, with the process group of the service (on Windows, its process tree).
 
 | Option                         | Meaning                                                                                    |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |

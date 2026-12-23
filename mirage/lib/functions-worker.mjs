@@ -3,15 +3,21 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { startFunctionsRpc } from './functions-rpc.mjs';
 
 const HOST_VERSION = '4.0.0.0'; // NOSONAR: a version number, not an address.
 const MAX_MESSAGE_BYTES = 2 ** 31 - 1;
 const SUCCESS = 1;
 // How long a worker may take to stop by itself before it is ended. It only decides when to escalate.
-// With the time a broker gives running functions (2 s), below the 5 s after which Mirage kills a companion service.
+// With OUTPUT_DRAIN_MS and the time a broker gives running functions (2 s), below the 5 s after which Mirage kills a
+// companion service.
 const STOP_GRACE_MS = 2500;
+// How long the output pipes of an exited worker may stay open before they are let go.
+const OUTPUT_DRAIN_MS = 250;
 const OUTPUT_CHARS = 16_384;
+// How much output of a start is kept to be shown once it succeeds.
+const START_OUTPUT_CHARS = 262_144;
 const WARNING = 3; // the protocol's log level
 // A Program.cs that hangs before it connects gives no other sign.
 const CONNECT_NOTICE_MS = 10_000;
@@ -30,7 +36,8 @@ export function crashSummary(output) {
 /**
  * @param {object} options
  * @param {{ command: string, args: string[], cwd: string, env: object }} options.launch the worker's own program
- * @param {(log: object) => void} options.onLog receives RpcLog messages and plain output lines
+ * @param {(log: object) => void} options.onLog receives RpcLog messages and plain output lines, those of the start once it
+ *   has succeeded
  * @param {(error: Error) => void} options.onExit called once when a started worker ends without close()
  * @param {object} options.calls unary gRPC calls the worker can make
  * @param {AbortSignal} [options.signal] ends a start that has not finished
@@ -53,6 +60,23 @@ export async function startFunctionsWorker({
     closing = false,
     ended = null,
     output = '';
+  // Lines of the start are shown once it succeeds; a start that fails reports a summary of them instead.
+  const held = [];
+  let heldChars = 0,
+    omitted = 0;
+  const print = (line) => {
+    if (started) {
+      onLog({ output: line });
+      return;
+    }
+    held.push(line);
+    heldChars += line.length + 1;
+    // Whole lines are left out, never a part of one, which could show a part of a value to mask.
+    while (heldChars > START_OUTPUT_CHARS) {
+      heldChars -= held.shift().length + 1;
+      omitted++;
+    }
+  };
 
   const end = (error) => {
     if (ended) return;
@@ -118,12 +142,28 @@ export async function startFunctionsWorker({
   );
   child.stdin.on('error', () => {});
   const exited = new Promise((resolve) => child.once('close', resolve));
-  for (const stream of [child.stdout, child.stderr]) {
+  const releases = [child.stdout, child.stderr].map((stream) => {
     stream.setEncoding('utf8');
     stream.on('data', (chunk) => (output = (output + chunk).slice(-OUTPUT_CHARS)));
+    // Read through a stream of this process, which can end while the pipe is still open.
+    const text = stream.pipe(new PassThrough());
     // Whole lines, so that a value to mask is never split between two of them.
-    createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => started && onLog({ output: line }));
-  }
+    createInterface({ input: text, crlfDelay: Infinity }).on('line', print);
+    return () => {
+      stream.destroy();
+      text.end(); // gives out a last line without a line break
+    };
+  });
+  const releasePipes = () => {
+    for (const release of releases) release();
+  };
+  // A process that a function started inherits the pipes and holds them open for as long as it runs, so 'close' would not
+  // come. After the exit they get a moment to deliver what the worker wrote. That process itself is left running.
+  child.once('exit', () => {
+    // setImmediate: after one more read of the pipes, also when this process was busy for the whole moment.
+    const drain = setTimeout(() => setImmediate(releasePipes), OUTPUT_DRAIN_MS);
+    child.once('close', () => clearTimeout(drain));
+  });
   const stopStart = () => end(signal.reason);
   signal?.addEventListener('abort', stopStart, { once: true });
   child.once('error', (error) => end(new Error(`The worker ${launch.command} could not start: ${error.message}`)));
@@ -169,10 +209,12 @@ export async function startFunctionsWorker({
     (closed ??= (async () => {
       closing = true;
       try {
-        if (child.pid && child.exitCode === null && child.signalCode === null) {
-          terminate();
-          if (!(await stopped(STOP_GRACE_MS))) child.kill('SIGKILL');
-          await exited;
+        if (child.pid) {
+          if (child.exitCode === null && child.signalCode === null) {
+            terminate();
+            if (!(await stopped(STOP_GRACE_MS))) child.kill('SIGKILL');
+          }
+          await exited; // also after an exit whose last lines are still read
         }
       } finally {
         await rpc.close();
@@ -219,6 +261,8 @@ export async function startFunctionsWorker({
     if (ended) throw ended;
     started = true;
     signal?.removeEventListener('abort', stopStart);
+    if (omitted) onLog({ output: `[${omitted} earlier lines of the start were omitted]` });
+    for (const line of held.splice(0)) onLog({ output: line });
     return {
       functions,
       capabilities,
