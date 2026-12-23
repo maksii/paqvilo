@@ -867,6 +867,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - When the plug-in host or its compiler does not start, for example because a policy blocks it, the error says so, and
   `PLUGIN_CLR_HOST_REFUSED` or `PLUGIN_CLR_LOAD_FAILED` records the path.
 - While one plug-in step is debugged, other steps of the same assembly no longer end its host after two minutes.
+- A Web API call of a custom API that sends an `EntityCollection` parameter without rows now answers 400 `0x80040216`, as
+  recorded online. Leave the parameter out instead.
 - A plug-in now gets the file `<assembly name>.dll` of its package in any version, as recorded online. A file that is older
   than the reference was refused before. A dependency that is not found fails with the text of the Dataverse sandbox
   ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).

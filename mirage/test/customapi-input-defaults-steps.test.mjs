@@ -1,6 +1,6 @@
 // The optional parameters a caller leaves out of a custom API, as its registered steps and its handler receive them: every
 // declared parameter is in InputParameters, with the default of its type or null.
-// @test-kind observation: recorded 2026-12-22, two runs: InputParameters of a custom API called without its optional parameters, the same through the Web API and SOAP; an invented custom API
+// @test-kind observation: recorded 2026-12-22, two runs: InputParameters of a custom API called without its optional parameters, the same through the Web API and SOAP; Entity, EntityCollection and a Web API call that sends every parameter as null, and the refusal of a collection without rows, were recorded 2026-12-23, two runs; an invented custom API
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
@@ -22,6 +22,8 @@ const PARAMETERS = {
   Flag: [0, false, 'Boolean False'],
   Stamp: [1, '0001-01-01T00:00:00.0000000', 'DateTime 0001-01-01T00:00:00 Unspecified'],
   Amount: [2, 0, 'Decimal 0'],
+  Row: [3, null, 'null'],
+  Rows: [4, null, 'null'],
   Reference: [5, null, 'null'],
   Ratio: [6, 0, 'Double 0'],
   Count: [7, 0, 'Int32 0'],
@@ -32,6 +34,7 @@ const PARAMETERS = {
   Key: [12, EMPTY, `Guid ${EMPTY}`],
 };
 const NAMES = Object.keys(PARAMETERS);
+const NULLS = Object.fromEntries(NAMES.map((name) => [name, null]));
 const picked = (values) =>
   Object.fromEntries(NAMES.filter((name) => Object.hasOwn(values, name)).map((name) => [name, values[name]]));
 
@@ -95,6 +98,16 @@ test('a JavaScript step and a handler receive every optional parameter a caller 
   const web = await f.request('POST', `/${NAME}`, {});
   assert.ok(web.status < 300, await web.text());
   assert.deepEqual(seen.splice(0), expected, 'Web API');
+  const nulls = await f.request('POST', `/${NAME}`, NULLS);
+  assert.ok(nulls.status < 300, await nulls.text());
+  assert.deepEqual(seen.splice(0), expected, 'Web API with nulls');
+  const empty = await f.request('POST', `/${NAME}`, { Rows: [] });
+  const { error } = await empty.json();
+  assert.deepEqual(
+    [empty.status, error.code, error.message, seen.splice(0)],
+    [400, '0x80040216', 'Custom state is not set for entity type crmbaseentity.', []],
+    'a collection without rows',
+  );
 
   const caller = f.store.tableRows('systemuser').find((user) => user.applicationid);
   const soap = await handleSoap(
@@ -131,6 +144,8 @@ test('a .NET step receives the default of each value type and null for the other
   const expected = NAMES.map((name) => `${name}=${PARAMETERS[name][2]}`).join(';');
   const web = await call('POST', NAME, {});
   assert.equal((await web.json()).error.message, expected, 'Web API');
+  const nulls = await call('POST', NAME, NULLS);
+  assert.equal((await nulls.json()).error.message, expected, 'Web API with nulls');
   const answer = await soap('Execute', execute('OrganizationRequest', NAME));
   assert.equal(faultText(await answer.text()), expected, 'SOAP');
 });

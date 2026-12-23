@@ -1011,9 +1011,11 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
 - `InputParameters` holds every declared parameter of a custom API, for Web API and SOAP callers and in .NET and
   JavaScript plug-ins, as recorded. An optional one that the caller leaves out has the default of its type: `0` for
   `Integer`, `Decimal` and `Float`, `false`, `Guid.Empty`, or `DateTime.MinValue` of an unspecified kind. A `String`,
-  `EntityReference`, `Money`, `Picklist` or `StringArray` is present with `null`. So `InputParameters.Contains` is true
-  for each of them: test the value. A left-out `Entity` or `EntityCollection` is `null` too, which is not recorded. The
-  arguments of a custom process action get the same values here; what Dataverse gives them is not recorded.
+  `Entity`, `EntityCollection`, `EntityReference`, `Money`, `Picklist` or `StringArray` is present with `null`. So
+  `InputParameters.Contains` is true for each of them: test the value. A parameter sent as `null` is the same. A Web API
+  call that sends an `EntityCollection` without rows (`[]`) answers 400 `0x80040216` "Custom state is not set for entity
+  type crmbaseentity.", as recorded; leave the parameter out instead. The arguments of a custom process action get the
+  same values here; what Dataverse gives them is not recorded.
 - **Custom process actions.** An activated workflow definition of category 3 is a message named
   `<publisher prefix>_<UniqueName>`. It is bound to its `PrimaryEntity`, or unbound for `none`, and runs stages 10/20/40
   and asynchronous steps for Web API calls, the flow actions `PerformBoundAction` and `PerformUnboundAction`, SOAP and

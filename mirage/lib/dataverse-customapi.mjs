@@ -596,12 +596,17 @@ function checkParameters(store, row, c) {
       // Optional arguments are always present. Native value types receive
       // their CLR default; reference-based SDK types receive null. Input
       // DateTime.MinValue has Unspecified Kind, independent of response defaults
-      // (a custom API recorded 2026-12-22, two runs, through the Web API and SOAP).
+      // (a custom API recorded 2026-12-22 and 2026-12-23, two runs each, through the Web API and SOAP).
       assignMissingParameter(typed, p, type, row, c, value, absent);
       continue;
     }
     const converted = typedValue(type, value);
     if (converted === undefined) throw unconvertedParameter(row, c, p, type, value);
+    // A JSON body with a collection of no rows is refused (recorded 2026-12-23, two runs); SOAP was not recorded.
+    if (type === 'EntityCollection' && c.payload && !value.length)
+      throw new DataError('Custom state is not set for entity type crmbaseentity.', 400, 'InvalidRequest', {
+        innerCode: '0x80040216',
+      });
     typed[p.uniquename] = converted;
   }
   return typed;
