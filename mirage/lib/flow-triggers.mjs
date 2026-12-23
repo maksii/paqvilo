@@ -1068,23 +1068,23 @@ export async function flowCallbackUrl({ store, vault, processId, triggerName, or
   }
   return { method: method ?? 'POST', url: url.href };
 }
-/** Whether a callback request's query carries the flow's valid signature (constant-time comparison). */
+/** The signature in a callback request's query: 'valid', 'invalid' or 'none' (constant-time comparison). */
 export async function verifyFlowCallback({ store, vault, processId, triggerName, query }) {
-  const key = await callbackKey(store, vault, processId, false),
-    sig = query.get('sig');
+  const sig = query.get('sig');
+  if (!sig) return 'none';
+  const key = await callbackKey(store, vault, processId, false);
   if (
     !key ||
-    !sig ||
     query.get('sp') !== '/triggers/' + triggerName + '/run' ||
     query.get('sv') !== '1.0' ||
     query.get('api-version') !== CALLBACK_API_VERSION
   )
-    return false;
+    return 'invalid';
   const expected = Buffer.from(
       signature(key, processId, triggerName, query.get('sp'), query.get('sv'), query.get('api-version')),
     ),
     given = Buffer.from(sig);
-  return expected.length === given.length && timingSafeEqual(expected, given);
+  return expected.length === given.length && timingSafeEqual(expected, given) ? 'valid' : 'invalid';
 }
 
 /** Capability record: Recurrence hosting is behaviour; pack connector trigger hosting is a contract seam. */

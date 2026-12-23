@@ -15,21 +15,32 @@ const namesOf = (users) =>
 /** Whether the URL of a trigger with these resolved inputs is all that its caller needs. */
 export const openToAnyone = (inputs) => String(inputs?.triggerAuthenticationType ?? 'All').toLowerCase() === 'all';
 
-/**
- * Checks the caller of an HTTP Request trigger. `inputs` are the trigger's resolved inputs; `caller(header)` reads the
- * Authorization header as { ok, reason, claims, email } (dataverse-auth.mjs verifyBearer), or is null in a runtime that issues no
- * tokens. Answers whether the caller was checked, and throws when it may not trigger the flow. The status and code of a
- * refusal are not recorded.
- */
-export function checkTriggerCaller(inputs, caller, authorization) {
-  if (openToAnyone(inputs)) return true;
-  if (!caller) return false;
-  const verdict = caller(authorization);
-  if (!verdict.ok && verdict.reason !== 'audience')
+const OAUTH_REQUIRED = 'DirectApiAuthorizationRequired';
+// The URL of an open trigger: its signature is the only scheme that it takes.
+function checkSharedAccess(signature, token) {
+  if (signature !== 'none') {
+    if (token)
+      throw refusal(
+        401,
+        'DirectApiRequestHasMoreThanOneAuthorization',
+        "The request has SAS authentication scheme, 'Bearer' authorization scheme or internal token scheme. Only one scheme should be used.",
+      );
+    if (signature !== 'valid')
+      throw refusal(401, 'AuthorizationFailed', 'The authentication credentials are not valid.');
+  } else if (token)
     throw refusal(
       401,
-      'DirectApiAuthorizationRequired',
-      'This flow needs an access token of its tenant for https://service.flow.microsoft.com/.',
+      'OAuthAccessPolicyNotFound',
+      "'Authorization' header is not allowed, The OAuth authentication policy is not enabled for the workflow.",
+    );
+  else throw refusal(401, OAUTH_REQUIRED, 'The request must be authenticated only by Shared Access scheme.');
+}
+function checkNamedCaller(inputs, verdict) {
+  if (verdict.reason === 'missing')
+    throw refusal(
+      401,
+      OAUTH_REQUIRED,
+      'The OAuth authorization scheme is required. Please add authentication scheme and try again.',
     );
   const users =
       String(inputs.triggerAuthenticationType).toLowerCase() === 'user' ? namesOf(inputs.triggerAllowedUsers) : [],
@@ -43,5 +54,34 @@ export function checkTriggerCaller(inputs, caller, authorization) {
       'MisMatchingOAuthClaims',
       'One or more claims either missing or does not match with the open authentication access control policy.',
     );
+}
+
+/**
+ * Checks the caller of an HTTP Request trigger. `inputs` are the trigger's resolved inputs; `caller(header)` reads the
+ * Authorization header as { ok, reason, claims, email } (dataverse-auth.mjs verifyBearer), or is null in a runtime that issues no
+ * tokens; `signature` is that of the URL: 'valid', 'invalid' or 'none'. Answers whether the caller was checked, and throws when
+ * it may not trigger the flow. The refusals are recorded (hosted flows, 2026-12-23, two runs), except for a runtime without
+ * tokens: it does not read the header, and a trigger for named callers needs the signature of its URL there.
+ */
+export function checkTriggerCaller(inputs, caller, { authorization, signature }) {
+  const open = openToAnyone(inputs);
+  if (!caller && !open) {
+    if (signature !== 'valid')
+      throw refusal(
+        401,
+        'DirectApiInvalidAuthorizationSignature',
+        'The callback URL signature is not valid for this flow trigger.',
+      );
+    return false;
+  }
+  const verdict = (/^Bearer\b/i.test(authorization ?? '') && caller?.(authorization)) || {
+    ok: false,
+    reason: 'missing',
+  };
+  // The service refuses a token that it cannot verify before it reads the trigger, with a text instead of JSON.
+  if (!verdict.ok && !['missing', 'audience'].includes(verdict.reason))
+    throw Object.assign(refusal(401, 'Unauthorized', 'MISE unauthorized.'), { plainText: true });
+  if (open) checkSharedAccess(signature, verdict.reason !== 'missing');
+  else checkNamedCaller(inputs, verdict);
   return true;
 }

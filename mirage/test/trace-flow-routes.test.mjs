@@ -152,7 +152,7 @@ test('the signed callback URL root is an anonymous caller; error answers record 
   assert.deepEqual(
     roots.map((root) => [root.status, root.error.code, root.error.status, root.attributes.statusCode]),
     [
-      ['denied', 'DirectApiInvalidAuthorizationSignature', 401, 401],
+      ['denied', 'AuthorizationFailed', 401, 401],
       ['denied', 'Forbidden', 403, 403],
       ['error', 'InventedIntakeFailed', 500, 500],
     ],

@@ -618,10 +618,23 @@ decides, and a `sig` in the query is ignored (recorded 2026-12-23).
 | `User`         | Specific users        | The same token, of a user or application whose object id, sign-in name or e-mail address is in `triggerAllowedUsers`; an empty list means the whole tenant |
 
 Request the token from the [local authority](dataverse-api.md) with the scope `https://service.flow.microsoft.com//.default`.
-A call without a valid token answers 401 `DirectApiAuthorizationRequired`, and a token for something else or of another user
-403 `MisMatchingOAuthClaims`; these statuses are not recorded. A runtime without a local Dataverse API issues no tokens: it
-keeps the signature in every URL, runs the flow and reports `FLOW_TRIGGER_CALLER_UNCHECKED`. `POST /_sim/api/flow-triggers/<flowId>` is administration and
-checks no caller.
+The refusals are those of Power Automate (recorded 2026-12-23):
+
+| Trigger          | Call                                             | Answer                                            |
+| ---------------- | ------------------------------------------------ | ------------------------------------------------- |
+| `Tenant`, `User` | No token                                         | 401 `DirectApiAuthorizationRequired`              |
+| `Tenant`, `User` | A token for another audience, or of another user | 403 `MisMatchingOAuthClaims`                      |
+| `All`, or none   | No `sig` and no token                            | 401 `DirectApiAuthorizationRequired`              |
+| `All`, or none   | A wrong `sig`                                    | 401 `AuthorizationFailed`                         |
+| `All`, or none   | A `sig` and a token                              | 401 `DirectApiRequestHasMoreThanOneAuthorization` |
+| `All`, or none   | A token and no `sig`                             | 401 `OAuthAccessPolicyNotFound`                   |
+| Any              | A malformed token, or one with a wrong signature | 401 with the text `MISE unauthorized.`, no JSON   |
+
+An expired token answers like one with a wrong signature here (not recorded). A token of another tenant was not recorded.
+
+A runtime without a local Dataverse API issues no tokens. It keeps the signature in every URL, does not read the
+`Authorization` header, runs the flow and reports `FLOW_TRIGGER_CALLER_UNCHECKED`. `POST /_sim/api/flow-triggers/<flowId>` is
+administration and checks no caller.
 
 #### Check expressions without a run
 

@@ -3771,7 +3771,10 @@ export async function startDataverseApi({
         .map((issuer) =>
           authority.verifyBearer(header, { origin: issuer, tenantId, audiences: FLOW_SERVICE_AUDIENCES }),
         );
-      const verdict = verdicts.find(({ ok }) => ok) ?? verdicts[0];
+      let verdict = verdicts.find(({ ok }) => ok) ?? verdicts[0];
+      // Another audience counts only in a token that this authority signed.
+      if (verdict.reason === 'audience' && !authority.signs(String(header).replace(/^Bearer\s+/i, '')))
+        verdict = { ok: false, reason: 'signature' };
       // The list of allowed users takes e-mail addresses, which can differ from the sign-in name in the token.
       return verdict.ok
         ? { ...verdict, email: principals.byObjectId(verdict.claims.oid)?.internalemailaddress ?? null }

@@ -111,7 +111,8 @@ async function call(authorization, { sig } = {}) {
   });
   const text = await response.text();
   answer = text;
-  return response.status === 200 ? text : `${response.status} ${JSON.parse(text).error.code}`;
+  if (response.status === 200) return text;
+  return `${response.status} ${text.startsWith('{') ? JSON.parse(text).error.code : text}`;
 }
 
 test('a trigger open to anyone runs for its URL, one for the tenant takes a token for the flow service', async () => {
@@ -123,8 +124,7 @@ test('a trigger open to anyone runs for its URL, one for the tenant takes a toke
     otherAudience = `Bearer ${await token(app.dataverse.origin + '/.default')}`;
   await save({ triggerAuthenticationType: 'Tenant' });
   assert.equal(await call(), '401 DirectApiAuthorizationRequired');
-  assert.match(answer, /needs an access token of its tenant for https:/);
-  assert.equal(await call('Bearer a.b.c'), '401 DirectApiAuthorizationRequired');
+  assert.equal(await call('Bearer a.b.c'), '401 MISE unauthorized.');
   assert.equal(await call(otherAudience), '403 MisMatchingOAuthClaims');
   assert.equal(await call(caller), 'ran', answer);
 });
@@ -145,6 +145,72 @@ test('the URL of a trigger for named callers has no signature, and the token alo
       assert.equal(await call(null, { sig }), '401 DirectApiAuthorizationRequired');
     }
   }
+});
+
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the refusals of a callback URL by token and signature, for each kind of caller
+test('a refused call gets the status, code and text of the service', async () => {
+  const bearer = `Bearer ${await token(FLOW_SERVICE + '/.default')}`,
+    other = `Bearer ${await token(app.dataverse.origin + '/.default')}`,
+    resigned = (value) => value.replace(/[^.]+$/, (signature) => signature.split('').reverse().join('')),
+    refused = (status, code, message) => ({ status, error: { code, message } }),
+    MISE = '401 MISE unauthorized.',
+    CLAIMS = refused(
+      403,
+      'MisMatchingOAuthClaims',
+      'One or more claims either missing or does not match with the open authentication access control policy.',
+    ),
+    MISSING = refused(
+      401,
+      'DirectApiAuthorizationRequired',
+      'The OAuth authorization scheme is required. Please add authentication scheme and try again.',
+    ),
+    TWO = refused(
+      401,
+      'DirectApiRequestHasMoreThanOneAuthorization',
+      "The request has SAS authentication scheme, 'Bearer' authorization scheme or internal token scheme. Only one scheme should be used.",
+    );
+  const check = async (authorization, sig, expected) => {
+    const summary = await call(authorization, { sig });
+    if (typeof expected === 'string') assert.equal(summary, expected);
+    else
+      assert.deepEqual(
+        { status: Number(summary.slice(0, 3)), error: JSON.parse(answer).error },
+        { status: expected.status, error: expected.error },
+      );
+  };
+  for (const inputs of [
+    { triggerAuthenticationType: 'Tenant' },
+    { triggerAuthenticationType: 'User', triggerAllowedUsers: PERSON },
+  ]) {
+    await save(inputs);
+    for (const sig of [undefined, null, 'invented']) {
+      await check(null, sig, MISSING);
+      await check(bearer, sig, inputs.triggerAllowedUsers ? CLAIMS : 'ran');
+      await check(other, sig, CLAIMS);
+      await check('Bearer abc', sig, MISE);
+      await check(resigned(bearer), sig, MISE);
+    }
+  }
+  await save({ triggerAuthenticationType: 'All' });
+  await check(null, undefined, 'ran');
+  await check(bearer, undefined, TWO);
+  await check(bearer, 'invented', TWO);
+  await check(null, 'invented', refused(401, 'AuthorizationFailed', 'The authentication credentials are not valid.'));
+  await check(
+    null,
+    null,
+    refused(401, 'DirectApiAuthorizationRequired', 'The request must be authenticated only by Shared Access scheme.'),
+  );
+  await check(
+    bearer,
+    null,
+    refused(
+      401,
+      'OAuthAccessPolicyNotFound',
+      "'Authorization' header is not allowed, The OAuth authentication policy is not enabled for the workflow.",
+    ),
+  );
+  await check('Bearer abc', undefined, MISE);
 });
 
 test('a trigger for specific users takes those users only, and the whole tenant without a list', async () => {

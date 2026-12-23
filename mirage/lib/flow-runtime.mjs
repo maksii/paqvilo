@@ -21,7 +21,7 @@ import { FLOW_ACTIONS, CONTROL_ACTIONS, flowValueText } from './flow-actions.mjs
 import { COLLECTION_FUNCTIONS, compareTexts } from './flow-collection-functions.mjs';
 import { CONTENT_FUNCTIONS, flowText, formValue, formValues, multipartBody } from './flow-content-functions.mjs';
 import { headerValue, responseContentType } from './http-content.mjs';
-import { checkTriggerCaller } from './flow-trigger-callers.mjs';
+import { openToAnyone } from './flow-trigger-callers.mjs';
 import { DATE_FUNCTIONS, evaluateDateFunction, waitDue } from './flow-dates.mjs';
 import {
   FLOW_EXPRESSION_ARITY,
@@ -3652,7 +3652,7 @@ function checkChildTrigger(definition, store) {
       400,
       'ChildFlowTriggerUnsupported',
     );
-  if (kind === 'http' && !checkTriggerCaller(flowTriggerCallers(definition, store), null))
+  if (kind === 'http' && !openToAnyone(flowTriggerCallers(definition, store)))
     throw new DataError(
       'A child flow with an HTTP Request trigger runs only when anyone may trigger it.',
       400,

@@ -318,28 +318,30 @@ const startError = (error, route) =>
             triggerName = segment(invokeRoute[2]),
             flow = runs.flowOf?.(processId);
           const name = flow?.definition ? Object.keys(flow.definition.triggers ?? {})[0] : null;
-          const known = flow?.definition && name === triggerName,
-            callers = known ? flowTriggerCallers(flow.definition, api.store) : null;
-          if (
-            !known ||
-            (signedUrl(api, callers) &&
-              !(await verifyFlowCallback({
-                store: api.store,
-                vault: runs.vault,
-                processId,
-                triggerName,
-                query: url.searchParams,
-              })))
-          )
+          const inspected =
+            flow?.definition && name === triggerName
+              ? inspectFlowTrigger(flow.definition, { connectors: flow.connectors })
+              : null;
+          if (inspected?.kind !== 'http')
             throw failure(
               401,
               'DirectApiInvalidAuthorizationSignature',
               'The callback URL signature is not valid for this flow trigger.',
             );
-          const inspected = inspectFlowTrigger(flow.definition, { connectors: flow.connectors });
-          if (inspected.kind !== 'http')
-            throw failure(400, 'FlowTriggerUnsupported', 'This flow has no HTTP Request trigger.');
-          if (!checkTriggerCaller(callers, api.flowCaller, req.headers.authorization))
+          const signature = await verifyFlowCallback({
+            store: api.store,
+            vault: runs.vault,
+            processId,
+            triggerName,
+            query: url.searchParams,
+          });
+          const { authorization } = req.headers;
+          if (
+            !checkTriggerCaller(flowTriggerCallers(flow.definition, api.store), api.flowCaller, {
+              authorization,
+              signature,
+            })
+          )
             api.diagnostic?.({
               code: 'FLOW_TRIGGER_CALLER_UNCHECKED',
               severity: 'info',
@@ -531,6 +533,12 @@ const startError = (error, route) =>
         throw failure(405, 'MethodNotAllowed', 'Unsupported flow run operation.');
       } catch (error_) {
         const error = startError(error_, route);
+        if (error.plainText) {
+          failed(error.status, { error: { code: error.code, message: error.message } });
+          res.writeHead(error.status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+          res.end(error.message);
+          return true;
+        }
         reply(
           error.status ?? 500,
           {
