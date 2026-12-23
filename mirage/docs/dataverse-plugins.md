@@ -1048,7 +1048,7 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   column the caller may not write refuses the write (403 `0x8004f502` on create, `0x8004f507` on update); `Error(...)`
   refuses it with its message.
 - **Main plug-in in source.** `<plugintypeid>` of `customapis/<name>/customapi.xml` names the plug-in type, which may come
-  from any selected Solution. An export writes a nested `<plugintypeexportkey>`, which is the id of the type. A nested
+  from any selected Solution. An export writes a nested `<plugintypeexportkey>`, which is the id of the type (see **Export key** for a package). A nested
   `<plugintypeid>` ([Learn](https://learn.microsoft.com/power-apps/developer/data-platform/create-custom-api-solution))
   wins over the key, and the id as the element's own text works too, as recorded. Without the element, or with an empty
   one, the custom API has no main plug-in and answers 200 with empty outputs. An empty `<plugintypeexportkey>` is read the
@@ -1057,7 +1057,10 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   the bootstrap report and the runtime's diagnostics, unless a data pack supplies the `plugintype` row or a `customApis`
   handler.
 - **Export key.** `plugintypeexportkey` of a `plugintype` row equals `plugintypeid`. A value sent on create or by an update
-  is ignored. The key of a type in a plug-in package is not recorded and stays empty.
+  is ignored. A type in a plug-in package has a key of 64 upper-case hexadecimal digits instead, which stays the same when
+  the package is deleted and uploaded again, recorded on 2026-12-23 in three uploads. How Dataverse computes it is not
+  known. Mirage gives such a type a key of the same form with a value of its own, so a key copied from Dataverse does not
+  match it: name the type by its id in `customapi.xml`.
 - **Source layout.** `fxexpressions/<uniquename>/fxexpression.xml` (root `<fxexpression uniquename="...">` with
   `fxexpressionid`, `name`, `expression`, `context`, `parameters`, `messagename`, `entitylogicalname`, `statecode`
   children); `customapi.xml` names it with `<fxexpressionid>` as id text, a nested id, or a nested `<uniquename>`. An

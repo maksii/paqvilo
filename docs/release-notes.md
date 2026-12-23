@@ -881,8 +881,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `plugintypeexportkey` (the id of the type) or by id; an id wins over a key. A custom API that names a plug-in type no
   selected Solution holds is reported as `CUSTOM_API_PLUGIN_TYPE_UNKNOWN` in `inspect`, the bootstrap report and the
   runtime's diagnostics.
-- `plugintypes.plugintypeexportkey` now equals the id of the type, except for a type in a plug-in package, and ignores a
-  value sent on create or update.
+- `plugintypes.plugintypeexportkey` now equals the id of the type and ignores a value sent on create or update. A type in a
+  plug-in package has a key of 64 hexadecimal digits instead, as online; its value is
+  [Mirage's own](../mirage/docs/dataverse-plugins.md#custom-apis-and-dataverse-functions).
 - A synchronous step on Create may set `ownerid`: the owner is checked after PreValidation and after PreOperation, and
   the owning user, team and business unit follow it.
 - In `dry-run` and `simulation`, a write whose synchronous plug-in step calls a service that writes meanwhile (Web API,

@@ -11,6 +11,7 @@ import { hashSecret } from '../lib/dataverse-auth.mjs';
 import {
   install,
   overlayRegisteredSteps,
+  resyncMessageFilters,
   solutionPluginExtension,
   solutionPluginRows,
 } from '../lib/dataverse-plugin-registration.mjs';
@@ -1398,6 +1399,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     };
     // async: the hook throws synchronously, and assert.rejects needs the rejection as a promise.
     return {
+      api,
       store,
       run: async (logical, operation, data, existing = null) =>
         hook({ user, identity: {} }, { logicalName: logical }, { operation, data, existing }),
@@ -1710,6 +1712,46 @@ describe('plug-in registration: assembly content and plug-in types', () => {
       false,
     );
     assert.equal(typesOf().length, 0);
+  });
+
+  // @test-kind observation: recorded on a hosted environment (2026-12-23, three uploads): the export key of a package's type has 64 upper-case hexadecimal digits, one per type, the same after the package is deleted and uploaded again, and another one in another package; its value is Mirage's own
+  it('a type of a plug-in package has an export key that stays the same for the same file', async () => {
+    const { api, store, run } = await registry();
+    const types = ['Contoso.Plugins.First', 'Contoso.Plugins.Second'];
+    const nuspec = '<package><metadata><id>Contoso.Package</id><version>1.0.0</version></metadata></package>';
+    const content = (name) => {
+      const assembly = assemblyBase64({
+        ...{ name, version: '1.0.0.0', typeRefs: ['Microsoft.Xrm.Sdk.IPlugin'] },
+        typeDefs: types.map((full) => ({ full, interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] })),
+      });
+      return zipOf([
+        { name: 'Contoso.Package.nuspec', data: Buffer.from(nuspec) },
+        { name: `lib/net462/${name}.dll`, data: Buffer.from(assembly, 'base64') },
+      ]).toString('base64');
+    };
+    const upload = async (name, assembly) => {
+      const pkg = { name, version: '1.0.0', content: content(assembly) };
+      await run('pluginpackage', 'create', pkg);
+      const rows = store.tableRows('plugintype').filter((row) => row.assemblyname === assembly);
+      return { pkg, rows, keys: Object.fromEntries(rows.map((row) => [row.typename, row.plugintypeexportkey])) };
+    };
+    const first = await upload('Contoso.One', 'Contoso.Shared');
+    const other = await upload('Contoso.Two', 'Contoso.Separate');
+    const keys = [...Object.values(first.keys), ...Object.values(other.keys)];
+    for (const key of keys) assert.match(key, /^[0-9A-F]{64}$/);
+    assert.equal(new Set(keys).size, 4);
+    await run('pluginpackage', 'delete', {}, { pluginpackageid: first.pkg.pluginpackageid });
+    const again = await upload('Contoso.Three', 'Contoso.Shared');
+    assert.notEqual(again.rows[0].plugintypeid, first.rows[0].plugintypeid);
+    assert.deepEqual(again.keys, first.keys);
+    const [row] = again.rows;
+    const change = { friendlyname: 'Contoso', plugintypeexportkey: 'other-key' };
+    await run('plugintype', 'update', change, row);
+    assert.equal(Object.hasOwn(change, 'plugintypeexportkey'), false, 'a write does not change the key');
+    // A row that an earlier release saved has no key: the next start adds it.
+    delete row.plugintypeexportkey;
+    resyncMessageFilters(api);
+    assert.equal(row.plugintypeexportkey, first.keys[row.typename]);
   });
 
   // The record pipeline stores the hook's validated data after the hook returns: a new row on create, the patch over the

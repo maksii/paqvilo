@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { organizationRecord } from './organization-context.mjs';
 // Plug-in registration through the Dataverse API. Seeds sdkmessage and
@@ -891,11 +892,10 @@ function seedRegistrations(api, plugins) {
 // A plug-in type that an earlier release or a data pack wrote has no export key yet (keepTypeExportKey).
 function addTypeExportKeys(store) {
   for (const type of store.state.tables.plugintype ?? [])
-    if (
-      type.plugintypeexportkey == null &&
-      rowById(store, 'pluginassembly', 'pluginassemblyid', type.pluginassemblyid)?.packageid == null
-    )
-      type.plugintypeexportkey = String(type.plugintypeid).toLowerCase();
+    type.plugintypeexportkey ??= typeExportKey(
+      type,
+      rowById(store, 'pluginassembly', 'pluginassemblyid', type.pluginassemblyid),
+    );
 }
 
 // Re-derives the sdkmessage and sdkmessagefilter rows from the current tables (a table created or dropped at runtime gets or
@@ -1295,6 +1295,7 @@ function packageTypeRow(types, typename, assembly, assemblyId, org, identity, st
   const type = types.find((row) => row.typename === typename);
   return {
     ...type,
+    plugintypeexportkey: packageTypeExportKey({ name: assembly.name, ...identity }, typename),
     plugintypeid: String(type?.plugintypeid ?? store.ids.uuid()).toLowerCase(),
     typename,
     name: type?.name ?? typename,
@@ -1307,13 +1308,27 @@ function packageTypeRow(types, typename, assembly, assemblyId, org, identity, st
   };
 }
 
-// A plug-in type of a plain assembly has its own id as its export key: a key sent on create or by an update changes nothing.
-// The key of a type in a plug-in package is not recorded, so none is written there.
+/**
+ * The export key of a type in a plug-in package. Recorded on 2026-12-23 in three uploads: 64 upper-case hexadecimal digits, one
+ * per type, the same after the package is deleted and its file uploaded again under another package id, and another one for a
+ * type of the same name in another package. How Dataverse computes it is not known, so the value here is Mirage's own.
+ */
+const packageTypeExportKey = (assembly, typename) =>
+  createHash('sha256')
+    .update(JSON.stringify([assembly.name, assembly.culture ?? 'neutral', assembly.publickeytoken ?? 'null', typename]))
+    .digest('hex')
+    .toUpperCase();
+// A plug-in type of a plain assembly has its own id as its export key.
+const typeExportKey = ({ plugintypeid, typename }, assembly) =>
+  assembly?.packageid == null ? String(plugintypeid).toLowerCase() : packageTypeExportKey(assembly, typename);
+
+// A key sent on create or by an update changes nothing.
 function keepTypeExportKey(store, data, existing, assembly) {
   delete data.plugintypeexportkey;
-  if (assembly?.packageid != null) return;
-  const id = existing?.plugintypeid ?? (data.plugintypeid ??= store.ids.uuid());
-  if (existing?.plugintypeexportkey == null) data.plugintypeexportkey = String(id).toLowerCase();
+  if (existing?.plugintypeexportkey != null) return;
+  const plugintypeid = existing?.plugintypeid ?? (data.plugintypeid ??= store.ids.uuid());
+  const typename = valueOf(data, existing, 'typename');
+  data.plugintypeexportkey = typeExportKey({ plugintypeid, typename }, assembly);
 }
 
 function validateType({ store, data, existing }) {
