@@ -23,6 +23,9 @@ Every V2 action takes `storageAccountName`. Use `exampleorders` or `https://exam
 for this binding. The endpoint is a label. Mirage makes no network calls. Keep credentials and SAS URLs out of
 the connection and action inputs. Older actions without the `_V2` suffix omit `storageAccountName`.
 
+The actions take no part in the Dataverse transaction of the flow run. A change is committed when the action ends, and it
+stays if the run fails afterwards.
+
 ## Send and acknowledge an event
 
 1. Run `PutQueue_V2` with `queueName` set to `order-events`. Repeating this leaves existing messages intact.

@@ -75,6 +75,14 @@ Blob bytes live in the storage provider. Queue messages, table rows, Service Bus
 index tags live in the runtime state. With a state file everything survives a restart. **Reset** clears all of it and
 keeps the keys. A runtime without a state file keeps data and keys in memory.
 
+As in Azure, these services take no part in a Dataverse transaction. A write commits and is saved at once, also while a
+synchronous plug-in step waits for the program that writes. It stays when the step fails later, and requests see only
+what is committed. A function or flow that such a message starts runs at once as well, but its writes to Dataverse rows
+wait for the open transaction or fail with HTTP 409, as described in
+[service callbacks](dataverse-plugins.md#service-callbacks-during-clr-execution).
+
+A reset, an import or a preset replaces the services' data too. A write to the same data while one of them runs is lost.
+
 ## What works
 
 | Service     | Supported                                                                                                                                                                                                                                                                               |

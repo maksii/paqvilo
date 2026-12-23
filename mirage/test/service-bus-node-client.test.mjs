@@ -303,8 +303,9 @@ test('a reply that comes after its link has closed is not sent on the handle of 
   const { amqp, allow, broker, store } = await nodeClient(t);
   await allow('orders/$management');
   const { sender, receiver } = await amqp.requests('orders/$management');
-  let free;
-  const busy = store.transact(() => new Promise((resolve) => (free = resolve))); // the request waits behind it
+  const free = Promise.withResolvers(),
+    write = store.serviceTransact.bind(store);
+  store.serviceTransact = (...args) => free.promise.then(() => write(...args)); // the request waits for it
   const later = encodeMessage({
     body: Buffer.from('later'),
     annotations: new Map([[sym('x-opt-scheduled-enqueue-time'), new Date(Date.now() + 600_000)]]),
@@ -320,8 +321,7 @@ test('a reply that comes after its link has closed is not sent on the handle of 
   await allow('orders'); // answered after the request has started
   receiver.detach();
   await receiver.detached();
-  free();
-  await busy;
+  free.resolve();
   assert.equal((await answered).descriptor, CODE.accepted);
   assert.equal(broker.peek('orders').length, 1);
   const own = amqp.frames.filter(({ code, fields }) => code === CODE.transfer && fields[0] === handle);

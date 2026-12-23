@@ -137,26 +137,20 @@ test('polling an empty queue does not save the state', async (t) => {
   assert.equal(value(await queue('GET', '/orders/messages'), 'DequeueCount'), '2', 'visible again');
   assert.equal(code(await queue('GET', '/none/messages')), 'QueueNotFound');
   assert.equal(code(await queue('GET', '/orders/messages?numofmessages=0')), 'OutOfRangeQueryParameterValue');
-  // A receive that arrives while a flow's transaction adds a message waits for it.
+  // A receive that arrives while a transaction runs answers at once, from what is committed.
   await queue('PUT', '/busy');
-  const [key] = Object.keys(store.state.simulator.azureQueues).filter((name) => name.endsWith('/busy'));
   const started = Promise.withResolvers(),
     finish = Promise.withResolvers();
-  const flow = store.transact(async () => {
+  const running = store.transact(async () => {
     started.resolve();
     await finish.promise;
-    const row = { id: 'invented', text: 'from a flow', inserted: 0, visible: 0, expires: clock.now() + 1000 };
-    store.state.simulator.azureQueues[key].push(row);
   });
   await started.promise;
-  const pending = store.transactionPending.bind(store);
-  store.transactionPending = () => {
-    finish.resolve(); // the request has arrived
-    return pending();
-  };
-  const waiting = queue('GET', '/busy/messages');
-  await flow;
-  assert.equal(value(await waiting, 'MessageText'), 'from a flow');
+  assert.match((await queue('GET', '/busy/messages')).text, /<QueueMessagesList \/>/);
+  await queue('POST', '/busy/messages', message('beside it'));
+  assert.equal(value(await queue('GET', '/busy/messages'), 'MessageText'), 'beside it');
+  finish.resolve();
+  await running;
 });
 
 test('a request that changes nothing in a queue commits nothing', async (t) => {
@@ -197,64 +191,52 @@ test('a request that changes nothing in a queue commits nothing', async (t) => {
   await empty();
 });
 
-test('a request that waits for a running transaction sees its outcome and commits nothing of its own', async (t) => {
+test('a request beside a running transaction is judged by what is committed and commits only its own change', async (t) => {
   const { queue, store } = await startEndpoints(t, { clock: fixedClock() });
   await queue('PUT', '/orders');
-  const [key] = Object.keys(store.state.simulator.azureQueues);
-  const pending = store.transactionPending.bind(store),
-    transact = store.transact.bind(store);
-  /** Sends a request while a transaction runs, which ends with change() once the request waits for it or is answered. */
-  async function during(change, send) {
+  /** Sends a request while a transaction that did change() waits; the transaction ends after the answer. */
+  async function during(change, send, { fails = false } = {}) {
     const started = Promise.withResolvers(),
       finish = Promise.withResolvers();
-    const running = transact(
+    const running = store.transact(
       async () => {
+        change((store.state.simulator ??= {}));
         started.resolve();
         await finish.promise;
-        change(store.state.simulator);
+        if (fails) throw new Error('invented failure');
       },
-      { incremental: true },
+      { tracked: true },
     );
     running.catch(() => {});
     await started.promise;
     const { revision } = store;
-    store.transactionPending = () => {
-      finish.resolve();
-      return pending();
-    };
-    store.transact = (...args) => {
-      finish.resolve();
-      return transact(...args);
-    };
     const reply = await send();
+    const commits = store.revision - revision;
     finish.resolve();
-    Object.assign(store, { transact, transactionPending: pending });
-    const committed = await running.then(
-      () => true,
-      () => false,
-    );
-    return { reply, commits: store.revision - revision - (committed ? 1 : 0) };
+    if (fails) await assert.rejects(running, /invented failure/);
+    else await running;
+    return { reply, commits };
   }
-  const nothing = () => {};
-  const received = await during(nothing, () => queue('GET', '/orders/messages'));
+  const row = (simulator) => (simulator.marker = 'from the transaction');
+  const received = await during(row, () => queue('GET', '/orders/messages'));
   assert.match(received.reply.text, /<QueueMessagesList \/>/);
-  const cleared = await during(nothing, () => queue('DELETE', '/orders/messages'));
-  const created = await during(nothing, () => queue('PUT', '/orders'));
+  const cleared = await during(row, () => queue('DELETE', '/orders/messages'));
+  const created = await during(row, () => queue('PUT', '/orders'));
   assert.deepEqual([cleared.reply.status, created.reply.status], [204, 204]);
   assert.deepEqual([received.commits, cleared.commits, created.commits], [0, 0, 0]);
 
-  // A queue that the transaction removes, or would have made, is judged by what was committed.
-  const removal = (simulator) => delete simulator.azureQueues[key];
-  const made = await during(removal, () => queue('PUT', '/orders'));
-  assert.deepEqual([made.reply.status, made.commits], [201, 1]);
+  // A queue that is only in the open transaction does not exist for a request, and its own one stays after a rollback.
+  const [key] = Object.keys(store.state.simulator.azureQueues);
+  const named = (name) => key.replace('orders', name);
   const undone = await during(
-    (simulator) => {
-      simulator.azureQueues[key.replace('orders', 'undone')] = [];
-      throw new Error('invented failure');
-    },
+    (simulator) => (simulator.azureQueues[named('undone')] = []),
     () => queue('GET', '/undone/messages'),
+    { fails: true },
   );
   assert.deepEqual([undone.reply.status, code(undone.reply), undone.commits], [404, 'QueueNotFound', 0]);
+  const made = await during(row, () => queue('PUT', '/made'), { fails: true });
+  assert.deepEqual([made.reply.status, made.commits], [201, 1]);
+  assert.deepEqual(Object.keys(store.state.simulator.azureQueues), [key, named('made')]);
 });
 
 test('two receivers of one message never both get it', async (t) => {

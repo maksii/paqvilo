@@ -1805,6 +1805,7 @@ const serviceBusMessage = (m) => ({
   LockToken: m.lockToken ?? null,
   ScheduledEnqueueTimeUtc: m.scheduledEnqueueTime ?? null,
 });
+// Service Bus takes no part in the transaction of the flow's Dataverse rows: every action commits at once.
 function queueProvider(messaging) {
   const busOf = () =>
     (typeof messaging === 'function' ? messaging() : messaging) ??
@@ -1829,7 +1830,6 @@ function queueProvider(messaging) {
       replyToSessionId: field('ReplyToSessionId'),
       properties: field('Properties') ?? {},
       scheduledEnqueueTime: field('ScheduledEnqueueTimeUtc'),
-      nested: true,
     });
   };
   const settled = { statusCode: 200, body: null };
@@ -1850,23 +1850,21 @@ function queueProvider(messaging) {
           mode: 'peekLock',
           maxMessages: p.maxMessageCount ?? 20,
           amqp: true, // with the bytes a client sent
-          nested: true,
         })
       ).map(serviceBusMessage),
     }),
     CompleteMessageInQueue: async (bus, p) => {
-      await bus.complete(p.lockToken, { nested: true });
+      await bus.complete(p.lockToken);
       return settled;
     },
     AbandonMessageInQueue: async (bus, p) => {
-      await bus.abandon(p.lockToken, { nested: true });
+      await bus.abandon(p.lockToken);
       return settled;
     },
     DeadLetterMessageInQueue: async (bus, p) => {
       await bus.deadLetter(p.lockToken, {
         reason: p.deadLetterReason,
         description: p.deadLetterErrorDescription,
-        nested: true,
       });
       return settled;
     },

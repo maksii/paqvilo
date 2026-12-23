@@ -77,8 +77,10 @@ import {
   writerLockBusyMessage,
 } from './transactional-files.mjs';
 import { RowTransaction, validateRowIndex, assignRowValues } from './row-transaction.mjs';
+import { withServices, withoutServices } from './service-state.mjs';
 import {
   LazyBackup,
+  isReadersContainer,
   StateTracker,
   detachMember,
   restorePartInPlace,
@@ -169,6 +171,7 @@ import { runStateMessage } from './plugin-platform-messages.mjs';
 import {
   storeOperationFields,
   hasStoreOperationContext,
+  outsideStoreOperations,
   storeOperationValue,
   setStoreOperationValue,
   withStoreOperationContext,
@@ -2102,6 +2105,15 @@ export class DataStore {
   // its startup preset. A failed switch must preserve a previous file or its absence.
   #deferFirstCheckpoint;
   #callbackWrites;
+  // Commits of the local Azure services keep an order of their own (serviceTransact).
+  #serviceQueue = Promise.resolve();
+  #servicesQueued = 0;
+  // Held while a commit is written and published: two transactions that ran beside each other commit one after the other.
+  #commitHold = null;
+  // The transaction that changes the committed state in place, until something has to commit beside it.
+  #inPlace = null;
+  // Commits that may have changed more than the part of the services.
+  #recordCommits = 0;
   // What the journal holds until the host's start completes (startup-baseline.mjs), and whether a stage left its save
   // to a later one.
   #startup = null;
@@ -2195,8 +2207,9 @@ export class DataStore {
   }
   set state(value) {
     assertPluginExecutionActive(this);
-    const frame = this.isolatedCount ? transactionFrameOf(this) : undefined;
-    if (frame?.store === this && frame.working) frame.working = value;
+    const frame = transactionFrameOf(this);
+    if (frame && value !== this.state) frame.replaced = true;
+    if (frame?.working) frame.working = value;
     else this._state = value;
   }
   /**
@@ -2622,6 +2635,15 @@ export class DataStore {
       yield* sectionDelta(entry.key, before, value, this.storage.sections);
     }
   }
+  /**
+   * Copies what the committed state still shares with a transaction that runs on (PartView): a commit beside it writes
+   * whole tables, and the transaction may change them meanwhile. True when there was such a transaction.
+   */
+  #settleReaders() {
+    const shared = [this._state.tables, this._state.mappings].filter(isReadersContainer);
+    for (const container of shared) for (const name of Object.keys(container)) Reflect.get(container, name);
+    return shared.length > 0;
+  }
   /** `operations` with the tables that an earlier commit left unsaved written whole, as `state` holds them now. */
   async *#withUnsavedTables(operations, state) {
     const unsaved = [...this.#unsavedTables].filter((table) => Object.hasOwn(state.tables, table));
@@ -2662,6 +2684,7 @@ export class DataStore {
     liveState = this.state,
     { compaction = null, checkpoint = compaction !== null, live = liveState } = {},
   ) {
+    if (this.storageAdapter || this.#unsavedTables.size) this.#settleReaders();
     const selectedState = this.#keptState(liveState);
     if (this.storageAdapter) {
       const started = performance.now();
@@ -2743,7 +2766,8 @@ export class DataStore {
           this.recordSave(performance.now() - saveStarted, 'journal');
           return;
         }
-        const prepared = await this.storage.prepareCheckpoint(temp, selectedState, { signal: compaction });
+        const whole = this.#settleReaders() ? this.#keptState(liveState) : selectedState;
+        const prepared = await this.storage.prepareCheckpoint(temp, whole, { signal: compaction });
         await waitOutSharingHold(this.file, async () => {
           compaction?.throwIfAborted();
           // Recheck immediately before every replacement to catch non-cooperating edits
@@ -2834,8 +2858,10 @@ export class DataStore {
       await this.readLease(async (lease) => {
         lease.onContention = () => controller.abort();
         if (lease.contended) controller.abort();
-        controller.signal.throwIfAborted();
-        if (this.storage?.compactionDue) await this.#saveState(this._state, { compaction: controller.signal });
+        await this.#holding(async () => {
+          controller.signal.throwIfAborted();
+          if (this.storage?.compactionDue) await this.#saveState(this._state, { compaction: controller.signal });
+        });
       });
       this.compactionError = null;
     } catch (error) {
@@ -3389,7 +3415,7 @@ export class DataStore {
   }
   /** True while any transaction of this store is queued or running, in any async context. */
   transactionPending() {
-    return (this.transactionsQueued ?? 0) > 0;
+    return (this.transactionsQueued ?? 0) + this.#servicesQueued > 0;
   }
   /** True inside an open transaction of this store in this async context: a new transact here would queue behind it. */
   inTransaction() {
@@ -3448,20 +3474,106 @@ export class DataStore {
     const request = callbackRequests.getStore();
     return request?.store === this && !request.closed && !request.writes.closed ? request.writes : null;
   }
-  async #finishPluginCallbacks(writes, boundary, frame, succeeded) {
+  async #finishPluginCallbacks(writes) {
     writes.closed = true;
     await writes.queue;
     this.#callbackWrites = writes.previous;
-    if (this._state === writes.base) return;
+  }
+  /** Puts a transaction on the state that others committed beside it, or only its rollback point when it failed. */
+  #rebase(boundary, frame, succeeded) {
+    if (!frame.base) return;
+    // replaceState saves the new state whole, also when a service made its transaction leave the committed state.
+    if (frame.lazy && frame.replaced) boundary.deltaCommit = false;
+    if (this._state === frame.base) return;
+    // A read that changed nothing keeps what it read.
+    const mayOnlyRead = succeeded && frame.lazy && frame.unsavedIfUnchanged && !boundary.independentCommit;
+    if (mayOnlyRead && !this.committedEventCandidates.length && unchangedSince(this.state, boundary.backup)) return;
+    if (succeeded) this.promoteRowTransaction();
     this.rowIndexes = null;
     const committed = this._state,
       independent = boundary.independentCommit ? boundary.backup : null,
       pending = frame.working;
     boundary.persistenceBackup = boundary.backup = committed;
-    boundary.deltaCommit = true;
-    if (independent) boundary.backup = rebaseAfterCallbacks(this, writes.base, backupView(independent), committed);
-    if (succeeded)
-      frame.working = this.#workingCopy(frame, rebaseAfterCallbacks(this, writes.base, pending, committed));
+    if (independent) boundary.backup = this.#rebased(frame, backupView(independent));
+    if (!succeeded) return;
+    frame.working = this.#workingCopy(frame, this.#rebased(frame, pending));
+    // The callback changed the state in place, so its commit can still journal the difference.
+    if (boundary.graph === pending) boundary.graph = frame.working;
+  }
+  /** `state`, which began on the frame's base, with what was committed since. */
+  #rebased(frame, state) {
+    const [base, pending, committed] = [frame.base, state, this._state].map(untracked);
+    // Where only services committed, everything else is still what the transaction began on.
+    const rest =
+      frame.recordCommits === this.#recordCommits
+        ? withoutServices(pending)
+        : rebaseAfterCallbacks(this, withoutServices(base), withoutServices(pending), withoutServices(committed));
+    return withServices(rest, { base, pending, committed, replaced: frame.replaced });
+  }
+  /** Keeps other commits out until the returned function is called. The caller waited until nobody else holds them. */
+  #holdCommits() {
+    const hold = (this.#commitHold = Promise.withResolvers());
+    return () => {
+      this.#commitHold = null;
+      hold.resolve();
+    };
+  }
+  async #holding(fn) {
+    while (this.#commitHold) await this.#commitHold.promise;
+    const release = this.#holdCommits();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+  /**
+   * A write of a local Azure service (service-state.mjs). It is a transaction of its own that never waits for another one:
+   * a Dataverse transaction that runs meanwhile neither sees it, nor saves early, nor takes it back when it fails. `fn`
+   * is synchronous and changes only the services' part of the state. `nested: true` joins the caller's transaction
+   * instead, for a post that belongs to it.
+   */
+  serviceTransact(fn, { nested = false } = {}) {
+    if (this.unpublished || (nested && this.inTransaction()))
+      return this.transact(fn, { incremental: true, nested: true });
+    return this.#inServiceOrder(() =>
+      this.transactionsQueued
+        ? this.transact(fn, {
+            incremental: true,
+            isolated: true,
+            pluginVisible: false,
+            [callbackQueue]: { queue: Promise.resolve(), service: true },
+          })
+        : this.transact(fn, { incremental: true }),
+    );
+  }
+  /** Reads the committed state of the services in order with their writes, and commits nothing. `fn` is synchronous. */
+  async serviceRead(fn, { nested = false } = {}) {
+    if (this.unpublished || (nested && this.inTransaction()))
+      return this.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
+    if (!this.transactionPending() && !this.inTransaction()) return fn();
+    return this.#inServiceOrder(async () => {
+      while (this.#commitHold) await this.#commitHold.promise;
+      this.#inPlace?.detach();
+      const frame = { store: this, working: this._state, readOnly: true };
+      this.isolatedCount++;
+      try {
+        return transactionFrames.run(frame, fn);
+      } finally {
+        this.isolatedCount--;
+        frame.closed = true;
+        frame.working = null;
+      }
+    });
+  }
+  /** Runs `fn` after the services' work before it, and outside the transaction of the caller, which its listeners never join. */
+  #inServiceOrder(fn) {
+    this.#servicesQueued++;
+    const run = this.#serviceQueue
+      .then(() => transactionFrames.run(undefined, () => outsideStoreOperations(fn)))
+      .finally(() => this.#servicesQueued--);
+    this.#serviceQueue = run.catch(() => {});
+    return run;
   }
   // A private copy of `state` for the transaction to work on; `state` itself stays as it is (StateTracker.fork).
   #workingCopy(frame, state) {
@@ -3534,7 +3646,8 @@ export class DataStore {
     assertPluginExecutionActive(this);
     assertTransactionAllowed(this);
     const active = transactionFrameOf(this);
-    if ((nested || active?.working) && active?.store === this && !active.closed)
+    const service = owner.service === true;
+    if (!service && (nested || active?.working) && active?.store === this && !active.closed)
       return (async () => {
         // A read beside a transaction joins further reads; anything else needs the queue.
         if (active.readOnly && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
@@ -3552,6 +3665,8 @@ export class DataStore {
     }
     this.contendReadLeases();
     const frame = { store: this, working: null, initializing: privateInitialization, deferSave, tracker: null };
+    Object.assign(frame, { lazy: lazyReadSnapshot, unsavedIfUnchanged: skipSaveIfUnchanged });
+    let releaseCommits = null;
     const composing = isolated && concurrentReads ? { frame, ...Promise.withResolvers() } : null;
     if (composing) this.#composing = composing;
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
@@ -3559,6 +3674,11 @@ export class DataStore {
     const run = owner.queue.then(() =>
       this.withOperationContext(
         /* NOSONAR: single-pass routine, splitting it would change shared state */ async () => {
+          while (this.#commitHold) await this.#commitHold.promise;
+          if (service) {
+            releaseCommits = this.#holdCommits();
+            this.#inPlace?.detach();
+          }
           assertPluginExecutionActive(this);
           let startupDigest = null;
           try {
@@ -3576,6 +3696,9 @@ export class DataStore {
           // independent plugin commit inside it persists the working copy.
           const previousTracker = this.stateTracker;
           this.stateTracker = null;
+          frame.revision = this.revision;
+          frame.recordCommits = this.#recordCommits;
+          if (isolated && !privateInitialization) frame.base = this._state;
           if (privateInitialization) frame.working = this._state;
           else if (isolated) frame.working = this.#workingCopy(frame, this._state);
           // A tracked or journaled transaction on the committed state records what it hands out (state-tracking.mjs):
@@ -3624,23 +3747,30 @@ export class DataStore {
           this.committedEventCandidates = [];
           this.pluginRollbackBoundary = boundary;
           this.pluginInTransaction = isolated && (pluginVisible || previousTransaction === true);
+          // Leaves the committed state to others, who then see and change it without this transaction's own changes. The
+          // working objects stay (the pipeline holds references into them).
+          const detach = () => {
+            if (isolated) return;
+            // Also a read: it may write later, through rows it holds already.
+            this.promoteRowTransaction();
+            boundary.ensureSnapshot?.();
+            const backup = boundary.persistenceBackup;
+            frame.working = this._state;
+            this._state = lazyBackup(backup) ? backup.readersState() : this.copyState(backup);
+            frame.base = this._state;
+            this.isolatedCount++;
+            isolated = true;
+            pluginVisible = false;
+          };
+          if (!isolated && !privateInitialization) {
+            const inContext = AsyncLocalStorage.snapshot();
+            frame.detach = () => inContext(detach);
+            this.#inPlace = frame;
+          }
           frame.isolate = () => {
             if (frame.callbacks || privateInitialization || !boundary.persistenceBackup) return;
-            if (!isolated) {
-              const committed = lazyBackup(boundary.persistenceBackup)
-                ? boundary.persistenceBackup.readersState()
-                : this.copyState(boundary.persistenceBackup);
-              frame.working = this._state;
-              this._state = committed;
-              this.isolatedCount++;
-              isolated = true;
-              pluginVisible = false;
-            }
-            frame.callbacks = {
-              previous: this.#callbackWrites,
-              base: this._state,
-              queue: Promise.resolve(),
-            };
+            detach();
+            frame.callbacks = { previous: this.#callbackWrites, queue: Promise.resolve() };
             this.#callbackWrites = frame.callbacks;
           };
           try {
@@ -3651,7 +3781,12 @@ export class DataStore {
               result = await fn();
               succeeded = !boundary.transactionFailure;
             } finally {
-              if (frame.callbacks) await this.#finishPluginCallbacks(frame.callbacks, boundary, frame, succeeded);
+              if (frame.callbacks) await this.#finishPluginCallbacks(frame.callbacks);
+              if (!releaseCommits) {
+                while (this.#commitHold) await this.#commitHold.promise;
+                releaseCommits = this.#holdCommits();
+              }
+              this.#rebase(boundary, frame, succeeded);
             }
             if (boundary.transactionFailure) throw boundary.transactionFailure;
             // Derived state of whole-table replacements, written in this transaction (dataverse-rollup.mjs).
@@ -3661,6 +3796,8 @@ export class DataStore {
             const staged = this.stageOnCommit(this.committedEventCandidates);
             // The callback and the commit stagers have written everything: the containers are plain data for the save.
             frame.tracker?.release();
+            // A read that changed nothing leaves the committed state as it is, also when something committed beside it.
+            let publish = isolated && !lazyReadSnapshot;
             if (
               staged.length ||
               !skipSaveIfUnchanged ||
@@ -3669,6 +3806,7 @@ export class DataStore {
               (boundary.backup !== null && !unchangedSince(this.state, boundary.backup))
             ) {
               frame.committing = true;
+              publish = isolated;
               const unsaved = derivedTables && !staged.length && !boundary.independentCommit;
               if (!unsaved || !this.#leaveUnsaved(derivedTables, rowTransaction)) await this.#saveCommit();
               // A journaled commit names the tables it wrote; a tracked one the tables that differ from its backup.
@@ -3683,7 +3821,7 @@ export class DataStore {
               const reusable = rowTransaction && !isolated ? rowTransaction.reusableSections() : null;
               if (reusable) this.sectionSnapshot = { ...reusable, revision: this.revision };
             } else if (privateInitialization && this.file) await this.storage.assertUnchanged();
-            if (isolated) this._state = frame.working;
+            if (publish) this.#publish(frame, service);
             if (privateInitialization) this.#startupStageEnded(startupDigest, frame);
             this.dispatchCommittedEvents(this.committedEventCandidates);
             this.afterStagedCommit(staged);
@@ -3755,6 +3893,7 @@ export class DataStore {
             this.pluginInTransaction = previousTransaction;
             this.committedEventCandidates = previousEvents;
             if (isolated) this.isolatedCount -= 1;
+            if (Object.is(this.#inPlace, frame)) this.#inPlace = null;
             frame.closed = true;
             frame.working = null;
             frame.tracker = null;
@@ -3765,6 +3904,7 @@ export class DataStore {
     );
     owner.queue = run.catch(() => {});
     const settled = () => {
+      releaseCommits?.();
       this.transactionsQueued--;
       if (!composing) return;
       composing.resolve();
@@ -3773,6 +3913,11 @@ export class DataStore {
     };
     run.then(settled, settled);
     return run;
+  }
+  /** Makes the working copy of an isolated transaction the committed state. */
+  #publish(frame, service = false) {
+    this._state = frame.working;
+    if (!service) this.#recordCommits++;
   }
   async #saveCommit() {
     const commit = this.traceCommit();
@@ -3826,7 +3971,7 @@ export class DataStore {
     frame.tracker?.release();
     await this.save();
     this.committed();
-    if (isolated) this._state = frame.working;
+    if (isolated) this.#publish(frame);
     this.dispatchCommittedEvents(events);
     this.afterStagedCommit(staged);
   }
@@ -3869,34 +4014,35 @@ export class DataStore {
    * with writes; call during an idle period to bound append-journal disk usage. */
   compact() {
     this.contendReadLeases();
-    const run = this.queue.then(async () => {
-      const oldSession = this.recordSession ?? this.storage?.recordSession;
-      if (!oldSession) return this.save({ checkpoint: true });
-      const compacted = await compactRecordGraph(untracked(this.state), oldSession.directory, oldSession.ownerKey);
-      if (!compacted) return this.save({ checkpoint: true });
-      let published = false;
-      try {
-        await this.#saveState(compacted.state, { checkpoint: true, live: this.state });
-        // Records changed while the checkpoint was written: keep and persist the live tables.
-        if (!compacted.publish()) return await this.#saveState(this.state, { checkpoint: true });
-        published = true;
-        this.recordSession = compacted.session;
-        if (this.storage) this.storage.recordSession = compacted.session;
-        this.sectionSnapshot = null;
-        this.startupDigest = null;
-        this.retiredRecordSessions ??= new Set();
-        this.retiredRecordSessions.add(oldSession);
-        this.scheduleRecordRetirement();
-        await this.collectRecordStorage();
-      } finally {
-        if (!published) {
-          compacted.session.close();
-          await this.collectRecordStorage();
-        }
-      }
-    });
+    const run = this.queue.then(() => this.#holding(() => this.#compactRecords()));
     this.queue = run.catch(() => {});
     return run;
+  }
+  async #compactRecords() {
+    const oldSession = this.recordSession ?? this.storage?.recordSession;
+    if (!oldSession) return this.save({ checkpoint: true });
+    const compacted = await compactRecordGraph(untracked(this.state), oldSession.directory, oldSession.ownerKey);
+    if (!compacted) return this.save({ checkpoint: true });
+    let published = false;
+    try {
+      await this.#saveState(compacted.state, { checkpoint: true, live: this.state });
+      // Records changed while the checkpoint was written: keep and persist the live tables.
+      if (!compacted.publish()) return await this.#saveState(this.state, { checkpoint: true });
+      published = true;
+      this.recordSession = compacted.session;
+      if (this.storage) this.storage.recordSession = compacted.session;
+      this.sectionSnapshot = null;
+      this.startupDigest = null;
+      this.retiredRecordSessions ??= new Set();
+      this.retiredRecordSessions.add(oldSession);
+      this.scheduleRecordRetirement();
+      await this.collectRecordStorage();
+    } finally {
+      if (!published) {
+        compacted.session.close();
+        await this.collectRecordStorage();
+      }
+    }
   }
   retireRecordSessions() {
     for (const session of this.retiredRecordSessions ?? []) {
@@ -4613,6 +4759,12 @@ export class DataStore {
   async flushCommittedEvents() {
     while (this.committedEventDispatches?.size) await Promise.all(this.committedEventDispatches);
   }
+  /** Whether nothing but a service, whose writes the commit keeps, committed since `revision` in the open transaction. */
+  #isCurrent(revision) {
+    if (revision === this.revision) return true;
+    const frame = transactionFrameOf(this);
+    return revision >= frame.revision && revision < this.revision && frame.recordCommits === this.#recordCommits;
+  }
   /** Runtime composition may omit an unused result; inputs and default snapshots remain detached. */
   async replaceState(
     state,
@@ -4639,7 +4791,7 @@ export class DataStore {
     ]);
     return this.transact(
       () => {
-        if (expectedRevision !== undefined && this.revision !== expectedRevision)
+        if (expectedRevision !== undefined && !this.#isCurrent(expectedRevision))
           throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
         if (expectedDigest !== undefined && this.snapshotDigest() !== expectedDigest)
           throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');

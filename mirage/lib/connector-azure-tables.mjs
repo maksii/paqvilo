@@ -16,6 +16,7 @@ import {
 import { validateTableConnection } from './connection-settings.mjs';
 import { DataError } from './data-error.mjs';
 import { parseODataExpression } from './odata-query.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const requestId = 'x-ms-client-request-id';
 const point = ['tableName', ...keys];
@@ -225,17 +226,15 @@ export function azureTableConnectors(connections, store) {
     if (!store?.transact) throw new DataError('A local store is required.', 503, 'ProviderUnavailable');
     checkScope(binding, operationId, parameters);
     signal?.throwIfAborted();
-    return store.transact(
-      () => {
-        signal?.throwIfAborted();
-        const response = act(store, binding, operationId, parameters);
-        const id = parameters[requestId];
-        if (id !== undefined) response.headers = { ...response.headers, [requestId]: id };
-        return response;
-      },
-      // A read commits nothing.
-      { nested: true, ...(READS.has(operationId) && { skipSaveIfUnchanged: true, lazyReadSnapshot: true }) },
-    );
+    const call = () => {
+      signal?.throwIfAborted();
+      const response = act(store, binding, operationId, parameters);
+      const id = parameters[requestId];
+      if (id !== undefined) response.headers = { ...response.headers, [requestId]: id };
+      return response;
+    };
+    // Table Storage takes no part in the transaction of the flow's Dataverse rows.
+    return READS.has(operationId) ? cloneStateData(await store.serviceRead(call)) : store.serviceTransact(call);
   }
   return [{ id: capability.name, connectors: ['shared_azuretables'], operations, capability, invoke }];
 }

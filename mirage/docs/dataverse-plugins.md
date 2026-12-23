@@ -882,6 +882,9 @@ messages such as `CreateMultiple`, `ExecuteTransaction` and other messages over 
 plug-in exception or sandbox timeout. Overlapping changes to the same row or conflicting settings fail the waiting
 writer with HTTP 409. This is a local conflict model.
 
+The service can also write to the local [Azure Storage and Service Bus endpoints](azure-sdk-endpoints.md#state) during the
+wait. These writes are no part of the Dataverse transaction: they commit at once and stay when the step fails.
+
 A callback that needs a synchronous Create's new row should run after commit. Administration writes and
 background jobs still take the ordinary host change queue and wait for the step. Direct synchronous SDK entry
 points from JavaScript still use the blocking CLR bridge.

@@ -43,6 +43,9 @@ export const setStoreOperationValue = (store, name, value) => {
   values(store)[name] = value;
 };
 
+/** Runs work that belongs to no operation of its caller. */
+export const outsideStoreOperations = (fn) => operations.run(null, fn);
+
 /** Each operation owns its mutable pipeline capabilities. A nested SDK call
  * joins its caller; a queued transaction opens a fresh child after its turn
  * starts. Closed asynchronous ancestors never supply a later request's state. */
