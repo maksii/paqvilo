@@ -625,7 +625,7 @@ async function caseSession(simulator, roles) {
   const [first] = roles.map((role) => role.toLowerCase());
   const persona = first === 'anonymous users' ? 'anonymous' : first;
   if (roles.length === 1 && [...PERSONAS, COVERAGE_PERSONA, 'configured'].includes(persona))
-    return { ...(await personaSession(simulator, persona)), label: persona };
+    return { ...personaSession(simulator, persona), label: persona };
   const names = caseRoleNames(simulator.portal, roles);
   const session = simulator.signIn(SYNTHETIC_CONTACT_ID, { roles: names });
   return { headers: { cookie: session.cookieHeader }, label: names.join(', ') };

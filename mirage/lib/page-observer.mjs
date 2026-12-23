@@ -810,6 +810,7 @@ export function createPageObserver(
     cdpRecords: new Map(),
     frameEvents: [],
     sourceAborts: [],
+    /** @type {Promise<unknown>[]} */
     responseObservations: [],
     noContentRequests: new WeakSet(),
     frameDocuments: new WeakMap(),

@@ -36,7 +36,7 @@ export function throwIfAborted(signal) {
  * Runs `work`, and rejects with an AbortError when the signal aborted before it finished. A result that came in the
  * meantime goes to `discard`, which closes it. Whatever error the abort led to, `cause` is the caller's own reason.
  */
-export async function abortable(signal, work, discard = () => {}) {
+export async function abortable(signal, work, discard = async () => {}) {
   throwIfAborted(signal);
   let result;
   try {

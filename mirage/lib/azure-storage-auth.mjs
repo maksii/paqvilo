@@ -69,7 +69,7 @@ const SERVICES = { blob: 'b', queue: 'q', table: 't' };
 function accountSas({ field, service, account, key, access }) {
   const names = ['sp', 'ss', 'srt', 'st', 'se', 'sip', 'spr', 'sv'];
   if (field('sv') >= ENCRYPTION_SCOPE_VERSION) names.push('ses');
-  verify(key, `${[account, ...names.map(field)].join('\n')}\n`, field('sig'));
+  verify(key, `${[account, ...names.map((name) => field(name))].join('\n')}\n`, field('sig'));
   checkValidity(field);
   if (!field('ss').includes(SERVICES[service])) throw refuse('AuthorizationServiceMismatch');
   if (!field('srt').includes(access.type)) throw refuse('AuthorizationResourceTypeMismatch');
@@ -87,11 +87,11 @@ const SIGNED = {
     if (blob === undefined && (kind === 'b' || !/^[lf]$/.test(permission)))
       throw refuse('AuthorizationResourceTypeMismatch');
     const resource = `/blob/${account}/${container}` + (kind === 'b' ? `/${blob}` : '');
-    return [resource, kind, '', ...['ses', 'rscc', 'rscd', 'rsce', 'rscl', 'rsct'].map(field)];
+    return [resource, kind, '', ...['ses', 'rscc', 'rscd', 'rsce', 'rscl', 'rsct'].map((name) => field(name))];
   },
   queue: ({ account, access }) => [`/queue/${account}/${access.queue}`],
   table({ field, account, access }) {
-    const range = ['spk', 'srk', 'epk', 'erk'].map(field),
+    const range = ['spk', 'srk', 'epk', 'erk'].map((name) => field(name)),
       table = String(access.table).toLowerCase();
     if (field('tn').toLowerCase() !== table) throw refuse('AuthenticationFailed');
     if (range.some(Boolean)) throw refuse('NotImplemented', 'A table SAS with a key range is not simulated.');
@@ -100,7 +100,12 @@ const SIGNED = {
 };
 function serviceSas({ field, service, account, key, access }) {
   const [resource, ...rest] = SIGNED[service]({ field, account, access });
-  const text = [...['sp', 'st', 'se'].map(field), resource, ...['si', 'sip', 'spr', 'sv'].map(field), ...rest];
+  const text = [
+    ...['sp', 'st', 'se'].map((name) => field(name)),
+    resource,
+    ...['si', 'sip', 'spr', 'sv'].map((name) => field(name)),
+    ...rest,
+  ];
   verify(key, text.join('\n'), field('sig'));
   checkValidity(field);
 }

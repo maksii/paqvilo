@@ -20,7 +20,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { formattedValue, guidKey } from './dataverse-values.mjs';
-import { columnsOf, fileColumn, fileColumnKind, kindOf } from './dataverse-file-columns.mjs';
+import { columnsOf, fileColumn, kindOf } from './dataverse-file-columns.mjs';
 import { contentDisposition, fileColumnDisposition, fileColumnNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
@@ -32,7 +32,8 @@ import { pngThumbnail } from './portal-png.mjs';
 import { bmpThumbnail, gifThumbnail } from './portal-image-formats.mjs';
 import { unmatchedMediaMessage } from './dataverse-payload-reader.mjs';
 
-export { columnsOf, fileColumnKind };
+export { columnsOf };
+export { fileColumnKind } from './dataverse-file-columns.mjs';
 
 const CHUNK_SIZE = 4194304;
 // The size from which a whole file download is streamed without a Content-Length: live cov8b-writes/1797669594674

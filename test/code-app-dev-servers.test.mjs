@@ -20,6 +20,7 @@ import { runWrapper } from '../lense/code-app-dev-wrapper.mjs';
 import { childStdioGate, assertChildStdioDrain } from '../test-browser/helpers/child-stdio-gate.mjs';
 import { ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
+import { isRunning } from './helpers/process-state.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -1063,7 +1064,8 @@ test(
     timers.fire(); // the first grace period, already over
     timers.fire();
     await stopping;
-    assert.throws(() => process.kill(grandchild, 0), { code: 'ESRCH' });
+    // The system collects an orphan at some later moment, and until then it answers signal 0.
+    assert.equal(await isRunning(grandchild), false);
   },
 );
 

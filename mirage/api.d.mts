@@ -6,6 +6,9 @@
 /** A JSON-like document whose fields depend on your sources and configuration; `unknown` would need a cast per read. */
 export type JsonObject = Record<string, any>;
 
+/** A number, also as the text of a query parameter. */
+export type NumberInput = number | string | null;
+
 export type RuntimeKind = 'power-pages' | 'model-driven' | 'dataverse-api';
 export type SolutionOrder = 'explicit' | 'derived';
 
@@ -330,17 +333,17 @@ export interface TraceFilters {
   from?: string | number | Date | null;
   to?: string | number | Date | null;
   parentSpanId?: string | null;
-  depth?: number | string | null;
-  minDurationMs?: number | string | null;
+  depth?: NumberInput;
+  minDurationMs?: NumberInput;
   hasErrors?: boolean | string | null;
   sort?: string | null;
   order?: 'asc' | 'desc' | (string & {}) | null;
-  page?: number | string | null;
-  pageSize?: number | string | null;
+  page?: NumberInput;
+  pageSize?: NumberInput;
   /** The most traces of an export. */
-  limit?: number | string | null;
+  limit?: NumberInput;
   /** The width of a statistics bucket. */
-  bucketMs?: number | string | null;
+  bucketMs?: NumberInput;
 }
 /** `mirage.trace`: the settings of the trace store. */
 export interface TraceSettings {
@@ -503,7 +506,7 @@ export interface DataStoreOptions {
   state?: JsonObject;
   presetLibrary?: PresetLibrary;
   platform?: JsonObject | null;
-  persistence?: SimulatorOptions['persistence'];
+  persistence?: NonNullable<SimulatorOptions['persistence']>;
   storageAdapter?: JsonObject | null;
   clock?: Clock;
   ids?: IdSource;
@@ -799,7 +802,7 @@ export interface MirageContextOptions extends ConfigurationSelection {
   packs?: PackSource[];
   portal?: Portal;
   metadata?: SolutionData;
-  onStartup?: SimulatorOptions['onStartup'];
+  onStartup?: NonNullable<SimulatorOptions['onStartup']>;
   /** Cancels the binding with an AbortError. `createSimulator` of the context takes its own signal. */
   signal?: AbortSignal;
 }

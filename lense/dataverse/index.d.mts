@@ -2,7 +2,7 @@
 // exports.
 
 /** A JSON-like document whose fields depend on your manifest, data or environment. */
-export type JsonObject = Record<string, any>;
+type JsonObject = Record<string, any>;
 
 export interface DataverseRequest {
   method?: string;
@@ -135,11 +135,10 @@ export function setPowerPagesSiteVisibility(
   readbackVerified: false;
 }>;
 
-export type Manifest = JsonObject;
 type Progress = (event: any) => unknown;
-export function readManifest(file: string): Promise<Manifest>;
+export function readManifest(file: string): Promise<JsonObject>;
 /** Checks a manifest and returns a copy with its defaults. */
-export function validateManifest(manifest: JsonObject): Manifest;
+export function validateManifest(manifest: JsonObject): JsonObject;
 export function compileManifest(manifest: JsonObject): {
   schemaVersion: 1;
   manifestHash: string;
@@ -188,9 +187,8 @@ export function scopeSolutionRoots(
   options?: { onProgress?: Progress },
 ): Promise<{ changedRoots: number; changes: JsonObject[] }>;
 
-export type DataCatalogue = JsonObject;
-export function readCatalogue(file: string): Promise<DataCatalogue>;
-export function validateCatalogue(catalogue: JsonObject): DataCatalogue;
+export function readCatalogue(file: string): Promise<JsonObject>;
+export function validateCatalogue(catalogue: JsonObject): JsonObject;
 /** Without a client the plan is offline. */
 export function planData(catalogue: JsonObject, options?: { client?: DataverseClient }): Promise<JsonObject>;
 export function applyData(
@@ -215,5 +213,5 @@ export function retrieveFetchXml(
   options: { entitySet: string; fetchXml: string; pageSize?: number; maxPages?: number },
 ): Promise<{ rows: JsonObject[]; pages: JsonObject[] }>;
 
-// Keeps the helper types above private to this file.
-export {};
+// An export list keeps the helper types above private to this file.
+export type { JsonObject };

@@ -124,7 +124,7 @@ export function createAdminApi({ host, version, json, tokens, localAccounts = fa
     // The staff session refuses a caller without the token before it says anything about its methods.
     if (!operation && route.path === '/dataverse/session') return false;
     if (!operation)
-      throw refuse(405, `Use ${allowedMethods(route).split(', ').join(' or ')}.`, {
+      throw refuse(405, `Use ${allowedMethods(route).replaceAll(', ', ' or ')}.`, {
         responseHeaders: { allow: allowedMethods(route) },
       });
     const presented = req.headers['x-sim-csrf'];

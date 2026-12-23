@@ -869,7 +869,7 @@ function seedRegistrations(api, plugins) {
   const { store } = api;
   const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
-  const names = [...(api.registry?.names?.() ?? []), ...stepMessages].map(requestMessage);
+  const names = [...(api.registry?.names?.() ?? []), ...stepMessages].map((name) => requestMessage(name));
   replaceMessages(store);
   const availability = plugins ? sourceAvailability(plugins) : (store.state.dataverse?.pluginSourceAvailability ?? {});
   if (plugins) {

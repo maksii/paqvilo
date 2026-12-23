@@ -8,6 +8,7 @@ type Fetch = typeof globalThis.fetch;
 type Environment = Record<string, string | undefined>;
 
 /** Launch options of Playwright, for a browser and for a persistent context. */
+// This export list also keeps the helper types of this file private to it.
 export type { BrowserLaunchOptions } from './browser-types.mjs';
 /** The browser of owned runs: `PAQVILO_BROWSER`, else Edge on Windows and Chromium elsewhere. */
 export function browserChannel(options?: { platform?: string; env?: Environment }): string;
@@ -401,6 +402,3 @@ export function runBoundedStage(options: {
   outputFile?: string;
   graceMs?: number;
 }): Promise<{ ok: boolean; exitCode: number | null; signal: string | null; timedOut: boolean; durationMs: number }>;
-
-// Keeps the helper types above private to this file.
-export {};

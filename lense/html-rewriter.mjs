@@ -926,7 +926,7 @@ function editBindings(edit, starts, aligned) {
  * else undefined. A line that the page shows elsewhere for certain has only a look-alike there.
  */
 function enclosingForeign(edit, bindings, { named, mine }) {
-  const ofFile = (binding) => [binding.sourceRefId, ...(binding.sourceRefIds ?? [])].some(mine);
+  const ofFile = (binding) => [binding.sourceRefId, ...(binding.sourceRefIds ?? [])].some((id) => mine(id));
   if (!bindings.length || bindings.some((binding) => binding.mapping === 'aligned' || ofFile(binding)))
     return undefined;
   const at = countBelow(named.starts, edit.start);

@@ -65,7 +65,8 @@ export async function loadPagesModule(file, profile) {
 export async function pagesModulePatches(file, { profile, portal, validate }) {
   const compute = await loadPagesModule(file, profile);
   try {
-    const patches = JSON.parse(JSON.stringify((await compute({ portal, profile })) ?? null));
+    const json = JSON.stringify((await compute({ portal, profile })) ?? null);
+    const patches = JSON.parse(json);
     if (!patches || typeof patches !== 'object' || Array.isArray(patches))
       throw new TypeError('it must return an object that maps table names to arrays of record patches.');
     validate(patches);

@@ -1,4 +1,4 @@
-import { missingKeyError, parseKeySegment } from './entity-reference.mjs';
+import { parseKeySegment } from './entity-reference.mjs';
 import { DataError } from './data-error.mjs';
 import { cookieEncode, webApiPagingCookie } from './fetchxml-engine.mjs';
 import { dataverseReaderMessage } from './dataverse-reader-details.mjs';
@@ -9,7 +9,8 @@ import { uuidV5 } from './dataverse-security.mjs';
 import { routingErrorBody } from './dataverse-query-names.mjs';
 import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 
-export { annotationMatcher, missingKeyError };
+export { annotationMatcher };
+export { missingKeyError } from './entity-reference.mjs';
 export { contextUrl } from './dataverse-url.mjs';
 export const BULK_ACTIONS = Object.freeze(['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']);
 // The versions the service answers (Microsoft Learn, Web API versions: v8.0 to v8.2 and v9.0 to v9.2; live cov2-cross version-v82).

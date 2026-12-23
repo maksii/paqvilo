@@ -327,7 +327,9 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
     commit,
     /** Deletes the bytes of every blob of these accounts; the state sections are the reset's own. */
     async clear(accounts) {
-      const providers = new Set([defaultStorage, ...bindings.map(({ storage }) => storage)].map(providerOf));
+      const providers = new Set(
+        [defaultStorage, ...bindings.map(({ storage }) => storage)].map((id) => providerOf(id)),
+      );
       for (const provider of providers) for (const account of accounts) await sweep(account, '', provider);
     },
   };

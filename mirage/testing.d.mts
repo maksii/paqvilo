@@ -206,7 +206,7 @@ export interface PortalSessionOptions {
   signal?: AbortSignal;
 }
 /** What `fetch` takes, with the options that Node.js adds. */
-export type FetchOptions = RequestInit & { duplex?: 'half'; dispatcher?: unknown };
+type FetchOptions = RequestInit & { duplex?: 'half'; dispatcher?: unknown };
 /** One HTTP visitor with its own cookies. */
 export interface PortalSession {
   readonly id: string;
@@ -426,5 +426,5 @@ export function captureWebApiInputContract(options: {
 export function webApiInputContractCases(): any;
 export function webApiScalarReaderCases(): any;
 
-// Keeps the helper types above private to this file.
-export {};
+// An export list keeps the helper types above private to this file.
+export type { FetchOptions };

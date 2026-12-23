@@ -14,7 +14,7 @@ const BATCH = 50;
  * bus: createLocalMessageBus(...). entities: names that exist without a declaration (those providers.messaging.endpoints maps).
  * onError(error, entity) receives a failed background receive; the consumer tries again.
  */
-export function createServiceBusBroker({ bus, entities: mapped = [], onError = () => {} }) {
+export function createServiceBusBroker({ bus, entities: mapped = [], onError = async () => {} }) {
   // Nobody waits for background work, so a listener that fails must not become an unhandled rejection.
   const report = async (error, entity) => {
     try {
@@ -48,7 +48,9 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
     }
   }
 
-  const names = () => [...new Set([...bus.topology.names(), ...mapped.map(bus.nameOf), ...bus.entities()])];
+  const names = () => [
+    ...new Set([...bus.topology.names(), ...mapped.map((name) => bus.nameOf(name)), ...bus.entities()]),
+  ];
   function kindOf(entity) {
     if (bus.topology.topics.has(entity)) return 'topic';
     return bus.topology.policyOf(entity)?.topic ? 'subscription' : 'queue';
@@ -91,7 +93,7 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
         again = false;
         while (!closed && wants() > 0 && bus.ready(entity, { sessionId: session?.sessionId }))
           if (!(await receive())) break;
-      } while (again && !closed);
+      } while (again && !closed); // NOSONAR: close() sets it while the loop waits
     }
     const consumer = {
       entity,
@@ -112,7 +114,7 @@ export function createServiceBusBroker({ bus, entities: mapped = [], onError = (
           });
       },
       settled: async () => {
-        while (running) await running;
+        while (running) await running; // NOSONAR: wake() replaces and clears it
       },
       async close() {
         closed = true;

@@ -271,7 +271,7 @@ function compareValues(operator, a, b, visit) {
     return isNodeSet(b) ? compareValues(MIRRORED[operator], b, a, visit) : compareScalars(operator, a, b);
   if (typeof b === 'boolean') return compareScalars(operator, toBoolean(a), b);
   if (!isNodeSet(b)) return a.some((node) => compareScalars(operator, xmlNodeText(node), b));
-  const texts = b.map(xmlNodeText);
+  const texts = b.map((node) => xmlNodeText(node));
   visit(a.length * texts.length);
   return a.some((node) => {
     const text = xmlNodeText(node);
@@ -421,9 +421,7 @@ function matches(node, axis, test) {
 const inDocumentOrder = (nodes) => [...new Set(nodes)].sort((a, b) => a.order - b.order);
 
 class Evaluation {
-  constructor() {
-    this.visits = 0;
-  }
+  visits = 0;
   visit = (count = 1) => {
     this.visits += count;
     if (this.visits > MAX_VISITS) throw xmlFailure('The XPath expression visits too many nodes.');

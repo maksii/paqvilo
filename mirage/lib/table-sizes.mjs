@@ -51,7 +51,11 @@ function tableSize(rows, files) {
 
 /** `{ rows, approximateBytes, inMemoryBytes, tables }`, largest table first. Paged tables are outside `inMemoryBytes`. */
 export function tableSizes(stateTables = {}) {
-  const files = pageFiles(Object.values(stateTables).map(recordDescriptorOf).filter(Boolean));
+  const files = pageFiles(
+    Object.values(stateTables)
+      .map((table) => recordDescriptorOf(table))
+      .filter(Boolean),
+  );
   const tables = Object.entries(stateTables)
     .map(([logicalName, rows]) => ({ logicalName, ...tableSize(rows, files) }))
     .filter((table) => table.rows)

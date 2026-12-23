@@ -319,7 +319,9 @@ export function buildPreflightReport({
   );
   const requirements = rows.map((row) => {
     const ids = [row.id, ...(dependents.get(row.id) ?? [])];
-    const inScope = matchers ? matchers.some(({ match }) => ids.some(match)) || scoped.has(row.surface) : true;
+    const inScope = matchers
+      ? matchers.some(({ match }) => ids.some((id) => match(id))) || scoped.has(row.surface)
+      : true;
     // An unreachable required local service, a refused state file and a Solution `root` that supplied nothing block in
     // every mode; a scenario or strict widens blocking to the rest.
     const required =

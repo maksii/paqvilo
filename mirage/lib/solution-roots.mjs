@@ -250,11 +250,11 @@ export function solutionWatchFilter({ sourceDir, roots = [], layers = [], exclud
     }
   }
   const sources = sourceDir ? spellings(sourceDir) : [];
-  const rootKeys = roots.flatMap(spellings);
+  const rootKeys = roots.flatMap((root) => spellings(root));
   // pcf.sources: a build output (or its project folder) where only code component files change the sources.
-  const controlKeys = controlTrees.flatMap(spellings);
+  const controlKeys = controlTrees.flatMap((tree) => spellings(tree));
   // Runtime output (state, caches) never triggers a source reload: a path, or a predicate such as stateOutputFilter().
-  const excluded = exclude.filter((item) => typeof item === 'string' && item).flatMap(spellings);
+  const excluded = exclude.filter((item) => typeof item === 'string' && item).flatMap((item) => spellings(item));
   const written = exclude.filter((item) => typeof item === 'function');
   const within = (full, dir) => full === dir || full.startsWith(dir + sep);
   const skipped = (full, base) => SKIPPED.test(full.slice(base.length));

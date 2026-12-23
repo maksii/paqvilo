@@ -4482,7 +4482,7 @@ async function startSimulator(options) {
         ...(cfg.importDiagnostics ?? []),
         ...permissionModel.diagnostics,
         ...diagnostics.list(),
-      ].map(withSeverity),
+      ].map((entry) => withSeverity(entry)),
       requests: [...requests],
     };
   };
@@ -5593,7 +5593,7 @@ async function startSimulator(options) {
       ...loaderFindings(solutionScan).filter((item) => !isImported(cfg, item)),
       ...packState.findings(),
       ...diagnostics.list(),
-    ].map(withSeverity);
+    ].map((entry) => withSeverity(entry));
   // The startup profile's persona (found once, at startup), else the configured visitor; all null when anonymous.
   let startupPersona = null;
   const defaultPersona = (cfg) => {
@@ -6572,7 +6572,9 @@ async function startSimulator(options) {
         roots: solutionRoots,
       };
       current.diagnostics.push(
-        ...withStepVerdicts(solutionMetadata.diagnostics, organizationHost.operations()).map(withSeverity),
+        ...withStepVerdicts(solutionMetadata.diagnostics, organizationHost.operations()).map((entry) =>
+          withSeverity(entry),
+        ),
       );
       const report = observedEvidence(evidence, current);
       return json(res, 200, {
@@ -12287,7 +12289,7 @@ async function startSimulator(options) {
     sourcesReadAt = Date.now();
     let scope = controlsOnly && (await reloadCodeComponentSources()) ? 'code-components' : null;
     // Sources that a configuration change replaced while they were read are read again, for what it selected.
-    while (!scope && !closing) {
+    /* NOSONAR: close() sets it while the sources are read */ while (!scope && !closing) {
       const loaded = await importReloadSources();
       if (portalOnly && (await reloadPortalContent(loaded))) scope = 'portal-content';
       else if (await reloadPortalAndSolutionSources(loaded)) scope = 'full';

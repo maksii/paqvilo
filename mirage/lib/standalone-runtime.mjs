@@ -408,11 +408,11 @@ function profileDefaultLocation({ setup, project }) {
     diagnostic: (entry) => sourceDiagnostic(entry),
   });
   // What this runtime noted, without the findings about its steps.
-  const notedDiagnostics = () => [...packState.findings(), ...diagnostics.list()].map(withSeverity);
+  const notedDiagnostics = () => [...packState.findings(), ...diagnostics.list()].map((entry) => withSeverity(entry));
   // The steps this runtime cannot run and what its sources failed to load, then its notes.
   const allDiagnostics = () => [
-    ...stepVerdicts(organizationHost.operations()).map(withSeverity),
-    ...loaderFindings(sources.scan).map(withSeverity),
+    ...stepVerdicts(organizationHost.operations()).map((entry) => withSeverity(entry)),
+    ...loaderFindings(sources.scan).map((entry) => withSeverity(entry)),
     ...notedDiagnostics(),
   ];
   const startupPresetStatus = () => {
@@ -734,7 +734,7 @@ function profileDefaultLocation({ setup, project }) {
         ...withStepVerdicts(sources.metadata.diagnostics, organizationHost.operations()),
         ...loaderFindings(sources.scan),
         ...notedDiagnostics(),
-      ].map(withSeverity),
+      ].map((entry) => withSeverity(entry)),
       presets,
     };
   };
@@ -1536,8 +1536,8 @@ function profileDefaultLocation({ setup, project }) {
       });
     };
     // Letting go of a locked file raises no file event, so what the watcher reported is asked for again.
-    reloadWatched = () =>
-      reload().catch((error) => {
+    reloadWatched = () => {
+      void reload().catch((error) => {
         // The same failure of a further attempt is one finding.
         if (failedReload?.finding.message !== error.message) {
           reloadRecovered();
@@ -1548,6 +1548,7 @@ function profileDefaultLocation({ setup, project }) {
         }
         if (!closing) void sourceRetry.failed(heldNow);
       });
+    };
     async function reloadSources() {
       sourcesReadAt = Date.now();
       const next = await readSources(uninstalledSources(store.state));

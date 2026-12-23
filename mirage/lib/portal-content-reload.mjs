@@ -22,8 +22,8 @@ export const isWithin = (file, folder) => liesWithin(spellings(file), spellings(
 export function onlyPortalPaths(changed, { sourceDir, pagesFiles = [], otherSources = [] }) {
   if (!changed.length) return false;
   const root = spellings(sourceDir),
-    pages = new Set(pagesFiles.flatMap(spellings)),
-    others = otherSources.flatMap(spellings);
+    pages = new Set(pagesFiles.flatMap((file) => spellings(file))),
+    others = otherSources.flatMap((file) => spellings(file));
   return changed.every((file) => {
     // A Solution that appears inside the portal folder adds a layer.
     if (/^(?:solution|customizations)\.xml$|\.zip$/i.test(path.basename(file))) return false;

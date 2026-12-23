@@ -96,10 +96,18 @@ function applicationInsights() {
     class {
       static identifier = identifier;
       identifier = identifier;
-      initialize() {}
-      processTelemetry() {}
-      setNextPlugin() {}
-      teardown() {}
+      initialize() {
+        /* nothing is sent */
+      }
+      processTelemetry() {
+        /* nothing is sent */
+      }
+      setNextPlugin() {
+        /* nothing is sent */
+      }
+      teardown() {
+        /* nothing is sent */
+      }
     };
   const validator = () => () => '';
   globalThis.Microsoft ??= {};
@@ -117,7 +125,9 @@ function applicationInsights() {
       create() {
         return null;
       }
-      fire() {}
+      fire() {
+        /* nothing is measured */
+      }
     },
     doPerf: (manager, source, run) => run(),
     SeverityLevel: { Verbose: 0, Information: 1, Warning: 2, Error: 3, Critical: 4 },

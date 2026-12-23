@@ -65,7 +65,7 @@ export async function bodyOf(req, limit) {
 export function integerParameter(query, name, { min, max, fallback }) {
   const text = query.get(name);
   if (text === null) return fallback;
-  const value = /^-?\d{1,9}$/.test(text) ? Number(text) : NaN;
+  const value = /^-?\d{1,9}$/.test(text) ? Number(text) : Number.NaN;
   if (!(value >= min && value <= max)) throw new AzureStorageError('OutOfRangeQueryParameterValue');
   return value;
 }

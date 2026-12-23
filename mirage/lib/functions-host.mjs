@@ -325,7 +325,7 @@ function filterPath(name) {
  * @param {Record<string, number>} [options.timers] function name to an interval in milliseconds; other timers run on request
  * @param {Record<string, string>} [options.filters] `topic/subscription` to the only `To` value the subscription receives
  * @param {string} [options.services] assembly with a static ConfigureLocalServices(IServiceCollection) method
- * @param {(context: object) => object} [options.createDispatcher] another broker in place of the in-process one. The
+ * @param {(context: object) => object | Promise<object>} [options.createDispatcher] another broker in place of the in-process one. The
  *   project's own ServiceBusClient registrations are left alone, unless the broker names a `connectionString` for them.
  * @param {Function} [options.prepareHook] test seam: supplies the compiled startup hook
  * @param {Function} [options.startWorker] test seam: starts the worker process
@@ -426,7 +426,12 @@ export async function startFunctionsHost({
   // The startup hook's ServiceBusClient.
   const posts = {
     [`/${access}/send`]: async (entity, body) =>
-      JSON.stringify(await dispatcher.send(entity, lengthPrefixed(body).map(decodeAmqpMessage))),
+      JSON.stringify(
+        await dispatcher.send(
+          entity,
+          lengthPrefixed(body).map((bytes) => decodeAmqpMessage(bytes)),
+        ),
+      ),
     [`/${access}/cancel`]: async (entity, body) => {
       await dispatcher.cancel(entity, JSON.parse(body.toString('utf8')));
       return '[]';

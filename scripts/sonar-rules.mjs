@@ -39,6 +39,9 @@ const UNICORN_RULES = [
   'prefer-array-some', // S7754
   'prefer-code-point', // S7758
   'no-object-as-default-parameter', // S7737
+  'prefer-class-fields', // S7757
+  'prefer-math-trunc', // S7767
+  'prefer-structured-clone', // S7784
 ];
 
 /** The SonarJS key (S<number>) of a sonarjs rule, from its documentation link; undefined for other plugins. */
@@ -152,6 +155,8 @@ function lintOptions(cwd, profile) {
     main: () => ({
       ...sonarjsRules('Main', false),
       ...Object.fromEntries(UNICORN_RULES.map((rule) => [`unicorn/${rule}`, 'error'])),
+      'unicorn/prefer-export-from': ['error', { checkUsedVariables: false }], // S7763
+      'unicorn/prefer-number-properties': ['error', { checkInfinity: false, checkNaN: true }], // S7773
       // S7721 reports function declarations and expressions only: the server left every arrow function alone.
       'unicorn/consistent-function-scoping': ['error', { checkArrowFunctions: false }],
       'max-params': ['error', 7], // S107
@@ -168,6 +173,7 @@ function lintOptions(cwd, profile) {
     typed: () => ({
       ...sonarjsRules('Main', true),
       '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/await-thenable': 'error', // S4123
       '@typescript-eslint/prefer-optional-chain': 'error',
       '@typescript-eslint/prefer-string-starts-ends-with': 'error', // S6557
     }),

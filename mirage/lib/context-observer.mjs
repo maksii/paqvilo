@@ -37,7 +37,7 @@ function portalOrigin(origin) {
 }
 
 function listOf(name, value, valid, what) {
-  if (!Array.isArray(value) || !value.every(valid))
+  if (!Array.isArray(value) || !value.every((item) => valid(item)))
     throw new TypeError(`${CALL}: ${name} must be an array of ${what}.`);
   return [...value];
 }

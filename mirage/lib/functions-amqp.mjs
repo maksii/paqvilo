@@ -76,7 +76,7 @@ const encoders = {
   described: ({ descriptor, value }) => Buffer.concat([Buffer.from([0]), encodeValue(descriptor), encodeValue(value)]),
 };
 function encodeValue(item) {
-  if (!item || item.value === null || item.value === undefined) return encoders.null();
+  if (item?.value == null) return encoders.null();
   return encoders[item.type](item.value);
 }
 

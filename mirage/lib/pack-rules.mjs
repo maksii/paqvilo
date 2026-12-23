@@ -15,11 +15,13 @@ const sorted = (value) => {
   return Object.fromEntries(keys.map((key) => [key, sorted(value[key])]));
 };
 // A short digest of JSON content that ignores the key order.
-const contentDigest = (value) =>
-  createHash('sha256')
-    .update(JSON.stringify(sorted(JSON.parse(JSON.stringify(value)))))
+const contentDigest = (value) => {
+  const json = JSON.stringify(value);
+  return createHash('sha256')
+    .update(JSON.stringify(sorted(JSON.parse(json))))
     .digest('hex')
     .slice(0, 12);
+};
 // Switching a rule on or off is a local choice, not an edit of the rule.
 const ruleDigest = ({ enabled: _enabled, ...rule }) => contentDigest(rule);
 const isOn = (rule) => rule.enabled !== false;

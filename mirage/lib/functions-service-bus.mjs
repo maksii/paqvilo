@@ -244,7 +244,7 @@ export async function connectRuntimeServiceBus({ connectionString, failed = () =
   }
   async function receive(consumer) {
     const { link, running, concurrency, maxMessages } = consumer;
-    while (!closing) {
+    /* NOSONAR: close() sets it while the loop waits */ while (!closing) {
       if (running.size >= concurrency) {
         await Promise.race(running);
         continue;

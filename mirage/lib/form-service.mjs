@@ -1772,7 +1772,7 @@ function onSaveDate(field, name, value, definition) {
   const dateOnly = isDateOnlyField(dateTimeBehavior(field) ? field : (definition ?? field));
   const text = String(value).trim();
   const day = /^(\d{4}-\d{2}-\d{2})(?=$|[T ])/.exec(text)?.[1];
-  let ms = parseDateValue(value)?.ms ?? NaN;
+  let ms = parseDateValue(value)?.ms ?? Number.NaN;
   if (Number.isNaN(ms) && (!day || parseDateValue(day))) {
     const local = text.replace(WRITTEN_OFFSET, '').replace(WRITTEN_ZONE, '');
     ms = Date.parse(local === text || dateOnly ? `${local} UTC` : text);

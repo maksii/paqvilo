@@ -1367,6 +1367,9 @@ export function createExternalSignIn({
   }
   async function register(provider, external, { invitation = null, invitationCode = null, mapEmail = false } = {}) {
     requireUnusedEmail(provider, external);
+    const origin = invitation ? 'invitation' : 'registration';
+    // The transaction reads the invitation again, and refuses another one under the same code.
+    const redeemed = invitation ? { invitationId: invitation.id } : {};
     let settled = null;
     let contactId;
     let externalIdentityId;
@@ -1377,18 +1380,11 @@ export function createExternalSignIn({
       if (invitation) invitation = currentInvitation(invitationCode, invitation);
       requireUnusedEmail(provider, external);
       contactId = await createContactRow(provider, external.c ?? {}, userinfoOf(provider, external));
-      externalIdentityId = await createIdentityRow(
-        provider,
-        external.s,
-        contactId,
-        invitation ? 'invitation' : 'registration',
-        invitation ? { invitationId: invitation.id } : {},
-      );
+      externalIdentityId = await createIdentityRow(provider, external.s, contactId, origin, redeemed);
       if (invitation) await applyInvitation(invitation, contactId, external.s);
     });
     if (settled) return finishLogin(provider, external, settled);
     if (invitation) await startRedemptionWorkflow(invitation, contactId);
-    const origin = invitation ? 'invitation' : 'registration';
     record(
       'registration',
       'contact',
@@ -1397,7 +1393,7 @@ export function createExternalSignIn({
         provider: provider.id,
         username: external.s,
         origin,
-        ...(invitation ? { invitationId: invitation.id } : {}),
+        ...redeemed,
       },
       contactId,
     );

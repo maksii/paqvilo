@@ -308,7 +308,7 @@ function encodeBusMessage(message) {
       described(CODE.properties, propertyList(message)),
       described(CODE.applicationProperties, message.properties ?? {}),
       described(CODE.data, dataOf(message)),
-    ].map(encode),
+    ].map((section) => encode(section)),
   );
 }
 

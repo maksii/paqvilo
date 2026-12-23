@@ -28,15 +28,18 @@ const MAX_CONNECTIONS = 512;
 const MIN_HEARTBEAT_MS = 500;
 const LINGER_MS = 2000; // how long a peer may keep its own side open once this side has ended
 
+// Delivery counts and transfer ids are serial numbers that wrap at 32 bits, so their difference is a signed 32-bit number.
+const signed32 = (value) => Int32Array.of(value)[0];
+
 export const ACCEPTED = described(CODE.accepted, []);
 const rejected = (error) => described(CODE.rejected, [errorValue(error)]);
 
 /** A link on which the peer sends: every complete delivery goes to handlers.receive(payload, format), in order. */
 class IncomingLink {
+  partial = null;
+  work = Promise.resolve();
   constructor(session, fields, handlers) {
     Object.assign(this, { session, handle: fields.handle, handlers, received: 0, granted: 0, open: 0 });
-    this.partial = null;
-    this.work = Promise.resolve();
   }
   grant() {
     if (this.granted - this.received > LINK_CREDIT / 2) return;
@@ -99,7 +102,7 @@ class OutgoingLink {
   }
   async onFlow([, , , , , deliveryCount, linkCredit, , drain, echo]) {
     if (linkCredit == null) return;
-    this.credit = Math.max(0, ((deliveryCount ?? 0) + linkCredit - this.sent) | 0);
+    this.credit = Math.max(0, signed32((deliveryCount ?? 0) + linkCredit - this.sent));
     await this.handlers.credit?.(drain === true);
     if (this.ended) return;
     if (drain) {
@@ -241,7 +244,7 @@ class Session {
   }
   onFlow(fields) {
     // Transfer ids are serial numbers of 32 bits, so only their difference is signed; a window may be 2^32 - 1.
-    this.remoteWindow = (((fields[0] ?? 0) - this.nextOutgoing) | 0) + (fields[1] ?? 0);
+    this.remoteWindow = signed32((fields[0] ?? 0) - this.nextOutgoing) + (fields[1] ?? 0);
     this.release();
     if (fields[4] != null) return this.links.get(fields[4])?.onFlow?.(fields);
     if (fields[9]) this.flow();

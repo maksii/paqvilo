@@ -561,7 +561,7 @@ function rebasePluginRow(store, merge, { table, key, keyOf, remove }) {
  * did) with `committed` and `pending`: only a fork of it (StateTracker.fork) or a copy may be changed.
  */
 function rebaseAfterCallbacks(store, ...states) {
-  const [base, pending, committed] = states.map(untracked),
+  const [base, pending, committed] = states.map((state) => untracked(state)),
     merged = { ...committed, tables: { ...committed.tables } };
   // Two creates may initialize the same empty file map. Identical settings edits can instead be two
   // allocations of the same sequence number, so never coalesce settings.
@@ -2122,6 +2122,7 @@ export class DataStore {
   // Tables whose rows changed in memory only (transact `derivedTables`): the file still has other rows at their positions.
   #unsavedTables = new Set();
   #compaction = null;
+  /** @type {Promise<void> | null} */
   #compacting = null;
   #compactionTimer = null;
   #compactionDeferred = false;
@@ -3502,7 +3503,7 @@ export class DataStore {
   }
   /** `state`, which began on the frame's base, with what was committed since. */
   #rebased(frame, state) {
-    const [base, pending, committed] = [frame.base, state, this._state].map(untracked);
+    const [base, pending, committed] = [frame.base, state, this._state].map((value) => untracked(value));
     // Where only services committed, everything else is still what the transaction began on.
     const rest =
       frame.recordCommits === this.#recordCommits

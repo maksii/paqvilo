@@ -904,7 +904,7 @@ async function principalAccessReply(s, target, principal) {
     context: s,
   });
   // The data contract writes a flags value as space-separated names.
-  const value = rights.split(', ').join(' ');
+  const value = rights.replaceAll(', ', ' ');
   return reply('RetrievePrincipalAccess', new Map([['AccessRights', { type: 'AccessRights', value }]]), NS.g);
 }
 
@@ -929,7 +929,7 @@ async function shareReply(s, name, p) {
     const mask = kidText(access, NS.g, 'AccessMask');
     body.PrincipalAccess = {
       Principal: principal && !isNilNode(principal) ? link(decodeReference(principal), 'Principal') : null,
-      AccessMask: mask && mask !== 'None' ? mask.split(/\s+/).join(',') : null,
+      AccessMask: mask && mask !== 'None' ? mask.replaceAll(/\s+/g, ',') : null,
     };
   }
   await s.share(name, body, s);
@@ -1663,7 +1663,7 @@ function sdkOnlyResults(s, name, params, body) {
   const items = body.PrincipalAccesses.map(({ AccessMask, Principal }) => {
     const logicalName = primaryTable(s.api, Principal['@odata.type'].split('.').pop());
     const principal = { type: 'EntityReference', logicalName, id: Principal.ownerid };
-    return `<g:PrincipalAccess>${plain('g:AccessMask', AccessMask.split(', ').join(' '))}${encodeValue('g:Principal', principal)}</g:PrincipalAccess>`;
+    return `<g:PrincipalAccess>${plain('g:AccessMask', AccessMask.replaceAll(', ', ' '))}${encodeValue('g:Principal', principal)}</g:PrincipalAccess>`;
   });
   const list = `<b:value i:type="g:ArrayOfPrincipalAccess">${items.join('')}</b:value>`;
   return new Map([['PrincipalAccesses', { rawValueXml: kvp('PrincipalAccesses', list) }]]);

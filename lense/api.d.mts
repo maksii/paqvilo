@@ -2,7 +2,7 @@
 // and the accepted option names.
 
 /** A JSON-like document whose fields depend on your configuration and sources. */
-export type JsonObject = Record<string, any>;
+type JsonObject = Record<string, any>;
 type Environment = Record<string, string | undefined>;
 
 /** The command-line options that select from a catalogue, under their command-line names. */
@@ -116,5 +116,5 @@ export const analysisCapabilities: readonly {
   execution: 'not-performed';
 }[];
 
-// Keeps the helper types above private to this file.
-export {};
+// An export list keeps the helper types above private to this file.
+export type { JsonObject };

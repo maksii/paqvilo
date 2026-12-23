@@ -97,7 +97,7 @@ export function entityJson(table, row, { select, metadata }) {
 function ticks(text) {
   const [match, base, fraction = '', zone] =
     /^(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?)(?:\.(\d{1,7}))?(Z|[+-]\d\d:\d\d)?$/.exec(text) ?? [];
-  const ms = match ? Date.parse(base + (zone ?? 'Z')) : NaN;
+  const ms = match ? Date.parse(base + (zone ?? 'Z')) : Number.NaN;
   return Number.isNaN(ms) ? null : BigInt(ms) * 10_000n + BigInt(fraction.padEnd(7, '0'));
 }
 // Comparable forms: values of different kinds never compare as equal or ordered; numbers of any width do.

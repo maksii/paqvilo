@@ -260,7 +260,9 @@ class PartView {
         },
       });
   }
-  sync() {}
+  sync() {
+    /* its accessors read the value of the moment, so nothing is adopted */
+  }
   /** True while a member still depends on the waiting transaction. */
   shares(name) {
     const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
