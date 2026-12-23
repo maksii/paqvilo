@@ -41,6 +41,7 @@ import {
   selectionFailure,
   skippedByCondition,
   skippedByParent,
+  skippedWithoutItems,
   startsWithFailure,
   triggerFailureText,
   unknownFunctionFailure,
@@ -2014,7 +2015,7 @@ function flowIdentity(definition, context, store, correlationId) {
     environmentName: store?.state?.dataverse?.environmentId ?? 'local',
     trigger: Object.keys(definition?.triggers ?? {})[0] ?? null,
     scopes,
-    // Action result -> its start and end time; result of a Foreach -> the action results of each of its turns.
+    // Action result -> its start and end time; result of a Foreach or an Until -> the action results of each of its turns.
     timings: reportsResults ? new WeakMap() : null,
     turns: reportsResults ? new WeakMap() : null,
   };
@@ -2071,28 +2072,50 @@ function reported(action, entry) {
 // { name, outputs?, startTime, endTime, clientTrackingId, code, status, error? }. clientTrackingId is the run's id
 // (workflow().run.name). reported() gives the code, the error and the outputs. Inputs are not kept locally, and a secureData
 // action reports no outputs.
-// result(loop) of a Foreach: { name, outputs } for each action directly in it, where outputs are the results of that action in
-// the order of the turns (recorded 2026-12-22 for one turn). A loop that took no turn and an Until are not recorded and refused.
+// result(loop), recorded 2026-12-23 in two runs. A Foreach answers one group for each action directly in it, whose outputs are
+// the results of that action in the order of the turns. An Until answers the results of its last turn. A loop that took no turn
+// answers its skipped actions as a scope does.
 function evaluateScopeResult(name, state) {
   const flow = state.flow,
     scope = typeof name === 'string' && !unsafe(name) ? flow?.scopes.get(name) : null;
   if (!scope) fail('result() requires the name of a scope action of this flow.', 400, 'LocalFlowExpression');
-  if (scope.type === 'Until') fail('result() of an Until action is not approximated locally.');
   if (!hasResult(state.results, name) || ['Running', 'Waiting'].includes(state.results[name].status))
     fail('result() requires a completed scope.', 400, 'LocalFlowExpression');
-  const actions = Object.entries(scope.actions ?? {});
-  if (scope.type === 'Scope')
-    return actions
-      .filter(([child]) => hasResult(state.results, child))
-      .map(([child, action]) => actionResult(child, action, state.results, flow));
-  const turns = flow.turns.get(state.results[name]);
-  if (!turns?.length) fail('result() of a Foreach action that took no turn is not approximated locally.');
-  return actions.map(([child, action]) => ({
-    name: child,
-    outputs: turns
-      .filter((results) => own(results, child))
-      .map((results) => actionResult(child, action, results, flow)),
-  }));
+  const actions = Object.entries(scope.actions ?? {}),
+    turns = flow.turns.get(state.results[name]) ?? [];
+  if (scope.type === 'Foreach' && turns.length)
+    return actions.map(([child, action]) =>
+      turnsResult(
+        child,
+        turns.filter((results) => own(results, child)).map((results) => actionResult(child, action, results, flow)),
+        flow,
+      ),
+    );
+  const last = turns.at(-1) ?? state.results;
+  return actions
+    .filter(([child]) => hasResult(last, child))
+    .map(([child, action]) => {
+      const { clientTrackingId, ...entry } = actionResult(child, action, last, flow);
+      return turns.length ? { ...entry, repetitionCount: turns.length } : { ...entry, clientTrackingId };
+    });
+}
+// The results of one action in the turns of a Foreach.
+function turnsResult(name, outputs, flow) {
+  const statuses = outputs.map(({ status }) => status),
+    skipped = statuses.every((status) => status === 'Skipped'),
+    failed = statuses.some((status) => ['Failed', 'TimedOut'].includes(status)),
+    times = (key) => outputs.map((entry) => entry[key]).toSorted((a, b) => Number(a > b) - Number(a < b));
+  return {
+    name,
+    outputs,
+    startTime: times('startTime')[0] ?? null,
+    endTime: times('endTime').at(-1) ?? null,
+    clientTrackingId: flow.runId,
+    ...(skipped
+      ? { code: 'ActionSkipped', status: 'Skipped', error: clone(outputs[0]?.error ?? null) }
+      : { code: 'NotSpecified', status: failed ? 'Failed' : 'Succeeded' }),
+    repetitionCount: outputs.length,
+  };
 }
 // One action result as result() reports it, read from the results of its scope or of one turn of its loop.
 function actionResult(name, action, results, flow) {
@@ -2352,10 +2375,12 @@ function* executeForeachAction({
   run,
   iteration,
   markFailed,
+  skipAll,
 }) {
   const values = resolve(action.foreach);
   if (!Array.isArray(values)) throw controlResultFailure('Foreach', name, action.foreach, values);
   if (values.length > maxIterations) fail('Foreach requires an array within the iteration limit.');
+  if (!values.length) skipAll();
   const degree =
     frame.loops.length || String(action.operationOptions ?? '').includes('Sequential')
       ? 1
@@ -2812,7 +2837,12 @@ export function executeFlowDefinition({
     turns,
   }) => {
     const answer = outputs === undefined ? { status } : { status, outputs },
-      result = { ...answer, ...actionError(called, error, failure) };
+      result = {
+        ...answer,
+        // Recorded for a succeeded loop only.
+        ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
+        ...actionError(called, error, failure),
+      };
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);
     trace(key, action, status, error, span);
@@ -2902,7 +2932,7 @@ export function executeFlowDefinition({
       error,
       failure = null,
       called = false;
-    // The action results of each turn of a Foreach, by its index, for result().
+    // The action results of each turn of a Foreach or an Until, by its index, for result().
     const turns = [];
     // One failure rule for every provider-backed action (connector, Http, child flow, pack action): an answer of 400 or above
     // fails the action with ActionFailed and keeps { statusCode, headers, body } as its outputs. Thrown provider errors and an
@@ -2920,6 +2950,11 @@ export function executeFlowDefinition({
       indexes: value === undefined ? { ...frame.indexes, [name]: i } : frame.indexes,
       results: Object.create(frame.results),
     });
+    const keptTurn = (i, value) => {
+      const turn = iteration(i, value);
+      turns[i] = turn.results;
+      return turn;
+    };
     try {
       if (override?.mode === 'disabled') {
         status = 'Skipped';
@@ -3008,14 +3043,11 @@ export function executeFlowDefinition({
               capture,
               each,
               run,
-              iteration: (i, value) => {
-                const turn = iteration(i, value);
-                turns[i] = turn.results;
-                return turn;
-              },
+              iteration: keptTurn,
               markFailed: () => {
                 status = 'Failed';
               },
+              skipAll: () => skipInside(action, key, frame, skippedWithoutItems),
             });
             break;
           case 'Switch': {
@@ -3118,7 +3150,7 @@ export function executeFlowDefinition({
               action,
               span,
               key,
-              iteration,
+              iteration: keptTurn,
               run,
               stopped,
               condition: test,

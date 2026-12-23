@@ -621,6 +621,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `result('Scope')` has the codes of Power Automate: `NotFound` instead of `ActionFailed` for a call that answered 404, and no
   `error` for it; read the status from `outputs`. Skipped actions have an `error` and no `outputs`, so filter on `status`, not on
   the presence of `error`.
+- The actions of an Apply to each without items are now `Skipped`; `outputs()` and `actions()` of them no longer fail.
 - A `ParseJson` that does not match its schema has the details in `outputs('...')?['errors']`, not in its error message.
 - Expressions match property names in any letter case, and `addProperty` fails for a name that exists in another case.
   Check flows that relied on the difference.
@@ -1007,7 +1008,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   waits for a service. A file action or a Dataverse action in a flow no longer stops the run for good, and an OAuth
   token that a flow run refreshed stays when the run fails.
 - Child flows with an HTTP Request trigger run, and a child's answer names its content type. That trigger accepts secured
-  outputs, `result()` reads an Apply to each, and an `Http` action keeps the header spelling of the server.
+  outputs, `result()` reads Apply to each and Do until loops, and an `Http` action keeps the header spelling of the server.
 - An unknown function fails only the action that calls it, also in a condition or a loop, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
 - Conditions take one or more operands and compare with `null`. An `outbox` connection records Teams and mail actions
   without a pack. Preflight lists the grants each flow needs, and `flowIdentities` can run a flow as a local user.

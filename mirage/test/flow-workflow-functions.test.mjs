@@ -294,7 +294,7 @@ test('result() answers the direct children of a completed Scope for a Catch scop
   );
   assert.match(run.actions.Message.outputs, /Division by zero/);
 });
-test('result() refuses an unknown or unfinished scope, an Until and a loop without a turn', () => {
+test('result() refuses an unknown or unfinished scope', () => {
   const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
   const run = (actions) =>
     executeFlowDefinition({ definition: button(actions), input: {}, store, context: { background: true } });
@@ -311,22 +311,9 @@ test('result() refuses an unknown or unfinished scope, an Until and a loop witho
     After: { type: 'Compose', runAfter: { Try: ['Failed'] }, inputs: 'caught' },
   }).actions;
   assert.equal(inner.Self.error.code, 'InvalidTemplate');
-  const each = { Each: { type: 'Compose', inputs: 1 } };
-  for (const [Loop, reason] of [
-    [{ type: 'Until', expression: '@true', limit: { count: 1 }, actions: each }, /Until action is not approximated/],
-    [{ type: 'Foreach', foreach: "@json('[]')", actions: each }, /took no turn is not approximated/],
-  ]) {
-    const { Read } = run({
-      Loop,
-      Read: { type: 'Compose', runAfter: { Loop: ['Succeeded'] }, inputs: "@result('Loop')" },
-      After: { type: 'Compose', runAfter: { Read: ['Failed'] }, inputs: 'caught' },
-    }).actions;
-    assert.equal(Read.error.code, 'LocalFlowUnsupported');
-    assert.match(Read.error.message, reason);
-  }
 });
 
-// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#loop, answered one entry for each action directly in the loop, whose outputs hold the result of that action in the one turn it took. The order of several turns, the nested loop and the skipped action follow that shape and are not recorded.
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#loop, answered one entry for each action directly in the loop, whose outputs hold the result of that action in the one turn it took. The other members of an entry and the order of several turns were recorded on hosted flows, 2026-12-23, two runs (flow-result-loops.test.mjs); the nested loop follows that shape.
 test('result() of a Foreach lists the turns of each action directly in it', () => {
   const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
   const loops = (runtimeConfiguration) =>
@@ -356,8 +343,13 @@ test('result() of a Foreach lists the turns of each action directly in it', () =
   for (const settings of [undefined, { concurrency: { repetitions: 3 } }]) {
     const all = loops(settings);
     assert.deepEqual(
-      all.map((entry) => [Object.keys(entry).join(), entry.name]),
-      ['Divide', 'Next', 'Inner', 'Names'].map((name) => ['name,outputs', name]),
+      all.map(({ name, code, status, repetitionCount }) => [name, code, status, repetitionCount]),
+      [
+        ['Divide', 'NotSpecified', 'Failed', 3],
+        ['Next', 'NotSpecified', 'Succeeded', 3],
+        ['Inner', 'NotSpecified', 'Succeeded', 3],
+        ['Names', 'NotSpecified', 'Succeeded', 3],
+      ],
     );
     const [divide, next, , names] = all.map((entry) => entry.outputs);
     assert.deepEqual(

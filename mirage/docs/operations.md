@@ -543,9 +543,15 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   `secureData` outputs action has no `outputs`. A tracked run keeps the times on its volatile tape, so a resume reports the
   first run's times. An unknown or unfinished scope fails the expression.
 
-- **`result(loop)`** of a completed `Foreach` answers `{ name, outputs }` for each action directly in it; `outputs` lists the
-  results of that action, one per turn in the order of the items, each with the fields above. The shape is recorded for a loop
-  of one turn. A loop without a turn and an `Until` are not recorded and refused (`LocalFlowUnsupported`).
+- **`result(loop)`** (recorded 2026-12-23).
+  - A `Foreach` answers one entry for each action directly in it: `name`, `outputs`, `startTime`, `endTime`,
+    `clientTrackingId`, `code`, `status` and `repetitionCount`. `outputs` lists the results of that action, one per turn in the
+    order of the items. The code is `NotSpecified` and the status `Failed` when one turn failed, or `ActionSkipped` with an `error`
+    when every turn was skipped.
+  - An `Until` answers the results of its last turn, each with `repetitionCount` and without `clientTrackingId`.
+    `actions('<until>')?['iterationCount']` is the number of turns.
+  - A `Foreach` without items succeeds and answers its actions as skipped entries without `outputs`. A skipped loop answers them
+    as a skipped scope does.
 - **Syntax.** Interpolation keeps literal `@@{...}` escapes and exact numeric digits ([expression
   syntax](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-schema#expressions)). Omitted
   arguments, including a trailing comma, are rejected; commas inside quoted strings and zero-argument calls are valid.

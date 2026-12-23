@@ -57,6 +57,11 @@ export const skippedByParent = (action, parent, status, code) => ({
   code: 'ActionDependencyFailed',
   message: `The execution of template action '${action}' is skipped: dependant action '${parent}' completed with status '${status}' and code '${code}'.`,
 });
+/** The error of an action in a Foreach that has no items. */
+export const skippedWithoutItems = (action) => ({
+  code: 'ActionConditionFailed',
+  message: `The execution of template action '${action}' is skipped: there are no items to repeat.`,
+});
 /** A Select or a Table whose `from` is no array. */
 export const fromFailure = (kind, value) =>
   new DataError(
