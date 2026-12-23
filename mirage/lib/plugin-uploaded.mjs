@@ -107,7 +107,11 @@ function packageDependencies(packageContent, assemblyName) {
   const folder = path.posix.dirname(own.path);
   return entries
     .filter((entry) => entry !== own && path.posix.dirname(entry.path) === folder)
-    .map((entry) => ({ name: path.posix.basename(entry.path).replace(/\.dll$/i, '.dll'), bytes: entry.bytes }))
+    .map((entry) => ({
+      name: path.posix.basename(entry.path).replace(/\.dll$/i, '.dll'),
+      bytes: entry.bytes,
+      anyVersion: true,
+    }))
     .filter((entry) => !PLATFORM_ASSEMBLIES.has(entry.name.toLowerCase()));
 }
 

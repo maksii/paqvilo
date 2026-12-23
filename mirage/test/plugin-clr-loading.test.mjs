@@ -82,10 +82,14 @@ async function otherVersion(root, signed, name, value, source) {
 
 /**
  * Runs Contoso.Probe of `assembly` (another type or kind with `item`) as uploaded content, in a package with `packaged`
- * when given: its traces and diagnostics (`notes` gets those of a run that fails).
+ * when given (files, or { file, as } for another name below lib/net462): its traces and diagnostics (`notes` gets those of
+ * a run that fails).
  */
 async function runUploaded(root, assembly, { packaged, item, notes = [], ...uploads } = {}) {
-  const read = async (file) => ({ name: 'lib/net462/' + path.basename(file), data: await fs.readFile(file) });
+  const read = async (entry) => {
+    const { file, as = path.basename(file) } = typeof entry === 'string' ? { file: entry } : entry;
+    return { name: 'lib/net462/' + as, data: await fs.readFile(file) };
+  };
   const rows = {
     pluginassembly: [
       {
@@ -137,8 +141,101 @@ const descriptor = (root, overrides = {}) => ({
   ...overrides,
 });
 
+// @test-kind observation: recorded on a hosted environment (2026-12-23, two runs; the subfolder case one run): the sandbox takes the file <assembly name>.dll beside the plug-in, whatever version it has
 test(
-  'a packaged assembly built against an older version of another one binds the packaged version, never an older one',
+  'a reference binds the file of its name in the package, in any version, and no file of another name or folder',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await folder(t),
+      keyFile = strongNameKey(path.join(root, 'ctso.snk')),
+      [older, newer] = ['1.0.0.0', '2.0.0.0'];
+    // Two middle assemblies, one built against each version; the plug-in calls both and catches what each call throws.
+    const packageOf = async (signing, key) => {
+      const helper = (value) =>
+        build(
+          root,
+          'Ctso.Helper',
+          `${version(value)}namespace Ctso { public static class Helper { public static string Version() { return typeof(Helper).Assembly.GetName().Version.ToString(); } } }`,
+          { into: `${signing}/${value}`, ...key },
+        );
+      const helpers = { [older]: await helper(older), [newer]: await helper(newer) };
+      const middle = (name, value) =>
+        build(
+          root,
+          `Ctso.${name}`,
+          `namespace Ctso { public static class ${name} { public static string Helper() { return Ctso.Helper.Version(); } } }`,
+          { into: signing, ...key, references: [helpers[value]] },
+        );
+      const middles = [await middle('MidOld', older), await middle('MidNew', newer)];
+      const assembly = await build(
+        root,
+        'Contoso.Plugins',
+        plugin(
+          'foreach (var call in new Func<string>[] { Ctso.MidOld.Helper, Ctso.MidNew.Helper }) try { trace.Trace(call()); } catch (System.IO.FileNotFoundException) { trace.Trace("not found"); }',
+        ),
+        { into: signing, references: [clrSdk(), ...middles] },
+      );
+      return { helpers, middles, assembly };
+    };
+    const signed = await packageOf('signed', { keyFile }),
+      unsigned = await packageOf('unsigned', {});
+    const beside = (value) => ({ value, as: 'Ctso.Helper.dll' });
+    for (const [build, files, expected] of [
+      [signed, [beside(newer)], newer],
+      [signed, [beside(older)], older],
+      [signed, [beside(older), { value: newer, as: 'Ctso.Helper.v2.dll' }], older],
+      [signed, [beside(newer), { value: older, as: 'Ctso.Helper.v1.dll' }], newer],
+      [signed, [beside(newer), { value: older, as: 'v1/Ctso.Helper.dll' }], newer],
+      [unsigned, [beside(newer)], newer],
+      [unsigned, [beside(older)], older],
+      [signed, [{ value: newer, as: 'Ctso.Helper.v2.dll' }], 'not found'],
+      [signed, [{ value: newer, as: 'v2/Ctso.Helper.dll' }], 'not found'],
+      [signed, [], 'not found'],
+    ]) {
+      const packaged = [...build.middles, ...files.map(({ value, as }) => ({ file: build.helpers[value], as }))];
+      const { traces } = await runUploaded(root, build.assembly, { packaged });
+      assert.deepEqual(traces, [expected, expected], JSON.stringify(files));
+    }
+    const trusted = descriptor(root, {
+      assembly: 'signed/Contoso.Plugins.dll',
+      dependencies: ['signed/Ctso.MidOld.dll', 'signed/Ctso.MidNew.dll', `signed/${older}/Ctso.Helper.dll`],
+    });
+    assert.deepEqual(tracesOf(await prepareClrRuntime(trusted)), [older, older], 'a trusted descriptor binds alike');
+  },
+);
+
+// @test-kind observation: recorded on a hosted environment (2026-12-23, two runs): status, code and text of a dependency that is not found; a second call fails the same way
+test(
+  'a dependency the package does not have fails the plug-in with the recorded fault',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await folder(t);
+    const keyFile = strongNameKey(path.join(root, 'ctso.snk'));
+    const helper = await build(
+      root,
+      'Ctso.Helper',
+      `${version('2.0.0.0')}namespace Ctso { public static class Helper { public static string Version() { return "2"; } } }`,
+      { keyFile },
+    );
+    const assembly = await build(root, 'Contoso.Plugins', plugin('trace.Trace(Ctso.Helper.Version());'), {
+      references: [clrSdk(), helper],
+    });
+    const token = inspectAssembly(await fs.readFile(helper)).publicKeyToken;
+    for (let call = 0; call < 2; call++)
+      await assert.rejects(runUploaded(root, assembly, { packaged: [] }), (error) => {
+        assert.deepEqual([error.status, error.details.innerCode], [400, '0x80040224']);
+        assert.equal(
+          error.message,
+          `Could not load file or assembly 'Ctso.Helper, Version=2.0.0.0, Culture=neutral, PublicKeyToken=${token}' or one of its dependencies. The system cannot find the file specified.`,
+        );
+        assert.equal(error.details.sourceException.type, 'System.IO.FileNotFoundException');
+        return true;
+      });
+  },
+);
+
+test(
+  'a plug-in that embeds the newer version it was built against gets that copy, not the older file of the package',
   { skip: CLR_SKIP },
   async (t) => {
     const root = await folder(t),
@@ -151,29 +248,17 @@ test(
         { into: value, keyFile },
       );
     const [older, newer] = [await helper('1.0.0.0'), await helper('2.0.0.0')];
-    // The library is the middle assembly a NuGet package brings: its reference is not the developer's to change.
-    const libraryOf = (reference, into) =>
-      build(
-        root,
-        'Ctso.Library',
-        'namespace Ctso { public static class Library { public static string Helper() { return Ctso.Helper.Version(); } } }',
-        { into, keyFile, references: [reference] },
-      );
-    const pluginOf = (library, into) =>
-      build(root, 'Contoso.Plugins', plugin('trace.Trace(Ctso.Library.Helper());'), {
-        into,
-        references: [clrSdk(), library],
-      });
-
-    const library = await libraryOf(older, 'built-older');
-    const run = await runUploaded(root, await pluginOf(library, 'built-older'), { packaged: [library, newer] });
-    assert.deepEqual(run.traces, ['2.0.0.0']);
-
-    const demanding = await libraryOf(newer, 'built-newer');
-    await assert.rejects(
-      async () => runUploaded(root, await pluginOf(demanding, 'built-newer'), { packaged: [demanding, older] }),
-      /Could not load file or assembly 'Ctso\.Helper, Version=2\.0\.0\.0/,
+    const embedded = (await fs.readFile(newer)).toString('base64');
+    const assembly = await build(
+      root,
+      'Contoso.Plugins',
+      plugin(`
+  AppDomain.CurrentDomain.AssemblyResolve += (sender, request) => new System.Reflection.AssemblyName(request.Name).Name == "Ctso.Helper" ? System.Reflection.Assembly.Load(Convert.FromBase64String("${embedded}")) : null;
+  trace.Trace(Use.Helper());`) +
+        ' namespace Contoso { static class Use { public static string Helper() { return Ctso.Helper.Version(); } } }',
+      { references: [clrSdk(), newer] },
     );
+    assert.deepEqual((await runUploaded(root, assembly, { packaged: [older] })).traces, ['2.0.0.0']);
   },
 );
 
@@ -284,7 +369,7 @@ namespace Contoso {
 
 test(
   'a text that is no assembly name, or no file name, is not found, and a handler of the plug-in can answer it',
-  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'the host adds its own handler on .NET Framework only') },
+  { skip: CLR_SKIP },
   async (t) => {
     const root = await folder(t);
     // A C# type name is a usual mistake, and a plug-in can name its resources as it likes.
@@ -489,7 +574,8 @@ test('a System.Net.Http in the package does not replace the checked HTTP client'
       ),
       { into: path.basename(path.dirname(reference)), references: [clrSdk(), reference] },
     );
-    const { notes, traces } = await runUploaded(root, assembly, { packaged: [packaged] });
+    const { notes, runtime, traces } = await runUploaded(root, assembly, { packaged: [packaged] });
+    assert.deepEqual(runtime.anyVersionAssemblies, [], 'a newer reference does not bind the packaged client either');
     assert.deepEqual(traces, ['CLR plug-in HTTP permits loopback only. Refused https://vault.contoso.invalid/secrets']);
     assert.equal(notes.filter((note) => note.code === 'PLUGIN_CLR_OUTBOUND_DENIED').length, 1);
   }

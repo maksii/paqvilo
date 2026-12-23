@@ -867,6 +867,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - When the plug-in host or its compiler does not start, for example because a policy blocks it, the error says so, and
   `PLUGIN_CLR_HOST_REFUSED` or `PLUGIN_CLR_LOAD_FAILED` records the path.
 - While one plug-in step is debugged, other steps of the same assembly no longer end its host after two minutes.
+- A plug-in now gets the file `<assembly name>.dll` of its package in any version, as recorded online. A file that is older
+  than the reference was refused before. A dependency that is not found fails with the text of the Dataverse sandbox
+  ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).
 - A custom API from Solution files now runs the plug-in type that `<plugintypeid>` names as its main operation, by
   `plugintypeexportkey` (the id of the type) or by id; an id wins over a key. A custom API that names a plug-in type no
   selected Solution holds is reported as `CUSTOM_API_PLUGIN_TYPE_UNKNOWN` in `inspect`, the bootstrap report and the

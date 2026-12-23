@@ -594,7 +594,10 @@ export async function prepareClrRuntime(descriptor, { compiler } = {}) {
   const assembly = await readClrDependency(descriptor.root, descriptor.assembly),
     sdk = await readClrDependency(descriptor.sdkRoot, descriptor.sdkAssembly),
     dependencies = await Promise.all(
-      (descriptor.dependencies ?? []).map((relative) => readClrDependency(descriptor.root, relative)),
+      (descriptor.dependencies ?? []).map(async (relative) => ({
+        ...(await readClrDependency(descriptor.root, relative)),
+        anyVersion: true,
+      })),
     );
   const symbols = await Promise.all(
     (descriptor.symbols ?? []).map((relative) => readClrDependency(descriptor.root, relative)),
@@ -790,6 +793,13 @@ function clrManifestAssemblies(files, hostName) {
   return assemblies;
 }
 const SANDBOX_SDK = ['Microsoft.Xrm.Sdk', 'Microsoft.Xrm.Sdk.Workflow', 'Microsoft.Crm.Sdk.Proxy'];
+// A package's own SDK assemblies are not used, and its System.Net.Http must not replace the one the HTTP check covers.
+const HOST_ASSEMBLIES = new Set([...SANDBOX_SDK, 'System.Net.Http'].map((name) => name.toLowerCase()));
+const anyVersionNames = (dependencies, nameOf) =>
+  dependencies
+    .filter((file) => file.anyVersion)
+    .map((file) => path.parse(nameOf(file)).name)
+    .filter((name) => !HOST_ASSEMBLIES.has(name.toLowerCase()));
 /**
  * .NET Framework: writes the configuration file beside `executable`, which sends an older reference to an SDK assembly to
  * the one in the runtime directory (Learn: "Redirect assembly versions"). The host's objects have the types of these
@@ -927,8 +937,9 @@ const CLR_COMPILE_GUARD_MS = 600_000;
 /**
  * Snapshots already-read bytes into a new owned directory under descriptor.cacheRoot and compiles the host there. Each file is
  * { bytes, path } (read from disk: path is re-verified on every execution) or { bytes, name } (registered content the
- * caller holds). A dependency with `exactVersion` serves only references to its own version. Synchronous, so the plug-in
- * pipeline can prepare a registered uploaded assembly when its step first runs.
+ * caller holds). A dependency with `exactVersion` serves only references to its own version, one with `anyVersion` (a file
+ * of the plug-in's package) every reference to its name, as recorded. Synchronous, so the plug-in pipeline can prepare a
+ * registered uploaded assembly when its step first runs.
  */
 export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], symbols = [] }, options = {}) {
   validateClrDescriptor(descriptor);
@@ -1033,8 +1044,10 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
       files,
       directory,
       allowedFiles: [...allowed],
-      // The dependencies of which a reference binds the exact version only (plugin-clr-host.cs ResolveNewer).
+      // The dependencies of which a reference binds the exact version only, and those it binds in any version
+      // (plugin-clr-host.cs ResolveSupplied).
       exactAssemblies: dependencies.filter((file) => file.exactVersion).map((file) => path.parse(nameOf(file)).name),
+      anyVersionAssemblies: anyVersionNames(dependencies, nameOf),
       provenance: {
         kind,
         typeName: descriptor.typeName,
@@ -3034,6 +3047,7 @@ function* executePooledClr(runtime, input, options, verified) {
     outboundRewrites: store?.pluginOutbound?.rewrites ?? [],
     assembly: snapshot.assembly,
     exactAssemblies: runtime.exactAssemblies ?? [],
+    anyVersionAssemblies: runtime.anyVersionAssemblies ?? [],
     typeName: runtime.descriptor.typeName,
     debug: runtime.descriptor.debug === true,
     ...runtimeConstructorSettings(

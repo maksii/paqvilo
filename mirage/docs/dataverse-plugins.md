@@ -724,15 +724,30 @@ looks in the NuGet global packages folder and uses the .NET SDK to restore that 
 use, or on Windows without a .NET SDK, restore it ahead of time. Windows uses the `net45` DLL and modern .NET uses
 `net6.0`. A package continues to supply its own dependencies.
 
-A reference to an older version of the SDK, of an assembly in the package or of this `Newtonsoft.Json` binds the version
-that is supplied, so a plug-in built with an earlier SDK runs here and a package needs no binding redirects. A reference
-to a newer version than the supplied one is refused. On Windows this applies to assemblies with a strong name only:
-without one, .NET Framework ignores the version and binds the supplied file. An assembly .NET Framework has itself, such
-as `System.Net.Http`, comes from there and not from the package.
+A reference to an assembly in the package binds the file `<assembly name>.dll` beside the plug-in. The version does not
+matter: the file may be older or newer than the reference, with a strong name or without one. So a package needs no
+binding redirects. A file with another name, such as `Contoso.Helper.v2.dll`, or in a subfolder is not used. When there is
+no matching file, the call fails with 400 `0x80040224`:
+
+```text
+Could not load file or assembly 'Contoso.Helper, Version=2.0.0.0, Culture=neutral, PublicKeyToken=…' or one of its dependencies. The system cannot find the file specified.
+```
+
+This is what the Dataverse sandbox does, recorded on 2026-12-23 in two runs (the subfolder in one run). A plug-in that
+catches the exception on macOS or Linux reads .NET's own text, without "or one of its dependencies". The files in
+`dependencies` of a trusted descriptor follow the same rule.
+
+The sandbox also refuses a package whose plug-in assembly has no `TargetFrameworkAttribute` (400 `0x80040265`, seen in one
+run for each of eight packages). Mirage accepts it. A normal SDK build adds the attribute.
+
+A reference to an older version of the SDK or of this `Newtonsoft.Json` binds the version that is supplied. A reference to
+a newer version than the supplied one is refused; what Dataverse does with it is not recorded. On Windows this applies to
+assemblies with a strong name only: without one, .NET Framework ignores the version and binds the supplied file. An
+assembly .NET Framework has itself, such as `System.Net.Http`, comes from there and not from the package.
 
 A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolve` handler. On Windows that handler is
-asked before an older reference with a strong name gets the supplied version, so the plug-in keeps its own copy. On macOS
-and Linux .NET binds the supplied version first and asks the handler only when none fits.
+asked before a reference with a strong name gets another version from the package, so the plug-in keeps its own copy. On
+macOS and Linux .NET binds a supplied file of the same or a newer version first and asks the handler only when none fits.
 
 `Microsoft.Xrm.Sdk`, `Microsoft.Xrm.Sdk.Workflow` and `Microsoft.Crm.Sdk.Proxy` are the exception. An older reference to
 one of them gets the supplied version on every platform, also when the plug-in brings its own copy: the host's objects
@@ -743,9 +758,6 @@ exception is the reason why the load fails.
 
 .NET Framework does not load an assembly whose path has 260 characters or more. When a plug-in needs a dependency in such
 a path, the error names the file and the length. Use a shorter project or cache path.
-
-These are the rules of the local host. How the Dataverse sandbox treats versions has not been recorded, so test a package
-with mixed versions in Dataverse.
 
 An explicit sandbox folder replaces the default. Use an empty folder to disable it, or put your required
 `Newtonsoft.Json.dll` there along with any other dependencies. Set
