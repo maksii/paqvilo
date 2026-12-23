@@ -24,7 +24,8 @@ import { makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/ow
 export const upstreamId = (n) => `c5c5c5c5-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export const UPSTREAM_CONTACT = upstreamId(9001);
 const ADMINISTRATOR = upstreamId(9002),
-  READER = upstreamId(9003);
+  READER = upstreamId(9003),
+  MEMBER = upstreamId(9005);
 export const UPSTREAM_ROLE = 'ctso up persona';
 const ROW = {
   named: 1,
@@ -1455,6 +1456,7 @@ export async function openUpstreamSite({
   family,
   named,
   references = false,
+  principals = false,
   roles = [UPSTREAM_ROLE],
 } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-'));
@@ -1468,8 +1470,13 @@ export async function openUpstreamSite({
   };
   try {
     await writeUpstreamFixtureSite(directory, { settings, pages });
+    const options = upstreamFixtureOptions(directory, observed, family, named);
+    // Privileges are named after the schema names, which the recorded tables wrote like their logical names.
+    if (principals)
+      for (const name of ['ctso_upparent', 'ctso_upchild'])
+        options.initial.mappings[name].dataverseMetadata = { schemaName: name };
     app = await createSimulator({
-      ...upstreamFixtureOptions(directory, observed, family, named),
+      ...options,
       ...(references ? { packs: [REFERENCE_PACK] } : {}),
       dataverse: {
         enabled: true,
@@ -1480,10 +1487,12 @@ export async function openUpstreamSite({
         applications: [
           [ADMINISTRATOR, 'Invented administrator', 'System Administrator'],
           [READER, 'Invented reader', 'System Customizer'],
-        ].map(([appId, displayName, role]) => ({
+          // The member of a team in the lane `owner`, which gives them their roles.
+          ...(principals ? [[MEMBER, 'Invented member']] : []),
+        ].map(([appId, displayName, ...roles]) => ({
           appId,
           displayName,
-          roles: [role],
+          roles,
           secretEnvironmentVariable: variable,
         })),
       },
@@ -1494,7 +1503,7 @@ export async function openUpstreamSite({
   }
   const { cookie } = signInHeaders(app, UPSTREAM_CONTACT, { roles });
   const tokens = new Map();
-  const appId = (user) => (user === 'reader' ? READER : ADMINISTRATOR);
+  const appId = (user) => ({ reader: READER, member: MEMBER })[user] ?? ADMINISTRATOR;
   const userId = (application) =>
     app.store.tableRows('systemuser').find((candidate) => String(candidate.applicationid).toLowerCase() === application)
       .systemuserid;
@@ -1568,6 +1577,7 @@ export async function openUpstreamSite({
         }),
       ),
     administrator: () => userId(ADMINISTRATOR),
+    member: () => userId(MEMBER),
     // One IOrganizationService call of a plug-in running as `user`; a fault is its error code and message.
     sdk: async (method, args, { user } = {}) => {
       const caller = userId(appId(user));

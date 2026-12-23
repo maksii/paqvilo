@@ -31,6 +31,10 @@
 //                                                  status, error, counts and the row or rows
 //   { lane: 'write', method, path, body, row }      one write through the portal Web API -> its answer, and whether that
 //                                                  row holds the sent text (PATCH) or exists (POST)
+//   { lane: 'owner', privileges, method, body }     one create or, on a row of the member, update of the Dataverse Web API
+//                                                  by a member of a team who holds, like the team, one role with exactly
+//                                                  those privileges -> status, error with what is lacking, and the
+//                                                  owner and creator of the row
 // A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
 // the later recording (`named`).
 import { randomUUID } from 'node:crypto';
@@ -71,6 +75,19 @@ export function projectRead(status, body) {
       Object.fromEntries(Object.entries(row).filter(([name]) => name !== '@odata.etag')),
     ),
   };
+}
+
+/**
+ * One write by the member of the `owner` lane; `names` holds the name of each principal's id. The texts of the refusals
+ * count roles and privileges of the whole organization, so only the privilege or right they name is kept.
+ */
+export function projectOwned(status, body, names) {
+  if (body?.error) {
+    const { code, message } = body.error;
+    const lacks = /is missing (prv\w+) privilege|does not have (\w+) right/.exec(message);
+    return { status, error: { code, lacks: lacks?.[1] ?? lacks?.[2] ?? null } };
+  }
+  return { status, error: null, owner: names[body._ownerid_value], createdby: names[body._createdby_value] };
 }
 
 /** One whole answer of the portal Web API; the site's origin and the numbers of row and metadata versions are named. */
@@ -482,6 +499,35 @@ Object.assign(lanes, {
     for (const step of input.after) after.push(await send(step));
     return { ...answer, after };
   },
+  async owner(site, input) {
+    const { member, team, holds } = await (site.principals ??= openPrincipals(site));
+    await holds('systemusers', member, 'systemuserroles_association', input.privileges.member);
+    await holds('teams', team, 'teamroles_association', input.privileges.team);
+    const owned = { 'ownerid@odata.bind': `/systemusers(${member})` };
+    const create = async (set, idColumn, id) => {
+      const body = { [idColumn]: id, ctso_name: 'owned', ...owned };
+      const { status, text } = await site.organization('POST', set, { body });
+      if (status >= 400) throw new Error(`${set} answered HTTP ${status}: ${text}`);
+      return id;
+    };
+    const parent = await create('ctso_upparents', 'ctso_upparentid', randomUUID());
+    const ids = { member, team, administrator: site.administrator(), parent };
+    const body = JSON.parse(JSON.stringify(input.body).replace(/<(\w+)>/g, (_, name) => ids[name]));
+    const target =
+      input.method === 'PATCH'
+        ? `ctso_upchildren(${await create('ctso_upchildren', 'ctso_upchildid', randomUUID())})`
+        : 'ctso_upchildren';
+    const sent = await site.organization(input.method, target, {
+      user: 'member',
+      body,
+      headers: { prefer: 'return=representation' },
+    });
+    return projectOwned(
+      sent.status,
+      sent.body,
+      Object.fromEntries(Object.entries(ids).map(([name, id]) => [id, name])),
+    );
+  },
   async access(site, input) {
     const { status, body } = await site.organization(
       'GET',
@@ -527,6 +573,46 @@ Object.assign(lanes, {
   },
 });
 
+/** The member and team of the `owner` lane; `holds` leaves a principal one role with exactly the named privileges. */
+async function openPrincipals(site) {
+  const call = async (method, target, body) => {
+    const headers = { prefer: 'return=representation' };
+    const { status, text } = await site.organization(method, target, { body, headers });
+    if (status >= 400) throw new Error(`${method} ${target} answered HTTP ${status}: ${text}`);
+    return text ? JSON.parse(text) : null;
+  };
+  const [root] = (await call('GET', 'businessunits?$select=businessunitid&$filter=parentbusinessunitid eq null')).value;
+  const unit = { 'businessunitid@odata.bind': `/businessunits(${root.businessunitid})` };
+  const { teamid: team } = await call('POST', 'teams', { name: 'Invented team', teamtype: 0, ...unit });
+  const member = site.member();
+  await call('POST', `teams(${team})/Microsoft.Dynamics.CRM.AddMembersTeam`, {
+    Members: [{ '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: member }],
+  });
+  const made = new Map();
+  const roleWith = async (privileges) => {
+    const { roleid } = await call('POST', 'roles', { name: `Invented role ${made.size}`, ...unit });
+    const Privileges = [];
+    for (const [name, Depth] of privileges.map((item) => item.split(':'))) {
+      const [found] = (await call('GET', `privileges?$select=privilegeid&$filter=name eq '${name}'`)).value;
+      Privileges.push({ PrivilegeId: found.privilegeid, Depth, BusinessUnitId: root.businessunitid });
+    }
+    await call('POST', `roles(${roleid})/Microsoft.Dynamics.CRM.AddPrivilegesRole`, { Privileges });
+    return roleid;
+  };
+  const holds = async (set, id, association, privileges) => {
+    const key = JSON.stringify([set, privileges]);
+    if (!made.has(key)) made.set(key, await roleWith(privileges));
+    const held = (await call('GET', `${set}(${id})/${association}?$select=roleid`)).value.map((role) => role.roleid);
+    for (const role of held.filter((role) => role !== made.get(key)))
+      await call('DELETE', `${set}(${id})/${association}(${role})/$ref`);
+    if (!held.includes(made.get(key)))
+      await call('POST', `${set}(${id})/${association}/$ref`, {
+        '@odata.id': `${site.app.dataverse.origin}/api/data/v9.2/roles(${made.get(key)})`,
+      });
+  };
+  return { member, team, holds };
+}
+
 /** One session for a case file: a site per distinct settings, opened when a case first needs it. */
 export function openUpstreamReplay() {
   const sites = new Map();
@@ -534,11 +620,13 @@ export function openUpstreamReplay() {
     async run(input) {
       const { observed, settings = {}, family, roles, named } = input;
       const references = input.lane === 'reference';
-      const key = JSON.stringify([observed, settings, family, roles, named, references]);
+      const principals = input.lane === 'owner';
+      const key = JSON.stringify([observed, settings, family, roles, named, references, principals]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
         const pages = Object.fromEntries(RECORDED_PAGES.map((name) => [name, '']));
-        sites.set(key, await openUpstreamSite({ observed, settings, pages, family, roles, named, references }));
+        const site = { observed, settings, pages, family, roles, named, references, principals };
+        sites.set(key, await openUpstreamSite(site));
       }
       return lanes[input.lane](sites.get(key), input);
     },
