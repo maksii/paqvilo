@@ -421,6 +421,8 @@ export function webApiPolicy(
     if (everyColumn && !wildcardExempt && wildcard !== 'allowed') wildcardDenied(mapping);
   };
   if (wildcard === 'refused') assertWildcard();
+  // The caller refuses this read with assertWildcard() after the table permission.
+  const wildcardRead = everyColumn && !wildcardExempt && wildcard === 'deferred';
   // The configured list in its own order: a select-less read reads these columns (selectLessColumns).
   const listed = [...fields];
   // A custom activity's inherited columns (activityid, subject, description, ...) are checked against
@@ -639,6 +641,8 @@ export function webApiPolicy(
   const assertSelectLess = () => {
     if (listed.includes('*')) return;
     const columns = selectLessColumns();
+    // A list that names no column of the table reads as All Columns (recorded live 2026-12-23: x_nosuchcolumn,*).
+    if (listed.length && !columns.length) allColumnsDenied(mapping);
     // The list decides here; column permissions are checked as for any read (the F1 lists had none).
     const listedColumn = (name) =>
       !reserved(name) && ((name === mapping.idColumn && !inheritedColumn(name)) || columnListed(name));
@@ -784,6 +788,18 @@ export function webApiPolicy(
     if (fromView && key && !columnListed(mapping.idColumn)) notEnabled(mapping.idColumn, mapping.logicalName);
     path(segments, { lambda: true });
   };
+  /** The columns that a $select names, each checked. */
+  const selectedColumns = (select) => {
+    const selection = select
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item && !(wildcardRead && item === '*'));
+    // A column the table does not have is reported before one that the list does not name, wherever it stands (recorded live
+    // 2026-12-23, two sites).
+    for (const field of selection) if (!field.includes('/') && !reserved(field)) assertExists(field);
+    for (const field of selection) selectedField(field);
+    return selection;
+  };
   // Every column a query reads must be enabled, including navigation paths,
   // lambda bodies, Dataverse query function PropertyName values and $apply.
   const query = (params, inheritedAliases) => {
@@ -791,12 +807,8 @@ export function webApiPolicy(
       inheritedAliases ?? Object.fromEntries([...params.entries()].filter(([key]) => key.startsWith('@')));
     const select = params.get('$select') ?? '';
     // Blank, not empty: hosted demo portal, 2026-12-03 (?$select=%20 answered this 403).
-    if (select && !select.trim()) allColumnsDenied(mapping);
-    const selection = select
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-    for (const field of selection) selectedField(field);
+    if (select && !select.trim() && !wildcardRead) allColumnsDenied(mapping);
+    const selection = selectedColumns(select);
     assertActivityColumns(selection, mapping, portal, inherited);
     for (const spec of parseOrderBy(params.get('$orderby'), { dialect: 'dataverse', relatedOrder: true })) {
       // An order into a provider-backed (virtual) table stays refused before any provider read.
@@ -964,7 +976,11 @@ export function webApiPolicy(
       assertExists(column, { write: true });
     } catch (error) {
       if (error?.code !== 'InvalidAttribute') throw error;
-      throw new DataError(error.message, 400, 'InvalidValue', { innerCode: '0x80048d19' });
+      throw attachODataReaderDetails(new DataError(error.message, 400, 'InvalidValue', { innerCode: '0x80048d19' }), {
+        kind: 'unknown-property',
+        property: column,
+        logicalName: mapping.logicalName,
+      });
     }
   };
   const listedInAnyCase = (name) => {

@@ -1355,7 +1355,7 @@ function assertOwnTableRead(t, kind, params) {
     t.policy.assertWildcard();
     t.policy.assertSelectLess();
   }
-  if (kind === 'entity') assertReadExpansion(t, t.mapping, read.get('$expand'), true);
+  if (kind === 'entity') assertKeyedExpansion(t, read.get('$expand'));
   if (kind === 'count') {
     assertQueryBackend(t, t.mapping, read);
     // Some portals append their configured field list even to the scalar /$count resource.
@@ -2018,10 +2018,12 @@ const sendText = (t, value) => {
 function expandedListedColumns(t, target) {
   if (!target) return [];
   const settings = policyPortal(t.store, t.deps)?.settings ?? {};
-  return String(siteSetting(settings, `Webapi/${target.logicalName}/fields`) ?? '')
+  const names = String(siteSetting(settings, `Webapi/${target.logicalName}/fields`) ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter(Boolean);
+  // A star beside a column names none (recorded live 2026-12-23: the list x_name,* answered x_shape(x_name)).
+  return names.length > 1 ? names.filter((name) => name !== '*') : names;
 }
 // A nested expansion of a collection without a selection lists its configured columns before the inner
 // navigation, even when the collection is empty (r15-spare-child-paging-a-1797787983313 child-paging:default-p1).
@@ -2797,7 +2799,7 @@ async function getFetch(t) {
     if (error?.code === 'WebApiFetchXmlUnreadable') throw error;
     refusal = error;
   }
-  if (!nativePolicy) admitReadableFetchTables(store, xml, deps);
+  admitReadableFetchTables(store, xml, deps);
   if (refusal) throw refusal;
   const queryFault = portalFetchQueryFault(store, xml, deps.metadata);
   if (queryFault) throw queryFault;
@@ -2879,11 +2881,27 @@ function authorPortalFetch(store, xml) {
   }
 }
 
+// A query beyond the limits of the native permission query fails its admission, before any table permission.
+function fetchReadFailure(store, deps, cause) {
+  if (
+    !deps.identity?.admin &&
+    store.observed?.tablePermissionQueryPipeline === 'native-classic' &&
+    cause.details?.innerCode === '0x8004430d'
+  )
+    return new DataError(
+      'An unexpected error occurred while processing the request',
+      500,
+      'PortalQueryAdmissionFailure',
+      { phase: 'native-api-admission' },
+    );
+  return unreadableFetch(cause);
+}
+
 function admitReadableFetchTables(store, xml, deps) {
   try {
     admitFetchTables(store, xml, deps);
   } catch (error) {
-    throw unreadableFetch(error);
+    throw fetchReadFailure(store, deps, error);
   }
 }
 
@@ -2895,23 +2913,11 @@ function admitFetchTables(store, xml, deps) {
 
 function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
   try {
-    if (nativePolicy) admitFetchTables(store, xml, deps);
     return webApiFetchPolicy(policyPortal(store, deps), store, xml, mapping.logicalName, {
       structuralJoinFields: nativePolicy,
     });
   } catch (cause) {
-    if (
-      !deps.identity?.admin &&
-      store.observed?.tablePermissionQueryPipeline === 'native-classic' &&
-      cause.details?.innerCode === '0x8004430d'
-    )
-      throw new DataError(
-        'An unexpected error occurred while processing the request',
-        500,
-        'PortalQueryAdmissionFailure',
-        { phase: 'native-api-admission' },
-      );
-    throw unreadableFetch(cause);
+    throw fetchReadFailure(store, deps, cause);
   }
 }
 
@@ -3015,6 +3021,16 @@ function assertKeyedQuery(t, params) {
     assertTableReadable(t, t.mapping);
     if (error.details?.table && error.details.table !== t.mapping.logicalName)
       assertExpandReadable(t, t.mapping, params.get('$expand'));
+    throw error;
+  }
+}
+
+// A missing row is reported before an expanded table that the caller may not read (recorded live 2026-12-23, two sites).
+function assertKeyedExpansion(t, expand) {
+  try {
+    assertReadExpansion(t, t.mapping, expand, true);
+  } catch (error) {
+    if (error?.code === 'PermissionDenied') assertRowExists(t);
     throw error;
   }
 }

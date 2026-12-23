@@ -22,8 +22,10 @@
 //   { lane: 'reference', api, id, headers }         a custom API that answers a reference to that row -> the JSON answer
 //   { lane: 'sequence', before, request, after }    requests that set the stage, the request of the case and reads after
 //                                                  it, each of the Dataverse Web API, a SOAP envelope or, with `via: 'portal'`,
-//                                                  of the portal Web API -> its answer and theirs, a portal's with its
-//                                                  annotations; <id 1> is the first id the service made in the answers so far
+//                                                  of the portal Web API, as the visitor or, with `anonymous`,
+//                                                  signed out -> its answer and theirs, a portal's with its
+//                                                  annotations; <id 1> is the first id the service made in the answers
+//                                                  so far
 //   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
 //   { lane: 'answer', path }                        one read of one row, or with a count, through the portal Web API ->
 //                                                  status, error, counts and the row or rows
@@ -456,7 +458,7 @@ Object.assign(lanes, {
       const { method, path: target, body, file, headers } = step;
       if (step.envelope) return site.soap(fill(step.envelope));
       const sent = body && JSON.parse(fill(JSON.stringify(body)));
-      if (step.via === 'portal') return site.portal(method, fill(target), sent);
+      if (step.via === 'portal') return site.portal(method, fill(target), sent, { anonymous: step.anonymous });
       return site.organization(method, fill(target), {
         ...(sent ? { body: sent } : {}),
         ...(file ? { rawBody: file.text } : {}),

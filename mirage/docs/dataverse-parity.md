@@ -960,7 +960,9 @@ A `*` in `Webapi/<table>/fields` is a wildcard only as the whole value. Beside a
 after an unknown column (400 `9004010A`), a missing row (404) and a missing table permission (403 `90040120`). It refuses
 no write: every column can be written, and an unknown one fails in Dataverse (400 `9004010D`). With any list, a missing
 row and then a missing table permission are reported before a column that the list does not name. A table that is read
-through `$expand` keeps the wildcard: its list `*` answers every column.
+through `$expand` keeps the wildcard: its list `*` answers every column. An unknown column in `$select` is reported before
+an unlisted one that stands before it, and an unknown FetchXML attribute (500 `9004010A`) before a missing table permission.
+A list that names no column of the table refuses a read without `$select` as All Columns.
 
 For a table exported as a custom activity, each inherited `activitypointer` column (`activityid`, `subject`,
 `description` and the others) a request names is checked against `Webapi/activitypointer/fields`, whatever the table's

@@ -997,6 +997,7 @@ test('a create-form context keeps answering after its save, a refused OnSave sen
 // @test-kind contract: a second data.save() started while the first is in flight rejects with the Saving in Progress object, and only the first save writes; a route gate holds the first write open so it is provably in flight when the second starts.
 test('a second script save started while the first is in flight rejects and sends no write', async (t) => {
   const { page, sim, errors } = await fixture(t);
+  await page.waitForFunction(() => window.clientLoads === 1 && Boolean(window.Xrm?.Page));
   const writes = [];
   page.on('request', (request) => {
     if (
