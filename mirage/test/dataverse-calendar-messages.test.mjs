@@ -212,7 +212,7 @@ test('a supplied time zone definition keeps its id and row version', async () =>
   );
 });
 
-test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, CreateException and DeleteOpenInstances', async () => {
+test('a weekly series with an exception: Book, QuerySchedule, CreateException and DeleteOpenInstances', async () => {
   const t = await setup();
   const booked = await action(t.api, 'Book', { user: t.admin, body: weekly() });
   assert.equal(booked.body.ValidationResult.ValidationSuccess, true);
@@ -226,10 +226,9 @@ test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, Cr
     ['2026-11-02T09:00:00.000Z', '2026-11-04T09:00:00.000Z', '2026-11-09T09:00:00.000Z', '2026-11-11T09:00:00.000Z'],
   );
 
-  // Materialise the first three instances, then make the 9 November instance an exception moved to 14:00.
+  // The series came with its four instances; the 9 November one becomes an exception moved to 14:00.
   const master = rows(t, 'recurringappointmentmaster')[0];
-  await action(t.api, 'CreateInstance', { user: t.admin, body: { Target: { id: master.activityid }, Count: 3 } });
-  assert.equal(rows(t, 'appointment').length, 3);
+  assert.equal(rows(t, 'appointment').length, 4);
   const nov9 = rows(t, 'appointment').find((row) => row.scheduledstart === '2026-11-09T09:00:00.000Z');
   assert.ok(nov9, 'the 9 November instance is materialised');
   // The transaction may replace the state, so the row is read again after each write.
@@ -257,7 +256,7 @@ test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, Cr
     entity: 'recurringappointmentmaster',
     body: { Target: { id: nov4.activityid }, OriginalStartDate: '2026-11-04T09:00:00Z', IsDeleted: true },
   });
-  assert.equal(rows(t, 'appointment').length, 2);
+  assert.equal(rows(t, 'appointment').length, 3);
   blocks = await busy(t, '2026-11-01T00:00:00Z', '2026-11-15T00:00:00Z');
   assert.deepEqual(
     blocks.map((block) => block.Start),

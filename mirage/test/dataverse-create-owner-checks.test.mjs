@@ -114,15 +114,16 @@ describe('a member of a team whose role gives team privileges only', () => {
       patternstartdate: START,
       starttime: '2027-03-01T11:00:00Z',
       endtime: '2027-03-01T12:00:00Z',
-      patternendtype: 2,
-      occurrences: 3,
+      patternendtype: 1,
     };
     refused(await book(series));
     succeeds(await book({ ...series, ...ours }));
     const [{ activityid }] = rows('recurringappointmentmaster');
     const Target = { '@odata.type': `${CRM}.recurringappointmentmaster`, activityid };
     succeeds(await as('POST', 'CreateInstance', { Target, Count: 2 }));
-    assert.deepEqual(owners('appointment'), [teamid, teamid, teamid]);
+    const made = owners('appointment');
+    assert.ok(made.length >= 18, 'the appointment, 15 instances with the series and two more');
+    assert.deepEqual([...new Set(made)], [teamid]);
   });
 
   test('sends a new email of the team from a template, and none of its own', async () => {

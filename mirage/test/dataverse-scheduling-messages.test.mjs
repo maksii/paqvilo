@@ -9,6 +9,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
+import { install as installAsync } from '../lib/dataverse-async.mjs';
 import { loopbackFetch } from './contract-module-fixture.mjs';
 import { execute, int, pair, refValue, str, valueEl } from './support/soap-requests.mjs';
 
@@ -17,6 +18,8 @@ const BASIC_APP = '88888888-8888-4888-8888-888888888888';
 const UNKNOWN = '11111111-1111-4111-8111-111111111111';
 const APPOINTMENT = 'Microsoft.Dynamics.CRM.appointment';
 const SERIES = 'Microsoft.Dynamics.CRM.recurringappointmentmaster';
+// The days of the tests lie in the expansion window of this clock: 3 months back and 12 ahead.
+const NOW = Date.parse('2026-12-23T12:00:00Z');
 const SECRETS = { [ADMIN_APP]: 'PAQVILO_SCHEDULING_ADMIN', [BASIC_APP]: 'PAQVILO_SCHEDULING_BASIC' };
 
 let server;
@@ -86,7 +89,13 @@ before(async () => {
   server = await startDataverseApi({
     store,
     log: () => {},
-    extensions: EXTENSIONS,
+    clock: () => NOW,
+    // The job that makes the later instances of a long series never runs here.
+    extensions: EXTENSIONS.map((extension) =>
+      extension.name === 'dataverse-async'
+        ? { ...extension, install: (api) => installAsync(api, { schedule: () => {} }) }
+        : extension,
+    ),
     settings: dataverseSettings({
       enabled: true,
       applications: [
@@ -240,6 +249,7 @@ test('Book stores the Target’s columns and parties, and refuses an id that is 
   assert.equal(minute(row('appointment', id).scheduledstart), `${day}T10:00`);
   const seriesId = '99999999-0000-4000-8000-000000000001';
   assert.equal(await bookSeries(admin, '2027-03-18', { activityid: seriesId }), seriesId, 'a new id is kept');
+  assert.equal(instancesOf(seriesId).length, 4);
   await admin.send(
     'POST',
     '/Book',
@@ -247,7 +257,7 @@ test('Book stores the Target’s columns and parties, and refuses an id that is 
     404,
   );
   await admin.send('POST', '/Book', { Target: { '@odata.type': 'Microsoft.Dynamics.CRM.task', subject: 'x' } }, 400);
-  assert.equal(store.state.tables.appointment.length, count, 'a refused booking stores nothing');
+  assert.equal(store.state.tables.appointment.length, count + 4, 'a refused booking stores nothing');
 });
 
 test('Reschedule moves an appointment by its Target', async () => {
@@ -274,11 +284,10 @@ test('Reschedule moves an appointment by its Target', async () => {
   await admin.send('POST', '/Reschedule', { Target: appointmentTarget(UNKNOWN, slot(day, '18:00', '19:00')) }, 404);
 });
 
-// @test-kind observation: recorded 2026-12-22, two runs: new times for a series that lies ahead delete every instance, the exception and the completed one too, and make new ones; that a deleted occurrence stays deleted is Paqvilo's own rule
+// @test-kind observation: recorded 2026-12-22, two runs: new times for a series that lies ahead delete every instance, the exception and the completed one too, and make new ones; recorded 2026-12-23, two runs: a deleted occurrence is made again too
 test('Reschedule makes the instances of a series again at the new times', async () => {
   const attendee = await contact('Team');
   const id = await bookSeries(admin, '2027-04-05', { occurrences: 5 }, [party(attendee, 5)]);
-  await createInstances(admin, id, 4);
   const [first, second, third, fourth] = instancesOf(id).map((entry) => entry.activityid);
   // The second was moved on its own, the third is completed and the fourth is deleted from the series.
   await admin.send('PATCH', `/appointments(${second})`, slot('2027-04-06', '15:00', '16:00'));
@@ -296,12 +305,16 @@ test('Reschedule makes the instances of a series again at the new times', async 
   for (const activityid of [first, second, third]) assert.equal(row('appointment', activityid), undefined);
   assert.deepEqual(
     instancesOf(id).map((entry) => [minute(entry.scheduledstart), minute(entry.scheduledend), entry.statecode]),
-    ['2027-04-05', '2027-04-06', '2027-04-07', '2027-04-09'].map((day) => [`${day}T09:30`, `${day}T11:00`, 0]),
+    ['2027-04-05', '2027-04-06', '2027-04-07', '2027-04-08', '2027-04-09'].map((day) => [
+      `${day}T09:30`,
+      `${day}T11:00`,
+      0,
+    ]),
   );
   assert.deepEqual(
     await starts(attendee, '2027-04-04', '2027-04-20'),
-    ['2027-04-05T09:30', '2027-04-06T09:30', '2027-04-07T09:30', '2027-04-09T09:30'],
-    'the deleted occurrence is not made again',
+    ['2027-04-05T09:30', '2027-04-06T09:30', '2027-04-07T09:30', '2027-04-08T09:30', '2027-04-09T09:30'],
+    'the deleted occurrence is made again',
   );
   const { recurrencerule } = store.state.tables;
   const rule = recurrencerule.find((entry) => entry.ruleid === row('recurringappointmentmaster', id).ruleid.id);
@@ -311,7 +324,7 @@ test('Reschedule makes the instances of a series again at the new times', async 
   );
 });
 
-test('AddRecurrence and CreateInstance write rows with an owner, their times of writing and the series’ columns', async () => {
+test('AddRecurrence writes rows with an owner, their times of writing and the series’ columns', async () => {
   const day = '2027-05-03';
   // Its own contact: a Basic User may not relate another user's.
   const { contactid } = await basic.send('POST', '/contacts', { lastname: 'Member' });
@@ -332,11 +345,10 @@ test('AddRecurrence and CreateInstance write rows with an owner, their times of 
     [master.subject, master.location, master._ownerid_value, master._regardingobjectid_value, master.instancetypecode],
     ['Weekly review', 'Room 6', basic.id, contactid, 1],
   );
-  assert.equal((await createInstances(basic, master.activityid, 2)).SeriesCanBeExpanded, true);
   const rows = instancesOf(master.activityid);
   assert.deepEqual(
     rows.map((entry) => minute(entry.scheduledstart)),
-    [`${day}T09:00`, '2027-05-04T09:00', '2027-05-05T09:00'],
+    [`${day}T09:00`, '2027-05-04T09:00', '2027-05-05T09:00', '2027-05-06T09:00'],
     'the appointment is the first instance',
   );
   for (const entry of rows) {
@@ -351,7 +363,7 @@ test('AddRecurrence and CreateInstance write rows with an owner, their times of 
     assert.equal(optional.length, 1, 'an attendee keeps its type');
   }
   const listed = await basic.send('GET', "/activitypointers?$select=activityid&$filter=subject eq 'Weekly review'");
-  assert.equal(listed.value.length, 4, 'the series and its three instances');
+  assert.equal(listed.value.length, 5, 'the series and its four instances');
 });
 
 // @test-kind security: a scheduling message writes only rows its caller could write directly
@@ -359,7 +371,6 @@ test('a user without rights on another user’s appointment or series cannot sch
   const day = '2027-06-07';
   const { activityid: foreign } = await appointment(admin, slot(day, '10:00', '11:00'));
   const series = await bookSeries(admin, day);
-  await createInstances(admin, series, 2);
   const [instance] = instancesOf(series);
   const before = JSON.stringify([
     store.state.tables.appointment,
@@ -411,8 +422,7 @@ test('a user without rights on another user’s appointment or series cannot sch
 // @test-kind security: a series with one row its caller may not change is refused as a whole
 test('one refused instance leaves the rest of a series unchanged', async () => {
   const day = '2027-06-21';
-  const series = await bookSeries(basic, day);
-  await createInstances(basic, series, 3);
+  const series = await bookSeries(basic, day, { occurrences: 3 });
   const instances = instancesOf(series);
   assert.equal(instances.length, 3);
   // The second instance is another user's now.
@@ -462,29 +472,29 @@ test('one refused instance leaves the rest of a series unchanged', async () => {
 
 // @test-kind observation: recorded 2026-12-22, two runs: the kept instances are completed, and any StateOfPastInstances answers 204
 test('DeleteOpenInstances closes the past instances with the state’s status reason', async () => {
-  const series = await bookSeries(admin, '2024-02-05');
-  await createInstances(admin, series, 4);
+  const series = await bookSeries(admin, '2026-12-05');
   await admin.send(
     'POST',
     '/DeleteOpenInstances',
-    { Target: seriesTarget(series), SeriesEndDate: at('2024-02-07', '00:00'), StateOfPastInstances: 1 },
+    { Target: seriesTarget(series), SeriesEndDate: at('2026-12-07', '00:00'), StateOfPastInstances: 1 },
     204,
   );
   assert.deepEqual(
     instancesOf(series).map((entry) => [minute(entry.scheduledstart), entry.statecode, entry.statuscode]),
     [
-      ['2024-02-05T09:00', 1, 3],
-      ['2024-02-06T09:00', 1, 3],
+      ['2026-12-05T09:00', 1, 3],
+      ['2026-12-06T09:00', 1, 3],
     ],
   );
   await admin.send(
     'POST',
     '/DeleteOpenInstances',
-    { Target: seriesTarget(series), SeriesEndDate: at('2024-02-07', '00:00'), StateOfPastInstances: 9 },
+    { Target: seriesTarget(series), SeriesEndDate: at('2026-12-07', '00:00'), StateOfPastInstances: 9 },
     204,
   );
 });
 
+// @test-kind contract: the number of conversions and calls that overlap are Paqvilo's own; the 15 instances at once and the refusal of a full series are recorded 2026-12-23, two runs
 test('CreateInstance makes only the occurrences it needs of a series without an end', async (t) => {
   const endless = await bookSeries(admin, '2027-07-05', { patternendtype: 1, occurrences: undefined });
   const conversions = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts');
@@ -497,11 +507,11 @@ test('CreateInstance makes only the occurrences it needs of a series without an 
   await Promise.all([createInstances(admin, endless, 2), createInstances(admin, endless, 2)]);
   assert.deepEqual(
     instancesOf(endless).map((entry) => minute(entry.scheduledstart).slice(0, 10)),
-    ['05', '06', '07', '08', '09', '10', '11'].map((date) => `2027-07-${date}`),
+    Array.from({ length: 22 }, (_, index) => `2027-07-${String(index + 5).padStart(2, '0')}`),
+    'the first 15 came with the series',
   );
 
-  const short = await bookSeries(admin, '2027-07-05');
-  await createInstances(admin, short, 1);
+  const short = await bookSeries(admin, '2027-07-05', { occurrences: 18 });
   const [first] = instancesOf(short);
   await admin.send('POST', '/recurringappointmentmasters/Microsoft.Dynamics.CRM.CreateException', {
     Target: appointmentTarget(first.activityid),
@@ -511,11 +521,11 @@ test('CreateInstance makes only the occurrences it needs of a series without an 
   assert.equal((await createInstances(admin, short, 3)).SeriesCanBeExpanded, false, 'exactly the remaining ones');
   assert.deepEqual(
     instancesOf(short).map((entry) => minute(entry.scheduledstart).slice(0, 10)),
-    ['2027-07-06', '2027-07-07', '2027-07-08'],
+    Array.from({ length: 17 }, (_, index) => `2027-07-${String(index + 6).padStart(2, '0')}`),
     'the deleted occurrence is left out',
   );
-  assert.equal((await createInstances(admin, short, 5)).SeriesCanBeExpanded, false);
-  assert.equal(instancesOf(short).length, 3);
+  assert.equal((await createInstances(admin, short, 5, 400)).error.code, '0x8004e10b');
+  assert.equal(instancesOf(short).length, 17);
 });
 
 test('an SDK request over SOAP names its row by the Entity Id and its attendees by party lists', async () => {
@@ -571,9 +581,9 @@ test('an SDK request over SOAP names its row by the Entity Id and its attendees 
     'the optional attendees, which the request does not name, stay',
   );
 
-  const series = await bookSeries(admin, day);
+  const series = await bookSeries(admin, day, { occurrences: 20 });
   await admin.soap('CreateInstance', { Target: target('recurringappointmentmaster', {}, series), Count: int(2) });
-  assert.equal(instancesOf(series).length, 2);
+  assert.equal(instancesOf(series).length, 17);
 });
 
 test('the schedule of a busy person is read without a scan of all appointments for each of them', async () => {

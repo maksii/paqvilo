@@ -481,6 +481,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   series move to a second, canceled series with the same `groupid`. Read the instances again.
 - `DeleteOpenInstances` cancels the series and deletes all instances after `SeriesEndDate`, whatever their state. Copy
   those you want to keep first.
+- A new recurring appointment gets its first 15 instances at once and the others from a system job, up to 12 months
+  ahead. Remove `CreateInstance` calls that only filled a new series: it refuses a series whose instances all exist
+  (400 `0x8004e10b`).
+- A deleted instance of a series is not made again until `Reschedule` gives the series new times. `CreateException`
+  answers the `id` of the instance, and a date without an occurrence answers 500 `0x8004e109`.
 - Security, team, role, queue, work queue and scheduling messages check the caller's own rights, and a caller below an
   administrator gives only privileges it holds. An impersonated request reaches a shared row only when both users reach
   it. Grant the missing rights or shares.

@@ -931,6 +931,28 @@ These answers are as recorded on an organization without the Dynamics 365 schedu
   whatever its state. `StateOfPastInstances` 1 completes the open and Busy instances that stay, 2 cancels them, and any
   other number leaves them as they are. The series is canceled, and its `effectiveenddate` is the end of the last
   instance that stays.
+- A new series gets instances at once: its first `recurrenceexpansionsynchcreatemax` occurrences (15), counted from
+  `pastexpansionwindow` months ago (3). A system job makes the others, up to the first occurrence at or after
+  `futureexpansionwindow` months ahead (12). The numbers in brackets apply when the organization row has none.
+- `expansionstatecode` of the series is 0 while instances are still to be made, 2 when all exist and 1 when a series goes
+  on after the window.
+- `CreateInstance` makes the next `Count` instances (1 to 15). `SeriesCanBeExpanded` is false when the window is full.
+  It is refused for:
+
+  | Case                       | Answer           |
+  | -------------------------- | ---------------- |
+  | `Count` 0                  | 400 `0x80040216` |
+  | `Count` below 0 or over 15 | 400 `0x80040203` |
+  | All instances exist        | 400 `0x8004e10b` |
+  | A canceled series          | 405 `0x8004023b` |
+  | No such series             | 404 `0x80040217` |
+
+- A deleted instance, by `DELETE` or by `CreateException` with `IsDeleted` true, leaves its start in the series'
+  `deletedexceptionslist` and is not made again. Deleting it a second time with `CreateException` answers 400
+  `0x8004e106`. `Reschedule` with new times makes all instances again, the deleted one too, and keeps the mark.
+- `CreateException` finds the instance by the `seriesid` of the `Target` and `OriginalStartDate`, and answers its `id`.
+  With `IsDeleted` false the instance takes the columns of the `Target` and becomes an exception
+  (`instancetypecode` 3); a time that is not sent stays. A date without an occurrence answers 500 `0x8004e109`.
 
 These rules are local choices, because the platform's answers are not recorded:
 
@@ -942,11 +964,11 @@ These rules are local choices, because the platform's answers are not recorded:
 - `Book` and `Reschedule` read the `Target`: its columns, its times and its parties (`appointment_activity_parties`).
   `Book` with an ID in use answers 412. Over SOAP the parties are the SDK's party lists (`requiredattendees`,
   `optionalattendees`, `organizer`, `resources`); a list replaces the parties of its own type only.
-- A new series has no instances until `CreateInstance`, `Reschedule` or `DeleteOpenInstances` makes them. `Reschedule`
-  makes those of the last `pastexpansionwindow` months (3 when the organization row has no value) and the next
-  `recurrenceexpansionsynchcreatemax` ones (15). `CreateInstance` makes later ones, and none for a canceled series.
-- An occurrence that `CreateException` deleted (`IsDeleted` true) is not made again. A `DELETE` of the instance leaves no
-  mark on the series, so the occurrence can be made again.
+- The recorded series were created with `POST recurringappointmentmasters`. A series that `Book`, `AddRecurrence` or
+  `Reschedule` writes gets its instances by the same rule.
+- The job is named `Recurring Series Expansion` and has `operationtype` 35. Its row was not read in the recording.
+- `CreateException` for an occurrence that the job has not reached yet makes the instance first. It also takes the
+  `activityid` of an instance in the `Target` instead of `seriesid`.
 - A message changes only rows its caller could change directly. One refused instance leaves the whole series unchanged.
 - A plug-in cannot send these messages through `IOrganizationService.Execute`; the call fails with an explicit error.
 - Calendar rules repeat daily or weekly. Their hours follow the clock of the rule's time zone, and a night shift that

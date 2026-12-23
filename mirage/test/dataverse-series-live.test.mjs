@@ -56,7 +56,7 @@ async function start(t) {
         `appointments?$select=seriesid,subject,scheduledstart,scheduledend,statecode,statuscode,instancetypecode&$filter=seriesid eq ${key}&$orderby=scheduledstart`,
       )
     ).json.value;
-  // A daily series at 09:00 to 10:00 UTC whose instances all exist, by day of December 2026.
+  // A daily series at 09:00 to 10:00 UTC whose instances come with it, by day of December 2026.
   const daily = async (from, count, fields = {}, parties = []) => {
     const Target = {
       '@odata.type': SERIES,
@@ -73,7 +73,6 @@ async function start(t) {
       ...fields,
     };
     const series = (await call('Book', { Target })).ValidationResult.ActivityId;
-    await call('CreateInstance', { Target: { '@odata.type': SERIES, activityid: series }, Count: count });
     return { series, made: (await instances(series)).map((row) => row.activityid) };
   };
   const reschedule = (series, fields) =>
