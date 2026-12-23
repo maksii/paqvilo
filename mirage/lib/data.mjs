@@ -187,6 +187,7 @@ import {
   withStoreOperationContext,
 } from './store-operation-context.mjs';
 import {
+  assertLinkBudget,
   executeFetch,
   gridParentOf,
   parseXmlDocument,
@@ -10141,27 +10142,58 @@ export class DataStore {
   /**
    * The portal sends an OData list with a filter for each path of the table permissions. Over the limit of joins and filter
    * links that query fails (recorded 2026-12-23 with 28 Parent permissions of one step, two runs; other paths are inferred
-   * from their links). A permission whose filter has no recorded form is not counted.
+   * from their links). Each lookup in $expand is one join more, with the filters of its table's permissions inside (recorded
+   * 2026-12-23). A permission whose filter has no recorded form is not counted.
    */
-  assertListQuery(entity, identity = {}) {
+  assertListQuery(entity, identity = {}, lookups = []) {
     if (identity.admin || this.state.settings.permissionMode === 'permissive') return;
     const mapping = this.resolveMapping(entity);
     if (this.portalProviderAnswer(mapping.logicalName)) return;
-    const query = this.observedODataQuery(mapping, { $select: mapping.idColumn }, identity, {});
+    const listQuery = (table) => this.observedODataQuery(table, { $select: table.idColumn }, identity, {});
+    const query = listQuery(mapping);
     if (!query) return;
+    const fetch = parseFetchXml(query.xml);
+    const rootOf = (tree) => tree.children.find((node) => node.name === 'entity');
+    const joined = lookups
+      .map(({ entity: name, from, to }) => ({ table: this.resolveMapping(name), from: to, to: from }))
+      .filter(({ table }) => !this.portalProviderAnswer(table.logicalName));
+    const queries = [query];
+    for (const [index, { table, from, to }] of joined.entries()) {
+      const own = listQuery(table);
+      if (own) queries.push(own);
+      rootOf(fetch).children.push({
+        name: 'link-entity',
+        attrs: {
+          name: table.logicalName,
+          from,
+          to,
+          'link-type': 'outer',
+          alias: `_LinkEntityAliasPrefix_${index + 1}`,
+        },
+        text: '',
+        children: own ? rootOf(parseFetchXml(own.xml)).children.filter((node) => node.name === 'filter') : [],
+      });
+    }
     try {
-      planFetch(parseFetchXml(query.xml), {
-        profile: 'webapi',
+      assertLinkBudget(fetch, {
         limits: this.querySettings().fetchLimits,
-        generatedAnyAllAliases: query.generatedAnyAllAliases,
         linkBudgetError: this.observed?.fetchLinkBudgetError,
       });
     } catch (error) {
       if (error.details?.innerCode !== '0x8004430d') throw error;
-      const { grantPaths } = this.recordCheckQuery(mapping, '', identity);
-      const note =
-        ' The portal sends an OData list with filter links for each permission, so the table cannot be listed.';
-      const finding = this.permissionJoinFinding(mapping.logicalName, { ...query, grantPaths }, error, note);
+      const generated = queries.reduce((sum, item) => sum + item.permissionLinkCount, 0);
+      const counts = {
+        authoredLinkCount: joined.length,
+        permissionLinkCount: generated,
+        totalLinkCount: joined.length + generated,
+        grantPaths: [mapping, ...joined.map(({ table }) => table)].flatMap(
+          (table) => this.recordCheckQuery(table, '', identity).grantPaths,
+        ),
+      };
+      const note = joined.length
+        ? ` The portal sends an OData list with filter links for each permission of the table and of the tables in $expand (${joined.map(({ table }) => table.logicalName).join(', ')}), so this list fails.`
+        : ' The portal sends an OData list with filter links for each permission, so the table cannot be listed.';
+      const finding = this.permissionJoinFinding(mapping.logicalName, counts, error, note);
       error.details = { ...error.details, permissionDiagnostic: finding };
       throw error;
     }

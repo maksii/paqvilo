@@ -356,12 +356,16 @@ async function budgetFindings(app) {
   return (listed.diagnostics ?? listed).filter(({ code }) => code === 'PERMISSION_LINK_BUDGET_EXCEEDED');
 }
 
-/** The answers that do not depend on the number of joins: the OData lists send filters. */
-async function assertLists(read) {
+/** The OData lists that send filters in place of joins. */
+async function assertPlainLists(read) {
   const list = await read('?$select=x_name&$count=true');
   assert.deepEqual([list.status, list.body['@odata.count'], list.body.value.length], [200, 1, 1]);
   const filtered = await read("?$select=x_name&$filter=x_name eq 'Both'");
   assert.deepEqual([filtered.status, filtered.body.value.length], [200, 1]);
+}
+/** The same, and a list with a lookup in $expand: the one join of the query. */
+async function assertLists(read) {
+  await assertPlainLists(read);
   const expanded = await read('?$select=x_name&$expand=x_kind($select=x_name)');
   assert.deepEqual([expanded.status, expanded.body.value[0].x_kind.x_name], [200, 'Kind']);
 }
@@ -751,7 +755,7 @@ for (const pipeline of [null, 'native-classic'])
   // @test-kind observation: recorded live 2026-12-23, two runs: 28 Parent permissions of one step fail and 27 still answer
   test(`an OData list with more than 27 filter links of permissions is refused (${pipeline ?? 'default'})`, async (t) => {
     const allowed = await openLimitSite(t, 27, pipeline);
-    await assertLists(allowed.read);
+    await assertPlainLists(allowed.read);
     assert.deepEqual(await budgetFindings(allowed.app), []);
     const { app, read } = await openLimitSite(t, 28, pipeline);
     for (const options of ['', '&$count=true', "&$filter=x_name eq 'Both'"])
@@ -763,7 +767,85 @@ for (const pipeline of [null, 'native-classic'])
     );
   });
 
-// @test-kind unproven: inferred from the number of links of each path and the limit that Dataverse was measured with; no such list was recorded through the portal
+/** A line under the child table with a Parent permission of two steps for each of `count` paths, or a Global one. */
+function openLineSite(t, count, pipeline, scope = 'parent') {
+  const { state } = open(t, ...sameLookup(count));
+  const up = { entity: 'x_child', from: 'x_child', to: 'x_childid', many: false };
+  state.mappings.x_child.relationships = {
+    x_lines: { entity: 'x_line', from: 'x_childid', to: 'x_child', many: true },
+  };
+  state.mappings.x_line = {
+    ...table('x_lines', 'x_lineid'),
+    fields: { x_child: { dataverseType: 'lookup', targets: ['x_child'] } },
+    relationships: { x_child: up },
+  };
+  state.tables.x_line = [{ x_lineid: id('e1'), x_name: 'Line', x_child: { id: id('b1'), logical_name: 'x_child' } }];
+  const line = { entity: 'x_line', scope, roles: ['Member'], operations: ['read'] };
+  for (let index = 0; index < (scope === 'global' ? 1 : count); index++)
+    state.permissions.push({
+      ...line,
+      id: `line-${index}`,
+      ...(scope === 'parent' && { parentPermissionId: `child-${index}`, relationship: up }),
+    });
+  return openSite(t, state, pipeline, {
+    'LineEnabled.sitesetting.yml': 'adx_name: Webapi/x_line/enabled\nadx_value: true',
+    'LineFields.sitesetting.yml': 'adx_name: Webapi/x_line/fields\nadx_value: x_lineid,x_name,x_child',
+    'lines.webpage.yml':
+      'adx_webpageid: lines\nadx_name: lines\nadx_partialurl: lines\nadx_parentpageid: home\nadx_pagetemplateid: lines',
+    'lines.pagetemplate.yml':
+      'adx_pagetemplateid: lines\nadx_webtemplateid: lines\nadx_usewebsiteheaderandfooter: false',
+    'lines.webtemplate.yml': 'adx_webtemplateid: lines\nadx_name: lines',
+    'lines.webtemplate.source.html': `{% fetchxml q %}${lineList}{% endfetchxml %}[{{ q.results.entities.size }}]`,
+  });
+}
+const lineList = '<fetch><entity name="x_line"><attribute name="x_name"/></entity></fetch>';
+const LINES = 'x_lines?$select=x_name';
+const EXPANDED = `${LINES}&$expand=x_child($select=x_name)`;
+
+for (const pipeline of [null, 'native-classic'])
+  // @test-kind observation: recorded live 2026-12-23, seen once: Parent permissions of two steps, 8 to 10 in every read and 7 with $expand
+  test(`a path of two steps costs two joins in a query and three filter links in a list (${pipeline ?? 'default'})`, async (t) => {
+    const reads = async (count) => {
+      const { api, page } = await openLineSite(t, count, pipeline);
+      const answers = [LINES, `${LINES}&$count=true`, `x_lines?fetchXml=${encodeURIComponent(lineList)}`, EXPANDED];
+      const [list, counted, fetched, expanded] = await Promise.all(answers.map(api));
+      const keyed = await api(`x_lines(${id('e1')})?$select=x_name`);
+      return { list, counted, fetched, expanded, keyed, html: await page('/lines/') };
+    };
+    const seven = await reads(7);
+    for (const answer of ['list', 'counted', 'fetched', 'keyed']) assert.equal(seven[answer].status, 200, answer);
+    assert.equal(seven.html, '[1]');
+    assert.deepEqual(seven.expanded, budgetError);
+    for (const count of [8, 9, 10]) {
+      const { list, counted, fetched, expanded, keyed, html } = await reads(count);
+      for (const answer of [list, counted])
+        if (count < 10) assert.equal(answer.status, 200, String(count));
+        else assert.deepEqual(answer, budgetError);
+      assert.deepEqual([fetched, expanded], [budgetError, budgetError], String(count));
+      assert.deepEqual([keyed.status, keyed.body.error.code], [500, '9004010A'], String(count));
+      assert.equal(html, `[${invocationError}]`, String(count));
+    }
+  });
+
+// @test-kind unproven: the recorded query has one join for the lookup in $expand and the filter links of both tables, 27 in all; the counts next to the limit follow from it
+test('a lookup in $expand adds one join and the filters of its table to a list', async (t) => {
+  const six = await openLineSite(t, 6);
+  assert.equal((await six.api(EXPANDED)).body.value[0].x_child.x_name, 'Both');
+  assert.equal((await (await openLineSite(t, 26, null, 'global')).api(EXPANDED)).status, 200);
+  const { app, api } = await openLineSite(t, 27, null, 'global');
+  assert.equal((await api(LINES)).status, 200);
+  assert.deepEqual(await api(EXPANDED), budgetError);
+  const [finding] = await budgetFindings(app);
+  assert.deepEqual(
+    [finding.table, finding.authoredLinks, finding.generatedLinks, finding.repeatedJoins[0].permissions.length],
+    ['x_line', 1, 27, 27],
+  );
+  assert.match(finding.message, /tables in \$expand \(x_child\)/);
+  // The rows of a collection are not joined.
+  assert.equal((await api('x_children?$select=x_name&$expand=x_lines($select=x_name)')).status, 200);
+});
+
+// @test-kind unproven: inferred from the number of links of each path and the limit that Dataverse was measured with; the many-to-many path was not recorded through the portal
 test('an OData list counts three filter links for a path of two steps and two for a many-to-many path', (t) => {
   const refused = (count, shape) => {
     const store = open(t, ...sameLookup(count));

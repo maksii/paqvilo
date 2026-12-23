@@ -590,6 +590,14 @@ function refuseLinkBudget({ fetch, limits, linkBudgetError }) {
   fail(message, 400, 'UnsupportedQuery', details);
 }
 
+/** Refuses a query of the portal whose joins and filter links are over a limit, whatever else the query holds. */
+export function assertLinkBudget(fetch, { limits: overrides = {}, linkBudgetError = 'documented' } = {}) {
+  const limits = { ...FETCH_LIMITS, ...overrides };
+  const { ordinaryLinks, filterLinks } = countLinks(fetch, { ordinaryLinks: 0, filterLinks: 0 });
+  if (ordinaryLinks > limits.links || ordinaryLinks + filterLinks > limits.linksAndFilters)
+    refuseLinkBudget({ fetch, limits, linkBudgetError });
+}
+
 function validateLinkNode(node, parent, linkDepth, state) {
   if (!node.attrs.name) fail('The FetchXML link-entity element requires a name.', 400, 'InvalidFetchXml');
   const type = node.attrs['link-type'] ?? 'inner';

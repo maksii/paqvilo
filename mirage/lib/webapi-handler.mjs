@@ -2576,8 +2576,12 @@ function permissionPredicateColumns(t, mapping) {
 }
 
 // Only the list of a table was recorded over the limit of filter links, not the rows of a navigation or an $apply.
-function assertListLimit({ store, deps }, mapping, { apply, ids }) {
-  if (!apply && !ids) store.assertListQuery(mapping.logicalName, deps.identity);
+function assertListLimit({ store, deps }, mapping, { apply, ids, expand }) {
+  if (apply || ids) return;
+  const lookups = parseExpand(expand)
+    .map(({ navigation }) => ownRelationship(mapping, navigation))
+    .filter((relationship) => relationship && !relationship.many);
+  store.assertListQuery(mapping.logicalName, deps.identity, lookups);
 }
 
 async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
@@ -2585,7 +2589,7 @@ async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, id
   assertCollectionQuery(t, mapping, policy, t.url.searchParams);
   const url = selectedUrl(t.url, policy);
   const apply = url.searchParams.has('$apply');
-  assertListLimit(t, mapping, { apply, ids });
+  assertListLimit(t, mapping, { apply, ids, expand: url.searchParams.get('$expand') });
   const predicate = permissionPredicateColumns(t, mapping);
   // The platform's @odata.nextLink of a permission-filtered read embeds the permission predicate as a $filter
   // ("(_<lookup>_value eq <contact>)"), so following it is column-checked like any $filter: hosted session F1 (API-02c,
