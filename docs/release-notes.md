@@ -292,6 +292,23 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   permission grants without them, `neq` written as `ne`, and Contact permissions, also through a Parent permission, as a
   filter in their `link-entity`. Such a join returns only the visitor's rows of that table. The Account, Self, Custom
   Access and combined permissions of a joined table show as a filter in the join too, before nested joins.
+- A Liquid `fetchxml` join to a table that no table permission lets the visitor read now returns all rows of that table,
+  as a hosted site does. Mirage returned none and hid the leak. Look for the finding `PERMISSION_JOIN_WITHOUT_READ`: it
+  names the table. Add a table permission for it, or remove the join. The portal Web API still refuses such a join.
+- A portal query can test rows that the visitor may not read, as on a hosted site. A filter link with
+  `link-type="any"` applies no table permission, and `any` and `all` in the `$filter` of a portal Web API list check the
+  permission and the condition on separate rows. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
+  `PERMISSION_LAMBDA_UNCHECKED` name the table. Do not rely on table permissions to keep such a condition secret.
+- `webApiFetchXmlLinkTypes` and `liquidFetchXmlLinkTypes` default to `portal-classic`. In portal FetchXML, `exists`, `in`
+  and `matchfirstrowusingcrossapply` then work as inner joins that repeat rows, and `not any`, `all` and `not all` fail.
+  Add `distinct="true"` or rewrite the query. For a site that shows the documented link types, set both to `dataverse`.
+- A joined column without an alias is numbered with the joins that table permissions add, for example `x_part3.x_name`
+  instead of `x_part2.x_name`, in Liquid and in the portal Web API. Give each join an `alias`.
+- A `$filter` or `$orderby` through a lookup, or a `$filter` with `any` or `all`, in a portal Web API list needs a table
+  permission with Read on the table it reaches, else 403 `90040120`. `any()` without a condition also needs `*` as that
+  table's `Webapi/<table>/fields`.
+- `$orderby=<lookup>/<column>` in a portal Web API list sorts by the listed table's own column when
+  `Webapi/<table>/fields` lists one of that name. Rename or avoid such an order.
 - With `tablePermissionQueryPipeline: native-classic`, a Liquid `fetchxml` join now returns only the joined rows that
   Account, Self, Parent or several combined permissions allow; before, a join could return rows of other accounts. Check
   pages that relied on the extra rows, and add the table permission they need.
@@ -672,6 +689,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.
+- The `@odata.nextLink` of an expanded collection carries the filter of the table permissions, and a many-to-many
+  expansion has that link too.
+- An outer join through a many-to-many relationship keeps the row of a pair whose target the visitor may not read, with
+  empty columns. A Liquid aggregate over a table that the visitor may not read is empty.
 
 #### Dataverse Web API, SDK and SOAP
 
@@ -937,6 +958,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   order mark. A file saved as UTF-16 is refused by its name; in a Solution ZIP, Mirage names it and uses the rest.
 - A state file may lie in a folder with sources. A journal that cannot be compacted is reported as
   `STATE_COMPACTION_FAILED`.
+- A runtime that stops saves the writes still in its queue. When one waits longer than 5 seconds for something else, the
+  runtime stops without it and reports `STATE_WRITES_UNFINISHED`.
+- The system job that moves a user's rows to a new business unit continues after a restart that interrupted it.
 
 #### Checks and reports
 
