@@ -328,6 +328,15 @@ const mappings = () => ({
     { ctso_folder: lookup('ctso_upfolder'), ctso_file: { dataverseType: 'file', MaxSizeInKB: 1024 } },
     one('ctso_folder', 'ctso_upfolder'),
   ),
+  // The tables of the field list recording (paqvilo-developer online-behaviour-parity/list-i-fields): badges with a shape.
+  // A case names the columns that Webapi/ctso_upbadge/fields and Webapi/ctso_upshape/fields list.
+  ctso_upshape: table('ctso_upshape', 'ctso_upshapes'),
+  ctso_upbadge: table(
+    'ctso_upbadge',
+    'ctso_upbadges',
+    { ctso_shown: text, ctso_other: text, ctso_shape: lookup('ctso_upshape') },
+    one('ctso_shape', 'ctso_upshape'),
+  ),
 });
 
 const ref = (n, logicalName, name) => ({ id: upstreamId(n), logical_name: logicalName, name });
@@ -461,6 +470,17 @@ const tables = () => ({
   ctso_uppaper: [1, 2].map((n) =>
     row('ctso_uppaper', 310 + n, { ctso_name: `F${n}`, ctso_folder: ref(300 + n, 'ctso_upfolder', `C${n}`) }),
   ),
+  // The first badge has the shape, the second none.
+  ctso_upshape: [row('ctso_upshape', 611, { ctso_name: 'round' })],
+  ctso_upbadge: [
+    row('ctso_upbadge', 601, {
+      ctso_name: 'first',
+      ctso_shown: 'one',
+      ctso_other: 'x',
+      ctso_shape: ref(611, 'ctso_upshape', 'round'),
+    }),
+    row('ctso_upbadge', 602, { ctso_name: 'second', ctso_shown: 'two', ctso_other: 'y', ctso_shape: null }),
+  ],
 });
 
 const READ = ['read'],
@@ -548,6 +568,8 @@ const permissions = (family) => [
   }),
   permission(261, 'ctso_upfolder', READ),
   permission(262, 'ctso_uppaper', EDIT),
+  permission(263, 'ctso_upshape', [...EDIT, 'delete']),
+  permission(264, 'ctso_upbadge', [...EDIT, 'delete']),
   ...FAMILY[family](),
 ];
 
@@ -567,6 +589,8 @@ const SETTINGS = {
   ...web('ctso_updeal', 'ctso_updealid,ctso_name,ctso_qty,ctso_kind'),
   ...web('ctso_upfolder', 'ctso_upfolderid,ctso_name'),
   ...web('ctso_uppaper', 'ctso_uppaperid,ctso_name,ctso_folder,ctso_file,ctso_file_name,createdon'),
+  ...web('ctso_upshape', 'ctso_upshapeid,ctso_name'),
+  ...web('ctso_upbadge', 'ctso_shown'),
 };
 
 // ---- The forms
@@ -1040,12 +1064,12 @@ export async function openUpstreamSite({
       answer(
         await fetch(`${app.url}/${name}/?${new URLSearchParams(query)}`, { headers: { cookie, accept: 'text/html' } }),
       ),
-    portal: async (method, target, body) =>
+    portal: async (method, target, body, { anonymous = false } = {}) =>
       answer(
         await fetch(app.url + target, {
           method,
           headers: {
-            cookie,
+            ...(anonymous ? {} : { cookie }),
             accept: 'application/json',
             ...(method === 'GET' ? {} : { __RequestVerificationToken: app.portalToken }),
             ...(body === undefined ? {} : { 'content-type': 'application/json' }),
