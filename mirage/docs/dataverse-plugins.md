@@ -213,7 +213,7 @@ or deleted at runtime gets, replaces or loses its `sdkmessage` row and filter at
 - Custom tables: the data, state, retention and archive messages (`IsValidStateTransition` takes no custom step),
   `DeleteMultiple` and the legacy bulk messages, plus Assign and the sharing messages when user- or team-owned.
 - Recorded native sets: `account` (26 filters, all allow steps), `transactioncurrency` (8; refuses Retrieve and
-  RetrieveMultiple steps), `team` (12; AddMembers and RemoveMembers allow steps), `task` (17; Handle and Route allow
+  RetrieveMultiple steps; its Create, Update and Delete run every stage), `team` (12; AddMembers and RemoveMembers allow steps), `task` (17; Handle and Route allow
   steps), `systemuser` (18; refuses Retrieve and RetrieveMultiple), `contact` (the 17 platform filters of its 20).
 - Other standard tables reuse the custom-table template (`lead` and `incident` add Merge), which may differ from native.
 - N:N intersect tables take custom steps on RetrieveMultiple only. Elastic tables have data, bulk, Upsert,
