@@ -481,7 +481,7 @@ test('InitializeFrom and ExportRetainedData answer masked values and refuse a ma
     return { status: response.status, body: await response.text() };
   };
   const exported = await exportOf(
-    '<fetch><entity name="x_item"><attribute name="x_name"/><attribute name="x_secret"/></entity></fetch>',
+    '<fetch datasource="retained"><entity name="x_item"><attribute name="x_name"/><attribute name="x_secret"/></entity></fetch>',
   );
   assert.equal(exported.status, 200, exported.body);
   const id = JSON.parse(exported.body).ExportedExcelId;
@@ -489,8 +489,13 @@ test('InitializeFrom and ExportRetainedData answer masked values and refuse a ma
   const workbook = Buffer.from(f.store.state.dataverse.files[held].data, 'base64').toString();
   assert.match(workbook, /Archived/);
   assert.doesNotMatch(workbook, /TOP-SECRET/);
-  const right = await exportOf(spelled(`<condition attribute="x&#95;secret" operator="eq" value="${SECRET}"/>`));
-  const wrong = await exportOf(spelled(`<condition attribute="x&#95;secret" operator="eq" value="${WRONG}"/>`));
+  const filtered = (guess) =>
+    spelled(`<condition attribute="x&#95;secret" operator="eq" value="${guess}"/>`).replace(
+      '<fetch>',
+      '<fetch datasource="retained">',
+    );
+  const right = await exportOf(filtered(SECRET));
+  const wrong = await exportOf(filtered(WRONG));
   assert.equal(right.status, 400, right.body);
   assert.equal(JSON.parse(right.body).error.code, '0x80041155');
   assert.deepEqual(right, wrong);

@@ -492,7 +492,7 @@ test('retained export reads the separate datasource and internal retention event
   const h = await sharedServer();
   h.store.state.dataverse.retained = { contoso_widget: [{ contoso_widgetid: GONE, name: 'Archived' }] };
   const response = await h.send('POST', '/ExportRetainedData', {
-    FetchXml: '<fetch><entity name="contoso_widget"><attribute name="name"/></entity></fetch>',
+    FetchXml: '<fetch datasource="retained"><entity name="contoso_widget"><attribute name="name"/></entity></fetch>',
     LayoutXml: '',
   });
   assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
@@ -793,6 +793,36 @@ test('Restore lets a caller with the assign right assign the restored row to ano
   assert.equal(restored.status, 200, JSON.stringify(await restored.clone().json()));
   const row = h.store.state.tables.contoso_widget.find((item) => item.contoso_widgetid === GONE);
   assert.equal(String(row.ownerid?.id ?? row.ownerid).toLowerCase(), OTHER_OWNER);
+});
+
+// @test-kind observation: recorded 2026-12-23, two runs, administrator and reader alike, in an organization without a retention store.
+test('without a retention store a retained read and export are refused, and an export needs the retained datasource', async (t) => {
+  const h = await startServer();
+  ownedFixture(t).add(() => h.close());
+  const xml = (attribute) =>
+    `<fetch${attribute}><entity name="contoso_widget"><attribute name="name"/></entity></fetch>`;
+  const NO_STORE = 'Insights store database is not provisioned for this organization.';
+  const refusal = async (response) => {
+    const { code, message } = (await response.json()).error;
+    return [response.status, code, message];
+  };
+  const retained = xml(' datasource="retained"');
+  assert.deepEqual(await refusal(await h.get(`/contoso_widgets?fetchXml=${encodeURIComponent(retained)}`)), [
+    400,
+    '0x80097528',
+    NO_STORE,
+  ]);
+  const exported = async (body) => refusal(await h.send('POST', '/ExportRetainedData', body));
+  assert.deepEqual(await exported({ FetchXml: retained }), [400, '0x80040265', NO_STORE]);
+  assert.deepEqual(await exported({ FetchXml: xml('') }), [
+    400,
+    '0x80040265',
+    'Only FetchXml with datasource retained, i.e retained data is allowed for export.',
+  ]);
+  const [status, code, message] = await exported({});
+  assert.deepEqual([status, code], [400, '0x80048d19']);
+  assert.match(message, /FetchXml/);
+  assert.doesNotMatch(message, /LayoutXml/);
 });
 
 test("retained FetchXML applies the caller's record ownership filter", async (t) => {

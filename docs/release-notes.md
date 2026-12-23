@@ -508,6 +508,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `ExecuteTransaction` are in the `http://schemas.microsoft.com/xrm/7.1/Contracts` namespace. An SDK client needs no
   change.
 - SOAP answers leave out columns without a value. Check `Entity.Contains` before you read one.
+- `ExportRetainedData` needs FetchXML with `datasource="retained"` and answers 400 `0x80040265` without it, or when the
+  state holds no retained rows. Add the attribute to the FetchXML.
 - Send both `scheduledstart` and `scheduledend` when you move an appointment.
 - The `managedidentity.subjectscope` label of value 1 is `EnviornmentScope`, as the table reference spells it.
 - `TriggerServiceEndpointCheck` accepts contracts 7 and 9. Update a test that expects the refusal.

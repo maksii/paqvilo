@@ -115,6 +115,14 @@ export function binRows(store, logical) {
     .map((entry) => cloneStateData(entry.row));
 }
 const retainedRows = (store, logical) => cloneStateData(store.state.dataverse?.retained?.[logical] ?? []);
+// An export reads the retained data source only, and an organization without a retention store has none (recorded
+// 2026-12-23, two runs, administrator and reader alike).
+function assertRetainedExport(store, fetch) {
+  if (!/^retained$/i.test(fetch.attrs.datasource ?? ''))
+    throw invalid('Only FetchXml with datasource retained, i.e retained data is allowed for export.', '0x80040265');
+  if (store.state.dataverse?.retained === undefined)
+    throw invalid('Insights store database is not provisioned for this organization.', '0x80040265');
+}
 const eligible = (mapping) =>
   !NEVER_RECYCLED.has(mapping.logicalName) &&
   !/^(?:elastic|virtual)$/i.test(mapping.tableType ?? '') &&
@@ -1119,10 +1127,9 @@ function installRetentionMessages(api) {
         parsed = parseXmlDocument(String(input.FetchXml ?? ''), { root: 'fetch' });
       const logical = childNodes(parsed, 'entity')[0]?.attrs.name;
       if (!logical) throw invalid('FetchXml requires an entity.');
+      assertRetainedExport(api.store, parsed);
       authorize(api, c, logical, 'read');
-      const xml = String(input.FetchXml).replace(/<fetch\b[^>]*>/i, (opening) =>
-        opening.replace(/(?<!\s)\s+datasource\s*=\s*(?:"[^"]*"|'[^']*')/i, '').replace(/>$/, ' datasource="retained">'),
-      );
+      const xml = String(input.FetchXml);
       // Column security as on every FetchXML read: a masked operand answers 0x80041155 and the workbook carries what the caller
       // receives (hidden columns null through datasourceRows, masked columns masked).
       const secured = api.store.recordPipeline?.secureInternal?.(c, logical, { fetchXml: xml }) ?? {};

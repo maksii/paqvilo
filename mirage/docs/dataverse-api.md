@@ -869,7 +869,11 @@ else the default refusal. Several response shapes and error codes are local choi
   `flowsessions(<id>)/outputs/$value`, as
   [Learn](https://learn.microsoft.com/power-automate/developer/desktop-flow-public-apis) describes. A run whose outputs
   cannot be stored ends as Failed. `SaveAsDesktopFlow` and `SaveAsDesktopFlowModule` give the copy files of its own.
-- `ExportRetainedData` stores its workbook as a file; read it with `retaineddataexcels(<id>)/excelcontent/$value`.
+- `ExportRetainedData` stores its workbook as a file; read it with `retaineddataexcels(<id>)/excelcontent/$value`. The
+  FetchXML must name `datasource="retained"`, else the answer is 400 `0x80040265` "Only FetchXml with datasource
+  retained, i.e retained data is allowed for export.". A state without retained rows (`dataverse.retained`) has no
+  retention store: the export then answers 400 `0x80040265` and a read with `datasource="retained"` 400 `0x80097528`,
+  both "Insights store database is not provisioned for this organization.".
 - Power Automate desktop flows, Copilot Studio bots, Dynamics 365 application messages, feature controls and
   ALM/analytics probes: partly store-backed; the rest answer a feature-not-enabled or internal-only refusal.
 - Dynamics 365 Sales conversions, store-backed over the tables the project defines: `WinQuote` (an active quote
@@ -1264,7 +1268,9 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   - Every other use of a masked column that the read does not unmask is refused with the same error: another aggregate
     (`count` excepted), a filter, order or group through a navigation, an `$expand` option, a FetchXML condition, order,
     group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows), `ExportRetainedData` and
-    `ExecuteCosmosSqlQuery` on `c.props.<column>`. How Dataverse answers these is not recorded.
+    `ExecuteCosmosSqlQuery` on `c.props.<column>`. How Dataverse answers these is not recorded. For
+    `ExportRetainedData` it cannot be: the recorded organization has no store for retained data, and Dataverse answers
+    400 "Insights store database is not provisioned for this organization.".
   - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
     columns anywhere. How Dataverse answers other callers is not recorded. Mirage shows them the masked value, as text
     (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,
