@@ -329,6 +329,8 @@ test(
       const own = join(dir, account, 'mirage.pem');
       await mkdir(join(dir, account));
       await writeFile(own, '');
+      // An administrator's process gives a file entries of its own where the folder passes none on; the next line keeps them.
+      icacls(own, '/reset');
       icacls(own, '/inheritance:r', '/grant', `*${account}:F`);
       try {
         assert.deepEqual(await startedFor({ account, file: own }), ['icacls.exe', 'whoami.exe', 'icacls.exe'], account);
