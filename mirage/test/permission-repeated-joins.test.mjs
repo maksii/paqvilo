@@ -803,7 +803,7 @@ const LINES = 'x_lines?$select=x_name';
 const EXPANDED = `${LINES}&$expand=x_child($select=x_name)`;
 
 for (const pipeline of [null, 'native-classic'])
-  // @test-kind observation: recorded live 2026-12-23, seen once: Parent permissions of two steps, 8 to 10 in every read and 7 with $expand
+  // @test-kind observation: recorded live 2026-12-23: Parent permissions of two steps, 8 to 10 in every read in two runs and 7 with $expand in three
   test(`a path of two steps costs two joins in a query and three filter links in a list (${pipeline ?? 'default'})`, async (t) => {
     const reads = async (count) => {
       const { api, page } = await openLineSite(t, count, pipeline);
@@ -908,7 +908,7 @@ test('a one-to-many $expand adds one join to the filters of its rows', async (t)
   assert.equal((await (await openLineSite(t, 27, null, 'global')).api(line)).status, 200);
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: the rows of a many-to-many $expand cost two joins and their filter links in a list; by ID 25 and 26 filter links answer
+// @test-kind observation: recorded live 2026-12-23, two runs: the rows of a many-to-many $expand cost two joins and their filter links in a list; by ID 25 and 26 filter links answer
 test('a many-to-many $expand adds two joins to the filters of its rows in a list', async (t) => {
   const list = 'x_parents?$select=x_name&$expand=x_linked($select=x_name)';
   const one = `x_parents(${id('a1')})?$select=x_name&$expand=x_linked($select=x_name)`;
@@ -940,7 +940,7 @@ test('a many-to-many $expand of one row is not refused and reports what is not r
   );
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: 7 Parent permissions of one step on the listed table and 21 filter links on the children answer
+// @test-kind observation: recorded live 2026-12-23, two runs: 7 Parent permissions of one step on the listed table and 21 filter links on the children answer
 test('the permissions of the listed table do not count in the query of the rows of an $expand', async (t) => {
   const { app, api } = await openParentSite(t, 21, 7);
   const { status, body } = await api('x_parents?$select=x_name&$expand=x_children($select=x_name)');
@@ -993,6 +993,38 @@ test('an OData list counts three filter links for a path of two steps and two fo
   const limit = ['0x8004430d', 'FetchLinkAndFilterLimit'];
   assert.deepEqual([refused(9, twoSteps), refused(10, twoSteps)], [null, limit]);
   assert.deepEqual([refused(13, manyToMany), refused(14, manyToMany)], [null, limit]);
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: 23 permissions of one step beside two many-to-many ones answer in an OData list, and 24 beside two fail
+test('a many-to-many path costs two links of an OData list beside paths of one step', (t) => {
+  const answers = (count) => {
+    const store = open(t, ...sameLookup(count));
+    const { state } = store;
+    state.mappings.x_note = table('x_notes', 'x_noteid');
+    state.mappings.x_note_parent = { entitySet: 'x_note_parents', idColumn: 'x_note_parentid', isIntersect: true };
+    const step = { entity: 'x_parent', from: 'x_parent', to: 'x_parentid', many: false };
+    const intersect = { entity: 'x_note_parent', from: 'x_noteid', to: 'x_parentid' };
+    const through = { ...step, from: 'x_noteid', many: true, intersect };
+    const paths = [...Array(count).fill(step), through, through];
+    for (const [index, relationship] of paths.entries())
+      state.permissions.push({
+        id: `x_note-${index}`,
+        entity: 'x_note',
+        scope: 'parent',
+        parentPermissionId: `parent-x_c${(index % count) + 1}`,
+        roles: ['Member'],
+        operations: ['read'],
+        relationship,
+      });
+    try {
+      store.assertListQuery('x_note', visitor);
+      return true;
+    } catch ({ details }) {
+      assert.deepEqual([details.innerCode, details.setting], ['0x8004430d', 'FetchLinkAndFilterLimit']);
+      return false;
+    }
+  };
+  assert.deepEqual([answers(23), answers(24)], [true, false]);
 });
 
 // @test-kind observation: recorded live 2026-12-23, seen once: the filter of an OData list with three permissions, and the flat one of a query with joins

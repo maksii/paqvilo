@@ -325,22 +325,23 @@ With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two
 
 An OData list has its own limit, because its permissions are filter links: with 28 Parent permissions of one step the list
 answers 400 `9004010D` with `cdscode` `0x8004430d`, also with `$count` or `$filter` (recorded 2026-12-23, two runs). A path of two
-steps adds three filter links, so 9 such permissions fit and 10 do not (seen once, 2026-12-23), and a many-to-many path two,
-so 13 fit (inferred). By ID, in `fetchXml` and in Liquid a path of two steps costs two joins: 7 fit and 8 do not (seen once).
+steps adds three filter links, so 9 such permissions fit and 10 do not (recorded 2026-12-23, two runs). A many-to-many path
+adds two (seen once, 2026-12-23), so 13 fit (inferred). By ID, in `fetchXml` and in Liquid a path of two steps costs two
+joins: 7 fit and 8 do not (recorded 2026-12-23, two runs).
 
 A lookup in `$expand` is one join more, with the filter links of the permissions of its table inside, and all count against
 the 27. With 7 permissions of two steps, each over a permission of the expanded table, the list with `$expand` fails (1 + 21 +
-7 = 29, seen once), while the list without it answers.
+7 = 29; recorded 2026-12-23, three runs), while the list without it answers (two runs). With 6 it answers (seen once).
 
 The rows of a one-to-many `$expand` of a list are read with a query of their own. It has one join to the parent rows and the
 filter links of the child table's permissions, so 26 Parent permissions of one step work and 27 fail. A many-to-many
-`$expand` of a list has two joins, to the intersect table and to the listed table: 25 work and 26 fail (seen once,
-2026-12-23). The permissions of the listed table do not count in these queries (seen once, 2026-12-23).
+`$expand` of a list has two joins, to the intersect table and to the listed table: 25 work and 26 fail. The permissions of
+the listed table do not count in these queries (both recorded 2026-12-23, two runs).
 
 By ID, the filters travel in the read of the parent row, without a join. A one-to-many `$expand` works with 27 and fails with
 28 (recorded 2026-12-23, two runs). A lookup in `$expand` does not count: 27 paths of one step and 7 of two steps work
-(recorded 2026-12-23, two runs). A many-to-many `$expand` works with 25 and 26 (seen once, 2026-12-23); 27 and more were not
-recorded, so Mirage does not refuse them.
+(recorded 2026-12-23, two runs). A many-to-many `$expand` works with 25 and 26 (recorded 2026-12-23, two runs); 27 and more
+were not recorded, so Mirage does not refuse them.
 
 Mirage counts these permission paths of an OData list and of its `$expand`:
 
@@ -403,7 +404,7 @@ joined row.
 | A join under Global, Contact and Parent permissions, with and without `distinct`       | Recorded 2026-12-22, two runs |
 | The Parent permission of a joined table or of the root table in `q.xml`                | Recorded 2026-12-22           |
 | The Contact permission of a table joined to its child table in `q.xml`                 | Recorded 2026-12-22, two runs |
-| The same Contact permission in any other join                                          | Inferred                      |
+| The same Contact permission in any other join                                          | Recorded 2026-12-23, two runs |
 | A join from a Global table to a table with a Contact permission                        | Recorded 2026-12-22, two runs |
 | A join from a Global table to a table with a Parent permission under a Contact one     | Recorded 2026-12-22, two runs |
 | A join to a table with an Account permission, or a Parent one under it                 | Recorded 2026-12-23, two runs |
@@ -413,7 +414,7 @@ joined row.
 | A join to a table with several permissions, one of them Global                         | Recorded 2026-12-23, two runs |
 | A join to a table with a Custom Access permission                                      | Inferred: the same filter     |
 | A join to a table without a permission, or without Read on it                          | Recorded 2026-12-23, two runs |
-| A join by a visitor whose permission of the joined table reaches no row                | Inferred: no rows             |
+| A join by a visitor whose permission of the joined table reaches no row                | Recorded 2026-12-23, two runs |
 | A joined column of a list, for a table with a Contact permission                       | Recorded 2026-12-23, two runs |
 | The other joins of lists, all joins of subgrids and `entityview`                       | Recorded 2026-12-23, two runs |
 | Search, sort by a joined column and pages of a list with a join                        | Recorded 2026-12-23, two runs |
@@ -424,16 +425,16 @@ joined row.
 | An aggregate over rows that two many-to-many permission paths reach                    | Recorded 2026-12-22, two runs |
 | Contact, account and self scopes without a parent                                      | Inferred: no join adds a row  |
 | Two Parent permissions that add the same join, in Liquid and the Web API               | Recorded 2026-12-23, two runs |
-| Four Parent permissions, two of them with the same join, in Liquid                     | Seen once, 2026-12-23         |
+| Four Parent permissions, two of them with the same join, in Liquid                     | Recorded rule, mix seen once  |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
 | 27 and 28 Parent permissions in an OData list, 15 on a joined table                    | Recorded 2026-12-23, two runs |
 | 13 and 14 Parent permissions on a joined table, one web role per path                  | Recorded 2026-12-23, two runs |
-| 7 to 10 Parent permissions of two steps, and a list of them with a lookup in `$expand` | Seen once, 2026-12-23         |
+| 7 to 10 Parent permissions of two steps, and a list of them with a lookup in `$expand` | Recorded 2026-12-23, two runs |
 | 26 to 28 Parent permissions on the children of a one-to-many `$expand`                 | Recorded 2026-12-23, two runs |
-| 25 and 26 Parent permissions on the table of a many-to-many `$expand`, list and by ID  | Seen once, 2026-12-23         |
-| Permissions of the listed table beside those of a one-to-many `$expand`                | Seen once, 2026-12-23         |
+| 25 and 26 Parent permissions on the table of a many-to-many `$expand`, list and by ID  | Recorded 2026-12-23, two runs |
+| Permissions of the listed table beside those of a one-to-many `$expand`                | Recorded 2026-12-23, two runs |
 | A lookup in the `$expand` of one row, 27 paths of one step or 7 of two                 | Recorded 2026-12-23, two runs |
 | Many-to-many paths in an OData list, other counts with `$expand`                       | Inferred: the same limit      |
 | Two Parent permissions whose paths begin with the same join                            | Recorded 2026-12-23, two runs |
