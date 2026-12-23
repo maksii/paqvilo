@@ -1,5 +1,6 @@
 // The `providers.messaging` settings contract: validation only, no bus. message-bus.mjs re-exports messagingSettings;
 // settings-contracts.mjs registers it on the config-load path.
+import { expectedKeys } from './close-matches.mjs';
 
 /** A queue, topic or subscription path a bus accepts. */
 export const MESSAGING_ENTITY = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,259}(?:\/[A-Za-z0-9._~-]{1,260}){0,2}$/;
@@ -24,11 +25,13 @@ const PACK_KIND = /^pack:[A-Za-z0-9@._-]+\/[A-Za-z0-9._-]+$/;
 const ENV_REFERENCE = /^env:[A-Za-z_]\w{0,127}$/;
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+const RETRY_KEYS = ['maxAttempts', 'backoffMs', 'deadLetter'];
+
 function retrySettings(value, label) {
   if (value === undefined) return { ...DEFAULT_RETRY, backoffMs: [] };
   if (!plainObject(value)) throw new Error(`${label} must be an object`);
   for (const key of Object.keys(value))
-    if (!['maxAttempts', 'backoffMs', 'deadLetter'].includes(key)) throw new Error(`Unknown ${label} key '${key}'`);
+    if (!RETRY_KEYS.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(RETRY_KEYS)}`);
   const maxAttempts = value.maxAttempts ?? 1,
     backoffMs = value.backoffMs ?? [],
     deadLetter = value.deadLetter ?? true;
@@ -73,7 +76,7 @@ function normalizeMessagingProvider(providerId, provider, label) {
     throw new Error(`${at}.kind must be local-queue, servicebus-emulator or pack:<packId>/<name>`);
   const allowed = allowedMessagingKeys(kind);
   for (const key of Object.keys(provider))
-    if (!allowed.includes(key)) throw new Error(`Unknown ${at} key '${key}' for kind ${kind}`);
+    if (!allowed.includes(key)) throw new Error(`Unknown ${at} key '${key}' for kind ${kind}${expectedKeys(allowed)}`);
   const normalized = {
     kind,
     ...(allowed.includes('retry') ? { retry: retrySettings(provider.retry, `${at}.retry`) } : {}),
@@ -116,7 +119,8 @@ function lockDuration(value, at) {
 }
 
 function knownKeys(value, allowed, at) {
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`Unknown ${at} key '${key}'`);
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(allowed)}`);
 }
 
 function flag(value, name, at) {

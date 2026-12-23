@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants } from './solution-xml.mjs';
 import { inspectFlowDefinition, inspectFlowTrigger } from './flow-runtime.mjs';
 import { operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -488,7 +489,7 @@ function validateMockStage(body, step) {
   else if (operation === 'retrieve' && step.stage === 40) extra = ['entityResult'];
   const allowed = new Set(['error', ...extra]);
   if (Object.keys(body).some((key) => !allowed.has(key)))
-    fail('Plugin mock results do not match this source message/stage.');
+    fail(`Plugin mock results do not match this source message/stage${expectedKeys(allowed)}.`);
 }
 
 function validatePluginMockBody(body, step) {
@@ -568,8 +569,9 @@ function validateFlowSteps(key, steps) {
     fail('An operation configuration must be an object.');
   const refused = operationModeProblem(key, value.mode);
   if (refused) fail(refused);
-  if (Object.keys(value).some((name) => !['mode', 'status', 'body', 'steps', 'activation'].includes(name)))
-    fail('Unknown operation configuration field.');
+  const fields = ['mode', 'status', 'body', 'steps', 'activation'];
+  const unknown = Object.keys(value).find((name) => !fields.includes(name));
+  if (unknown !== undefined) fail(`Unknown operation configuration field '${unknown}'${expectedKeys(fields)}.`);
   if (value.activation !== undefined && (!key.startsWith('cloud-flow:') || value.activation !== 'local-enabled'))
     fail('Explicit local activation applies only to imported cloud flows.');
   if (value.steps !== undefined) validateFlowSteps(key, value.steps);

@@ -1,4 +1,5 @@
 // Shared by project configuration, local hosts and setup UI. No platform or I/O dependencies.
+import { expectedKeys } from './close-matches.mjs';
 export const RUNTIME_KINDS = Object.freeze(['power-pages', 'model-driven', 'dataverse-api']);
 /** The refusal of a value outside an enumeration: `<label> must be one of a, b or c; got "<value>".` */
 export const choiceMessage = (label, choices, value) =>
@@ -7,8 +8,9 @@ const guid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 export function runtimeSettings(value, label = 'runtime') {
   if (value == null) return { kind: 'power-pages' };
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  const keys = ['kind', 'defaultApp'];
   for (const key of Object.keys(value))
-    if (!['kind', 'defaultApp'].includes(key)) throw new Error(`Unknown ${label} key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(keys)}`);
   const kind = value.kind ?? 'power-pages';
   if (!RUNTIME_KINDS.includes(kind)) throw new Error(choiceMessage(`${label}.kind`, RUNTIME_KINDS, kind));
   if (value.defaultApp !== undefined && (typeof value.defaultApp !== 'string' || !guid.test(value.defaultApp)))

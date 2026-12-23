@@ -2,6 +2,7 @@
 // connectionSettings; settings-contracts.mjs registers the parser on the config-load path.
 
 import { validBlobContainer } from './storage-settings.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const CREDENTIAL = /secret|password|key|token/i;
@@ -93,8 +94,9 @@ function validateConnectionRewrites(at, rewrites) {
 function validateConnectionSettings(entry, at) {
   const settings = entry.settings ?? {};
   if (!isMap(settings)) throw new Error(`${at}.settings must be an object`);
+  const keys = ['rewrites', 'auth', 'parameters'];
   for (const key of Object.keys(settings))
-    if (!['rewrites', 'auth', 'parameters'].includes(key)) throw new Error(`Unknown ${at}.settings key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${at}.settings key '${key}'${expectedKeys(keys)}`);
   validateConnectionAuth(at, settings.auth);
   validateConnectionParameters(at, settings.parameters);
   validateConnectionRewrites(at, settings.rewrites ?? {});
@@ -144,6 +146,8 @@ export function validateBlobConnection(entry, at) {
     );
 }
 
+const CONNECTION_KEYS = ['connector', 'provider', 'principal', 'evidence', 'settings'];
+
 /** Validates the project `connections` map; returns a plain copy. Credentials are never accepted as literals. */
 /* NOSONAR */ export function connectionSettings(value, label = 'connections') {
   if (value === undefined) return {};
@@ -155,8 +159,7 @@ export function validateBlobConnection(entry, at) {
       throw new Error(`${label} has an invalid connection id`);
     if (!isMap(entry)) throw new Error(`${at} must be an object`);
     for (const key of Object.keys(entry))
-      if (!['connector', 'provider', 'principal', 'evidence', 'settings'].includes(key))
-        throw new Error(`Unknown ${at} key '${key}'`);
+      if (!CONNECTION_KEYS.includes(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(CONNECTION_KEYS)}`);
     if (
       entry.connector !== undefined &&
       (typeof entry.connector !== 'string' || !/^[\w.-]{1,250}$/.test(entry.connector))

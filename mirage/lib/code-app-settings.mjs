@@ -2,6 +2,7 @@
 // code-apps-config.mjs re-exports both; settings-contracts.mjs registers the parser on the config-load path.
 import path from 'node:path';
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const CODE_APP_KEYS = new Set(['name', 'dir', 'localAppUrl', 'config', 'devServer']);
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/i;
@@ -42,8 +43,9 @@ function relativeCodeAppPath(at, field, text, base) {
 }
 function validateDevServerShape(dev, at) {
   if (!dev || typeof dev !== 'object' || Array.isArray(dev)) throw new Error(`${at}.devServer must be an object`);
+  const keys = ['command', 'cwd', 'env', 'timeoutMs'];
   for (const key of Object.keys(dev))
-    if (!['command', 'cwd', 'env', 'timeoutMs'].includes(key)) throw new Error(`Unknown ${at}.devServer key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${at}.devServer key '${key}'${expectedKeys(keys)}`);
 }
 // A NUL or a line break cannot survive the launcher's command line, so each one is refused in every element.
 const UNSAFE_COMMAND_CHARACTERS = ['\0', '\r', '\n'];
@@ -89,7 +91,8 @@ function validateDevServer(dev, at, relative) {
 function validateCodeAppEntry(entry, index, label, names) {
   const at = `${label}[${index}]`;
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`${at} must be an object`);
-  for (const key of Object.keys(entry)) if (!CODE_APP_KEYS.has(key)) throw new Error(`Unknown ${at} key '${key}'`);
+  for (const key of Object.keys(entry))
+    if (!CODE_APP_KEYS.has(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(CODE_APP_KEYS)}`);
   // The name is a URL segment under /_apps/code/<name>/.
   if (typeof entry.name !== 'string' || !NAME.test(entry.name))
     throw new Error(`${at}.name must be 1-64 letters, digits or hyphens, starting with a letter or digit`);

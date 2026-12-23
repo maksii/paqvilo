@@ -28,7 +28,7 @@ import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
-import { nameChoices } from './close-matches.mjs';
+import { nameChoices, expectedKeys } from './close-matches.mjs';
 import './provider-modules.mjs';
 import { codeComponentGuid } from './code-components.mjs';
 import { readSigningKey } from './auth-token.mjs';
@@ -823,6 +823,41 @@ function applyServerLogicTimeout(value, label, observed) {
   observed.serverLogicTimeout = { ...value };
 }
 
+// The observed settings with a value of their own; OBSERVED_CHOICES names those that take one of a list.
+const OBSERVED_KEYS = [
+  'evidence',
+  'loginPath',
+  'portalApplicationUser',
+  'portalApplicationUserId',
+  'headers',
+  'azureAdAuthority',
+  'codeComponents',
+  'canvasDisplay',
+  'sdkMessages',
+  'businessLogicOwnership',
+  'pluginSources',
+  'formSubmissionErrorMessage',
+  'fetchPreOperationSerialization',
+  'webApiGlobalMetadataVersion',
+  'webApiWildcardExpiresAt',
+  'tablePermissionGrantOrder',
+  'odataPermissionGrantOrder',
+  'webApiTwoDigitYearMax',
+  'webApiFetchXmlTransport',
+  'webApiReadCache',
+  'webApiSelfNnPermissionErrors',
+  'serverLogicTimeout',
+  'serverLogicParentODataError',
+  'serverLogicCollectionActionErrors',
+  'dataverseAttributeErrorContexts',
+  'strictTransportSecurity',
+  'ipRestrictions',
+  'firewall',
+  'corsPages',
+  'portalQueryTimeZone',
+  'portalId',
+];
+
 /**
  * Observed platform behaviour that the export cannot express, recorded per site with the
  * evidence for it: `{ loginPath?, headers?, webApiInnerError?, anonymousDataAccess?, bootstrapStylesheet?, evidence }`.
@@ -836,44 +871,9 @@ function applyServerLogicTimeout(value, label, observed) {
 export function observedConfig(value, label = 'observed') {
   if (value == null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  const known = [...OBSERVED_KEYS, ...Object.keys(OBSERVED_CHOICES)];
   for (const key of Object.keys(value))
-    if (
-      ![
-        'evidence',
-        'loginPath',
-        'portalApplicationUser',
-        'portalApplicationUserId',
-        'headers',
-        'azureAdAuthority',
-        'codeComponents',
-        'canvasDisplay',
-        'sdkMessages',
-        'businessLogicOwnership',
-        'pluginSources',
-        'formSubmissionErrorMessage',
-        'fetchPreOperationSerialization',
-        'webApiGlobalMetadataVersion',
-        'webApiWildcardExpiresAt',
-        'tablePermissionGrantOrder',
-        'odataPermissionGrantOrder',
-        'webApiTwoDigitYearMax',
-        'webApiFetchXmlTransport',
-        'webApiReadCache',
-        'webApiSelfNnPermissionErrors',
-        'serverLogicTimeout',
-        'serverLogicParentODataError',
-        'serverLogicCollectionActionErrors',
-        'dataverseAttributeErrorContexts',
-        'strictTransportSecurity',
-        'ipRestrictions',
-        'firewall',
-        'corsPages',
-        'portalQueryTimeZone',
-        'portalId',
-      ].includes(key) &&
-      !Object.hasOwn(OBSERVED_CHOICES, key)
-    )
-      throw new Error(`Unknown ${label} key '${key}'`);
+    if (!known.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(known)}`);
   const observed = {};
   if (Object.hasOwn(value, 'dataverseAttributeErrorContexts')) {
     const property = Object.getOwnPropertyDescriptor(value, 'dataverseAttributeErrorContexts');
@@ -1055,7 +1055,8 @@ function localProjectDocument({ file, source }, version) {
   const name = path.basename(file);
   if (!isPlainObject(local)) throw new Error(`${name} must be a mapping of project settings`);
   const unknown = Object.keys(local).find((key) => !KNOWN_KEYS.has(key));
-  if (unknown !== undefined) throw new Error(`Unknown project configuration key '${unknown}' in ${name}`);
+  if (unknown !== undefined)
+    throw new Error(`Unknown project configuration key '${unknown}' in ${name}${expectedKeys(KNOWN_KEYS)}`);
   if (local.version !== undefined && local.version !== version)
     throw new Error(`${name} is for version ${local.version}, but the project file is version ${version}`);
   return local;
@@ -1101,7 +1102,7 @@ export async function loadProjectConfig(
 function checkProjectConfigKeys(raw, diagnostics) {
   for (const key of Object.keys(raw)) {
     if (!unknownKey(key, raw.version)) continue;
-    if (raw.version >= 2) throw new Error(`Unknown project configuration key '${key}'`);
+    if (raw.version >= 2) throw new Error(`Unknown project configuration key '${key}'${expectedKeys(KNOWN_KEYS)}`);
     diagnostics.push({
       code: 'PROJECT_CONFIG_KEY_UNKNOWN',
       severity: 'warning',

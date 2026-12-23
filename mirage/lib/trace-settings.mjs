@@ -1,5 +1,6 @@
 // mirage.trace: the start value of the local trace store (trace-store.mjs). The store holds the live value; the
 // `_sim` settings route changes it at run time through mergeTraceSettings without a restart.
+import { expectedKeys } from './close-matches.mjs';
 const LEVELS = new Set(['off', 'summary', 'full']);
 const RANGES = {
   traces: [10, 10_000, 500],
@@ -14,7 +15,8 @@ const got = (value) => ` (got ${JSON.stringify(String(value))})`;
 /** Validates mirage.trace ({ level, traces, spansPerTrace, payloadBytes, persist }) and fills its defaults. */
 export function traceSettings(value = {}, label = 'mirage.trace') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
-  for (const key of Object.keys(value)) if (!KEYS.has(key)) throw new Error(`Unknown setting ${label}.${key}`);
+  for (const key of Object.keys(value))
+    if (!KEYS.has(key)) throw new Error(`Unknown setting ${label}.${key}${expectedKeys(KEYS)}`);
   const level = value.level ?? 'summary';
   if (!LEVELS.has(level)) throw new Error(`${label}.level must be off, summary or full${got(level)}`);
   const result = { level };

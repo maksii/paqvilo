@@ -244,8 +244,9 @@ export function checkProject(directory, { config, processEnv = process.env } = {
     add(
       'schema',
       error.message,
-      error.message.match(/(?:Unknown setting )?(?<![\w.-])([\w.-]+)(?: must| is|$)/)?.[1]?.replace(/^config\./, '') ??
-        '',
+      error.message
+        .match(/(?:Unknown setting )?(?<![\w.-])([\w.-]+)(?: must| is|;|$)/)?.[1]
+        ?.replace(/^config\./, '') ?? '',
     );
   }
   if (catalogue) {

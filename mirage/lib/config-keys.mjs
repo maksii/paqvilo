@@ -16,7 +16,7 @@ import {
   mergeProviders,
   PROVIDER_SETTINGS,
 } from './startup-profiles.mjs';
-import { unknownProfile } from './close-matches.mjs';
+import { unknownProfile, expectedKeys } from './close-matches.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
@@ -165,7 +165,8 @@ const LOG_RETAIN_MAX = 50_000;
 export function logSettings(value, label = 'logs') {
   if (value == null) return { retain: LOG_RETAIN_DEFAULT };
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
-  for (const key of Object.keys(value)) if (key !== 'retain') throw new Error(`Unknown ${label} key '${key}'`);
+  for (const key of Object.keys(value))
+    if (key !== 'retain') throw new Error(`Unknown ${label} key '${key}'${expectedKeys(['retain'])}`);
   const retain = value.retain ?? LOG_RETAIN_DEFAULT;
   if (!Number.isInteger(retain) || retain < 0 || retain > LOG_RETAIN_MAX)
     throw new Error(`${label}.retain must be an integer from 0 to ${LOG_RETAIN_MAX}`);
@@ -324,7 +325,8 @@ export const MIRAGE_SETTINGS = Object.freeze({
         if (typeof entry === 'string') return text(entry, at);
         if (!isPlainObject(entry)) throw new Error(`${at} must be a mapping`);
         for (const key of Object.keys(entry))
-          if (!['id', 'module'].includes(key)) throw new Error(`Unknown setting ${at}.${key}`);
+          if (!['id', 'module'].includes(key))
+            throw new Error(`Unknown setting ${at}.${key}${expectedKeys(['id', 'module'])}`);
         text(entry.module, `${at}.module`);
         if (entry.id !== undefined && (typeof entry.id !== 'string' || !PACK_ID.test(entry.id)))
           throw new Error(`${at}.id must match ${PACK_ID}`);
@@ -353,7 +355,8 @@ export const MIRAGE_SETTINGS = Object.freeze({
         const at = `${label}[${index}]`;
         if (!isPlainObject(entry)) throw new Error(`${at} must be a mapping`);
         for (const key of Object.keys(entry))
-          if (!['connector', 'sha256'].includes(key)) throw new Error(`Unknown setting ${at}.${key}`);
+          if (!['connector', 'sha256'].includes(key))
+            throw new Error(`Unknown setting ${at}.${key}${expectedKeys(['connector', 'sha256'])}`);
         text(entry.connector, `${at}.connector`);
         if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(entry.sha256))
           throw new Error(`${at}.sha256 must be the 64 hex digit SHA-256 of the script.csx text`);

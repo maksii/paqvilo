@@ -2,7 +2,7 @@
 // This parser runs when reading a catalogue. It never loads a pack or starts a process.
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { nameChoices } from './close-matches.mjs';
+import { nameChoices, expectedKeys } from './close-matches.mjs';
 import { codeAppSettings } from './code-app-settings.mjs';
 import { companionLogFile } from './companion-log.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
@@ -46,7 +46,7 @@ function map(value, at, fields) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(at + ' must be a mapping.');
   if (fields)
     for (const key of Object.keys(value))
-      if (!fields.includes(key)) throw new Error('Unknown setting ' + at + '.' + key);
+      if (!fields.includes(key)) throw new Error('Unknown setting ' + at + '.' + key + expectedKeys(fields));
 }
 function list(value, at) {
   if (!Array.isArray(value)) throw new Error(at + ' must be a list.');

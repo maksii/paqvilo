@@ -2,6 +2,7 @@
 // only the merge rules, so that the settings table (mirage/lib/config-keys.mjs) can use it.
 import path from 'node:path';
 import { deepMerge } from '../mirage/lib/merge-settings.mjs';
+import { expectedKeys } from '../mirage/lib/close-matches.mjs';
 
 /** Every browser setting with its default; the keys are the accepted keys. */
 export const BROWSER_DEFAULTS = Object.freeze({
@@ -23,7 +24,8 @@ export function object(value, name) {
 
 export function keys(value, allowed, name) {
   object(value, name);
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`Unknown setting ${name}.${key}`);
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key)) throw new Error(`Unknown setting ${name}.${key}${expectedKeys(allowed)}`);
 }
 
 export function string(value, name) {

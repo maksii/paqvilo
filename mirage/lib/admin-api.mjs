@@ -5,6 +5,7 @@ import { allowedMethods, hostRoutes, matchRoute, needsToken, queryParameters } f
 import { parseExactJson } from './exact-numeric.mjs';
 import { adminEndpointNotFound, mirrorHead, queryFlag } from './runtime-admin.mjs';
 import { requestChunks } from './http-body.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const API = /^\/(?:_sim|__sim)\/api(?=\/|$)/;
 const OPENAPI = /^\/(?:_sim|__sim)\/(?:api\/)?openapi\.json$/;
@@ -68,7 +69,7 @@ function checkQuery(method, operation, params) {
   const known = new Set(queryParameters(operation).map(({ name }) => name));
   for (const name of params.keys())
     if (!known.has(name) && !(operation.aliases && name.startsWith('@')))
-      throw refuse(400, `Unknown query parameter ${JSON.stringify(name)}.`, {
+      throw refuse(400, `Unknown query parameter ${JSON.stringify(name)}${expectedKeys(known)}.`, {
         code: 'InvalidQueryParameter',
         parameter: name,
       });

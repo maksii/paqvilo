@@ -7,6 +7,7 @@ import { validateEndpoints } from './extensions.mjs';
 import { choiceMessage } from './runtime-config.mjs';
 import { operationKey } from './operation-keys.mjs';
 import { operationMap } from './startup-profiles.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -282,7 +283,10 @@ export function validatePackExports(
 ) {
   assertKnownOptions('validatePackExports(pack, options)', unknownOptions, ['strict']);
   const unknown = Object.keys(pack).filter((key) => !CORE.includes(key) && !Object.hasOwn(PACK_EXPORTS, key));
-  if (unknown.length && strict) throw new Error(`Data pack ${pack.id}: unknown exports ${unknown.join(', ')}`);
+  if (unknown.length && strict)
+    throw new Error(
+      `Data pack ${pack.id}: unknown exports ${unknown.join(', ')}${expectedKeys([...CORE, ...Object.keys(PACK_EXPORTS)])}`,
+    );
   const diagnostics = unknown.map((key) => ({
     code: 'PACK_EXPORT_UNKNOWN',
     severity: 'warning',

@@ -8,6 +8,7 @@ import { consoleLocation } from './console-location.mjs';
 import { discoveryOwner, sweepStaleDiscovery, writeOwnedDiscovery } from './agent-discovery.mjs';
 import { piercedSnapshot, SNAPSHOT_ATTRIBUTES, SNAPSHOT_PANEL_IDS, SNAPSHOT_TEXT_BLOCKED } from './dom-pierce.mjs';
 import { identitySummary } from './mirage-identity.mjs';
+import { expectedKeys } from '../mirage/lib/close-matches.mjs';
 
 const MAX_EVENTS = 500;
 const MAX_BODY = 32 * 1024;
@@ -109,7 +110,7 @@ const fields = (body, allowed) => {
   if (!body || typeof body !== 'object' || Array.isArray(body))
     throw fault(400, 'invalid_argument', 'Expected a JSON object');
   for (const key of Object.keys(body))
-    if (!allowed.includes(key)) throw fault(400, 'invalid_argument', `Unknown field: ${key}`);
+    if (!allowed.includes(key)) throw fault(400, 'invalid_argument', `Unknown field: ${key}${expectedKeys(allowed)}`);
 };
 
 function json(response, status, body) {

@@ -1,4 +1,4 @@
-import { nameChoices } from './close-matches.mjs';
+import { nameChoices, expectedKeys } from './close-matches.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { validatePortalOverrides } from './portal-overrides.mjs';
 import { requiredArgument } from './required-argument.mjs';
@@ -33,7 +33,7 @@ export function validatePersonaCatalog(value, source = 'State') {
   const keys = (entry, allowed, at) => {
     if (!object(entry)) fail(`${at} must be an object`);
     for (const key of Object.keys(entry))
-      if (!allowed.includes(key)) fail(`${at}${at ? '.' : ''}${key} is an unknown field`);
+      if (!allowed.includes(key)) fail(`${at}${at ? '.' : ''}${key} is an unknown field${expectedKeys(allowed)}`);
   };
   const text = (entry, key, at, max, required = false) => {
     if (entry[key] === undefined && !required) return;

@@ -13,6 +13,7 @@ import { assertKnownOptions } from './known-options.mjs';
 import { assertPortalEntries, PREFLIGHT_OPTIONS } from './runtime-option-names.mjs';
 import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -26,8 +27,9 @@ export function scenarioSettings(value, label = 'scenario') {
   if (value == null) return null;
   if (typeof value !== 'object' || Array.isArray(value))
     throw new Error(`${label} must be an object { id, requires: [...] }`);
+  const keys = ['id', 'requires', 'file', 'description'];
   for (const key of Object.keys(value))
-    if (!['id', 'requires', 'file', 'description'].includes(key)) throw new Error(`Unknown ${label} key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(keys)}`);
   if (typeof value.id !== 'string' || !value.id.trim()) throw new Error(`${label}.id must be non-empty text`);
   if (!Array.isArray(value.requires) || value.requires.some((item) => typeof item !== 'string' || !item.trim()))
     throw new Error(`${label}.requires must be an array of requirement ids or patterns`);

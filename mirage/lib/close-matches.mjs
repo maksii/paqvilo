@@ -57,3 +57,9 @@ export const unknownPortal = (project, id) =>
 /** The persona keys to use instead of the unknown `key`, of `personas`: the closest first, and never hundreds. */
 export const personaChoices = (key, personas) =>
   nameChoices(key, closestPersonaKeys(key, personas, personas.length), 'personas', { close: 'Closest keys' });
+
+/** The end of the refusal of an unknown key: the keys that are accepted there. */
+export function expectedKeys(keys) {
+  const accepted = [...keys];
+  return `; expected ${accepted.length ? accepted.join(', ') : 'no keys'}`;
+}

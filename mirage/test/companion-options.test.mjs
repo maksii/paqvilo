@@ -185,7 +185,10 @@ test('a malformed companion is refused by name before anything starts', async (t
     [{ companionServices: [{ name: 'worker', command: ['node'] }] }, /^companionServices\[0\]\.readinessUrl must be/],
     [{ companionServices: [{ ...worker, port: 80 }] }, /^companionServices\[0\]\.port must be 0/],
     // A service in the shape of a Code App, and the fields that both share: named as a service writes them.
-    [{ companionServices: [{ ...worker, devServer: { command: ['node'] } }] }, /companionServices\[0\]\.devServer$/],
+    [
+      { companionServices: [{ ...worker, devServer: { command: ['node'] } }] },
+      /companionServices\[0\]\.devServer; expected name, /,
+    ],
     [{ companionServices: [{ ...worker, command: 'node' }] }, /^companionServices\[0\]\.command must be/],
     [{ companionServices: [{ ...worker, env: { LEVEL: 1 } }] }, /^companionServices\[0\]\.env must map/],
     [{ companionServices: [{ ...worker, cwd: '../..' }] }, /^companionServices\[0\]\.cwd .* folder of the service$/],

@@ -1,6 +1,7 @@
 // The `localServices` settings contract: validation only, no probe. local-services.mjs re-exports localServiceSettings;
 // settings-contracts.mjs registers the parser on the config-load path. Every URL is loopback only.
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const ID = /^[a-z][a-z0-9-]{0,63}$/i;
 const VARIABLE = /^[A-Za-z_]\w{0,127}$/;
@@ -22,7 +23,8 @@ function serviceBase(id, entry, label) {
     throw new Error(
       `${at}: connection strings never live in config; name an environment variable (connectionStringVariable)`,
     );
-  for (const key of Object.keys(entry)) if (!shape.keys.includes(key)) throw new Error(`Unknown ${at} key '${key}'`);
+  for (const key of Object.keys(entry))
+    if (!shape.keys.includes(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(shape.keys)}`);
   const normal = { kind: entry.kind, required: entry.required ?? false };
   if (typeof normal.required !== 'boolean') throw new Error(`${at}.required must be a boolean`);
   if (entry.description !== undefined) normal.description = String(entry.description);

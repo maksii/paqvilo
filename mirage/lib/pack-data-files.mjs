@@ -1,3 +1,4 @@
+import { expectedKeys } from './close-matches.mjs';
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const tableName = /^[a-z][a-z0-9_]*$/i;
 const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
@@ -8,11 +9,9 @@ const pathOf = (value, label) => {
 };
 
 function validateEntryShape(entry, at) {
-  if (
-    !plain(entry) ||
-    Object.keys(entry).some((key) => !['file', 'tables', 'newTablesPath', 'schemaPath'].includes(key))
-  )
-    throw new Error(`${at} has unknown data file properties.`);
+  const known = ['file', 'tables', 'newTablesPath', 'schemaPath'];
+  if (!plain(entry) || Object.keys(entry).some((key) => !known.includes(key)))
+    throw new Error(`${at} has unknown data file properties${expectedKeys(known)}.`);
   if (
     typeof entry.file !== 'string' ||
     !entry.file.trim() ||

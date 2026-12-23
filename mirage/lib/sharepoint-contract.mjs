@@ -18,6 +18,7 @@ import { keepIdleConnections } from './idle-connections.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { recordHttpError } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const SHAREPOINT_CONTRACT_OPERATIONS = Object.freeze(['listChildren', 'uploadContent', 'createFolder', 'deleteItem']);
 
@@ -41,8 +42,9 @@ const MAX_UPLOAD = 4 * 1024 * 1024;
 export function validateSharePointFixtures(value) {
   if (value === undefined) return { sites: {}, drives: {}, items: [] };
   if (!plain(value)) throw new TypeError('SharePoint fixtures must be an object with sites, drives and items.');
+  const known = ['sites', 'drives', 'items'];
   for (const key of Object.keys(value))
-    if (!['sites', 'drives', 'items'].includes(key)) throw new TypeError(`Unknown SharePoint fixtures key '${key}'.`);
+    if (!known.includes(key)) throw new TypeError(`Unknown SharePoint fixtures key '${key}'${expectedKeys(known)}.`);
   const sites = value.sites ?? {};
   const drives = value.drives ?? {};
   const items = value.items ?? [];

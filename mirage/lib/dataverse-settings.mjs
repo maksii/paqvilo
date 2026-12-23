@@ -1,4 +1,5 @@
 import { uuidV5 } from './uuid-v5.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 /** An organization's default start latency of an asynchronous job (dataverse asyncStartDelayMs). Native pickup
  * (startedon - createdon, whole seconds) was 0-6 s, median 1-2 s, across the asyncLoop, async and asyncDeletedRow
@@ -84,7 +85,8 @@ function plainObject(value, label) {
 }
 
 function knownKeys(value, keys, label) {
-  for (const key of Object.keys(value)) if (!keys.includes(key)) throw new Error(`Unknown ${label} key '${key}'`);
+  for (const key of Object.keys(value))
+    if (!keys.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(keys)}`);
 }
 
 function required(value, label) {
