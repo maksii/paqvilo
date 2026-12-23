@@ -123,6 +123,14 @@ export async function open(_context) {
       if (user.status !== 201) throw new Error(`assignee: HTTP ${user.status} ${JSON.stringify(user.body)}`);
       users[String(user.body.systemuserid).toLowerCase()] = 'assignee';
       users.assignee = user.body.systemuserid;
+      // The hosted run assigned rows to this user, so it could read the tables: Dataverse refuses an owner who cannot
+      // (0x80040299, recorded 2026-12-23).
+      const role = (await call("roles?$select=roleid&$filter=name eq 'System Administrator'")).body.value[0].roleid;
+      const granted = await call(`systemusers(${users.assignee})/systemuserroles_association/$ref`, {
+        method: 'POST',
+        body: { '@odata.id': `${session.base}roles(${role})` },
+      });
+      if (granted.status !== 204) throw new Error(`role: HTTP ${granted.status} ${JSON.stringify(granted.body)}`);
       await create('parent', {});
       const bind = `/${set('inv_parent')}(${ids.parent})`;
       await create('child', { 'inv_parentid@odata.bind': bind });
