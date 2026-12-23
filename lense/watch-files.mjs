@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
-import { isFolder, isGone, isOrAbove, watchLinkedFolders } from './watch-links.mjs';
+import { isFolder } from './local-file.mjs';
+import { isGone, isOrAbove, watchLinkedFolders } from './watch-links.mjs';
 import { polls, watchOptions } from './watch-options.mjs';
 
 // A write this long after the stream was replaced is reported again, also on a busy machine.

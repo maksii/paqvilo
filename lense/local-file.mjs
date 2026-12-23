@@ -44,6 +44,15 @@ function fileNumber(file) {
   return stat?.ino ? identity(stat) : null;
 }
 
+/** Whether a folder, or a link to one, is at `file`; false for what cannot be read. */
+export function isFolder(file) {
+  try {
+    return fs.statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether two spellings name one file or folder. A share of this computer keeps its own spelling of a path, so two existing
  * paths are also compared by the number of the file. Numbers of different computers say nothing about each other.

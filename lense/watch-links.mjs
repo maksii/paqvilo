@@ -24,7 +24,6 @@ const statOf = (file) => {
     return null;
   }
 };
-export const isFolder = (file) => Boolean(statOf(file)?.isDirectory());
 /** Whether there is nothing at `file` any more; false for what only cannot be read. */
 export const isGone = (file) => {
   try {
