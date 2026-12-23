@@ -722,25 +722,40 @@ functions (see **SDK reads** above); the other operations may be async.
 Module: `mirage/lib/dataverse-bpf.mjs`. Capability record: level `contract`, requires `workflow:category=4`.
 
 **Behaviour.** A business process flow is a workflow row of category 4, with `primaryentity` set to the table it runs on
-and `uniquename` naming its instance table. The module reads these rows in two places:
+and `uniquename` naming its instance table. `api.businessProcessFlows.list()`, `.for(table)` and `.diagnostics()` expose
+the inventory (read only, computed from the store on each call).
 
-- `api.businessProcessFlows.list()`, `.for(table)` and `.diagnostics()` expose the inventory (read only, computed from
-  the store on each call).
-- `createInstance(api, workflowid, targetId)` (exported) inserts one instance row for a record, at the flow's first
-  stage, through `api.records.createInternal` with the platform's admin identity, inside `api.change` and a nested
-  transaction. Awaited inside an open write it joins that write and rolls back with it; on its own it is one committed
-  transaction. It runs only when the instance table exists in the store. The row goes through the records pipeline, so
-  plug-in steps and write hooks run for it. No runtime path calls `createInstance`; it is contract-only, and a caller
-  invokes it directly.
+Instances behave as recorded on 2026-12-23, in two runs, for a table with two flows:
 
-The module registers no message. `RetrieveProcessInstances`, `RetrieveActivePath` and `SetProcess` are already answered
-by `mirage/lib/dataverse-misc-messages.mjs`. `RetrieveProcessInstances` and `RetrieveActivePath` read the instance rows
-that `createInstance` writes. `SetProcess` answers 501 (see below).
+| Write                                                       | Answer and result                                                                                                          |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| A new row of the table                                      | It gets an instance of the first active flow, at the first stage. `traversedpath` holds that stage.                        |
+| A move forward (`activestageid`)                            | `traversedpath` gets every stage up to the new one, skipped stages too.                                                    |
+| A move back, or to the same stage                           | The path ends at that stage.                                                                                               |
+| A move that also sends a `traversedpath`                    | The sent path is stored.                                                                                                   |
+| An empty `activestageid`                                    | 204, nothing changes.                                                                                                      |
+| A stage of another flow, or one that does not exist         | 400 `0x80060458`; the message lists the valid stages.                                                                      |
+| A `traversedpath` that is wrong                             | 400 `0x80040216`: the last entry is not a GUID, a stage is not in the flow, or the path does not begin at the first stage. |
+| Finish (`statecode` 1, `statuscode` 2)                      | At the last stage 204, and `completedon` is set. At an earlier stage 400 `0x80092002`.                                     |
+| Abandon (`statecode` 1, `statuscode` 3)                     | 204, and `completedon` is set.                                                                                             |
+| A move of a finished or abandoned instance                  | 400 `0x80060377`.                                                                                                          |
+| Reactivate (`statecode` 0, `statuscode` 1)                  | 204, and `completedon` is empty.                                                                                           |
+| A second instance of the flow for the same row              | 204 with the ID of the first one. No row is added or changed.                                                              |
+| A new instance at a later stage, after the first is deleted | 204, and the path holds every stage up to it.                                                                              |
+| `SetProcess` with a `NewProcess`                            | 204. The row gets an instance of that flow at its first stage. Instances of other flows stay.                              |
 
-| Operation                      | Level       | Meaning                                                                                                                                                                                                      |
-| ------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `BusinessProcessFlowInventory` | `inventory` | Lists category-4 workflow rows as `{ workflowid, name, uniquename, primaryentity, stages: [{ id, name, entity }] }`.                                                                                         |
-| `BusinessProcessFlowInstance`  | `contract`  | `createInstance`: inserts `{ <pk>, businessprocessflowinstanceid, processid, activestageid, traversedpath, bpf_<primaryentity>id }`. Executes only when the instance table exists. No runtime path calls it. |
+`createInstance(api, workflowid, targetId)` (exported) does the same as `SetProcess`: it returns the stored instance of
+the record or inserts one, with the platform's admin identity, in a nested transaction. Inside an open write it joins
+that write and rolls back with it. The row goes through the records pipeline, so plug-in steps and write hooks run for
+it.
+
+`RetrieveProcessInstances`, `RetrieveActivePath` and `SetProcess` are answered by
+`mirage/lib/dataverse-misc-messages.mjs`.
+
+| Operation                      | Level       | Meaning                                                                                                                                                                                  |
+| ------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BusinessProcessFlowInventory` | `inventory` | Lists category-4 workflow rows as `{ workflowid, name, uniquename, primaryentity, stages: [{ id, name, entity }] }`.                                                                     |
+| `BusinessProcessFlowInstance`  | `contract`  | Instance rows `{ <pk>, businessprocessflowinstanceid, processid, activestageid, traversedpath, bpf_<primaryentity>id }`, made and checked as above. Only when the instance table exists. |
 
 **Inventory / contract.**
 
@@ -748,35 +763,42 @@ that `createInstance` writes. `SetProcess` answers 501 (see below).
   `{ "stages": [{ "stageid", "stagename", "entityname"? }] }`, or XAML with `stage` elements that carry `stageid` (or
   `id`) and `stagename` (or `name`). A stage without an entity takes the flow's primary entity. A flow without a simple
   list has `stages: []`.
-- A `beforeWrite` hook on each instance table (a table named by the `uniquename` of a category-4 flow) checks a write
-  that sets `activestageid`. The stage must belong to the instance's process: it is a stage of the simple stage list, or
-  a `processstage` row with that `processid`. Otherwise the write answers `400 InvalidRequest` with inner code
-  `0x80040203` and changes nothing. An update that moves the instance sets `traversedpath` to comma-separated stage ids:
-  a stage new to the path is appended, and a stage already on the path truncates the path after it. A `traversedpath`
-  that the same write carries is replaced. The refusal code and the path format are assumed; no native capture is cited.
-- Finish, abandon and reactivate (`statecode` and `statuscode` of an instance) are not modelled. There is no `moveStage`
-  operation.
+- The stages of a flow are those of the simple stage list, then its other `processstage` rows. A flow without a simple
+  stage list gets no instance by itself, because its first stage is not known.
+
+These cases are not recorded, so the rules are local:
+
+- With several active flows, the first is the one with the lowest `processorder`, then the first stored one. The
+  recording did not look at the security roles of a flow, and Mirage does not either.
+- A flow with branches: a move forward adds every stage of the list between the two, also those of another branch.
+- `CreateMultiple` and an upsert do not look for a stored instance of the record.
+- `SetProcess` was recorded as an administrator. Mirage asks for write on the row and create on the instance table.
+- Rows that are in the store when Mirage starts get no instance.
+
+Notes:
+
 - `createInstance` does not create `processstage` rows. `RetrieveActivePath` reads those rows, so an instance whose
   stages are not in the store has an empty path.
-- Instances take the store defaults for `statecode` (0) and `statuscode` (1), and no operation here sets them. The store
-  stamps `createdon` and `modifiedon` as for any created row.
+- The store stamps `createdon` and `modifiedon` as for any created row.
 
 **Diagnostics.** Each fires once per flow (per code and workflow id) until reset.
 
-| Code                         | When                                                                                                                                      |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `BPF_DEFINITION_UNPARSED`    | A category-4 flow has no primary entity or no simple stage list. Its `stages` is `[]`. Reported by the inventory and by `createInstance`. |
-| `BPF_DEFINITION_MISSING`     | `createInstance` names a workflow id that is not a category-4 row. Creates nothing.                                                       |
-| `BPF_DEFINITION_NOT_ACTIVE`  | `createInstance` names a flow whose `statecode` is not activated. Creates nothing.                                                        |
-| `BPF_INSTANCE_TABLE_MISSING` | No mapping exists for the flow's `uniquename`. `createInstance` returns `null` and creates nothing.                                       |
+| Code                         | When                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BPF_DEFINITION_UNPARSED`    | A category-4 flow has no primary entity or no simple stage list. Its `stages` is `[]`. Reported by the inventory and when an instance is made. |
+| `BPF_DEFINITION_MISSING`     | `createInstance` names a workflow id that is not a category-4 row. Creates nothing.                                                            |
+| `BPF_DEFINITION_NOT_ACTIVE`  | `createInstance` names a flow whose `statecode` is not activated. Creates nothing.                                                             |
+| `BPF_INSTANCE_TABLE_MISSING` | No mapping exists for the flow's `uniquename`. `createInstance` returns `null` and creates nothing.                                            |
 
 `createInstance` throws a `TypeError` when the target id is not a GUID (a programming error, not a Dataverse answer).
 
 **Pack override.** None in this module. The existing `dataverseMessages` seam (`addonHandlers`) replaces the
 `SetProcess` default.
 
-**Messages.** `SetProcess` answers `501 NotImplemented`, inner code `0x80040216`, "SetProcess is for internal use only
-and is not simulated." A pack `dataverseMessages.SetProcess` handler replaces that answer.
+**Messages.** `SetProcess` without a new process answers 204 and changes nothing. It answers `501 NotImplemented`, inner
+code `0x80040216`, "SetProcess is for internal use only and is not simulated." when Mirage cannot start the flow: it is
+not active, has no simple stage list or no instance table, runs on another table, or only `NewProcessInstance` is sent. A
+pack `dataverseMessages.SetProcess` handler replaces the answer.
 
 **Limits.** The instance primary key is `businessprocessflowinstanceid` unless the mapping names an `idColumn`, and the
 lookup to the record is `bpf_<primaryentity>id`. A flow whose stage list has another layout has `stages: []` and reports

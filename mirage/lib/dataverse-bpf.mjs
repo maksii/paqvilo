@@ -1,34 +1,32 @@
 import { cloneStateData } from './state-clone.mjs';
-// Business process flows (workflow category 4) in the Dataverse API: an inventory of the definitions and the creation of instance rows.
+// Business process flows (workflow category 4) in the Dataverse API: an inventory of the definitions, and the instance rows.
 //
 // A flow's definition is a workflow row of category 4, primaryentity = the table it runs on. Its instance table is named by the
-// definition's uniquename and lives in the store like any other table. dataverse-misc-messages.mjs already answers
-// RetrieveProcessInstances, RetrieveActivePath and SetProcess (SetProcess is the internal-only 501 stub), so this module
-// registers no message: it adds the inventory and the instance rows that those messages read.
+// definition's uniquename and lives in the store like any other table. dataverse-misc-messages.mjs answers
+// RetrieveProcessInstances, RetrieveActivePath and SetProcess; SetProcess starts the instance here (businessProcessFlows.start).
 //
 // Inventory (level inventory): every category-4 workflow row is listed as { workflowid, name, uniquename, primaryentity, stages }.
 // The stage list is read only when it is simple: a clientdata JSON object with a stages array, or an XAML document with stage
 // elements (at most 64 elements deep), each with an id and a name. Otherwise stages is [] and the flow reports
 // BPF_DEFINITION_UNPARSED once.
 //
-// Instances (level contract: no runtime path calls createInstance; a caller invokes it directly): createInstance
-// inserts one row in the table named by the uniquename, at the first stage, through api.records.createInternal with
-// the admin identity, in a nested transaction: awaited inside an open write it joins that write and rolls back with it;
-// on its own it is one committed transaction. A missing table reports BPF_INSTANCE_TABLE_MISSING and creates nothing.
-// An inactive flow reports BPF_DEFINITION_NOT_ACTIVE.
-// A beforeWrite hook on each instance table handles a write that sets activestageid: the stage must belong to the
-// instance's process, or the write answers 400 with innerCode 0x80040203. An update that moves the instance also
-// maintains traversedpath (comma-separated stage ids): a stage new to the path is appended, and an earlier stage of the
-// path truncates it there. Finish, abandon and reactivate (statecode and statuscode) are not modelled.
+// Instances (recorded 2026-12-23, two runs, on a table with two flows): a new row gets an instance of its first active flow at
+// the first stage, one record has one instance per flow, and the hooks below check and complete every write of an instance:
+// its stage, its traversedpath (comma-separated stage ids), and its finish, abandon and reactivation. createInstance inserts
+// a row through api.records.createInternal with the admin identity, in a nested transaction. A missing table reports
+// BPF_INSTANCE_TABLE_MISSING, an inactive flow BPF_DEFINITION_NOT_ACTIVE; both create nothing.
 //
 // Assumption: the clientdata shape (a stages array of { stageid, stagename, entityname }); a live designer export was not read.
 // Assumption: the instance primary key (businessprocessflowinstanceid unless the mapping names one) and the lookup
 // bpf_<primaryentity>id on the instance row follow the existing message code.
+// Assumption: with several active flows the first is that of the lowest processorder, then the first stored.
 // ponytail: the inventory is re-parsed on every call (no parse cache). Fine for the definition counts a site holds.
 // ponytail: a stage with no entity name takes the flow's primary entity.
-// ponytail: an instance row takes the store's default statecode and statuscode; no operation here sets them.
+// ponytail: no branches: a move forward passes every stage of the list on its way.
 import { DataError } from './data-error.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
+import { stampMs } from './runtime-clock.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { onceReporter } from './dataverse-addon-common.mjs';
 
@@ -40,7 +38,7 @@ const OPERATIONS = ['BusinessProcessFlowInventory', 'BusinessProcessFlowInstance
 const OPERATION_LEVELS = { BusinessProcessFlowInventory: 'inventory', BusinessProcessFlowInstance: 'contract' };
 
 const bare = (value) =>
-  String(value ?? '')
+  String((typeof value === 'object' ? value?.id : value) ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
 const isGuid = (value) => GUID.test(value);
@@ -161,140 +159,222 @@ const publicOf = ({ activated, ...definition }) => definition;
 // ---- Instances
 
 /**
- * createInstance(api, workflowid, targetId): inserts one instance of the flow for the record targetId (a GUID) at its first
- * stage. Resolves to the new row, or null with a diagnostic when nothing is created (missing or inactive flow, no instance
- * table, unparsed stages). The row is written through api.change and store.createRecord in a nested transaction: inside an open
- * write it joins that write (and rolls back with it), otherwise it commits on its own.
+ * createInstance(api, workflowid, targetId): the instance of the flow for the record targetId (a GUID): the stored one, or a new
+ * one at the first stage. Resolves to the row, or null with a diagnostic when nothing is created (missing or inactive flow, no
+ * instance table, unparsed stages). The row is written through api.change and store.createRecord in a nested transaction:
+ * inside an open write it joins that write (and rolls back with it), otherwise it commits on its own.
  */
 export async function createInstance(api, workflowid, targetId) {
-  const state = stateOf(api);
   const target = bare(targetId);
   if (!isGuid(target)) throw new TypeError('createInstance needs the target record id as a GUID.');
-  const id = bare(workflowid);
-  const definition = definitionsOf(api.store, state).find((entry) => entry.workflowid === id);
-  if (!definition) {
-    report(state, {
-      code: 'BPF_DEFINITION_MISSING',
-      workflowId: id,
-      message: `No business process flow ${id} is in the store.`,
-    });
-    return null;
-  }
-  if (!definition.activated) {
-    report(state, {
-      code: 'BPF_DEFINITION_NOT_ACTIVE',
-      workflowId: id,
-      name: definition.name,
-      message: `Business process flow '${definition.name}' is not activated; no instance is created.`,
-    });
-    return null;
-  }
-  const first = definition.stages[0];
-  if (!first) return null; // the unparsed diagnostic was reported when the inventory was read
-  const table = String(definition.uniquename ?? '').toLowerCase();
-  if (!table || !Object.hasOwn(api.store.state.mappings, table)) {
-    report(state, {
-      code: 'BPF_INSTANCE_TABLE_MISSING',
-      workflowId: id,
-      name: definition.name,
-      table,
-      message: `Business process flow '${definition.name}' has no instance table '${definition.uniquename}' in the store; no instance is created.`,
-    });
-    return null;
-  }
-  const mapping = api.store.state.mappings[table];
-  const logical = mapping.logicalName ?? table;
-  const pk = mapping.idColumn ?? 'businessprocessflowinstanceid';
+  const definition = startable(api, bare(workflowid));
+  if (!definition) return null;
   return api.change(() =>
-    api.store.transact(
-      async () => {
-        const rows = api.store.tableRows(logical);
-        const taken = new Set(rows.map((row) => String(row[pk]).toLowerCase()));
-        let ordinal = rows.length;
-        let rowId;
-        do rowId = uuidV5(id, `instance:${target}:${++ordinal}`);
-        while (taken.has(rowId));
-        const row = await api.records.createInternal(
-          { identity: { admin: true } },
-          logical,
-          {
-            [pk]: rowId,
-            businessprocessflowinstanceid: rowId,
-            processid: id,
-            activestageid: first.id,
-            traversedpath: first.id,
-            [`bpf_${definition.primaryentity}id`]: target,
-          },
-          { authorized: true },
-        );
-        return cloneStateData(row);
-      },
-      { nested: true },
-    ),
+    api.store.transact(async () => cloneStateData(await insertInstance(api, definition, target)), { nested: true }),
   );
 }
 
-// ---- Instance writes
+// The active flow with a known first stage and an instance table, or null with its diagnostic.
+function startable(api, id) {
+  const state = stateOf(api);
+  const definition = definitionsOf(api.store, state).find((entry) => entry.workflowid === id);
+  const refuse = (code, message, more = {}) => {
+    report(state, { code, workflowId: id, ...(definition ? { name: definition.name } : {}), ...more, message });
+    return null;
+  };
+  if (!definition) return refuse('BPF_DEFINITION_MISSING', `No business process flow ${id} is in the store.`);
+  if (!definition.activated)
+    return refuse(
+      'BPF_DEFINITION_NOT_ACTIVE',
+      `Business process flow '${definition.name}' is not activated; no instance is created.`,
+    );
+  if (!definition.stages.length) return null; // the unparsed diagnostic was reported when the inventory was read
+  const table = String(definition.uniquename ?? '').toLowerCase();
+  if (!table || !Object.hasOwn(api.store.state.mappings, table))
+    return refuse(
+      'BPF_INSTANCE_TABLE_MISSING',
+      `Business process flow '${definition.name}' has no instance table '${definition.uniquename}' in the store; no instance is created.`,
+      { table },
+    );
+  return { ...definition, mapping: api.store.state.mappings[table], logical: table };
+}
+
+function insertInstance(api, { workflowid, stages, primaryentity, mapping, logical }, target, options = {}) {
+  const pk = mapping.idColumn ?? 'businessprocessflowinstanceid';
+  const rows = api.store.tableRows(logical);
+  const taken = new Set(rows.map((row) => String(row[pk]).toLowerCase()));
+  let ordinal = rows.length;
+  let rowId;
+  do rowId = uuidV5(workflowid, `instance:${target}:${++ordinal}`);
+  while (taken.has(rowId));
+  return api.records.createInternal(
+    { identity: { admin: true } },
+    logical,
+    {
+      [pk]: rowId,
+      businessprocessflowinstanceid: rowId,
+      processid: workflowid,
+      activestageid: stages[0].id,
+      traversedpath: stages[0].id,
+      [lookupOf(primaryentity)]: target,
+    },
+    { authorized: true, ...options },
+  );
+}
+const lookupOf = (primaryentity) => `bpf_${primaryentity}id`;
+
+// ---- Writes
 
 const flowRows = (store) => store.tableRows('workflow').filter((row) => Number(row.category) === BPF_CATEGORY);
-const isInstanceTable = (store, logical) =>
-  flowRows(store).some((row) => String(row.uniquename ?? '').toLowerCase() === logical);
+const lower = (value) =>
+  String(value ?? '')
+    .trim()
+    .toLowerCase();
 
-// The stage ids of a process: its simple stage list, and the processstage rows that the stage messages read for it.
-function stageIdsOf(store, processId) {
-  const row = flowRows(store).find((flow) => bare(flow.workflowid) === processId);
-  const parsed = row
-    ? stagesOf(
-        row,
-        String(row.primaryentity ?? '')
-          .trim()
-          .toLowerCase(),
-      )
-    : null;
-  const native = store.tableRows('processstage').filter((stage) => bare(stage.processid) === processId);
-  return new Set([...(parsed ?? []).map((stage) => stage.id), ...native.map((stage) => bare(stage.processstageid))]);
+// afterWrite: a new row of a table with active flows gets an instance of the first of them.
+function followRecordCreate(api, mapping, { operation, id, sync = false }) {
+  if (operation !== 'create') return undefined;
+  const order = (row) => Number(row.processorder ?? Infinity);
+  const [first] = flowRows(api.store)
+    .filter((row) => lower(row.primaryentity) === mapping.logicalName && Number(row.statecode) === STATE_ACTIVATED)
+    .sort((x, y) => (order(x) === order(y) ? 0 : order(x) - order(y)));
+  const definition = first && startable(api, bare(first.workflowid));
+  return definition ? insertInstance(api, definition, bare(id), { sync }) : undefined;
+}
+
+// The stages of a process in order, as { id, name }: its simple stage list, then the processstage rows that the stage
+// messages read for it.
+function stageListOf(store, flow) {
+  const stages = stagesOf(flow, lower(flow.primaryentity)) ?? [];
+  const known = new Set(stages.map(({ id }) => id));
+  const processId = bare(flow.workflowid);
+  for (const row of store.tableRows('processstage')) {
+    const id = bare(row.processstageid);
+    if (bare(row.processid) === processId && !known.has(id)) stages.push({ id, name: row.stagename });
+  }
+  return stages;
 }
 
 // The traversed path of an instance row: its comma-separated stage ids, or its current stage when the path is empty.
 function traversedOf(row) {
-  const path = String(row.traversedpath ?? '')
-    .split(',')
-    .map((id) => bare(id.trim()))
-    .filter(Boolean);
-  if (path.length || !row.activestageid) return path;
+  const path = pathOf(row?.traversedpath).filter(Boolean);
+  if (path.length || !row?.activestageid) return path;
   return [bare(row.activestageid)];
 }
+const pathOf = (text) =>
+  String(text ?? '')
+    .split(',')
+    .map((id) => bare(id.trim()));
 
-// The path after a move to a stage: a stage already on the path truncates it there, any other stage is appended.
-function movedPath(path, stage) {
-  const at = path.indexOf(stage);
-  return at < 0 ? [...path, stage] : path.slice(0, at + 1);
+// The path after a move: the stages of the path before the new one, then each skipped stage, then the new one.
+function movedPath(stages, path, stage) {
+  const ids = stages.map(({ id }) => id);
+  const at = ids.indexOf(stage);
+  const kept = path.filter((id) => ids.indexOf(id) < at);
+  const last = kept.length ? ids.indexOf(kept.at(-1)) : -1;
+  return [...kept, ...ids.slice(last + 1, at + 1)];
 }
 
-const foreignStage = (stage, processId) =>
-  new DataError(`Stage '${stage}' is not a stage of business process flow '${processId}'.`, 400, 'InvalidRequest', {
-    innerCode: '0x80040203',
-  });
+const refusal = (innerCode, message) => new DataError(message, 400, 'InvalidRequest', { innerCode });
+const CONTACT = 'Please contact your system administrator.';
 
-// beforeWrite on an instance table: a write that sets activestageid must name a stage of the instance's process.
-// An update that moves the instance also sets traversedpath from the path it had.
-function checkInstanceWrite(store, mapping, { operation, data, existing }) {
-  if (operation === 'delete' || !data || !Object.hasOwn(data, 'activestageid')) return;
-  if (!isInstanceTable(store, mapping.logicalName)) return;
-  const stage = bare(data.activestageid);
-  if (operation === 'update' && stage === bare(existing?.activestageid)) return;
-  const processId = bare(data.processid ?? existing?.processid);
-  if (!stageIdsOf(store, processId).has(stage)) throw foreignStage(stage, processId);
-  if (operation === 'update') data.traversedpath = movedPath(traversedOf(existing), stage).join(',');
+function checkStage(stages, stage) {
+  if (stages.some(({ id }) => id === stage)) return;
+  const valid = stages.map(({ id, name }) => `${name} (ID = ${id}); `).join('');
+  throw refusal(
+    '0x80060458',
+    `Validation error: Stage ID ${stage} is not valid for Business Process. Valid stages are: ${valid}`,
+  );
+}
+
+function checkPath(stages, text) {
+  const path = pathOf(text);
+  if (!isGuid(path.at(-1))) throw refusal('0x80040216', 'Last stage in the travesedpath must be a valid guid');
+  const foreign = path.find((id) => !stages.some((stage) => stage.id === id));
+  if (foreign !== undefined)
+    throw refusal(
+      '0x80040216',
+      `Validation error: Stage ID ‘${foreign}’ is not present in Business Process. ${CONTACT}`,
+    );
+  if (path[0] !== stages[0].id)
+    throw refusal(
+      '0x80040216',
+      `First Stage ID in traversed path ‘${path[0]}’ does not match first Stage ID in Business Process ‘${stages[0].id}’. ${CONTACT}`,
+    );
+}
+
+// The flow whose instances a table holds.
+const flowOf = (store, mapping) => flowRows(store).find((row) => lower(row.uniquename) === mapping.logicalName);
+
+// The keys of a write that set a lookup column, by its name or a Web API bind; the id they give, undefined without one.
+const keysOf = (data, column) =>
+  Object.keys(data).filter((name) => [column, `${column}@odata.bind`].includes(name.toLowerCase()));
+function writtenId(data, column) {
+  const name = keysOf(data, column).at(0);
+  if (!name) return undefined;
+  return bare(name.includes('@') ? parseEntityReference(data[name])?.id : data[name]);
+}
+
+// beforeWrite on an instance table: one instance for a record and flow, a stage and a path of the flow, and the path that a
+// move leaves behind when the write names none.
+function checkInstanceWrite(api, mapping, info) {
+  const { operation, data, existing } = info;
+  if (operation === 'delete' || !data) return;
+  const flow = flowOf(api.store, mapping);
+  if (!flow) return;
+  if (operation === 'create') info.keep = storedInstance(api.store, mapping, flow, data);
+  if (info.keep) return;
+  const stage = writtenId(data, 'activestageid');
+  // An empty stage leaves the instance where it is.
+  if (stage === '') for (const name of keysOf(data, 'activestageid')) delete data[name];
+  const stages = stageListOf(api.store, flow);
+  if (data.traversedpath != null) checkPath(stages, data.traversedpath);
+  if (stage) moveInstance(stages, stage, data, existing);
+  if (existing) changeStatus(api, mapping, { stages, stage: stage || bare(existing.activestageid) }, data, existing);
+}
+
+function storedInstance(store, mapping, flow, data) {
+  const lookup = lookupOf(lower(flow.primaryentity));
+  const record = writtenId(data, lookup);
+  return (record && store.tableRows(mapping.logicalName).find((row) => bare(row[lookup]) === record)) || null;
+}
+
+function moveInstance(stages, stage, data, existing) {
+  if (existing && stage === bare(existing.activestageid)) return;
+  checkStage(stages, stage);
+  if (existing && Number(data.statecode ?? existing.statecode ?? 0) !== 0)
+    throw refusal('0x80060377', 'Invalid stage transition. Stage transition is not allowed on inactive processes.');
+  data.traversedpath ??= movedPath(stages, traversedOf(existing), stage).join(',');
+}
+
+// Finish (status 2) from the last stage only, abandon (3) from any, reactivate; completedon follows the state.
+const FINISHED = 2;
+function changeStatus(api, mapping, { stages, stage }, data, existing) {
+  const status = Number(data.statuscode ?? existing.statuscode);
+  if (status === FINISHED && Number(existing.statuscode) !== FINISHED) {
+    if (stage !== stages.at(-1)?.id)
+      throw refusal(
+        '0x80092002',
+        `Invalid change process status request. Current process status is ${Number(existing.statecode ?? 0)}, which cannot transition to Finished.`,
+      );
+  }
+  if (data.statecode == null || Number(data.statecode) === Number(existing.statecode ?? 0)) return;
+  if (!api.store.fieldDefinition(mapping.logicalName, 'completedon', api.metadataFields)) return;
+  data.completedon = Number(data.statecode) === 0 ? null : new Date(stampMs(api.store, api.clock)).toISOString();
 }
 
 // ---- Extension
 
-/** install(api, { diagnostic }): exposes api.businessProcessFlows = { list(), for(table), diagnostics() }. */
+/** install(api, { diagnostic }): exposes api.businessProcessFlows = { list(), for(table), start(workflowid, targetId), diagnostics() }. */
 function install(api, { diagnostic } = {}) {
   const state = stateOf(api);
   state.reporter = onceReporter(diagnostic ?? api.diagnostic ?? null);
-  api.recordHooks.add('beforeWrite', (c, mapping, info) => checkInstanceWrite(api.store, mapping, info));
+  api.recordHooks.add(
+    'checksLookup',
+    (mapping, column) => column === 'activestageid' && Boolean(flowOf(api.store, mapping)),
+  );
+  api.recordHooks.add('beforeWrite', (_c, mapping, info) => checkInstanceWrite(api, mapping, info));
+  api.recordHooks.add('afterWrite', (_c, mapping, info) => followRecordCreate(api, mapping, info));
   const list = () => definitionsOf(api.store, state).map(publicOf);
   api.businessProcessFlows = {
     list,
@@ -302,6 +382,7 @@ function install(api, { diagnostic } = {}) {
       const logical = String(table ?? '').toLowerCase();
       return list().filter((flow) => flow.primaryentity === logical);
     },
+    start: (workflowid, targetId) => createInstance(api, workflowid, targetId),
     diagnostics: () => {
       list();
       return [...state.reporter.diagnostics];

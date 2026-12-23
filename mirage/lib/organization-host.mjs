@@ -2793,7 +2793,6 @@ function hostNodes({ node, edge, organization, dataverse, managedIdentity }) {
 
 // Parts with no connection at runtime, and why (the map shows them unconnected on purpose).
 const STARTUP_ONLY = Object.freeze({
-  'dataverse-bpf': 'Models business process flows; nothing calls it while the runtime runs yet.',
   'dataverse-addon-handlers': 'Wires pack message handlers in at startup; nothing calls it while the runtime runs.',
   'dataverse-plugin-registration-solution':
     'Seeds plug-in registrations from the Solutions at startup and refresh; nothing calls it while the runtime runs.',
@@ -3442,6 +3441,7 @@ const MODULE_EDGES = Object.freeze([
   ['store', 'dataverse-rollup', 'runs on save'],
   ['dataverse-rollup', 'jobs', 'hourly recalculation'],
   ['store', 'dataverse-cascade', 'cascades'],
+  ['store', 'dataverse-bpf', 'process instances'],
   ['store', 'dataverse-state-transitions', 'runs on save'],
   ['store', 'dataverse-duplicates', 'runs on save'],
   ['api', 'dataverse-duplicates', 'Web API message'],

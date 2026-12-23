@@ -437,6 +437,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   file to the row, on the portal with `PUT` or `PATCH` on the same address.
 - Read `outputs/$value` of a `flowsessions` row and `excelcontent/$value` of a `retaineddataexcels` row. The columns hold
   files, not text.
+- A new row of a table with an active business process flow gets an instance of that flow. Remove code that made one: a
+  second instance answers 204 with the ID of the first. A move is refused with 400 `0x80060458` for a stage of another
+  flow (before, `0x80040203`) and with `0x80060377` for a finished instance, and `SetProcess` starts another flow.
 - `SendEmail` ends the subject with the `TrackingToken` you send, or with a new one when you send none or an empty text,
   and cuts the subject to 255 characters in all. Allow for it in tests and queries.
 - A missing column in an elastic delta entry is empty. A client of an elastic delta link accepts the same ID as changed

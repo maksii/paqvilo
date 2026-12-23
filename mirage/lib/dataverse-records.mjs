@@ -332,6 +332,8 @@ const isLookupValue = (value) =>
 
 // Records hooks (api.recordHooks.add(name, fn)). Several functions may share a name and run in the order added.
 // query and stream answer with the first result that is not undefined; project, source, beforeWrite and afterWrite run them all.
+// A beforeWrite hook of a single create may set info.keep to a stored row: that row answers the create, and nothing is written.
+// checksLookup (mapping, column) answers true for a lookup whose missing row a beforeWrite hook of the same module refuses.
 // source (c, mapping, { single, id }) runs, awaited, before a Web API read answers from the store: a collection, $count or
 // navigation read (single false; c.url carries the query options) or a single record, property or $value read (single true,
 // id the addressed primary key, null for an alternate key). A hook may refresh the rows the read then answers from (the
@@ -6263,6 +6265,7 @@ export function createRecordHandlers({
       return;
     }
     if (uncheckedLookup(mapping.logicalName, rel?.from ?? nav, target.logicalName)) return;
+    if (hookList('checksLookup').some((hook) => hook(mapping, rel?.from ?? nav))) return;
     if (earlier?.has(`${target.logicalName}:${guidKey(ref.id)}`) && !isElastic(target)) {
       const keys = deferredBinds.get(data) ?? [];
       keys.push(key);
@@ -6523,6 +6526,7 @@ export function createRecordHandlers({
     });
   };
 
+  const keptRows = new WeakMap(); // the data of a create -> the stored row that answers it (info.keep)
   async function createData(c, mapping, body) {
     const data = createPayload(mapping, body, c.method === 'PATCH' && !c.embedded);
     deferCreateRefusal(c, mapping, data);
@@ -6531,13 +6535,19 @@ export function createRecordHandlers({
     deferCreatedRow(c, mapping, data);
     await deepPayload(c, mapping, data);
     derivedCreateColumns.set(data, prepareCreateState(mapping, data));
-    await beforeWrite(c, mapping, { operation: 'create', data, existing: null });
+    const info = { operation: 'create', data, existing: null };
+    await beforeWrite(c, mapping, info);
+    if (info.keep) keptRows.set(data, info.keep);
     return data;
   }
 
   function prepareCreateState(mapping, data) {
     applyStateStatus(mapping, data, null);
-    // A new row is active (statecode 0) with the default status of that state.
+    return defaultCreateState(mapping, data);
+  }
+
+  // A new row is active (statecode 0) with the default status of that state.
+  function defaultCreateState(mapping, data) {
     const derived = {};
     if (!('statecode' in data) && hasStateColumns(mapping)) data.statecode = derived.statecode = 0;
     if (!('statuscode' in data) && hasStateColumns(mapping)) {
@@ -6831,6 +6841,7 @@ export function createRecordHandlers({
     }
     const row = await runWrite(async () => {
       const data = await createData(c, mapping, body);
+      if (keptRows.has(data)) return keptRows.get(data);
       const created = await withKeyViolation(mapping, data, () =>
         store.createRecordAsync(
           mapping.logicalName,
@@ -8679,15 +8690,10 @@ export function createRecordHandlers({
     if (c.user && !authorized) deferCreateRefusal(c, mapping, data);
     if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
     if (c.user && (!authorized || authorizeOwner)) deferCreatedRow(c, mapping, data);
-    const derived = {};
-    if (!('statecode' in data) && hasStateColumns(mapping)) data.statecode = derived.statecode = 0;
-    if (!('statuscode' in data) && hasStateColumns(mapping)) {
-      const status = defaultStatus(mapping);
-      if (status !== undefined) data.statuscode = derived.statuscode = status;
-    }
-    derivedCreateColumns.set(data, derived);
+    derivedCreateColumns.set(data, defaultCreateState(mapping, data));
     const hookInfo = { operation: 'create', data, existing: null, sync };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
+    if (hookInfo.keep) return hookInfo.keep;
     const write = sync ? store.createRecord : store.createRecordAsync;
     const options = createOptions(actorOf(c), extra, data);
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;

@@ -1565,6 +1565,31 @@ function activePath(api, c) {
   return { status: 200, body: { '@odata.context': contextFor(c, 'processstages'), value } };
 }
 
+// SetProcess: starts the NewProcess for the Target at its first stage, or leaves its instance as it is; instances of other flows
+// stay (recorded 2026-12-23, two runs). The caller's rights were not recorded: it needs write on the record and create on the
+// instance table. Without a new process nothing changes; a flow that Mirage cannot start is refused.
+async function setProcess(api, c) {
+  const { Target, NewProcess, NewProcessInstance } = argsOf(c);
+  if (NewProcess == null && NewProcessInstance == null) return null;
+  const flow = NewProcess && bpfDefinitions(api.store, (row) => sameId(row.workflowid, idOf(NewProcess)))[0];
+  const instances = flow && instanceMapping(api.store, flow.uniquename);
+  const { logical, id } = refOf(api, Target);
+  if (instances && key(flow.primaryentity) === logical) {
+    authorizeRow(
+      api,
+      c,
+      logical,
+      'update',
+      mustRow(api.store, logical, api.store.resolveMapping(logical).idColumn, id),
+    );
+    need(api, c, instances.logicalName, 'Create');
+    if (await api.businessProcessFlows?.start(flow.workflowid, id)) return null;
+  }
+  throw new DataError('SetProcess is for internal use only and is not simulated.', 501, 'NotImplemented', {
+    innerCode: '0x80040216',
+  });
+}
+
 function install(api) {
   const op = (name, kind, binding, handle, csdl, entity, options = {}) =>
     api.registry.register({
@@ -1763,16 +1788,9 @@ function install(api) {
     params: [['ProcessInstanceId', 'Edm.Guid']],
     returns: 'Collection(mscrm.processstage)',
   });
-  // SetProcess is internal-only (the public SetProcess message is retired): in $metadata, answers 501 by default.
   registerAddon(api, {
     name: 'SetProcess',
-    handle: (c) => {
-      const { NewProcess, NewProcessInstance } = argsOf(c);
-      if (NewProcess == null && NewProcessInstance == null) return null;
-      throw new DataError('SetProcess is for internal use only and is not simulated.', 501, 'NotImplemented', {
-        innerCode: '0x80040216',
-      });
-    },
+    handle: (c) => setProcess(api, c),
     kind: 'action',
     binding: 'unbound',
     signature: {
