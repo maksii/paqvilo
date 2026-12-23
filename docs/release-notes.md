@@ -817,14 +817,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   column read as null instead of 403 `0x8004f508`: 0 for a whole number, no property for a decimal or money column.
   A hidden column in a `link-entity` does too. A field share counts in its row in groups and aggregates, and every
   other row counts as null, instead of 403.
-- **Secured lookups are hidden.** Mirage no longer joins over a lookup column with `IsSecured` for a caller who cannot
-  read it. The lookup reads as null: `$expand` gives null or an empty list, conditions on it match no row, and an `inner`
-  link finds no row. Before, such a caller saw the related rows. If rows or links are missing now, look for a secured
-  lookup and give the caller read permission on it in a column security profile. This also applies to SOAP, SQL, plug-ins,
-  flows and portals with enhanced authorization. See
+- **Secured lookups are hidden.** Mirage no longer joins over a lookup or customer column with `IsSecured` for a caller
+  who cannot read it. The column reads as null: `$expand` gives null or an empty list, conditions on it match no row, and
+  an `inner` link finds no row. Before, such a caller saw the related rows. If rows or links are missing now, look for a
+  secured lookup and give the caller read permission on it in a column security profile. This also applies to SOAP, SQL,
+  plug-ins, flows and portals with enhanced authorization. See
   [secured lookups](../mirage/docs/dataverse-parity.md#secured-lookup-columns).
-- Column metadata reports that custom lookups and some standard ones can be secured. A `PUT` of the definition of a lookup
-  you created through the Web API answers 204 instead of 400.
+- Column metadata reports that custom lookups, custom customer columns and some standard lookups can be secured. A `PUT`
+  of the definition of a lookup you created through the Web API answers 204 instead of 400.
 - In the Dataverse Web API, some reads of a hidden column through a `link-entity` or a lookup answer the error every
   caller gets instead of 403 `0x8004f508`: `min` and `max` of text 400 `0x8004112f`, `$orderby` beside a group
   400 `0x80041134`. If your code checks for the 403, check for these codes too.

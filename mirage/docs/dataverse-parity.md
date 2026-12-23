@@ -905,7 +905,7 @@ as follows.
 
 A lookup column can be secured. These are the answers of the Dataverse Web API to a caller who cannot read the lookup but
 can read both tables (recorded 2026-12-24, two runs with different links). One rule explains them all: the lookup is null
-in every join.
+in every join. A custom customer column behaves the same for both of its tables.
 
 - The lookup value is null, without annotations. `child(id)/parent`, its `$ref` and the lookup property answer 204.
 - `$expand` gives null from the child and an empty list from the parent. `parent(id)/children` is empty.
@@ -919,7 +919,7 @@ in every join.
 
 Which lookups can be secured (`CanBeSecuredForRead`, `CanBeSecuredForCreate`, `CanBeSecuredForUpdate`):
 
-- Every custom lookup can.
+- Every custom lookup and custom customer column can.
 - `account.primarycontactid`, `account.preferredsystemuserid`, `account.slaid`, `contact.preferredsystemuserid`,
   `task.regardingobjectid` and `to`, `from`, `cc` and `bcc` of `email` can.
 - The owner columns, `createdby`, `modifiedby`, `createdonbehalfby`, `transactioncurrencyid`, `masterid`,
@@ -927,11 +927,10 @@ Which lookups can be secured (`CanBeSecuredForRead`, `CanBeSecuredForCreate`, `C
 - Mirage reports false for the other standard lookups. It hides a column by its `IsSecured`, whatever these flags say.
 
 `IsSecured` in a `POST` to `RelationshipDefinitions` is ignored: the answer is 204 and the lookup stays unsecured. A `PUT`
-of the whole column definition with `IsSecured` true secures it (each seen once).
+of the whole column definition with `IsSecured` true secures it, also for a customer column.
 
 Not recorded:
 
-- A custom customer column. Mirage treats it like a custom lookup.
 - Plug-in and flow reads, SOAP, TDS and portals with enhanced authorization. Mirage applies the same rule there.
 - Writes. Mirage refuses a write that names the lookup without the create or update permission. It does not check the
   permission when the link is written from the parent (`parent(id)/children/$ref`, or children inside a new parent).

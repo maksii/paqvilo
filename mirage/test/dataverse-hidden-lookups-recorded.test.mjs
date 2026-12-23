@@ -34,6 +34,32 @@ const mappings = {
     { x_box: { entity: 'x_box', from: 'x_box', to: 'x_boxid', many: false } },
   ),
 };
+mappings.x_deal = table(
+  'x_deal',
+  'x_deals',
+  {
+    x_cust: {
+      dataverseType: 'customer',
+      targets: ['account', 'contact'],
+      columnMetadata: { type: 'customer', isCustomField: true, isSecured: true },
+    },
+  },
+  {
+    x_cust_account: { entity: 'account', from: 'x_cust', to: 'accountid', many: false, partner: 'x_deal_accounts' },
+    x_cust_contact: { entity: 'contact', from: 'x_cust', to: 'contactid', many: false, partner: 'x_deal_contacts' },
+  },
+);
+const customerTable = (logicalName, name) => ({
+  logicalName,
+  entitySet: `${logicalName}s`,
+  idColumn: `${logicalName}id`,
+  nameColumn: name,
+  fields: { [name]: { dataverseType: 'nvarchar' } },
+  relationships: {
+    [`x_deal_${logicalName}s`]: { entity: 'x_deal', from: `${logicalName}id`, to: 'x_cust', many: true },
+  },
+});
+Object.assign(mappings, { account: customerTable('account', 'name'), contact: customerTable('contact', 'lastname') });
 // The parent of each child, K1 to K5, by its number: the two recorded assignments.
 const PARENTS = { first: [2, 1, 3, null, 1], second: [3, 2, 1, 1, null] };
 const [K1, R1] = [id(201), id(101)];
@@ -271,6 +297,7 @@ test('a custom lookup and the recorded standard ones can be secured, the platfor
     );
   };
   for (const [logical, yes, no] of [
+    ['x_deal', ['x_cust'], ['x_name']],
     ['x_part', ['x_box'], ['x_name', 'x_partid', 'createdby', 'modifiedby', 'createdonbehalfby']],
     [
       'account',
@@ -291,8 +318,8 @@ test('a custom lookup and the recorded standard ones can be secured, the platfor
   }
 });
 
-// @test-kind observation: a relationship created with IsSecured true and a PUT of the whole column definition, as the Dataverse Web API answered on 2026-12-24 (seen once)
-test('creating a relationship ignores IsSecured, and a PUT of the whole lookup definition secures it', async () => {
+// @test-kind observation: a relationship created with IsSecured true and a PUT of the whole column definition, as the Dataverse Web API answered on 2026-12-24 (the lookup seen once, the customer column in two runs)
+test('creating a relationship ignores IsSecured, and a PUT of the whole definition of the column secures it', async () => {
   const { call, store } = organizations.first;
   const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
   const text = '#Microsoft.Dynamics.CRM.StringAttributeMetadata';
@@ -327,19 +354,33 @@ test('creating a relationship ignores IsSecured, and a PUT of the whole lookup d
     ReferencingEntity: 'new_piece',
     Lookup: { '@odata.type': lookup, SchemaName: 'new_parent', DisplayName: label('Crate'), IsSecured: true },
   });
-  const path = "EntityDefinitions(LogicalName='new_piece')/Attributes(LogicalName='new_parent')";
-  const read = async () => {
-    const { '@odata.context': _, ...definition } = (await call('admin', 'GET', `${path}/${lookup}`)).body;
-    return definition;
-  };
-  const before = await read();
-  assert.deepEqual([before.IsSecured, before.CanBeSecuredForRead], [false, true]);
-  const put = await call('admin', 'PUT', path, { ...before, '@odata.type': lookup, IsSecured: true });
-  assert.deepEqual([put.status, put.text], [204, '']);
-  const after = await read();
-  assert.equal(after.IsSecured, true);
-  for (const name of ['SchemaName', 'DisplayName', 'RequiredLevel', 'Targets', 'IsValidForForm', 'IsValidForGrid'])
-    assert.deepEqual(after[name], before[name], name);
+  const customers = await call('admin', 'POST', 'CreateCustomerRelationships', {
+    OneToManyRelationships: ['account', 'contact'].map((table) => ({
+      SchemaName: `new_piece_${table}`,
+      ReferencedEntity: table,
+      ReferencingEntity: 'new_piece',
+    })),
+    Lookup: { SchemaName: 'new_buyer', DisplayName: label('Buyer') },
+  });
+  assert.equal(customers.status, 200, customers.text);
+  for (const [column, type] of [
+    ['new_parent', 'Lookup'],
+    ['new_buyer', 'Customer'],
+  ]) {
+    const path = `EntityDefinitions(LogicalName='new_piece')/Attributes(LogicalName='${column}')`;
+    const read = async () => {
+      const { '@odata.context': _, ...definition } = (await call('admin', 'GET', `${path}/${lookup}`)).body;
+      return definition;
+    };
+    const before = await read();
+    assert.deepEqual([before.AttributeType, before.IsSecured, before.CanBeSecuredForRead], [type, false, true]);
+    const put = await call('admin', 'PUT', path, { ...before, '@odata.type': lookup, IsSecured: true });
+    assert.deepEqual([put.status, put.text], [204, ''], column);
+    const after = await read();
+    assert.deepEqual([after.AttributeType, after.IsSecured], [type, true]);
+    for (const name of ['SchemaName', 'DisplayName', 'RequiredLevel', 'Targets', 'IsValidForForm', 'IsValidForGrid'])
+      assert.deepEqual(after[name], before[name], `${column}.${name}`);
+  }
 
   // The rule follows IsSecured of the column.
   const [crate, piece] = [id(301), id(302)];
@@ -352,6 +393,112 @@ test('creating a relationship ignores IsSecured, and a PUT of the whole lookup d
   const value = async (who) =>
     (await call(who, 'GET', `new_pieces(${piece})?$select=_new_parent_value`)).body._new_parent_value;
   assert.deepEqual([await value('admin'), await value('reader')], [crate, null]);
+});
+
+// A custom customer column over both of its tables, for each set of links: the rows D1 to D3 and what they point at.
+const [ACCOUNT, OTHER_ACCOUNT, CONTACT, OTHER_CONTACT] = [401, 402, 403, 404].map(id);
+const CUSTOMERS = {
+  first: [['contact', CONTACT], ['account', ACCOUNT], null],
+  second: [
+    ['account', OTHER_ACCOUNT],
+    ['contact', OTHER_CONTACT],
+    ['contact', CONTACT],
+  ],
+};
+const DEALS = 'x_deals?$select=x_name&$orderby=x_name';
+const dealLink = (table, type, name) =>
+  fetchOf(
+    'x_deals',
+    'x_deal',
+  )(
+    `${NAME}${BY_NAME}<link-entity name="${table}" from="${table}id" to="x_cust" alias="p" link-type="${type}"><attribute name="${name}"/></link-entity>`,
+  );
+// Route, the names the reader gets, the names the administrator gets.
+const CUSTOMER_LISTS = [
+  [`${DEALS}&$filter=${q(`_x_cust_value eq ${CONTACT}`)}`, '', 'D1'],
+  [`${DEALS}&$filter=${q(`_x_cust_value eq ${ACCOUNT}`)}`, '', 'D2'],
+  [`${DEALS}&$filter=${q('_x_cust_value eq null')}`, '', 'D3'],
+  [`${DEALS}&$filter=${q("x_cust_contact/lastname eq 'Rey'")}`, '', 'D1'],
+  [`${DEALS}&$filter=${q("x_cust_account/name eq 'Acme'")}`, '', 'D2'],
+  ['x_deals?$select=x_name&$orderby=_x_cust_value desc', 'D1,D2,D3', null],
+  [dealLink('contact', 'inner', 'lastname'), '', 'D1'],
+  [dealLink('account', 'inner', 'name'), '', 'D2'],
+  [dealLink('contact', 'outer', 'lastname'), 'D1,D2,D3', 'D1,D2,D3'],
+  [dealLink('account', 'outer', 'name'), 'D1,D2,D3', 'D1,D2,D3'],
+];
+const EXPANDED = `${DEALS}&$expand=x_cust_contact($select=lastname),x_cust_account($select=name)`;
+// @test-kind observation+security: the answers of the Dataverse Web API for a secured customer column, recorded 2026-12-24, two runs; two sets of links give the same answers. The account side of a filter and of a link, and the reads from the parent, follow the same rule and are not recorded
+test('a hidden customer column is null for both of its tables', async () => {
+  for (const [name, organization] of Object.entries(organizations))
+    await organization.store.transact(() => {
+      const { tables } = organization.store.state;
+      // A System Customizer reads the accounts and contacts it owns.
+      const ownerid = { id: readerId(organization), logical_name: 'systemuser' };
+      tables.account = [
+        { accountid: ACCOUNT, name: 'Acme', versionnumber: 31, ownerid },
+        { accountid: OTHER_ACCOUNT, name: 'Other', versionnumber: 32, ownerid },
+      ];
+      tables.contact = [
+        { contactid: CONTACT, lastname: 'Rey', versionnumber: 33, ownerid },
+        { contactid: OTHER_CONTACT, lastname: 'Fox', versionnumber: 34, ownerid },
+      ];
+      tables.x_deal = CUSTOMERS[name].map((customer, index) => ({
+        x_dealid: id(501 + index),
+        x_name: `D${index + 1}`,
+        versionnumber: 41 + index,
+        x_cust: customer && { id: customer[1], logical_name: customer[0] },
+      }));
+    });
+  for (const [route, reader, admin] of CUSTOMER_LISTS) {
+    assert.equal(await names('reader', route), reader, decodeURIComponent(route));
+    if (admin != null) assert.equal(await names('admin', route), admin, decodeURIComponent(route));
+  }
+  assert.deepEqual(
+    (await rows('reader', 'contacts?$select=lastname&$orderby=lastname')).map((row) => row.lastname),
+    ['Fox', 'Rey'],
+    'the reader reads the contacts themselves',
+  );
+  const expanded = async (who) =>
+    (await rows(who, EXPANDED)).map((row) => [row.x_cust_contact?.lastname, row.x_cust_account?.name]);
+  assert.deepEqual(await expanded('admin'), [
+    ['Rey', undefined],
+    [undefined, 'Acme'],
+    [undefined, undefined],
+  ]);
+  for (const row of await rows('reader', EXPANDED))
+    assert.deepEqual([row.x_cust_contact, row.x_cust_account], [null, null]);
+  const { body } = await organizations.first.call('reader', 'GET', `x_deals(${id(501)})`);
+  assert.equal(body._x_cust_value, null);
+  assert.deepEqual(
+    Object.keys(body).filter((name) => /^_?x_cust(?:_value@|name|type|yomi)/.test(name) && body[name] != null),
+    [],
+  );
+  for (const route of [
+    ...CUSTOMER_LISTS.map(([list]) => list),
+    EXPANDED,
+    'x_deals',
+    ...['x_cust_contact', 'x_cust_account'].flatMap((nav) => [
+      `x_deals(${id(501)})/${nav}`,
+      `x_deals(${id(501)})/${nav}/$ref`,
+    ]),
+    `contacts(${CONTACT})/x_deal_contacts`,
+    `contacts?$select=lastname&$expand=x_deal_contacts($select=x_name)`,
+    `accounts?$select=name&$expand=x_deal_accounts($select=x_name)`,
+    ...['x_custname', 'x_custtype', 'x_custidtype'].map((name) =>
+      fetchOf('x_deals', 'x_deal')(`${NAME}<attribute name="${name}"/>`),
+    ),
+    ...['x_custname', 'x_custtype', 'x_custidtype'].map((name) =>
+      fetchOf('x_deals', 'x_deal')(`${NAME}<filter><condition attribute="${name}" operator="not-null"/></filter>`),
+    ),
+  ]) {
+    const [one, two] = await Promise.all(
+      Object.values(organizations).map(async ({ call, transport }) => {
+        const { status, text } = await call('reader', 'GET', route);
+        return [status, text.replaceAll(transport.origin, '')];
+      }),
+    );
+    assert.deepEqual(one, two, decodeURIComponent(route));
+  }
 });
 
 const readerId = ({ store }) =>
