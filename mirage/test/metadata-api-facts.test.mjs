@@ -185,10 +185,13 @@ const factsOf = (sim) =>
   JSON.parse(JSON.stringify(SOURCE_TABLES.map((name) => sim.store.state.mappings[name].dataverseMetadata)));
 
 function assertStamped(answers, time) {
-  const column = answers.new_item.Attributes.find(({ LogicalName }) => LogicalName === 'new_later');
-  assert.equal(column.IntroducedVersion, '1.0');
-  assert.ok(Date.parse(column.CreatedOn) <= Date.now(), column.CreatedOn);
-  assert.ok(Date.parse(column.ModifiedOn) - Date.parse(column.CreatedOn) >= time.ahead - 1000, column.ModifiedOn);
+  for (const name of SOURCE_TABLES) {
+    const column = answers[name].Attributes.find(({ LogicalName }) => LogicalName === 'new_later');
+    assert.equal(column.IntroducedVersion, '1.0');
+    assert.deepEqual([column.IsValidForForm, column.IsValidForGrid], [true, true]);
+    assert.ok(Date.parse(column.CreatedOn) <= Date.now(), column.CreatedOn);
+    assert.ok(Date.parse(column.ModifiedOn) - Date.parse(column.CreatedOn) >= time.ahead - 1000, column.ModifiedOn);
+  }
 }
 
 const NAMES = [...SOURCE_TABLES, 'new_made'];

@@ -2283,7 +2283,10 @@ export function createMetadataService({
   /** The Web API definitions of a table's columns: a custom table's platform columns take their platform definitions. */
   function httpAttributesOf(src) {
     const list = attributesOf(src);
-    if (!customTable(src)) return list;
+    // A column added to a standard table has its own dates, version and form and grid flags too (recorded: the column
+    // metadata of contact in a hosted list answer, for a column that a solution added).
+    if (!customTable(src))
+      return list.map((attribute) => ({ ...attribute, ...columnFacts(src, attribute.LogicalName) }));
     const entity = httpEntity(src, entityOf(src));
     const byName = new Map(list.map((a) => [a.LogicalName, a]));
     const table = {

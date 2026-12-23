@@ -1162,6 +1162,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   language that the Solution or the platform gives. Before, only the export of translations had it.
 - An N:N relationship made through the metadata API gets the `sdkmessagefilter` rows of its intersect table at once, and
   they go when it is deleted. Before, a reload was needed for both.
+- The definition of a column that the metadata API adds to a standard table such as `account` shows its `CreatedOn`,
+  `ModifiedOn` and `IntroducedVersion`, and `IsValidForForm` and `IsValidForGrid` are `true`, as on a custom table.
 - A preset that maps a table which the Solutions only name in a relationship keeps its own entity set, name column and
   columns, also when a Solution no longer names the table. Before, a guessed entity set replaced the declared one. A
   saved preset that already holds the guess keeps it: save the preset again with the right entity set.
