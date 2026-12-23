@@ -40,6 +40,7 @@ import {
   parameterFailure,
   selectionFailure,
   startsWithFailure,
+  triggerFailureText,
   unknownFunctionFailure,
 } from './flow-template-errors.mjs';
 import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
@@ -1278,6 +1279,17 @@ export function inspectFlowDefinition(
         [...new Set(unknownFunctions.map(({ key, name }) => `${name} (${key})`))].join(', ') +
         ': the action fails when it runs, as it does in Power Automate.',
     });
+  const unknownConditions = unknownConditionFunctions(Object.values(definition?.triggers ?? {})[0]);
+  if (unknownConditions.length)
+    warnings.push({
+      code: 'FLOW_FUNCTION_UNKNOWN',
+      severity: 'warning',
+      actions: [],
+      message:
+        'Workflow expressions have no function ' +
+        [...new Set(unknownConditions)].join(', ') +
+        ' (trigger condition): a call of the trigger fails and starts no run, as in Power Automate.',
+    });
   return {
     supported: errors.length === 0,
     ...(badRequest ? { badRequest } : {}),
@@ -1438,6 +1450,14 @@ export function inspectFlowExpression(source) {
   }
 }
 
+// A function that the language does not have: it fails the action, or the call of the trigger, when it is evaluated.
+const isUnknownFunction = ({ unsupportedFunction: name }) => name !== undefined && !isLanguageFunction(name);
+const unknownConditionFunctions = (trigger) =>
+  [trigger?.conditions]
+    .flat()
+    .flatMap((condition) => inspectFlowExpression(condition?.expression).diagnostics)
+    .filter(isUnknownFunction)
+    .map((diagnostic) => diagnostic.unsupportedFunction);
 function inspectTriggerConditions(trigger) {
   if (!own(trigger, 'conditions')) return [];
   if (!Array.isArray(trigger.conditions) || trigger.conditions.length > 100)
@@ -1458,7 +1478,9 @@ function inspectTriggerConditions(trigger) {
       errors.push('Trigger condition ' + index + ' requires an @expression.');
       continue;
     }
-    for (const diagnostic of inspectFlowExpression(condition.expression).diagnostics)
+    for (const diagnostic of inspectFlowExpression(condition.expression).diagnostics.filter(
+      (found) => !isUnknownFunction(found),
+    ))
       errors.push('Trigger condition ' + index + ': ' + diagnostic.message);
   }
   return errors;
@@ -1509,7 +1531,9 @@ function conditionDiagnostics(value) {
         : valueStrings(operand).flatMap(conditionDiagnostics),
     );
   } catch (error) {
-    return [flowDiagnostic(error)];
+    // An operator is no function: one that is unknown refuses the flow.
+    const { code, message } = flowDiagnostic(error);
+    return [{ code, message }];
   }
 }
 // An Until without an expression object or string already has its own error.
@@ -1521,33 +1545,38 @@ function hasCondition(action) {
 }
 // Only an unsupported function refuses the flow for an ordinary expression: a malformed one keeps its runtime failure,
 // which an action can route with runAfter. So does a function that the language does not have, in the inputs of an action
-// (recorded 2026-12-22); for a condition, a loop or a Switch that is not recorded, and it refuses the flow.
+// (recorded 2026-12-22) and in a condition, a loop or a Switch (recorded 2026-12-23).
 // Answers { errors, unknown }: the refusals, and the names of the functions that only fail their action.
 function inspectActionExpressions(action, key) {
-  const condition = hasCondition(action),
-    unsupported = (diagnostic) => diagnostic.unsupportedFunction !== undefined,
-    known = (diagnostic) => isLanguageFunction(diagnostic.unsupportedFunction),
-    inputs = stringDiagnostics(action.inputs).filter(unsupported);
-  const refused = [
-    ...inputs.filter(known),
-    ...stringDiagnostics([action.foreach, condition ? undefined : action.expression]).filter(unsupported),
+  const condition = hasCondition(action);
+  const found = [
+    ...stringDiagnostics([action.inputs, action.foreach, condition ? undefined : action.expression]).filter(
+      (diagnostic) => diagnostic.unsupportedFunction !== undefined,
+    ),
     ...(condition ? conditionDiagnostics(action.expression) : []),
   ];
   return {
-    errors: refused.map(
-      (diagnostic) =>
-        'Unsupported expression in ' +
-        key +
-        ': ' +
-        diagnostic.message +
-        '; configure an explicit action mock or disable it.',
-    ),
-    unknown: inputs.filter((diagnostic) => !known(diagnostic)).map((diagnostic) => diagnostic.unsupportedFunction),
+    errors: found
+      .filter((diagnostic) => !isUnknownFunction(diagnostic))
+      .map(
+        (diagnostic) =>
+          'Unsupported expression in ' +
+          key +
+          ': ' +
+          diagnostic.message +
+          '; configure an explicit action mock or disable it.',
+      ),
+    unknown: found.filter(isUnknownFunction).map((diagnostic) => diagnostic.unsupportedFunction),
   };
 }
 
+/** Whether every condition of the trigger is true. A condition that fails throws; for an HTTP trigger that is InvalidTemplate. */
 export function evaluateFlowTriggerConditions(definition, { input, parameters = {}, store = null, ...unknown } = {}) {
   assertKnownOptions('evaluateFlowTriggerConditions(definition, options)', unknown, ['input', 'parameters', 'store']);
+  return triggerConditionsMet(definition, { input, parameters, store });
+}
+// sealed() tells whether the run keeps its values secret: the failure then does not quote them.
+function triggerConditionsMet(definition, { input, parameters, store, sealed = () => false }) {
   const trigger = Object.values(definition?.triggers ?? {})[0],
     errors = inspectTriggerConditions(trigger);
   if (errors.length) fail(errors.join(' '));
@@ -1561,12 +1590,21 @@ export function evaluateFlowTriggerConditions(definition, { input, parameters = 
     clock: store?.clock ?? systemClock,
     ids: store?.ids ?? systemIds,
   };
-  const results = (trigger.conditions ?? []).map((condition) => {
-    const result = evaluate(parseFlowExpression(condition.expression.slice(1)), state);
-    if (typeof result !== 'boolean') fail('Trigger conditions require boolean results.', 400, 'LocalFlowExpression');
-    return result;
-  });
-  return results.every(Boolean);
+  try {
+    const results = trigger.conditions.map(({ expression }) =>
+      evaluate(parseFlowExpression(expression.slice(1)), state),
+    );
+    // A text is no true condition (recorded 2026-12-23).
+    return results.every((result) => result === true);
+  } catch (error) {
+    // What a caller gets is recorded; the other triggers have none and report the reason in a diagnostic.
+    if (error?.code !== 'LocalFlowExpression' || !/^http$/i.test(trigger.kind ?? '')) throw error;
+    throw new DataError(
+      triggerFailureText((error.sealed && sealed() && error.sealed) || error.message),
+      400,
+      'InvalidTemplate',
+    );
+  }
 }
 function evaluateProperty(node, state) {
   let object = evaluate(node.object, state);
@@ -2442,8 +2480,13 @@ export function executeFlowDefinition({
       clock: store?.clock ?? systemClock,
       ids: store?.ids ?? systemIds,
     };
-  if (!evaluateFlowTriggerConditions(definition, { input, parameters: state.parameters, store }))
-    return { status: 'Skipped', reason: 'TriggerConditionFalse' };
+  const conditions = {
+    input,
+    parameters: state.parameters,
+    store,
+    sealed: () => sealed || flowSealed(definition, parameters),
+  };
+  if (!triggerConditionsMet(definition, conditions)) return { status: 'Skipped', reason: 'TriggerConditionFalse' };
   if (serviceProfile) validateServiceProfile(serviceProfile);
   const runtime = connectors ?? createConnectorRuntime({ store }),
     correlationId = context.correlationId ?? randomUUID();
@@ -3790,7 +3833,7 @@ async function withFlowChain(store, chain, fn) {
     parameters = declared.values;
     // The seal is computed at every level (it is kept in the run entry, which must not depend on the trace level).
     sealed ||= flowSealed(args.definition, declared);
-    if (!evaluateFlowTriggerConditions(args.definition, { input, parameters, store: args.store })) {
+    if (!triggerConditionsMet(args.definition, { input, parameters, store: args.store, sealed: () => sealed })) {
       args.diagnostic?.({
         code: 'FLOW_TRIGGER_SKIPPED',
         processId: canonicalId(processId),

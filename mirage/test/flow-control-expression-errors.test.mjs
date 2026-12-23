@@ -1,7 +1,7 @@
 // @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: conditions and loops of an invented flow whose own expression fails or gives a value of the wrong type
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeFlowDefinition } from '../lib/flow-runtime.mjs';
+import { executeFlowDefinition, inspectFlowDefinition } from '../lib/flow-runtime.mjs';
 
 const compose = { type: 'Compose', inputs: 'ran' };
 // The results of an action X, whose failure the flow handles, and of the actions inside it.
@@ -90,4 +90,38 @@ test('the condition of an Until fails after a turn', () => {
         "The execution of template action 'X' failed. The 'Until' condition expression '@string('abc')' result is not valid. It is of type 'String' but a boolean value is expected.",
     },
   });
+});
+
+test('a function that the language does not have fails the condition or the loop when it runs', () => {
+  const unknown = `property(json('{"a":1}'),'a')`,
+    NOT_DEFINED = "The template function 'property' is not defined or not valid.",
+    turns = { type: 'Until', limit: { count: 2, timeout: 'PT1H' }, actions: { Yes: compose } };
+  for (const [action, line] of [
+    [condition({ equals: ['@' + unknown, 1] }), 0],
+    [condition(`@equals(${unknown},1)`), 0],
+    [choice('@' + unknown), 0],
+    [loop('@' + unknown), 0],
+    [{ ...turns, expression: `@equals(${unknown},1)` }, 1],
+  ]) {
+    const { X, Yes } = run(action);
+    assert.deepEqual(X, { status: 'Failed', error: { code: 'InvalidTemplate', message: inX(NOT_DEFINED, line) } });
+    assert.equal(Yes.status, line ? 'Succeeded' : 'Skipped');
+  }
+});
+
+// @test-kind contract: the warning that Mirage's own preflight gives for the recorded failure
+test('a warning names the unknown functions of conditions, loops and trigger conditions, an unknown operator refuses', () => {
+  const inspect = (X, conditions = []) =>
+    inspectFlowDefinition({ triggers: { manual: { type: 'Request', kind: 'Http', conditions } }, actions: { X } });
+  const found = inspect(condition({ equals: ['@invented()', 1] }), [{ expression: '@missing()' }]);
+  assert.deepEqual([found.supported, found.errors], [true, []]);
+  assert.deepEqual(
+    found.warnings.map(({ code, actions }) => [code, actions]),
+    [
+      ['FLOW_FUNCTION_UNKNOWN', ['X']],
+      ['FLOW_FUNCTION_UNKNOWN', []],
+    ],
+  );
+  assert.match(found.warnings[1].message, /missing \(trigger condition\)/);
+  assert.equal(inspect(condition({ invented: [1, 1] })).supported, false);
 });

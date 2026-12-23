@@ -107,6 +107,7 @@ test('ticks rejects normalized calendar overflows and explicitly refuses unevide
   assert.throws(() => resolveFlowValue('@ticks(0)', state()), /UTC ISO/);
 });
 
+// The unknown function, the condition that fails and the one that is a text: recorded on hosted flows, 2026-12-23, two runs.
 test('all trigger conditions must be boolean true; malformed or unsupported conditions are never silently false', () => {
   const accepted = definition([{ expression: "@equals(triggerBody()?['enabled'],true)" }, { expression: '@true' }]);
   assert.equal(inspectFlowTrigger(accepted).supported, true);
@@ -116,7 +117,7 @@ test('all trigger conditions must be boolean true; malformed or unsupported cond
     null,
     ['@true'],
     [{ expression: 'true' }],
-    [{ expression: '@unknown()' }],
+    [{ expression: '@listCallbackUrl()' }],
     [{ expression: '@{true}' }],
     [{ expression: '@true', extra: true }],
     Array(101).fill({ expression: '@true' }),
@@ -130,10 +131,14 @@ test('all trigger conditions must be boolean true; malformed or unsupported cond
       ),
     /property 'missing' doesn't exist, available properties are ''/,
   );
-  assert.throws(
-    () => evaluateFlowTriggerConditions(definition([{ expression: "@'true'" }]), { input: {} }),
-    /boolean results/,
-  );
+  assert.equal(evaluateFlowTriggerConditions(definition([{ expression: "@'true'" }]), { input: {} }), false);
+  const unknown = definition([{ expression: '@unknown()' }]);
+  assert.equal(inspectFlowTrigger(unknown).supported, true);
+  assert.throws(() => evaluateFlowTriggerConditions(unknown, { input: {} }), {
+    code: 'InvalidTemplate',
+    message:
+      "The template language expression evaluation failed: 'The template function 'unknown' is not defined or not valid.'.",
+  });
 });
 
 test('false conditions create no tracked run, action response, provider call or identity callback', async () => {
@@ -266,10 +271,10 @@ test('the flow contract reports an unsupported function in any expression of an 
     interpolated: { type: 'Compose', inputs: 'Call @{listCallbackUrl()}' },
     conditionObject: {
       type: 'If',
-      expression: { equals: ["@inventedFunction('yyyy')", '2026'] },
+      expression: { equals: ['@listCallbackUrl()', '2026'] },
       actions: { Reply: { type: 'Response', inputs: { body: 'ok' } } },
     },
-    foreach: { type: 'Foreach', foreach: "@inventedFunction('yyyy')", actions: {} },
+    foreach: { type: 'Foreach', foreach: '@listCallbackUrl()', actions: {} },
     select: {
       type: 'Select',
       inputs: { from: '@createArray(1)', select: { value: '@listCallbackUrl()' } },
@@ -279,11 +284,7 @@ test('the flow contract reports an unsupported function in any expression of an 
     const d = flowWithAction(name, action);
     const inspected = inspectFlowDefinition(d);
     assert.equal(inspected.supported, false, name);
-    assert.match(
-      inspected.errors.join('\n'),
-      new RegExp(`Unsupported expression in ${name}: .*(?:inventedFunction|listCallbackUrl)`),
-      name,
-    );
+    assert.match(inspected.errors.join('\n'), new RegExp(`Unsupported expression in ${name}: .*listCallbackUrl`), name);
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'mock' } }).supported, true, name);
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'disabled' } }).supported, true, name);
   }

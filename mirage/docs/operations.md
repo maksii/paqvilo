@@ -431,10 +431,14 @@ The interpreter implements these functions, and refuses an argument count outsid
 ([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)). `action`,
 `listCallbackUrl`, `actionBody`, `actionOutputs` and `appsetting` are refused with their reason.
 
-Any other name is not a function of the language, for example `property`. In the inputs of an action it fails that action
-when it runs, as hosted flows do (`InvalidTemplate`, `The template function 'property' is not defined
-or not valid.`), and `contract.warnings` names it with `FLOW_FUNCTION_UNKNOWN`. In a condition, a trigger condition, a
-`foreach` or the expression of a `Switch` it refuses the flow before it runs; what a hosted flow does there is not recorded.
+Any other name is not a function of the language, for example `property`. It fails the action that calls it when that action
+runs, as recorded on hosted flows (`InvalidTemplate`, `The template function 'property' is not defined or not valid.`), and
+`contract.warnings` names it with `FLOW_FUNCTION_UNKNOWN`. That holds for the inputs of an action and for the expression of an
+`If`, `Switch`, `Foreach` or `Until`.
+
+**Trigger conditions** (recorded 2026-12-23 with an HTTP trigger). A condition that fails, for example with an unknown
+function, answers the caller 400 `InvalidTemplate` with the reason. A condition that is false or a text answers 202 without a
+body; Mirage takes any other value that is not `true` in the same way. Neither starts a run.
 
 - **Property names** match in any letter case, with and without `?`, as recorded on hosted flows on 2026-12-22:
   `outputs('Child')?['Body']` and `outputs('Child')?['body']` read the same value, and so do `triggerOutputs()?['Body']`,

@@ -16,6 +16,8 @@ export const inputsFailureText = (action, text) =>
  * column that depends on the stored definition; the column is always 0 here. */
 export const controlFailureText = (action, text, { until = false } = {}) =>
   `Unable to process template language expressions for action '${action}' at line '${until ? 1 : 0}' and column '0': '${text}'.`;
+/** The message of a trigger condition that failed with `text`: the caller's answer, as no run starts. */
+export const triggerFailureText = (text) => `The template language expression evaluation failed: '${text}'.`;
 // The own expression of a condition or a loop that gives a value of another type: [code, message].
 const CONTROL_RESULTS = {
   If: (action, expression, type) => [

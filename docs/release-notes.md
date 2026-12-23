@@ -620,6 +620,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A failing condition or loop names itself in its error message, and a value of the wrong type has the code
   `ExpressionEvaluationFailed`, for an Until loop `ActionUntilConditionFailed`. The actions inside a failed If, Switch or
   Apply to each are now `Skipped` in the results; until now they were missing. Update tests that compare them.
+- An unknown function in a condition, a loop, a `Switch` or a trigger condition no longer stops the flow before it runs. The
+  action fails, or the caller of the trigger gets 400 `InvalidTemplate`. Look for the warning `FLOW_FUNCTION_UNKNOWN`.
+- A caller whose request does not meet the trigger conditions gets 202 without a body, not `{ runId, status }`. A condition that
+  gives a text counts as not met; until now it was an error.
 - A `Switch` on null, a yes/no value, a number with decimals or an object fails instead of taking the default branch. Give it a
   text, for example with `coalesce(<value>, '')` or `string(<value>)`.
 - `?['name']` on a text, number or yes/no value fails the action, and so does a character read by position. Check the type,
@@ -982,7 +986,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   token that a flow run refreshed stays when the run fails.
 - Child flows with an HTTP Request trigger run, and a child's answer names its content type. That trigger accepts secured
   outputs, `result()` reads an Apply to each, and an `Http` action keeps the header spelling of the server.
-- An unknown function fails only the action that calls it, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
+- An unknown function fails only the action that calls it, also in a condition or a loop, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
 - Conditions take one or more operands and compare with `null`. An `outbox` connection records Teams and mail actions
   without a pack. Preflight lists the grants each flow needs, and `flowIdentities` can run a flow as a local user.
 - `RunDesktopFlow` works with a pack handler.

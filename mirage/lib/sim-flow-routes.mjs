@@ -354,6 +354,8 @@ const startError = (error, route) =>
           }
           const { result, response, runId } = await startHttpRun(api, processId, input);
           if (response) replyFlow(response);
+          // A trigger condition that is not true starts no run, and the answer has no body (recorded 2026-12-23).
+          else if (result?.status === 'Skipped') res.writeHead(202).end();
           else reply(202, { runId, status: result?.status ?? null });
           return true;
         }

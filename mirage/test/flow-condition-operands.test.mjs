@@ -180,7 +180,7 @@ test('the contract refuses the condition operators and values that the runtime r
     [{ and: [{ or: [{ resembles: [1, 2] }] }] }, /Unsupported local flow function: resembles/],
     [{ not: { resembles: [1, 2] } }, /Unsupported local flow function: resembles/],
     [{ and: [false, { resembles: [1, 2] }] }, /Unsupported local flow function: resembles/],
-    [{ equals: ['@resembles()', 1] }, /Unsupported local flow function: resembles/],
+    [{ equals: ['@listCallbackUrl()', 1] }, /Unsupported local flow function: listCallbackUrl/],
     [{ equals: [1, 1], greater: [2, 1] }, /Unsupported flow condition/],
     [{ and: [null] }, /Unsupported flow condition/],
     [undefined, /Unsupported flow condition/],
@@ -199,6 +199,8 @@ test('the contract refuses the condition operators and values that the runtime r
   // A malformed expression outside a condition keeps its runtime failure, which runAfter can route.
   const composed = scheduled({ Text: { type: 'Compose', inputs: '@and(true)' } });
   assert.equal(inspectFlowDefinition(composed).supported, true);
+  // So does a function that the language does not have (recorded on hosted flows, 2026-12-23, two runs).
+  assert.equal(inspectFlowDefinition(check({ equals: ['@resembles()', 1] })).supported, true);
   const mocked = check({ and: [] });
   assert.equal(inspectFlowDefinition(mocked, { Check: { mode: 'disabled' } }).supported, true);
 });
