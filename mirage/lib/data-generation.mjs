@@ -4,7 +4,7 @@
 // through the runtime's lock, digest and atomic-replace protocol. It never
 // contacts a portal or PAC.
 import { assertKnownOptions } from './known-options.mjs';
-import { dataAction } from '../tool-options.mjs';
+import { assertPathOptions, dataAction } from '../tool-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -740,6 +740,9 @@ export async function runDataCommand(subcommands, args) {
       resolution: args.resolution,
       dataModel: args.dataModel ?? args['data-model'],
     });
+  // A bare file name is a path here too, so a missing one is refused with the option that named it.
+  const packModules = (args['pack-module'] ?? []).map((module) => path.resolve(module));
+  assertPathOptions({ 'pack-module': packModules }, { 'pack-module': 'module' });
   let project;
   if (args.project) {
     const { loadProjectConfig } = await import('./project-config.mjs');
@@ -761,10 +764,7 @@ export async function runDataCommand(subcommands, args) {
     lcid: args.lcid,
     dataModel: args.dataModel ?? args['data-model'],
     // A catalogue site's dataPacks (already absolute) come first, then --pack-module, as serve registers them.
-    packModules: [
-      ...(args.catalogueDataPacks ?? []),
-      ...(args['pack-module'] ?? []).map((module) => ({ module: path.resolve(module) })),
-    ],
+    packModules: [...(args.catalogueDataPacks ?? []), ...packModules.map((module) => ({ module }))],
   });
 }
 

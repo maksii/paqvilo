@@ -142,6 +142,7 @@ Mirage and model-driven projects
                     port of the project file, else mirage.port of the
                     catalogue, else 8787)
   --state <file>    mirage: simulation state file
+  mirage stop also takes --timeout <seconds>: the longest wait for the runtimes to exit
   --dataverse-enabled  mirage start/dev: enable the local Dataverse API
   --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)
   --apply-configuration          mirage: also apply the selected preset’s linked configuration

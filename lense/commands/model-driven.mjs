@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { unknownNameError } from '../cli-contract.mjs';
 import { MODEL_DRIVEN_INSPECT_OPTIONS } from '../cli-options.mjs';
+import { assertPathOptions } from '../../mirage/tool-options.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -309,6 +310,7 @@ export async function closeStartup(deadline, progress) {
 
 export default async function run(_cfg, args, [action = 'dev'] = [], { open = openBrowser } = {}) {
   validateModelDrivenArguments(args, action);
+  assertPathOptions(args, { project: 'file', 'resource-map': 'file' }, 'invalid_argument');
   const originalProgress = action === 'dev' ? (args.startup ?? startupProgress()) : null;
   const deadline = action === 'dev' ? startupDeadline(args['startup-timeout'], { clock: args.startupClock }) : null;
   const progress = originalProgress && {

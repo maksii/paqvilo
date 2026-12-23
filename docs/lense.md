@@ -256,7 +256,7 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   stop it or pass `--state <other file>`. A runtime recorded on another host (Windows and WSL, or runners sharing a
   checkout) is never listed, selected, pruned or signalled here, and a start on its state file is refused; when that
   host no longer runs it, delete its entry from the ownership file the message names. `mirage stop` exits 2 only for a
-  selected runtime of this host it could not verify. `mirage status` and `mirage stop` select runtimes by the
+  selected runtime of this host it could not verify or that still runs after `--timeout`. `mirage status` and `mirage stop` select runtimes by the
   [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If a `mirage dev` or
   `mirage serve` command is killed instead of closed, the runtimes it started save and stop by themselves; Windows ends
   those of `mirage serve` together with the command. A runtime of

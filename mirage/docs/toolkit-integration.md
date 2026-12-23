@@ -155,6 +155,16 @@ that `--config` and `--site` name (default `./paqvilo.config.yml` and its defaul
 sets `portals: all` or `PAQVILO_PORTALS=all`), plus the runtimes of the project that site maps with `mirage.project`. A
 runtime started with `--project` and no `--config`, for a project no site maps, belongs to its project file only.
 
+A runtime started with `--project` and no `--site` also belongs to the one site that maps that project file (compared as
+a real path), so `stop --site` finds it although its record names the catalogue's default site or none. It does not
+when two or more sites map the file: select it with `--project` then. A runtime started with `--site` belongs to the site
+named. A runtime started by an earlier version has no note of `--site`; one recorded for the default site counts as
+started without it.
+
+`status`, `stop` and the list of runtimes outside a selection name such a runtime by the site that maps its project, not
+by the default site its record holds (`site` in `--json`, `[site]` in text). When several sites map the file, the project
+file names it (`site: null`). The record itself is not rewritten.
+
 A `--runtime model-driven` or `--runtime dataverse-api` start for a catalogue site (`--config`/`--site`, no
 `--project`) uses that site's Mirage settings (Solution roots, data packs, port) and belongs to that site, so
 `status --site` and `stop --site` find it. A `--runtime` start with none of `--config`, `--site` and `--project` belongs
@@ -171,7 +181,7 @@ is still selected by its old name.
 started by an earlier version has no environment in its record, so stop it without `--env`.
 
 `stop` acts only on selected background runtimes whose ownership it can verify on this host. When a selected one cannot be
-verified, `stop` leaves it running, reports it and exits with status 2. Both commands report
+verified, or still runs after `--timeout`, `stop` leaves it running, reports it and exits with status 2. Both commands report
 other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.
 
 A runtime ends with the command that owns it. When a `mirage dev`, `mirage serve` or `mirage demo` command is killed, its
@@ -202,6 +212,12 @@ stdout does not change. To end a stop without waiting:
   third, and on macOS and Linux the command itself repeats the first one after a second.
 - `mirage dev` and `mirage stop`: press **Ctrl+C** while they wait. The runtime then has 5 seconds before it is ended.
 
+`mirage stop --timeout <seconds>` (1–3600) limits the wait, so a script or CI step cannot hang. After the limit it
+signals nothing: a runtime that still runs keeps running and keeps its records, and `stop` exits with status 2 and names
+its PID, address and the next step (`remaining` with `timedOut: true` and `MIRAGE_STOP_TIMEOUT` under `errors` in
+`--json`). Run the stop again without `--timeout` to wait for it, or end that process yourself. Without the option there
+is no limit.
+
 `mirage stop` stops the selected runtimes at the same time. It names a runtime that has not answered the request to stop,
 and that runtime does not hold up the others.
 
@@ -216,8 +232,8 @@ folder. A record or discovery file from another host is not listed by `status`, 
 selection, is never pruned, removed or signalled, and no shutdown request is sent to its URL. `stop` keeps it and
 reports it under `unverified` with `foreignHost: true` and the reason `it was started on <host>; stop it there. If it no
 longer runs on <host> (the host was renamed or removed), delete its entry from <ownership file>`. `stop` exits 2 only
-when a selected runtime of this host could not be verified, never because of another host's record, also one with the
-same PID number. A `start` on its state file is refused with `Mirage pid <n> on <host> is recorded for state file
+for a selected runtime of this host that it could not verify or that outlasted `--timeout`, never because of another
+host's record, also one with the same PID number. A `start` on its state file is refused with `Mirage pid <n> on <host> is recorded for state file
 <file>; this host cannot see or stop that process.` followed by the same ways out. Offline state writes (`mirage data`
 imports and scaffolds) refuse such a state file too. A record or discovery file without a host counts as this host's.
 

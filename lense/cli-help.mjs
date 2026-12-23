@@ -74,6 +74,10 @@ const commands = {
       inspect: 'inspect the sources a Mirage runtime would load, offline',
       stop: 'stop the Mirage runtimes this toolkit started',
     },
+    optionHelp: {
+      timeout:
+        '  --timeout <seconds> stop: longest wait for the runtimes to exit, 1..3600; one that still runs then is not\n                    ended and stop exits 2 (default: no limit)',
+    },
   },
 };
 

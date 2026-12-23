@@ -283,3 +283,94 @@ test('a plain value of a Secret environment variable is refused with the file or
     assert.doesNotMatch(result.stderr, /invented-plain-value/);
   });
 });
+
+const output = (result) => result.stderr + result.stdout;
+/** The command fails and its message, as printed or in its JSON error, holds every part. */
+const names = (result, ...parts) => {
+  assert.notEqual(result.status, 0, output(result));
+  const text = result.stdout.startsWith('{') ? JSON.parse(result.stdout).error.message : output(result);
+  for (const part of parts) assert.ok(text.includes(part), `${part}: ${text}`);
+  return text;
+};
+
+test('an unknown site lists the sites in static analysis, shell capture and project catalogues', async (t) => {
+  const { run, write, file } = smallPortal(t);
+  write('inherit.yml', {
+    version: 2,
+    catalogue: './paqvilo.config.yml',
+    site: 'nope',
+    runtime: { kind: 'dataverse-api' },
+    solutions: [],
+  });
+  write('organization.yml', {
+    ...contosoCatalogue(),
+    organizations: { local: { portals: ['nope'] } },
+  });
+  const catalogue = ['--config', 'paqvilo.config.yml', '--site', 'nope'];
+  const [analyze, lense, shell, analyzed, inspected, organization] = await Promise.all([
+    run('analyze', ...catalogue),
+    run('lense', 'analyze', ...catalogue, '--json'),
+    run('mirage', 'capture-shell', ...catalogue),
+    run('analyze', '--project', 'inherit.yml'),
+    run('mirage', 'inspect', '--project', 'inherit.yml'),
+    run('lense', 'list', '--config', 'organization.yml'),
+  ]);
+  for (const result of [analyze, lense, shell]) names(result, 'Unknown site "nope". Known sites: contoso. Run "');
+  assert.equal(JSON.parse(lense.stdout).error.code, 'invalid_argument');
+  for (const result of [analyzed, inspected])
+    names(result, 'nope', `in project catalogue ${file('paqvilo.config.yml')}. Available sites: contoso.`);
+  names(organization, 'names unknown site nope. Available sites: contoso.');
+});
+
+test('a broken personal project file is named once', async (t) => {
+  const { run, write, file } = smallPortal(t);
+  write('api.yml', { version: 2, runtime: { kind: 'dataverse-api' }, solutions: [] });
+  write('api.local.json', 'port: 8799\n');
+  const result = await run('mirage', 'inspect', '--project', 'api.yml');
+  const text = names(result, `Project file ${file('api.local.json')} is not valid JSON (line 1, column 1).`);
+  assert.equal(text.split('Project file').length, 2, text);
+});
+
+test('a session discovery file that cannot be used names --session, the file and how to list sessions', async (t) => {
+  const { run, write, file } = smallPortal(t);
+  write('broken.json', '{"token": invented-secret');
+  write('other.json', { schemaVersion: 1 });
+  const status = (session) => run('lense', 'agent', 'status', '--session', session, '--json');
+  const [missing, broken, other] = await Promise.all(['missing.json', 'broken.json', 'other.json'].map(status));
+  names(missing, `--session file not found: ${file('missing.json')}`, 'lense agent sessions');
+  assert.equal(JSON.parse(missing.stdout).error.code, 'session_not_found');
+  const text = names(broken, `--session ${file('broken.json')}`, 'lense agent sessions');
+  assert.doesNotMatch(text, /invented-secret/);
+  names(other, `--session ${file('other.json')}`);
+});
+
+test('a missing input file names its option and path in analyze, model-driven and data commands', async (t) => {
+  const { run, write, file } = smallPortal(t);
+  write('project.yml', { version: 2, portals: [{ id: 'main', path: './portal' }], solutions: [] });
+  write('unreadable.yml', 'version: [');
+  const target = ['lense', 'model-driven', 'inspect', '--url', 'https://contoso.example.test'];
+  const cases = [
+    [['lense', 'model-driven', 'inspect', '--project', 'no.yml', '--json'], '--project', 'no.yml'],
+    [['lense', 'model-driven', 'dev', '--project', 'no.yml'], '--project', 'no.yml'],
+    [['analyze', '--project', 'no.yml', '--json'], '--project', 'no.yml'],
+    [[...target, '--project', 'project.yml', '--resource-map', 'no.json', '--json'], '--resource-map', 'no.json'],
+    [
+      ['mirage', 'data', 'generate', '--pack', 'x', '--state', 's.json', '--pack-module', 'no.mjs'],
+      '--pack-module',
+      'no.mjs',
+    ],
+  ];
+  await Promise.all(
+    cases.map(async ([args, option, name]) => {
+      const result = await run(...args);
+      const text = names(result, `${option} `, `not found: ${file(name)}. Pass an existing `);
+      assert.doesNotMatch(text, /ENOENT/);
+    }),
+  );
+  const [folder, unreadable] = await Promise.all([
+    run('lense', 'model-driven', 'inspect', '--project', 'portal'),
+    run('analyze', '--project', 'unreadable.yml'),
+  ]);
+  names(folder, `--project must name a file, but ${file('portal')} is a directory.`);
+  names(unreadable, 'Project metadata could not be read', file('unreadable.yml'));
+});

@@ -1,4 +1,5 @@
 // Validate configuration before it can become a browser URL, path, or routing rule.
+import { nameChoices } from '../mirage/lib/close-matches.mjs';
 import { catalogueKeys, parseSetting } from '../mirage/lib/config-keys.mjs';
 import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
 import { parseAnalysisLimits } from './analysis/limits.mjs';
@@ -190,7 +191,10 @@ function validateSites(sites) {
 
 function validateOrganizationSite(root, site, label, assigned) {
   identifier(site, label + '.portals');
-  if (!Object.hasOwn(root.sites ?? {}, site)) throw new Error(label + ' names unknown site ' + site);
+  if (!Object.hasOwn(root.sites ?? {}, site))
+    throw new Error(
+      `${label} names unknown site ${site}. ${nameChoices(site, Object.keys(root.sites ?? {}), 'sites')}`,
+    );
   if (assigned.has(site)) throw new Error('Site ' + site + ' already belongs to a shared organization');
   assigned.add(site);
   const local = root.sites[site].mirage ?? {};

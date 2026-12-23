@@ -298,11 +298,17 @@ const NOUN = {
 /**
  * Refuses a path option whose file or directory does not exist, in one line naming the option, the path and the
  * problem. `kinds` maps option names to 'file', 'dir', 'solution-root' or 'module' (a module option given as a package specifier, not
- * a path, is left to the module loader); options without a value are skipped.
+ * a path, is left to the module loader); options without a value are skipped. A refusal has the error `code` given.
  */
-export function assertPathOptions(values, kinds) {
+export function assertPathOptions(values, kinds, code) {
   for (const [option, kind] of Object.entries(kinds))
-    for (const value of pathValues(values[option], kind)) assertPathOption(option, kind, value);
+    for (const value of pathValues(values[option], kind))
+      try {
+        assertPathOption(option, kind, value);
+      } catch (error) {
+        if (code) error.code ??= code;
+        throw error;
+      }
 }
 
 // The paths an option names: a file-list option is a comma-separated list of files (parity-suite --scenarios); an

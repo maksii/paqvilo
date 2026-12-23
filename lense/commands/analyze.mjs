@@ -5,6 +5,7 @@ import {
   loadConfig,
   mirageOnlySite,
   noEnvironments,
+  unknownSiteError,
 } from '../config.mjs';
 import { analyzeProject, validateAnalysisPolicy } from '../analysis/index.mjs';
 import { analysisLabelPath, analysisLabelRoots } from '../analysis/inventory.mjs';
@@ -18,6 +19,7 @@ import { analysisSiteName, configuredAnalysisSources } from '../analysis/project
 import { standaloneCatalogueConfiguration } from '../standalone-mirage.mjs';
 import path from 'node:path';
 import { paqviloCommand } from '../command-hint.mjs';
+import { assertPathOptions } from '../../mirage/tool-options.mjs';
 import {
   atLeast,
   checkFindingOptions,
@@ -336,8 +338,7 @@ function checkEnvironmentOption(catalogue, args) {
 async function catalogueAnalysisReports(args, failOn) {
   const reports = [];
   const catalogue = loadCatalogue(catalogueOptions(args));
-  if (args.site && !Object.hasOwn(catalogue.sites, args.site))
-    throw Object.assign(new Error('Unknown site selected for static analysis.'), { code: 'invalid_argument' });
+  if (args.site && !Object.hasOwn(catalogue.sites, args.site)) throw unknownSiteError(args.site, catalogue, args);
   checkEnvironmentOption(catalogue, args);
   for (const site of args.all ? Object.keys(catalogue.sites) : [args.site])
     reports.push(await analyzeSiteReport(catalogue, site, args, failOn));
@@ -379,6 +380,7 @@ export default async function analyze(_cfg, args) {
   checkFindingOptions(args);
   // Checked before any source is read.
   parseAnalysisLimitOptions(args['analysis-limit']);
+  assertPathOptions(args, { project: 'file' }, 'invalid_argument');
   const local = (args.source || args.project) && !args.config && !args.site && !args.all;
   const reports = local ? [localAnalysisReport(args, failOn)] : await catalogueAnalysisReports(args, failOn);
   const ok = reports.length > 0 && reports.every((report) => report.ready);

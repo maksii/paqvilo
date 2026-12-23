@@ -8,7 +8,7 @@ import { toolArguments } from './tool-registry.mjs';
 import { chromium } from 'playwright-core';
 import { captureLaunchOptions } from './lib/browser-launch.mjs';
 import { holdLoopbackPort } from './lib/loopback-port.mjs';
-import { applyProjectPort, loadCatalogue, loadConfig } from '../lense/config.mjs';
+import { applyProjectPort, loadCatalogue, loadConfig, unknownSiteError } from '../lense/config.mjs';
 import { miragePaths, discoveries, samePath } from '../lense/commands/mirage.mjs';
 import { createSimulator } from './server.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
@@ -139,7 +139,7 @@ async function configuredPort({ sites, configDir }, name) {
   const catalogue = loadCatalogue({ config });
   const selectedSite = site;
   site ??= catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
-  if (!catalogue.sites[site]) throw new Error(`Unknown site '${site}'`);
+  if (!catalogue.sites[site]) throw unknownSiteError(site, catalogue, { config });
   const skipped = [],
     targets = [];
   // Validate every target before opening any browser or changing local state.

@@ -357,6 +357,7 @@ export const LENSE_COMMAND_OPTIONS = {
     'json',
     'runtime',
     'simulation',
+    'timeout',
   ],
 };
 
@@ -416,8 +417,9 @@ export const DATAVERSE_COMMAND_OPTIONS = {
  */
 // How inspect reads the sources; start and dev take these from the catalogue or the project file.
 const sourceReadingOptions = ['solution-order', 'data-model', 'deployment-profile'];
+// --timeout limits the wait of stop only.
 const mirageOptions = (excluded) =>
-  LENSE_COMMAND_OPTIONS.mirage.filter((option) => ![...sourceReadingOptions, ...excluded].includes(option));
+  LENSE_COMMAND_OPTIONS.mirage.filter((option) => ![...sourceReadingOptions, 'timeout', ...excluded].includes(option));
 /** The options of `paqvilo mirage inspect` and of `paqvilo lense mirage inspect`: one command in two forms. */
 export const MIRAGE_INSPECT_OPTIONS = Object.freeze([
   'config',
@@ -491,6 +493,7 @@ export const MIRAGE_ACTION_OPTIONS = {
     'state',
     'solution-root',
     'runtime',
+    'timeout',
     'json',
   ],
 };

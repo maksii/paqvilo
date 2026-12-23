@@ -654,6 +654,15 @@ export function resolveSiteSources(catalogue, siteName, envName, opts = {}) {
   }
 }
 
+/** The refusal of a site the catalogue does not configure, with the ones it does and the command that lists them. */
+export const unknownSiteError = (siteName, { configFile, sites }, opts = {}, code = 'invalid_argument') =>
+  Object.assign(
+    new Error(
+      `Unknown site "${siteName}". Known sites: ${Object.keys(sites).join(', ')}. Run "${listCommand(configFile, opts)}" to see them.`,
+    ),
+    { code },
+  );
+
 function selectedConfigSite(catalogue, opts, initial) {
   const { configFile, root, sites, settings } = catalogue,
     s = settings.values;
@@ -665,11 +674,11 @@ function selectedConfigSite(catalogue, opts, initial) {
   const siteName = opts.site ?? s.PAQVILO_SITE ?? root.defaultSite ?? names[0];
   const site = Object.hasOwn(sites, siteName) ? sites[siteName] : null;
   if (!site)
-    throw Object.assign(
-      new Error(
-        `Unknown site "${siteName}". Known sites: ${names.join(', ')}. Run "${listCommand(configFile, opts)}" to see them.`,
-      ),
-      { code: initial && opts.site !== undefined ? 'invalid_argument' : 'configuration_error' },
+    throw unknownSiteError(
+      siteName,
+      catalogue,
+      opts,
+      initial && opts.site !== undefined ? 'invalid_argument' : 'configuration_error',
     );
   let siteFrom;
   if (opts.site) siteFrom = 'command line';

@@ -142,7 +142,8 @@ export const DEFAULT_PATHS = Object.freeze(miragePaths());
  * - The selection is --project F (with --portal P): the runtimes started for F (and P). Otherwise it is the catalogue
  *   site that --config/--site select (default: the working directory's paqvilo.config.yml and its defaultSite, every
  *   site with portals: all): the runtimes started for that site and, when the site maps a project (mirage.project),
- *   the runtimes started for that project. A project runtime started without a catalogue site belongs to F alone.
+ *   the runtimes started for that project. A project runtime started without a catalogue site belongs to F, and to
+ *   the site that alone maps F when that site is selected (linkedProjectOwner); for a project no site maps, to F only.
  *   A standalone runtime started with --runtime for a catalogue site belongs to that site; one started with --runtime
  *   without a catalogue site or project belongs to the selection without selectors (siteStandalonePids).
  * - stop with --port also selects the runtime recorded for the named site or project on that port when the files were
@@ -1266,6 +1267,8 @@ function requestSignal(signal, interrupt, graceMs) {
  * still running gets the grace before it is ended. A runtime that another stop has already told to shut down is waited
  * for in the same way. Every runtime is asked and waited for on its own, so one that does not answer holds up no other.
  * A wait that takes longer is reported on stderr with what the runtime still does (`notice`: stop-progress.mjs).
+ * After `timeout` milliseconds nothing is waited for or signalled any more: a runtime that still runs keeps its records
+ * and is reported as `remaining` with `timedOut`.
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function stopOwnedSessions({
   paths = DEFAULT_PATHS,
@@ -1278,6 +1281,7 @@ function requestSignal(signal, interrupt, graceMs) {
   kill = process.kill,
   signal,
   interrupt,
+  timeout = null,
   hostName = lockHost(),
   notice = {},
   startTimeOf = alive === isAlive ? processStartTimeMs : async () => null,
@@ -1340,6 +1344,9 @@ function requestSignal(signal, interrupt, graceMs) {
       ({ record, file }) => record.pid === entry.pid && record.stopping === true && !elsewhere(record, file),
     );
   const asking = requestSignal(signal, interrupt, Math.min(deadline, ANSWER_AFTER_INTERRUPT_MS));
+  const limit = new AbortController();
+  const limitTimer = timeout === null ? null : setTimeout(() => limit.abort(new Error('stop timed out')), timeout);
+  const requests = anySignal(asking.signal, limit.signal);
   const unanswered = new Set(targets);
   const ask = async (entry) => {
     const record = records.find((item) => item.record.pid === entry.pid && !elsewhere(item.record, item.file))?.record;
@@ -1350,7 +1357,7 @@ function requestSignal(signal, interrupt, graceMs) {
       ),
     ];
     let answered = null;
-    for (const url of urls) if (!answered && (await requestShutdown(url, { signal: asking.signal }))) answered = url;
+    for (const url of urls) if (!answered && (await requestShutdown(url, { signal: requests }))) answered = url;
     const graceful = Boolean(answered) || (await markedStopping(entry));
     unanswered.delete(entry);
     // A runtime that answered its shutdown at its published URL was serving, as status reports it, even when its
@@ -1367,17 +1374,18 @@ function requestSignal(signal, interrupt, graceMs) {
     const since = Date.now();
     const waiting = () =>
       alive(entry.pid) && ((graceful && !interrupt?.aborted) || Date.now() < Math.max(since, interruptedAt) + deadline);
-    while (waiting() && !signal?.aborted) await sleep(100);
+    while (waiting() && !signal?.aborted && !limit.signal.aborted) await sleep(100);
   };
   const stopOne = async (entry) => {
     const result = await ask(entry);
-    if (!result.graceful) await force(entry, 'SIGTERM');
+    // A request that the limit abandoned says nothing about the runtime, so it is no reason to end it.
+    if (!result.graceful && !limit.signal.aborted) await force(entry, 'SIGTERM');
     await untilExit(entry, result.graceful);
     // POSIX signals can be handled; force only the process that still has the recorded identity.
-    if (alive(entry.pid)) await force(entry, 'SIGKILL');
-    // A process that was ended exits: the wait for it has no time limit and ends with the caller's signal. One that
-    // could not be ended (its identity unread, or the system refused) is not waited for and is reported as remaining.
-    while (ended.has(entry) && alive(entry.pid) && !signal?.aborted) await sleep(100);
+    if (alive(entry.pid) && !limit.signal.aborted) await force(entry, 'SIGKILL');
+    // A process that was ended exits: the wait for it ends with the caller's signal or limit only. One that could not
+    // be ended (its identity unread, or the system refused) is not waited for and is reported as remaining.
+    while (ended.has(entry) && alive(entry.pid) && !signal?.aborted && !limit.signal.aborted) await sleep(100);
     return result;
   };
   const running = () =>
@@ -1395,6 +1403,7 @@ function requestSignal(signal, interrupt, graceMs) {
     if (failed) throw failed.reason;
     results = settled.map((result) => result.value);
   } finally {
+    clearTimeout(limitTimer);
     asking.release();
     interrupt?.removeEventListener('abort', noteInterrupt);
   }
@@ -1459,7 +1468,7 @@ function requestSignal(signal, interrupt, graceMs) {
     stopped: results
       .filter(({ entry }) => !remaining.includes(entry))
       .map(({ entry, graceful, url, ready }) => ({ ...describe(entry), url: url ?? null, graceful, wasReady: ready })),
-    remaining: remaining.map(describe),
+    remaining: remaining.map((entry) => ({ ...describe(entry), ...(limit.signal.aborted ? { timedOut: true } : {}) })),
     pruned: stale.map(({ entry, reason }) => ({ ...describe(entry), reason })),
     // `foreignHost`: kept because another host recorded it; it is never part of a selection (stopExitStatus).
     unverified: unverified.map(({ entry, reason, foreignHost }) => ({
@@ -1476,9 +1485,14 @@ function requestSignal(signal, interrupt, graceMs) {
   };
 }
 
-/** The failure of a stop that left a selected runtime running (`remaining`): it was not ended, whatever time passed. */
+/** The failure of a stop that left a selected runtime running (`remaining`) although it did not stop at --timeout. */
 const stillRunning = (report) =>
   `Mirage process ${report.remaining.map((item) => item.pid).join(', ')} is still running: it could not be ended, or its start identity could not be read. Run the stop again, or end the process by its ID.`;
+
+/** Fails a stop that left a runtime running for another reason than --timeout, which its report states. */
+function assertEnded(report, message) {
+  if (report.remaining.some((item) => !item.timedOut)) throw new Error(message ?? stillRunning(report));
+}
 
 async function classifyOwnedTargets(
   owned,
@@ -2360,37 +2374,109 @@ const processKey = (entry) => `${entry.pid} ${entry.processIdentity}`;
  * Stops the selected PIDs in the ownership folder that records each, as one report. The folders are stopped at the same
  * time under one guard: a runtime that does not answer holds up no other folder, and one Ctrl+C reaches all of them.
  */
-async function stopSelected(host, paths, pids, projectFile = null) {
+async function stopSelected(host, paths, pids, { cfg = null, projectFile = null, timeout } = {}) {
   const stops = [];
   const taken = new Set();
+  // Read before the stop removes the records.
+  const sites = new Map();
   for (const [index, folder] of (await recordFolders(paths, projectFile)).entries()) {
     const recorded = await ownedSessionsIn([folder]).catch(() => []);
     // One runtime is asked once. A PID that another folder records for an earlier process is still visited there.
     const mine = recorded.filter((entry) => pids.includes(entry.pid) && !taken.has(processKey(entry)));
-    for (const entry of mine) taken.add(processKey(entry));
+    for (const entry of mine) {
+      taken.add(processKey(entry));
+      const linked = linkedSiteName(entry, cfg);
+      if (linked) sites.set(entry.pid, linked.site);
+    }
     const here = [...new Set(mine.map((entry) => entry.pid))];
     // The selection's own folder is always visited, so its stale records are pruned as before.
     if (index === 0 || here.length) stops.push({ paths: folder, pids: here });
   }
+  const limit = timeout === undefined ? {} : { timeout: Number(timeout) * 1000 };
   const settled = await guardShutdownSignals((interrupt) =>
-    Promise.allSettled(stops.map((stop) => host.stop({ ...stop, interrupt }))),
+    Promise.allSettled(stops.map((stop) => host.stop({ ...stop, ...limit, interrupt }))),
   );
   const failed = settled.find((result) => result.status === 'rejected');
   if (failed) throw failed.reason;
   const reports = settled.map((result) => result.value);
   const all = (key) => reports.flatMap((report) => report[key] ?? []);
+  const named = (item) => {
+    if (!sites.has(item.pid)) return item;
+    const site = sites.get(item.pid);
+    return { ...item, site, [LINKED_NAME]: site ?? item.project };
+  };
+  const runtimes = (key) => all(key).map(named);
   const some = (key) => (all(key).length ? { [key]: all(key) } : {});
   return {
-    stopped: all('stopped'),
-    remaining: all('remaining'),
+    stopped: runtimes('stopped'),
+    remaining: runtimes('remaining'),
     pruned: all('pruned'),
-    unverified: all('unverified'),
+    unverified: runtimes('unverified'),
     ...some('endedServices'),
     ...some('keptServices'),
     removedDiscoveries: all('removedDiscoveries'),
     writesFiles: [...new Set(all('writesFiles'))],
   };
 }
+
+/** The site a catalogue selects without --site. */
+const defaultSiteName = ({ settings, root, sites }) =>
+  settings.values.PAQVILO_SITE ?? root.defaultSite ?? Object.keys(sites)[0];
+
+/**
+ * Whether the start of a project runtime named no site: without --site it is recorded for the catalogue's default site,
+ * or for none. A record of an earlier version does not say whether --site was given; one that names the default counts
+ * as not given.
+ */
+function startedWithoutSite({ identity }, catalogue) {
+  if (identity.scope === null) return true;
+  if (identity.scope?.version !== 1 || !samePath(identity.scope.configFile, catalogue.configFile)) return false;
+  const named = identity.selected?.site;
+  return named === undefined ? identity.scope.catalogueSite === defaultSiteName(catalogue) : named === null;
+}
+
+/**
+ * The sites of the catalogue `configFile` that map the project of a runtime whose start named no site
+ * (mirage.project). Empty for any other runtime, and without that catalogue on disk: an in-memory configuration maps
+ * no project.
+ */
+function mappingSites(entry, configFile, repo) {
+  if (!entry.project || !entry.identity || !configFile || !fsSync.existsSync(configFile)) return [];
+  const catalogue = loadCatalogue({ config: configFile, repo });
+  if (entry.identity.selected?.configFile && !samePath(entry.identity.selected.configFile, catalogue.configFile))
+    return [];
+  return startedWithoutSite(entry, catalogue) ? sitesMappingProject(catalogue, entry.project) : [];
+}
+
+/**
+ * The site of the selected catalogue that owns a project runtime besides the one its record names: the one site that
+ * maps its project. Null when no or several sites map it, since the record then cannot say which of them it is.
+ */
+function linkedProjectOwner(entry, cfg) {
+  const mapped = mappingSites(entry, catalogueIdentity(cfg)?.configFile, cfg.sourceRoot);
+  return mapped.length === 1 ? mapped[0] : null;
+}
+
+/**
+ * How status, stop and the list of other runtimes name a project runtime whose start named no site, whatever default
+ * its record holds: `site` is the one site that maps its project, or null when several do and the project file names
+ * it. Null for every other runtime, whose recorded site stands. The catalogue is the recorded one, else the selected.
+ */
+function linkedSiteName(entry, cfg) {
+  const configFile = entry.identity?.scope?.configFile ?? catalogueIdentity(cfg ?? {})?.configFile;
+  let mapped;
+  try {
+    mapped = mappingSites(entry, configFile, cfg?.sourceRoot);
+  } catch {
+    // A recorded catalogue that cannot be read now names nothing.
+    return null;
+  }
+  if (!mapped.length) return null;
+  return { configFile, site: mapped.length === 1 ? mapped[0] : null };
+}
+
+/** What the text reports call a runtime that linkedSiteName names; JSON leaves symbol keys out. */
+const LINKED_NAME = Symbol('linked name');
 
 /** The record of a shared organization as its member `siteName` has it: that portal's own address and source. */
 function memberRecord(entry, siteName) {
@@ -2436,10 +2522,11 @@ async function selectedSessionPids(paths, cfg, kind, selectedProject = null, sel
   };
   // A project runtime recorded without a catalogue scope (projectOnlyLaunch) belongs to its project file alone: a
   // project selection owns it, a catalogue selection does not.
-  const owns = (entry) =>
-    entry.project && entry.identity?.scope === null
-      ? Boolean(selectedProject)
-      : matchesCatalogueScope(entry, scopeContext);
+  const owns = (entry) => {
+    if (entry.project && entry.identity?.scope === null) return Boolean(selectedProject);
+    if (selectedProject && siteName && linkedProjectOwner(entry, cfg) === siteName) return true;
+    return matchesCatalogueScope(entry, scopeContext);
+  };
   return candidates.filter(owns).map((entry) => entry.pid);
 }
 
@@ -2502,13 +2589,15 @@ function legacyProjectScopeMatches(catalogue, scope, siteName, selectedProject) 
 
 function stopSummary(report, scope, none) {
   const count = report.stopped.length,
-    kept = report.unverified?.length ?? 0;
+    kept = report.unverified?.length ?? 0,
+    late = timedOut(report).length;
   let verdict;
   if (count) verdict = `Stopped ${count} toolkit-owned Mirage session(s) for ${scope}.`;
   else {
-    const stopped = kept ? 'was stopped ' : '';
+    const stopped = kept || late ? 'was stopped ' : '';
     verdict = `No toolkit-owned Mirage session ${stopped}for ${none}.`;
   }
+  if (late) verdict += ` ${late} session(s) did not stop within --timeout and were not ended.`;
   return kept ? `${verdict} ${kept} owned session(s) could not be verified and were kept.` : verdict;
 }
 
@@ -2528,21 +2617,34 @@ function siteSelectionLabel(cfg, args) {
  * returned rather than thrown: the report has already been printed, and a thrown error would append a second JSON document.
  */
 export function stopExitStatus(report, pids) {
-  return selectedUnverified(report, pids).length ? 2 : 0;
+  return selectedUnverified(report, pids).length || timedOut(report).length ? 2 : 0;
 }
+/** The runtimes that `stop --timeout` gave up on. */
+const timedOut = (report) => (report.remaining ?? []).filter((item) => item.timedOut);
 const selectedUnverified = (report, pids) =>
   report.unverified.filter((item) => !item.foreignHost && pids.includes(item.pid));
+
+/** What to report about a runtime that `stop --timeout` gave up on, with the next step. */
+const timedOutMessage = (item, seconds) =>
+  `Mirage pid ${item.pid}${tag(item[LINKED_NAME])} at ${item.url ?? '(no URL yet)'} did not stop within ${seconds} s (--timeout) and was not ended. Next: run the stop again without --timeout to wait for it (Ctrl+C then ends it without waiting), or end process ${item.pid} yourself; either way, what it had not saved can be lost.`;
 
 /**
  * Prints the report of a stop and returns its exit status. The JSON names each selected runtime that was kept in
  * `errors`, so its `ok` agrees with that status.
  */
-function printStop(report, pids, { message, ...details }, json) {
-  const errors = selectedUnverified(report, pids).map((item) => ({
-    code: 'MIRAGE_STOP_UNVERIFIED',
-    message: `Mirage pid ${item.pid} was not stopped and may still be running: ${item.reason}.`,
-    pid: item.pid,
-  }));
+function printStop(report, pids, { message, ...details }, { json, timeout }) {
+  const errors = [
+    ...timedOut(report).map((item) => ({
+      code: 'MIRAGE_STOP_TIMEOUT',
+      message: timedOutMessage(item, Number(timeout)),
+      pid: item.pid,
+    })),
+    ...selectedUnverified(report, pids).map((item) => ({
+      code: 'MIRAGE_STOP_UNVERIFIED',
+      message: `Mirage pid ${item.pid} was not stopped and may still be running: ${item.reason}.`,
+      pid: item.pid,
+    })),
+  ];
   print({ action: 'stop', message, ...report, ...details, errors }, json);
   return stopExitStatus(report, pids);
 }
@@ -2602,6 +2704,8 @@ function givenRepository(cfg, args) {
 function launchSelection(cfg, args) {
   return {
     configFile: resolved(args.config),
+    // Null without --site: the catalogue site of the record's scope was then not chosen (linkedProjectOwner).
+    site: args.site ?? null,
     env: args.env ?? cfg.selectedEnv ?? cfg.envName ?? null,
     sourceRoot: givenRepository(cfg, args) ?? resolved(cfg.sourceRoot),
   };
@@ -4789,8 +4893,9 @@ const confirmsSource = (entry, { source, env, 'source-profile': sourceProfile })
  */
 function confirmsSelection(entry, cfg, args) {
   const record = memberRecord(entry, args.site ?? catalogueIdentity(cfg ?? {})?.siteName);
+  const owner = cfg ? linkedProjectOwner(record, cfg) : null;
   return (
-    confirmsCatalogue(record, args) &&
+    ((owner !== null && (!args.site || args.site === owner)) || confirmsCatalogue(record, args)) &&
     confirmsRepository(record, cfg, args) &&
     confirmsProject(record, args) &&
     confirmsSource(record, args) &&
@@ -4842,32 +4947,35 @@ async function siteStandalonePids(paths, cfg, args, kind) {
 }
 
 /** A brief of each toolkit-owned runtime that is outside the selection, with the status command that names it. */
-function outsideSelection(entries) {
+function outsideSelection(entries, cfg) {
   return entries.map((entry) => {
     const scope = entry.identity?.scope;
+    const recorded = scope ? (scope.catalogueSite ?? scope.siteName) : null;
+    const linked = linkedSiteName(entry, cfg);
     let selectors = [];
-    if (entry.project) selectors = ['--project', entry.project];
-    else if (scope?.configFile)
-      selectors = ['--config', scope.configFile, '--site', scope.catalogueSite ?? scope.siteName];
+    if (linked?.site) selectors = ['--config', linked.configFile, '--site', linked.site];
+    else if (entry.project) selectors = ['--project', entry.project];
+    else if (scope?.configFile) selectors = ['--config', scope.configFile, '--site', recorded];
     return {
       pid: entry.pid,
       url: entry.url ?? null,
       project: entry.project ?? null,
-      site: scope ? (scope.catalogueSite ?? scope.siteName) : null,
+      site: linked ? linked.site : recorded,
       status: paqviloCommand(['mirage', 'status'], { extra: selectors }),
+      ...(linked ? { [LINKED_NAME]: linked.site ?? entry.project } : {}),
     };
   });
 }
 
 /** The live toolkit-owned runtimes recorded in the folders the selection reads that it does not select. */
-async function othersOf(host, paths, selection) {
+async function othersOf(host, paths, selection, cfg) {
   const folders = await recordFolders(paths, selection.project?.configFile);
   const recorded = await ownedSessionsIn(folders);
   const isForeign = await foreignJudge(recorded, { hostName: lockHost(), alive: host.alive });
   const entries = recorded.filter(
     (entry) => !isForeign(entry) && !selection.pids.includes(entry.pid) && host.alive(entry.pid),
   );
-  return outsideSelection(entries);
+  return outsideSelection(entries, cfg);
 }
 
 const othersNote = (others) =>
@@ -4926,10 +5034,10 @@ const foregroundNote = (foreground) => {
   }
   if (action === 'stop') {
     const { pids } = await stopSelection(cfg, args, paths);
-    const report = await stopSelected(host, paths, pids);
-    if (report.remaining.length) throw new Error(stillRunning(report));
+    const report = await stopSelected(host, paths, pids, { cfg, timeout: args.timeout });
+    assertEnded(report);
     const message = stopSummary(report, `${entries.length} catalogue portals`, 'the catalogue portals');
-    return printStop(report, pids, { message }, args.json);
+    return printStop(report, pids, { message }, args);
   }
   return runPortals({
     cfg,
@@ -4951,14 +5059,18 @@ const foregroundNote = (foreground) => {
 async function mirageProjectPortals(cfg, args, effective, action, project, paths, host = SYSTEM_HOST) {
   if (action === 'stop') {
     const { pids } = await stopSelection(cfg, args, paths);
-    const report = await stopSelected(host, paths, pids, project.configFile);
-    if (report.remaining.length) throw new Error(stillRunning(report));
+    const report = await stopSelected(host, paths, pids, {
+      cfg,
+      projectFile: project.configFile,
+      timeout: args.timeout,
+    });
+    assertEnded(report);
     const message = stopSummary(
       report,
       `the recorded portals of ${project.configFile}`,
       `the portals of ${project.configFile}`,
     );
-    return printStop(report, pids, { message }, args.json);
+    return printStop(report, pids, { message }, args);
   }
   return runPortals({
     cfg,
@@ -5294,7 +5406,8 @@ function printStatus(value) {
   else printSessions(value.sessions);
   if (!others.length) return;
   console.log(`${others.length} other toolkit-owned Mirage session(s) outside this selection:`);
-  for (const other of others) console.log(`  ${other.pid} ${other.url ?? '(starting)'}  list it with: ${other.status}`);
+  for (const other of others)
+    console.log(`  ${other.pid} ${other.url ?? '(starting)'}${tag(other[LINKED_NAME])}  list it with: ${other.status}`);
 }
 
 /** Prints a lifecycle report: the JSON document with `json`, else its text form. */
@@ -5386,6 +5499,9 @@ function instanceLabel(instance) {
   return instance.container ? `${name} in ${instance.container.engine}` : name;
 }
 
+/** A runtime's name in brackets, as the text reports print it; nothing without one. */
+const tag = (name) => (name ? '  [' + name + ']' : '');
+
 function printSessions(sessions) {
   if (!sessions.length) console.log('No Mirage sessions found.');
   for (const session of sessions) printSession(session);
@@ -5399,7 +5515,7 @@ function printSessions(sessions) {
   // A runtime that was not known to be ready and gave no answer in time may be busy: that is not "starting".
   else if (session.processAlive) state = session.probe === PROBE_NO_ANSWER ? 'no answer yet' : 'starting';
   else state = 'stopped';
-  const site = session.site ? '  [' + session.site + ']' : '';
+  const site = tag(session[LINKED_NAME] ?? session.site);
   const runtime = session.runtime?.site
     ? '  (' + session.runtime.site + ', ' + session.runtime.pageCount + ' pages)'
     : '';
@@ -5515,11 +5631,15 @@ function printStoppedSessions(value) {
   console.log(value.message);
   for (const item of value.stopped) {
     const target = item.url ?? 'pid ' + item.pid;
-    console.log(`  stopped ${target}${item.graceful ? '' : ' (forced)'}${item.wasReady ? '' : ' while starting'}`);
+    const how = `${item.graceful ? '' : ' (forced)'}${item.wasReady ? '' : ' while starting'}`;
+    console.log(`  stopped ${target}${tag(item[LINKED_NAME])}${how}`);
   }
+  for (const item of value.errors ?? []) if (item.code === 'MIRAGE_STOP_TIMEOUT') console.log(`  ${item.message}`);
   for (const item of value.pruned) console.log(`  removed stale record: pid ${item.pid} (${item.reason})`);
   for (const item of value.unverified ?? [])
-    console.log(`  not verified, kept: pid ${item.pid}${item.url ? ' ' + item.url : ''} (${item.reason})`);
+    console.log(
+      `  not verified, kept: pid ${item.pid}${item.url ? ' ' + item.url : ''}${tag(item[LINKED_NAME])} (${item.reason})`,
+    );
   for (const item of value.endedServices ?? [])
     console.log(
       `  ended left-over service ${printable(item.name)} (process group ${item.pid}); its runtime was killed`,
@@ -5600,9 +5720,14 @@ export function validateMirageArguments(args, action = 'status') {
   assertInputPaths(args);
 }
 
+const MAX_STOP_TIMEOUT_SECONDS = 3600;
+
 /** The values of every action's options, checked before an action reads or writes anything. */
 function validateOptionValues(args) {
   nodeHeapOption(args['node-heap']);
+  const limit = args.timeout;
+  if (limit !== undefined && (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > MAX_STOP_TIMEOUT_SECONDS))
+    throw new Error(`--timeout must be an integer from 1 to ${MAX_STOP_TIMEOUT_SECONDS} seconds.`);
   if (args.port !== undefined) runtimePort(args.port, DEFAULT_PORT);
   if (
     args['dataverse-port'] !== undefined &&
@@ -5711,12 +5836,13 @@ async function inspectSources(cfg, args) {
     // legitimately point elsewhere or no longer contain the launched portal.
     const selection = await stopSelection(cfg, args, paths);
     const { pids, project, kind } = selection;
-    const others = await othersOf(host, paths, selection);
-    const report = await stopSelected(host, paths, pids, project?.configFile);
-    if (report.remaining.length)
-      throw new Error(
-        kind === 'power-pages' ? stillRunning(report) : 'An owned standalone Mirage session did not stop.',
-      );
+    const others = await othersOf(host, paths, selection, cfg);
+    const report = await stopSelected(host, paths, pids, {
+      cfg,
+      projectFile: project?.configFile,
+      timeout: args.timeout,
+    });
+    assertEnded(report, kind === 'power-pages' ? undefined : 'An owned standalone Mirage session did not stop.');
     const label = kind === 'power-pages' && !project ? siteSelectionLabel(cfg, args) : (project?.configFile ?? kind);
     const state = recordedProjectState(project ?? undefined);
     const recordedOnly = state && ` ${state}; the runtimes recorded for it were selected.`;
@@ -5729,7 +5855,7 @@ async function inspectSources(cfg, args) {
         ...(others.length ? { others } : {}),
         ...(foreground.length ? { foreground } : {}),
       },
-      args.json,
+      args,
     );
   }
   const session = await host.start(cfg, effective, {
@@ -5959,8 +6085,8 @@ async function stopRemovedCatalogue(given, paths, host) {
         (!port || listenerPort(session.url) === port),
     )
     .map((session) => session.pid);
-  const report = await stopSelected(host, paths, pids);
-  if (report.remaining.length) throw new Error(stillRunning(report));
+  const report = await stopSelected(host, paths, pids, { timeout: args.timeout });
+  assertEnded(report);
   const label = isFile(args.config)
     ? `the removed site ${args.site} of ${args.config}`
     : `the removed catalogue ${args.config}`;
@@ -5972,7 +6098,7 @@ async function stopRemovedCatalogue(given, paths, host) {
       message: stopSummary(report, label, label) + foregroundNote(foreground),
       ...(foreground.length ? { foreground } : {}),
     },
-    args.json,
+    args,
   );
 }
 
@@ -5989,6 +6115,7 @@ async function selectedStatus(cfg, args, paths, host) {
   const found = await listedSessions(folders, host);
   const owned = await ownedSessionsIn(folders);
   assignCatalogueSites(found, catalogueSiteFolders(args), owned);
+  nameLinkedSites(found, owned, cfg);
   const explicit = Boolean(args.config || args.site || args.project);
   const serves = (session) => {
     if (selection.project) return samePath(session.project, selection.project.configFile);
@@ -6006,7 +6133,10 @@ async function selectedStatus(cfg, args, paths, host) {
   const outside = found.filter((session) => session.owned && !selected(session));
   return {
     sessions: found.filter(selected),
-    others: outsideSelection(owned.filter((entry) => outside.some((session) => session.pid === entry.pid))),
+    others: outsideSelection(
+      owned.filter((entry) => outside.some((session) => session.pid === entry.pid)),
+      cfg,
+    ),
     project: selection?.project ?? null,
   };
 }
@@ -6025,6 +6155,17 @@ function assignCatalogueSites(sessions, sites, owned = []) {
       (session.sourceSelection ? session.site : null) ??
       sites.find((item) => session.sourceDir && samePath(item.sourceDir, session.sourceDir))?.site ??
       null;
+  }
+}
+
+/** Lists a project runtime whose start named no site under the site linkedSiteName gives. */
+function nameLinkedSites(sessions, owned, cfg) {
+  for (const session of sessions) {
+    const entry = session.owned && !session.organization && owned.find((item) => item.pid === session.pid);
+    const linked = entry && linkedSiteName(entry, cfg);
+    if (!linked) continue;
+    session.site = linked.site;
+    session[LINKED_NAME] = linked.site ?? entry.project;
   }
 }
 

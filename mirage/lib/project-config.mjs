@@ -28,6 +28,7 @@ import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
+import { nameChoices } from './close-matches.mjs';
 import './provider-modules.mjs';
 import { codeComponentGuid } from './code-components.mjs';
 import { readSigningKey } from './auth-token.mjs';
@@ -1089,7 +1090,9 @@ export async function loadProjectConfig(
   try {
     return await resolveProjectConfig(raw, absoluteConfig, { ...options, local });
   } catch (error) {
-    if (!error.message.includes(absoluteConfig)) error.message = `Project file ${absoluteConfig}: ${error.message}`;
+    // A message about the local file already begins with "Project file".
+    if (!error.message.startsWith('Project file ') && !error.message.includes(absoluteConfig))
+      error.message = `Project file ${absoluteConfig}: ${error.message}`;
     throw error;
   }
 }
@@ -1295,7 +1298,9 @@ async function inheritedProjectSettings(raw, base, processEnv) {
   const name =
     raw.site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
   if (typeof name !== 'string' || !Object.hasOwn(catalogue.sites, name))
-    throw new Error(`Unknown site '${name}' in project catalogue ${catalogue.configFile}`);
+    throw new Error(
+      `Unknown site '${name}' in project catalogue ${catalogue.configFile}. ${nameChoices(name, Object.keys(catalogue.sites), 'sites')}`,
+    );
   const site = catalogue.sites[name];
   if ((raw.runtime?.kind ?? site.mirage?.runtime?.kind ?? 'power-pages') === 'power-pages')
     throw new Error('Project catalogue inheritance requires a standalone runtime (dataverse-api or model-driven)');
