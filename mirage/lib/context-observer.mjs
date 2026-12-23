@@ -237,7 +237,9 @@ export async function observeContext(
         ![busy, pending].some((list) => list.length) &&
         !watched.arriving() &&
         watched.activity() === before;
-      if (settled || closing || Date.now() >= deadline)
+      // A page that is not quiet used up the time, also where the clock of the process is still behind its timers. Another
+      // round would find the deadline passed and ask the page no more.
+      if (settled || closing || quiet.includes(false) || Date.now() >= deadline)
         return {
           settled,
           waitedMs: Date.now() - started,

@@ -239,19 +239,26 @@ test('a page whose script never ends does not settle, and close() ends with an e
   assert.deepEqual((await other.result()).observationErrors, left);
 });
 
-test('a stopped page without an open request does not settle', async (t) => {
-  const { origin } = await portal(t);
-  const { context, observation } = await observed(t, origin);
-  const page = await openPage(context, observation, origin + '/clean');
-  assert.equal((await observation.settle(settling)).settled, true);
-  void page
-    .evaluate(() => {
-      for (;;);
-    })
-    .catch(() => {});
-  const { settled, pendingRequests } = await observation.settle({ timeout: 500 });
-  assert.deepEqual([settled, pendingRequests], [false, []]);
-});
+// Windows reads the time in ticks of up to 16 ms, so a timer can end before the clock shows it. This slow clock always
+// passes the deadline in the pause that follows.
+for (const [clock, speed] of Object.entries({ '': 1, ', also when the clock is behind the timers': 0.95 }))
+  test(`a stopped page without an open request does not settle${clock}`, async (t) => {
+    const { origin } = await portal(t);
+    const { context, observation } = await observed(t, origin);
+    const page = await openPage(context, observation, origin + '/clean');
+    assert.equal((await observation.settle(settling)).settled, true);
+    void page
+      .evaluate(() => {
+        for (;;);
+      })
+      .catch(() => {});
+    const { now } = Date;
+    const start = now();
+    const { mock } = t.mock.method(Date, 'now', () => Math.floor(start + (now() - start) * speed));
+    const { settled, pendingRequests } = await observation.settle({ timeout: 500 });
+    mock.restore();
+    assert.deepEqual([settled, pendingRequests], [false, []]);
+  });
 
 test('an expected entry covers its message, and an entry nothing matched fails as stale', async (t) => {
   const { origin } = await portal(t);
