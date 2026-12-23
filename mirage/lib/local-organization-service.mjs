@@ -208,14 +208,15 @@ function runAssociationRecords({
       ? [mapping.logicalName, id, navigation, related.values.map((ref) => ref.id)]
       : [rel.entity, related.values[0].id, rel.partner, [id]];
   const entry = associate ? 'associateInternal' : 'disassociateInternal';
+  const link = { mapping, rel, id, relatedIds: related.values.map((ref) => ref.id) };
   // records' association steps yield the write's promise without sync (dataverse-records.mjs associationSteps).
   if (awaitIo)
     return savepoint(() =>
-      records[entry](context(), logical, rowId, via, ids, { authorized: true, write: run, effectiveAssociation }),
+      records[entry](context(), logical, rowId, via, ids, { authorized: true, write: run, effectiveAssociation, link }),
     );
   return savepoint(() =>
     internal(operation, entity, (opts) =>
-      records[entry](context(), logical, rowId, via, ids, { ...opts, write: run, effectiveAssociation }),
+      records[entry](context(), logical, rowId, via, ids, { ...opts, write: run, effectiveAssociation, link }),
     ),
   );
 }

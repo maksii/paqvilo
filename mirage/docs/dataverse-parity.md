@@ -986,11 +986,28 @@ Which lookups can be secured (`CanBeSecuredForRead`, `CanBeSecuredForCreate`, `C
 `IsSecured` in a `POST` to `RelationshipDefinitions` is ignored: the answer is 204 and the lookup stays unsecured. A `PUT`
 of the whole column definition with `IsSecured` true secures it, also for a customer column.
 
+Every write of the link needs the update permission on the lookup of the child, from the child, from the parent or by a
+message. Only a lookup in the body of the child's own `POST` needs the create permission (recorded 2026-12-24, two runs).
+
+| Write                                                                                     | Without the permission                 |
+| ----------------------------------------------------------------------------------------- | -------------------------------------- |
+| `PATCH` of the child with the lookup, null included                                       | 403 `0x8004f507`, no column is written |
+| `PUT` and `DELETE` of `child(id)/parent/$ref`                                             | 403 `0x8004f507`                       |
+| `POST` of `parent(id)/children/$ref`, `DELETE` of `parent(id)/children(id)/$ref`          | 403 `0x8004f507`                       |
+| `Associate` and `Disassociate` over SOAP, from either side                                | HTTP 500 with the same code and text   |
+| `POST` of the child with the lookup                                                       | 403 `0x8004f502` (create permission)   |
+| A new child in a new parent or in `POST parent(id)/children`, a new parent in a new child | 404 `0x80040217`, no row is created    |
+
+- A refusal is the same whether the link exists or not, so it says nothing about the hidden value.
+- A `POST` of the child with the lookup set to null, or without it, needs no permission on the lookup.
+- A new child inside a new parent that also binds the lookup needs both permissions. It is linked to its new parent.
+- `DELETE` of `parent(id)/children(id)/$ref` and `Disassociate` empty the lookup also when it names another parent.
+- Deleting the parent empties the lookup for every caller.
+
 Not recorded:
 
-- Plug-in and flow reads, SOAP, TDS and portals with enhanced authorization. Mirage applies the same rule there.
-- Writes. Mirage refuses a write that names the lookup without the create or update permission. It does not check the
-  permission when the link is written from the parent (`parent(id)/children/$ref`, or children inside a new parent).
+- Reads by plug-ins and flows, SOAP, TDS and portals with enhanced authorization. Mirage applies the same rule there.
+- Writes by plug-ins and flows, and a new parent that binds stored children. Mirage asks for the update permission.
 
 ### Hidden columns in the Dataverse Web API
 

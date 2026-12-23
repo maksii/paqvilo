@@ -4,6 +4,7 @@ import { DataError } from './data-error.mjs';
 import { metadataComponentId, unreadableField } from './dataverse-metadata.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { onceReporter, withUnchangedMetadata } from './dataverse-addon-common.mjs';
+import { inheritedNavigation, standardNavigation } from './dataverse-standard.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { immutableColumnRights } from './field-rights.mjs';
@@ -32,6 +33,8 @@ const defaultMaskView = () => ({ unmask: false, single: false });
 const MASKABLE_KINDS = new Set(['string', 'integer', 'number']);
 // The read inner code 0x8004f508 is a guess.
 const INNER_CODE = { create: '0x8004f502', update: '0x8004f507', read: '0x8004f508' };
+
+const BIND = '@odata.bind';
 
 const TEXT = 'nvarchar',
   INT = 'int',
@@ -153,11 +156,12 @@ export function isCoveredBySecurity(definitionOf, name) {
 const idColumnOf = (mapping) => mapping.idColumn ?? `${mapping.logicalName}id`;
 const idOf = (mapping, row, prefix = '') => row?.[`${prefix}${idColumnOf(mapping)}`];
 
-// The 403 status, AccessDenied code and principal-type wording are a guess.
-/** The column-security refusal of a write (also used by dataverse-customapi.mjs for low-code plug-in changes). */
+// Recorded 2026-12-24 (two runs) for the create and the update of a secured lookup: 403 with these texts and inner codes. The
+// read refusal and the AccessDenied code are a guess.
+/** The column-security refusal of a write (also used by dataverse-customapi.mjs for low-code plug-in changes, and by dataverse-records.mjs for a link). */
 export function denied(operation, user, name, entity) {
   return new DataError(
-    `SystemUser user with Id ${user.systemuserid} does not have ${operation} permissions to a ${name} secured field on entity ${entity}. The requested operation could not be completed.`,
+    `Caller user with Id ${user.systemuserid} does not have ${operation} permissions to a ${name} secured field on entity ${entity}. The requested operation could not be completed.`,
     403,
     'AccessDenied',
     { innerCode: INNER_CODE[operation] },
@@ -527,6 +531,26 @@ function createFieldSecurity({
     return operation === 'create' ? access.create : access.update;
   }
 
+  // The columns a write names: a bind by the lookup its navigation property sets, whatever that property is called.
+  const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
+  function writtenColumns(mapping, data, create, linkedKeys) {
+    const written = new Set();
+    for (const [name, value] of Object.entries(data)) {
+      if (linkedKeys?.has(name)) continue;
+      const nav = name.endsWith(BIND) ? name.slice(0, -BIND.length) : null;
+      const rel =
+        nav === null
+          ? null
+          : (standardNavigation(store, mapping.logicalName, nav, mapping.relationships) ??
+            inheritedNavigation(store, mapping.logicalName, nav));
+      const column = rel?.many === false ? rel.from : (nav ?? name);
+      if (create && value === null && (nav !== null || LOOKUP_KINDS.has(fieldKind(mappingField(mapping, column)))))
+        continue;
+      written.add(column);
+    }
+    return written;
+  }
+
   // Masks a secured column the user can read and answers whether they can; maskRow nulls one they cannot.
   // view ({ unmask, single, formatted }) is a read the caller receives: a readable column with a masking rule answers its masked value
   // unless the read asked UnMaskedData and CanReadUnmasked allows it (All Records, or One Record on a single-record read).
@@ -716,12 +740,19 @@ function createFieldSecurity({
       return mask;
     },
 
-    /** Write hook: a write naming a secured column (plain or @odata.bind) needs the matching permission. */
-    beforeWrite(c, mapping, { operation, data = {}, existing } = {}) {
+    /**
+     * Write hook: a write naming a secured column (plain or @odata.bind) needs the matching permission. A create that names a
+     * lookup as null sets nothing and needs none (recorded 2026-12-24, two runs). linkedKeys: the keys of a create that link the
+     * row to one the same request names or creates; they need the update permission (dataverse-records.mjs assertNestedLink), not this one.
+     */
+    beforeWrite(c, mapping, { operation, data = {}, existing, linkedKeys } = {}) {
       if (operation !== 'create' && operation !== 'update') return;
       const recordId = operation === 'update' ? (idOf(mapping, existing) ?? c.target?.id) : undefined;
-      for (const name of securedNames(mapping)) {
-        if (!Object.hasOwn(data, name) && !Object.hasOwn(data, `${name}@odata.bind`)) continue;
+      const secured = securedNames(mapping);
+      if (!secured.length) return;
+      const written = writtenColumns(mapping, data, operation === 'create', linkedKeys);
+      for (const name of secured) {
+        if (!written.has(name)) continue;
         if (writable(c.user, mapping.logicalName, name, operation, recordId)) continue;
         throw denied(operation, c.user, name, mapping.logicalName);
       }

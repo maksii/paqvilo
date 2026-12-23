@@ -173,6 +173,7 @@ import {
 import { fixedScaleNumeric, isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { nodeValue, roundTripDouble } from './dataverse-json-reader.mjs';
 import {
+  denied,
   ADMIN_READ_COLUMNS,
   isCoveredBySecurity,
   isSecuredField,
@@ -6157,6 +6158,8 @@ export function createRecordHandlers({
   ) {
     const id = guidKey(data[mapping.idColumn]);
     if (id) earlier.add(`${mapping.logicalName}:${id}`);
+    const nested = new Set();
+    linkedKeys.set(data, nested);
     for (const key of Object.keys(data)) {
       const rel = navigationOf(mapping, key);
       const value = data[key];
@@ -6166,6 +6169,7 @@ export function createRecordHandlers({
         throw invalid('Cannot create related entities. Create has to be called individually for each entity.');
       const target = store.resolveMapping(rel.entity);
       const children = [];
+      nested.add(key);
       for (const child of Array.isArray(value) ? value : [value]) {
         if (!child || typeof child !== 'object' || Array.isArray(child)) {
           children.push(child);
@@ -6184,12 +6188,36 @@ export function createRecordHandlers({
         authorizeCreatedRow(c, target, input);
         const childData = await deepPayload(c, target, input, earlier);
         derivedCreateColumns.set(childData, prepareCreateState(target, childData));
-        await beforeWrite(c, target, { operation: 'create', data: childData, existing: null, deep: true });
+        await beforeWrite(c, target, {
+          operation: 'create',
+          data: childData,
+          existing: null,
+          deep: true,
+          linkedKeys: linkedKeys.get(childData),
+        });
+        assertNestedLink(c, { mapping, navigation: key, rel, id: data[mapping.idColumn] }, childData[target.idColumn]);
         children.push(childData);
       }
       data[key] = Array.isArray(value) ? children : children[0];
     }
     return data;
+  }
+
+  // The keys of a create that link the row to one the same request creates or names in its path.
+  const linkedKeys = new WeakMap();
+  const canWriteLink = (c, child, column, childId) =>
+    !c.user || (security()?.canWrite(c.user, child, column, 'update', childId) ?? true);
+  // The link of a new related row is written after both rows, as an update of the child's lookup. Without that permission the
+  // link does not find its new row, whether the caller may create the lookup or not (recorded 2026-12-24, two runs).
+  function assertNestedLink(c, { mapping, navigation, rel, id }, relatedId) {
+    if (rel.intersect) return;
+    const target = store.resolveMapping(rel.entity);
+    const [child, column] = rel.many === false ? [mapping, rel.from] : [target, rel.to];
+    if (canWriteLink(c, child.logicalName, column)) return;
+    const role = rel.many === false ? 'Referencing' : 'Referenced';
+    throw notFoundRecordText(
+      `The ${target.logicalName} (Id = ${relatedId ?? store.ids.uuid()}) in the "${rel.schemaName ?? navigation}.${role}" relationship with the ${mapping.logicalName} (Id = ${id ?? store.ids.uuid()}) doesn't exist.`,
+    );
   }
 
   // Resolve earlier payload IDs just before the nested create. A single-valued navigation runs before its container
@@ -6251,7 +6279,12 @@ export function createRecordHandlers({
       // cov2-writes writes.batch-collection-bind-content-id).
       if (c.dataverseHttpReader && !c.portal && /^\$\d+$/.test(String(item))) throw unrecognizedSegment(String(item));
       const one = { [key]: item };
-      bindOne(c, mapping, one, existing, key, earlier, pendingParent);
+      const bound = bindOne(c, mapping, one, existing, key, earlier, pendingParent);
+      assertLinkWrites(c, {
+        mapping,
+        rel: navigationOf(mapping, key.slice(0, -BIND.length)),
+        relatedIds: [bound?.id ?? (one[key] ? refOf(one[key]).id : undefined)],
+      });
       return one[key];
     });
     data[key] = refs;
@@ -6540,8 +6573,11 @@ export function createRecordHandlers({
     deferCreatedRow(c, mapping, data);
     await deepPayload(c, mapping, data);
     derivedCreateColumns.set(data, prepareCreateState(mapping, data));
-    const info = { operation: 'create', data, existing: null };
+    const parent = c.linkedParent;
+    if (parent?.ownKey === false) linkedKeys.get(data).add(parent.key);
+    const info = { operation: 'create', data, existing: null, linkedKeys: linkedKeys.get(data) };
     await beforeWrite(c, mapping, info);
+    if (parent) assertNestedLink(c, parent, data[mapping.idColumn]);
     if (info.keep) keptRows.set(data, info.keep);
     return data;
   }
@@ -6895,10 +6931,18 @@ export function createRecordHandlers({
       ([, item]) => item?.many === false && item.from === rel.to && item.entity === c.mapping.logicalName,
     );
     if (!back) throw unsupportedVerb(c);
-    related.body = {
-      ...related.body,
-      [`${back[0]}${BIND}`]: `/${c.mapping.entitySet}(${parent.row[c.mapping.idColumn]})`,
+    const id = parent.row[c.mapping.idColumn],
+      key = `${back[0]}${BIND}`;
+    // The parent of the path replaces one the body binds; the body's own bind still needs the create permission.
+    related.linkedParent = {
+      mapping: c.mapping,
+      navigation: c.route.segment,
+      rel,
+      id,
+      key,
+      ownKey: related.body?.[key] != null,
     };
+    related.body = { ...related.body, [key]: `/${c.mapping.entitySet}(${id})` };
     await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
     return relatedAnswer(c);
   }
@@ -8850,6 +8894,15 @@ export function createRecordHandlers({
       () => drive(associationSteps(context, logical, id, navigation, [relatedIds].flat(), false, options), options),
     );
   }
+  // Every write of a one-to-many link needs the update permission on the child's lookup, from whichever side it comes
+  // (recorded 2026-12-24, two runs: $ref, Associate and Disassociate). The answer never depends on the stored link.
+  function assertLinkWrites(c, { mapping, rel, id, relatedIds }) {
+    if (!rel || rel.intersect) return;
+    const [child, column, ids] =
+      rel.many === false ? [mapping.logicalName, rel.from, [id]] : [rel.entity, rel.to, relatedIds];
+    for (const childId of ids)
+      if (!canWriteLink(c, child, column, childId)) throw denied('update', c.user, column, child);
+  }
   /* NOSONAR: single-pass routine, splitting it would change shared state */ function* associationSteps(
     c,
     logical,
@@ -8866,6 +8919,8 @@ export function createRecordHandlers({
       associationParameters: suppliedParameters,
       // The partition of the related elastic row: a plug-in's entity reference holds its id only.
       relatedPartitionId,
+      // With write, the relationship as its caller resolved it: { mapping, rel, id, relatedIds }.
+      link = null,
     },
   ) {
     let mapping = store.resolveMapping(logical);
@@ -8894,6 +8949,7 @@ export function createRecordHandlers({
           authorize(c, target.logicalName, rel.many === false ? 'appendto' : 'append', target, row);
       }
     }
+    assertLinkWrites(c, link ?? { mapping, rel, id: rowId, relatedIds });
     for (const relatedId of relatedIds)
       yield* writeHooks('beforeWrite', c, mapping, {
         operation,
@@ -9047,6 +9103,8 @@ export function createRecordHandlers({
           for (const row of related)
             authorize(c, target.logicalName, rel.many === false ? 'appendto' : 'append', target, row);
         }
+        // A step may have named another relationship or other rows.
+        assertLinkWrites(c, { mapping, rel, id: rowId, relatedIds });
         for (const key of Object.keys(holder)) delete holder[key];
         Object.assign(holder, cloneStateData(existing));
         const change = sync ? store.changeAssociationRecord : store.changeAssociationRecordAsync;

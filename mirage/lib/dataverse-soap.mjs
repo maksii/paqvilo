@@ -1038,7 +1038,12 @@ async function relate(s, target, relationship, related, remove) {
       binding.related.values.map((ref) => ref.id),
       {
         associationParameters: { ...parameters, RelatedEntities: binding.related },
-        writeOptions: { sdkResponseToken, ...(s.partitionId == null ? {} : { partitionId: s.partitionId }) },
+        // Disassociate empties the lookup also when it names another row (recorded 2026-12-24, two runs).
+        writeOptions: {
+          sdkResponseToken,
+          clearLookup: remove,
+          ...(s.partitionId == null ? {} : { partitionId: s.partitionId }),
+        },
       },
     );
   // One SOAP message has one RelatedEntities collection and one atomic main

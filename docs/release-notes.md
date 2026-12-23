@@ -890,6 +890,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   secured lookup and give the caller read permission on it in a column security profile. This also applies to SOAP, SQL,
   plug-ins, flows and portals with enhanced authorization. See
   [secured lookups](../mirage/docs/dataverse-parity.md#secured-lookup-columns).
+- **Writes of a secured lookup need its update permission from every side.** This now includes
+  `parent(id)/children/$ref`, `Associate`, `Disassociate`, and rows created inside one another. Before, Mirage accepted
+  these from a caller without the permission. If such a write now answers 403 `0x8004f507` or 404 `0x80040217`, give the
+  caller the update permission on the lookup in a column security profile. A bind through a navigation property with
+  another name than its column, such as a customer column, is checked too.
+- The text of a refused write of a secured column starts with "Caller user with Id" instead of "SystemUser user with Id".
+- A `POST` that sets a secured lookup to null needs no create permission on it.
+- `Disassociate` empties the lookup of a one-to-many relationship also when it names another row.
 - Column metadata reports that custom lookups, custom customer columns and some standard lookups can be secured. A `PUT`
   of the definition of a lookup you created through the Web API answers 204 instead of 400.
 - In the Dataverse Web API, some reads of a hidden column through a `link-entity` or a lookup answer the error every

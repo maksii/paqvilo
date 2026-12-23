@@ -129,8 +129,7 @@ function authorizeLookupBefore(entity, rel, source, records, associate, authoriz
       column = rel.many === false ? rel.from : rel.to,
       value = scalar(rel.many === false ? records[0][rel.to] : source[rel.from]);
     authorize(table, 'update', row);
-    if (associate || scalar(row[column]) === value)
-      authorize(table, 'update', { ...row, [column]: associate ? value : null });
+    authorize(table, 'update', { ...row, [column]: associate ? value : null });
   }
 }
 
@@ -295,10 +294,10 @@ function* associationSteps(
       if (stage === 40) handoffPluginResponse(store, operation, mapping.logicalName, frame, responseToken);
     }
   };
+  // Disassociate empties the lookup also when it names another row (recorded 2026-12-24, two runs, over SOAP).
+  const options = { bypassCustomPlugins, bypassCustomAsync, bypassStepIds, clearLookup: !associate };
   const change = (...args) =>
-    awaitIo
-      ? store.changeAssociationRecordAsync(...args, { bypassCustomPlugins, bypassCustomAsync, bypassStepIds })
-      : store.changeAssociationRecord(...args, { bypassCustomPlugins, bypassCustomAsync, bypassStepIds });
+    awaitIo ? store.changeAssociationRecordAsync(...args, options) : store.changeAssociationRecord(...args, options);
   try {
     yield* phase(10);
     yield* phase(20);
