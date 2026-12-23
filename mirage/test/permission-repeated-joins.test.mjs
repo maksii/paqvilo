@@ -845,6 +845,43 @@ test('a lookup in $expand adds one join and the filters of its table to a list',
   assert.equal((await api('x_children?$select=x_name&$expand=x_lines($select=x_name)')).status, 200);
 });
 
+/** Parents that every visitor reads, whose children need one of `count` Parent permissions of one step. */
+function openParentSite(t, count) {
+  const { state } = open(t, ...sameLookup(count));
+  state.mappings.x_parent.relationships = {
+    x_children: { entity: 'x_child', from: 'x_parentid', to: 'x_parent', many: true },
+  };
+  for (const row of state.tables.x_parent) row.x_name = 'Parent';
+  state.permissions.push({ id: 'all', entity: 'x_parent', scope: 'global', roles: ['Member'], operations: ['read'] });
+  return openSite(t, state, undefined, {
+    'ParentEnabled.sitesetting.yml': 'adx_name: Webapi/x_parent/enabled\nadx_value: true',
+    'ParentFields.sitesetting.yml': 'adx_name: Webapi/x_parent/fields\nadx_value: x_parentid,x_name',
+  });
+}
+
+// @test-kind observation: recorded live 2026-12-23: the children of a one-to-many $expand cost one join and their filter links in a list, and only the filter links by ID; a lookup in the $expand of one row costs nothing
+test('a one-to-many $expand adds one join to the filters of its rows', async (t) => {
+  const children = 'x_parents?$select=x_name&$expand=x_children($select=x_name)';
+  const one = `x_parents(${id('a1')})?$select=x_name&$expand=x_children($select=x_name)`;
+  assert.equal((await (await openParentSite(t, 26)).api(children)).status, 200);
+  const { app, api } = await openParentSite(t, 27);
+  assert.equal((await api('x_children?$select=x_name')).status, 200);
+  for (const read of [children, `${children}&$filter=x_name ne null`])
+    assert.deepEqual(await api(read), budgetError, read);
+  assert.deepEqual(
+    (await api(one)).body.x_children.map((row) => row.x_name),
+    ['Both'],
+  );
+  const [finding] = await budgetFindings(app);
+  assert.deepEqual([finding.table, finding.authoredLinks, finding.generatedLinks], ['x_child', 1, 27]);
+  assert.match(finding.message, /one-to-many \$expand with a join to x_parent/);
+  const more = await openParentSite(t, 28);
+  for (const read of [children, one]) assert.deepEqual(await more.api(read), budgetError, read);
+  // The lookup of one row is read with a query of its own.
+  const line = `x_lines(${id('e1')})?$select=x_name&$expand=x_child($select=x_name)`;
+  assert.equal((await (await openLineSite(t, 27, null, 'global')).api(line)).status, 200);
+});
+
 // @test-kind unproven: inferred from the number of links of each path and the limit that Dataverse was measured with; the many-to-many path was not recorded through the portal
 test('an OData list counts three filter links for a path of two steps and two for a many-to-many path', (t) => {
   const refused = (count, shape) => {

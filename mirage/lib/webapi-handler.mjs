@@ -2583,6 +2583,18 @@ function assertListLimit({ store, deps }, mapping, { apply, ids, expand }) {
     .filter((relationship) => relationship && !relationship.many);
   store.assertListQuery(mapping.logicalName, deps.identity, lookups);
 }
+// The children of a one-to-many $expand are read with a query of their own, which joins the rows of a list and names a single
+// row in a condition (recorded 2026-12-23).
+// A many-to-many $expand and an $expand inside another were not recorded, nor was one whose list has no rows.
+function assertChildrenLimit({ store, deps }, mapping, specs, rows = null) {
+  if (rows && !rows.length) return;
+  for (const { navigation } of specs) {
+    const relationship = ownRelationship(mapping, navigation);
+    if (!relationship?.many || relationship.intersect) continue;
+    const parent = rows ? { entity: mapping.logicalName, from: relationship.to, to: relationship.from } : null;
+    store.assertChildrenQuery(relationship.entity, deps.identity, parent);
+  }
+}
 
 async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
   const { store, deps } = t;
@@ -2611,6 +2623,7 @@ async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, id
     queryOptions(t, ids ? { ids } : {}),
   );
   const specs = apply ? [] : parseExpand(url.searchParams.get('$expand'));
+  assertChildrenLimit(t, mapping, specs, ids ? [] : result.value);
   const nested = nestedCollections(t, mapping, specs);
   const value = await shapeCollectionRows(t, mapping, result.value, { apply, policy, specs, nested });
   const envelope =
@@ -3143,6 +3156,7 @@ async function entityResponse(
   );
   const projected = result.value[0];
   if (!projected) throw readNotFound(t, mapping, id);
+  if (t.method === 'GET' && t.target.kind === 'entity') assertChildrenLimit(t, mapping, expand);
   const row = shapeEntity(t, policy, mapping, projected, { fill: !params.has('$select'), expand });
   if (moreChildren?.size) linkChildPages(t, mapping, row, expand, moreChildren);
   return { '@odata.context': contextUrl(t, mapping, context, { entity: true }), ...row };

@@ -315,6 +315,11 @@ A lookup in `$expand` is one join more, with the filter links of the permissions
 the 27. With 7 permissions of two steps, each over a permission of the expanded table, the list with `$expand` fails (1 + 21 +
 7 = 29, seen once), while the list without it answers.
 
+The rows of a one-to-many `$expand` are read with a query of their own. In a list it has one join to the parent rows and the
+filter links of the child table's permissions, so 26 Parent permissions of one step work and 27 fail. By ID it has no such
+join: 27 work and 28 fail. A lookup in the `$expand` of a single row does not count (recorded 2026-12-23). A many-to-many
+`$expand` and an `$expand` inside another were not recorded and are not counted.
+
 A permission of a joined table costs two links in the join of the query. With 15 Parent permissions on the joined table the
 `fetchXml` and Liquid reads fail, with 14 too, and 13 work (recorded 2026-12-23, two runs). An `$expand` of the same lookup works.
 
