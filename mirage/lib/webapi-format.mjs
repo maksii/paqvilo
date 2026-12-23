@@ -297,16 +297,17 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     out[key] = id;
   };
 
-  const writeExpanded = (out, key, value, target, spec) => {
+  const writeExpanded = (out, key, value, target, spec, listed) => {
     if (Array.isArray(value))
-      out[key] = value.map((item) => formatEntity(item, target, { etag: true, expand: spec.expand }));
+      out[key] = value.map((item) => formatEntity(item, target, { etag: true, expand: spec.expand, listed }));
     else if (value == null) out[key] = null;
     else out[key] = formatEntity(value, target, { etag: spec.lookupEtag, expand: spec.expand });
   };
 
   // Portal file reads include the stored name alongside a selected file id, without changing $select or its context
   // (dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a/b). An empty file has no name: a
-  // list answers it null, a single row leaves it out (recorded live 2026-12-22, two equal runs).
+  // list answers it null, a single row leaves it out (recorded live 2026-12-22, two equal runs). The rows of a collection
+  // expanded in a list answer it null too (seen once, 2026-12-22); in the expansion of a single row it is not recorded.
   const writeFileName = (out, stored, key, value, listed) => {
     const name = `${key}_name`;
     if (value == null && listed) out[name] = null;
@@ -328,7 +329,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
     if (relationship) {
       const target = mappingFor(relationship.entity);
-      writeExpanded(out, key, value, target, spec);
+      writeExpanded(out, key, value, target, spec, listed);
       return;
     }
     const lookupProperty = /^_(.+)_value$/.exec(key);
@@ -448,7 +449,8 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * Format one OData entity. `projected` is the store projection (with
    * expanded navigation values); the stored row supplies lookups and version.
    * Expanded collections carry row ETags. On keyed reads only the first level of single-valued expansions carries
-   * the related record's ETag (recorded live 2026-12-15 and 2026-12-22). `listed` marks a row of a list.
+   * the related record's ETag (recorded live 2026-12-15 and 2026-12-22). `listed` marks a row of a list, or of a
+   * collection expanded in one.
    */
   function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false, listed = false } = {}) {
     if (projected == null) return projected;

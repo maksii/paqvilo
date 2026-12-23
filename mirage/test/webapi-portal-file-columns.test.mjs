@@ -47,7 +47,7 @@ async function site(t, { files = {}, file = { dataverseType: 'file' }, upload = 
           entitySet: 'x_documents',
           idColumn: 'x_documentid',
           nameColumn: 'x_name',
-          fields: { x_name: text, x_file: file },
+          fields: { x_name: text, x_file: file, x_review: { dataverseType: 'lookup', targets: ['x_review'] } },
           relationships: {
             x_document_reviews: { entity: 'x_review', from: 'x_documentid', to: 'x_document', many: true },
           },
@@ -59,14 +59,15 @@ async function site(t, { files = {}, file = { dataverseType: 'file' }, upload = 
           fields: { x_name: text, x_document: { dataverseType: 'lookup', targets: ['x_document'] } },
           relationships: {
             x_document: { entity: 'x_document', from: 'x_document', to: 'x_documentid', many: false },
+            x_review_documents: { entity: 'x_document', from: 'x_reviewid', to: 'x_review', many: true },
           },
         },
       },
       tables: {
         contact: [{ contactid: CONTACT, fullname: 'Invented Visitor', statecode: 0 }],
         x_document: [
-          { x_documentid: FULL, x_name: 'Full' },
-          { x_documentid: EMPTY, x_name: 'Vacant' },
+          { x_documentid: FULL, x_name: 'Full', x_review: { id: LINKED, logical_name: 'x_review' } },
+          { x_documentid: EMPTY, x_name: 'Vacant', x_review: { id: UNLINKED, logical_name: 'x_review' } },
         ],
         x_review: [
           { x_reviewid: LINKED, x_name: 'Full', x_document: { id: FULL, logical_name: 'x_document' } },
@@ -200,6 +201,44 @@ test('a $select list names a missing file null, a single row and an expanded row
   assert.deepEqual(ofFile(single.json), { x_file: null });
   const expanded = await call(`x_reviews(${UNLINKED})?$select=x_name&$expand=x_document($select=x_file)`);
   assert.deepEqual(ofFile(expanded.json.x_document), { x_file: null });
+});
+
+// @test-kind observation: hosted Power Pages, seen once on 2026-12-22: a list with $expand=<children>($select=x_file) answers x_file_name with null for a child without a file
+test('a collection expanded in a list names a missing file null', async (t) => {
+  const listed = FILES['sitesetting.yml'].replace('"x_name,x_document"', '"x_name,x_document,x_review_documents"');
+  const { call, row } = await site(t, { files: { 'sitesetting.yml': listed } });
+  const { status, raw, json } = await call(
+    'x_reviews?$select=x_name&$orderby=x_name&$expand=x_review_documents($select=x_name,x_file)',
+  );
+  assert.equal(status, 200, raw);
+  assert.deepEqual(
+    json.value.map((review) => review.x_review_documents.map(ofFile)),
+    [[{ x_file: row(FULL).x_file, x_file_name: 'summary.json' }], [{ x_file: null, x_file_name: null }]],
+  );
+});
+
+// @test-kind observation: hosted Dataverse Web API, seen once on 2026-12-22: the same list names a missing file null
+test('a collection expanded in a Dataverse list names a missing file null', async (t) => {
+  const session = await soapSession();
+  t.after(() => session.close());
+  const parents = [await session.create({ x_name: 'p1' }), await session.create({ x_name: 'p2' })];
+  const [full] = [
+    await session.create({ x_name: 'Full', 'x_parent@odata.bind': `/x_items(${parents[0]})` }),
+    await session.create({ x_name: 'Vacant', 'x_parent@odata.bind': `/x_items(${parents[1]})` }),
+  ];
+  const upload = await session.request(`x_items(${full})/x_doc`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'summary.json' },
+    body: Buffer.from('invented bytes'),
+  });
+  assert.equal(upload.status, 204);
+  const { status, body } = await session.call(
+    "x_items?$select=x_name&$orderby=x_name&$filter=startswith(x_name,'p')&$expand=x_item_parent($select=x_name,x_doc)",
+  );
+  assert.equal(status, 200, JSON.stringify(body));
+  const [[named], [missing]] = body.value.map((row) => row.x_item_parent);
+  assert.deepEqual([named.x_name, named.x_doc_name], ['Full', 'summary.json']);
+  assert.deepEqual([missing.x_name, missing.x_doc, missing.x_doc_name], ['Vacant', null, null]);
 });
 
 test('a file column in the body of a PATCH or a POST is ignored', async (t) => {

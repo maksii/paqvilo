@@ -739,7 +739,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The [contact access example](../examples/implicit-grant/README.md) shows how to verify a portal ID token and check a
   contact's permission.
 - A portal `fetchXml` read answers the name of a file (`<column>_name`) when column permissions allow it, and a list read
-  with `$select` answers `null` there for a row without a file.
+  with `$select` answers `null` there for a row without a file. The rows of a collection in the `$expand` of a list do the
+  same, also in the Dataverse Web API.
 - A Liquid query can join a child table to the parent that grants it no Read, `comparePermissionModels` follows this, and
   the guide states how aggregates count under permissions.
 - The portal Web API answers 500 `9004010A` to `top` beside `count`, `page` or `returntotalrecordcount`, and now accepts

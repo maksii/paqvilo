@@ -1019,6 +1019,10 @@ column `x_file`:
 | `fetchXml`, attribute with the alias `doc`  | `x_file_name`          | Absent         |
 | `fetchXml`, the same attribute in a link    | `doc_x_file_name`      | Absent         |
 
+The rows of a collection in the `$expand` of a list name their file too: `x_file_name`, and `null` for a row without a
+file. This was seen once (2026-12-22), in the portal and in the Dataverse Web API. In the `$expand` of a single row it was
+not recorded, and Mirage leaves the name of a missing file out.
+
 The context URL of a `fetchXml` read lists the requested columns, the primary key, a column that is only ordered by, and
 the name of the file last. A file column read under an alias follows the name, as `x_file`. Columns of a link are not
 listed. The same runs recorded this for the portal and for the Dataverse Web API, with and without `Prefer`:
@@ -1033,8 +1037,7 @@ listed. The same runs recorded this for the portal and for the Dataverse Web API
 
 When the first row has no file, Mirage leaves out a name that the query did not select; this is not recorded for the
 portal. Also not recorded, and without a name in Mirage: a `fetchXml` read with `<all-attributes/>` where only the file
-column is listed, an attribute without an alias in a `matchfirstrowusingcrossapply` link, and the empty column of an
-expanded row.
+column is listed, and an attribute without an alias in a `matchfirstrowusingcrossapply` link.
 
 A value for a file column in the body of a `PATCH` or `POST` is ignored, `null` included: the answer is 204 and the row
 keeps its file (recorded on 2026-12-22, two agreeing runs). The column must still be listed in `Webapi/<table>/fields`,

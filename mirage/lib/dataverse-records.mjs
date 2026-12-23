@@ -3369,18 +3369,34 @@ export function createRecordHandlers({
       : storedRowOf(c, store.resolveMapping('transactioncurrency'), { transactioncurrencyid: id });
   }
 
+  // The file columns of a $select that the row answers.
+  function selectedFiles(mapping, select, formatted) {
+    return (parseSelect(select) ?? []).filter((name) => {
+      const definition = readDefinition(mapping, name);
+      return (
+        formatted[name] !== undefined &&
+        fieldKind(definition) === 'file' &&
+        definition.dataverseType !== 'image' &&
+        !unreadableColumn(mapping.logicalName, name)
+      );
+    });
+  }
+  // A file the caller may not read (null here) keeps its name to itself.
+  function nameFile(c, mapping, name, projected, formatted) {
+    const held = formatted[name] == null ? null : storedRowOf(c, mapping, projected);
+    formatted[`${name}_name`] ??= held?.[`${name}_name`] ?? null;
+  }
   // A selected file column brings the name of the file, in a list when its first row holds one (live q17w media.select.4).
   function selectedFileNames(c, mapping, first, projected, formatted) {
-    if (!c.dataverseHttpReader || c.portal) return;
-    for (const name of parseSelect(c.url.searchParams.get('$select')) ?? []) {
-      const definition = readDefinition(mapping, name);
-      if (formatted[name] === undefined || fieldKind(definition) !== 'file' || definition.dataverseType === 'image')
-        continue;
-      if (unreadableColumn(mapping.logicalName, name) || storedRowOf(c, mapping, first)?.[name] == null) continue;
-      // A file the caller may not read (null here) keeps its name to itself.
-      const held = formatted[name] == null ? null : storedRowOf(c, mapping, projected);
-      formatted[`${name}_name`] ??= held?.[`${name}_name`] ?? null;
-    }
+    if (!readsNatively(c)) return;
+    for (const name of selectedFiles(mapping, c.url.searchParams.get('$select'), formatted))
+      if (storedRowOf(c, mapping, first)?.[name] != null) nameFile(c, mapping, name, projected, formatted);
+  }
+  // In a list, a selected file column of an expanded row brings the name of the file, null without one (seen once,
+  // 2026-12-22, beside another expanded row with a file). Below a single row it is not recorded.
+  function nameExpandedFiles(c, mapping, select, child) {
+    if (!readsNatively(c)) return;
+    for (const name of selectedFiles(mapping, select, child)) nameFile(c, mapping, name, child, child);
   }
   function selectedSystemValues(c, mapping, projected, formatted) {
     if (!metadata?.recordFields) return;
@@ -3919,6 +3935,7 @@ export function createRecordHandlers({
     if (!collection && rel.intersect && rel.entity === mapping.logicalName)
       emptyNestedCollections(c, mapping, child, item);
     else if (!collection && !rel.intersect && readsNatively(c)) emptyNestedCollections(c, target, child, item);
+    if (collection) nameExpandedFiles(c, target, item.select, child);
     if (item.select) return;
     for (const name of columnNamesOf(target).names) if (!(name in child)) child[name] = null;
     const organizationId = organizationRecord(store)?.organizationid;
