@@ -3828,7 +3828,7 @@ const CAVEATS = [
       'pp.basicform.allow-create-if-null',
     ],
     reason:
-      'Baseline Item Edit Associated returned HTTP 500 for the editor persona. The record matches the only real export with this source (building-permit Acknowledgement: 756150003 over bp_defaultApplication_Contact, also a 1:N from contact). The test contact has two items through pqvd_contactid (item1, item8; read-only count 2026-10-15) while Learn describes a single related record; the 500 is attributed to that ambiguity, unverified. Fix is in the fixture data (one item per contact), outside this generator.',
+      'The associated form opens and saves when the contact has one related item. A contact with two related items got HTTP 500; the cause was not confirmed.',
   },
   {
     catalog: ['pp.bfmeta.attribute.controlstyle.geolocation-lookup-validator'],
@@ -3838,7 +3838,7 @@ const CAVEATS = [
   {
     catalog: ['pp.basicform.settings'],
     reason:
-      'Learn does not name the basic form settings JSON keys; actions use the {Actions:[{Type}]} shape Mirage reads, placement and dialog keys are unverified.',
+      'Learn does not name the basic form settings JSON keys. Actions above and below the form and the default, large and small dialogs are captured with these keys.',
   },
   {
     catalog: ['pp.sitesetting.table.source'],
