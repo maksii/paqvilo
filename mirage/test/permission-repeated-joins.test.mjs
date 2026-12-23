@@ -416,11 +416,11 @@ for (const pipeline of [null, 'native-classic']) {
 }
 
 for (const [name, count, operations] of [
-  // Seventeen permissions: recorded in two runs. Parent permissions that grant only Write: seen once.
+  // Seventeen permissions, and Parent permissions that grant only Write: recorded in two runs each.
   ['seventeen Parent permissions', 17, ['read']],
   ['sixteen Parent permissions whose parents grant only Write', 16, ['update']],
 ])
-  // @test-kind observation: recorded live 2026-12-23: seventeen permissions in two runs, parents that grant only Write seen once
+  // @test-kind observation: recorded live 2026-12-23: seventeen permissions, and parents that grant only Write, two runs each
   test(`${name} answer every read as sixteen do`, async (t) => {
     const site = await openLimitSite(t, count, null, {}, operations);
     await assertLists(site.read);
@@ -431,7 +431,7 @@ for (const [name, count, operations] of [
     assert.ok((await budgetFindings(site.app)).every(({ generatedLinks }) => generatedLinks === count));
   });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: fifteen Parent permissions whose parents grant only Write
+// @test-kind observation: recorded live 2026-12-23, two runs: fifteen Parent permissions whose parents grant only Write
 test('fifteen Parent permissions whose parents grant only Write work in every read', async (t) => {
   const { read, page } = await openLimitSite(t, 15, null, {}, ['update']);
   await assertLists(read);
@@ -547,7 +547,7 @@ test('the count of one child under paths over its teams is the product of the jo
   }
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: sixteen Parent permissions through sixteen lookups answer as sixteen through one
+// @test-kind observation: recorded live 2026-12-23, two runs: sixteen Parent permissions through sixteen lookups answer as sixteen through one
 test('Parent permissions through different lookups count as those through one lookup', (t) => {
   const across = (count) => {
     const columns = Array.from({ length: count }, (_, index) => `x_c${index + 1}`);
@@ -578,7 +578,7 @@ test('Parent permissions through different lookups count as those through one lo
   );
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: two Parent permissions whose paths begin with the same join
+// @test-kind observation: recorded live 2026-12-23, two runs: two Parent permissions whose paths begin with the same join
 test('two permission paths that begin with the same join do not share it', (t) => {
   const store = open(
     t,
@@ -640,7 +640,7 @@ test('two permission paths that begin with the same join do not share it', (t) =
   );
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: two Parent permissions over the same many-to-many relationship, and two whose paths begin alike and end in different tables
+// @test-kind observation: recorded live 2026-12-23, two runs: two Parent permissions over the same many-to-many relationship, and two whose paths begin alike and end in different tables
 test('two permission paths over one many-to-many relationship, or with different ends, share no join', (t) => {
   const { state } = open(t, ['x_c1'], []);
   const team = (tail, ...leads) => ({

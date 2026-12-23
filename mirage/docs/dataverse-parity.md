@@ -312,7 +312,7 @@ A permission of a joined table costs two links in the join of the query. With 15
 The data request of an entity list answers 500 with the text of Dataverse, `Number of link entity: 16 exceed limit 15.
 isReport=False.`, and the page still shows its grid (recorded 2026-12-23, two runs).
 
-A Parent permission counts the same when its parent permission grants no Read, only Write (seen once, 2026-12-23).
+A Parent permission counts the same when its parent permission grants no Read, only Write (recorded 2026-12-23, two runs).
 
 An authored join counts too: 15 Parent permissions and one authored join give the same `fetchXml` and Liquid errors, while
 an `$expand` of that lookup works. The answers do not tell the cause. Mirage reports it to the developer as the finding
@@ -363,12 +363,12 @@ joined row.
 | Four Parent permissions, two of them with the same join, in Liquid                 | Seen once, 2026-12-23         |
 | 15 and 16 Parent permissions through one lookup, in every read above               | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts   | Recorded 2026-12-23, two runs |
-| 16 Parent permissions through 16 lookups                                           | Seen once, 2026-12-23         |
+| 16 Parent permissions through 16 lookups                                           | Recorded 2026-12-23, two runs |
 | 27 and 28 Parent permissions in an OData list, 15 on a joined table                | Recorded 2026-12-23, two runs |
 | 13 and 14 Parent permissions on a joined table, one web role per path              | Recorded 2026-12-23, two runs |
 | Two-step and many-to-many paths in an OData list                                   | Inferred: the same limit      |
-| Two Parent permissions whose paths begin with the same join                        | Seen once, 2026-12-23         |
-| Two Parent permissions over one many-to-many relationship, rows and counts         | Seen once, 2026-12-23         |
+| Two Parent permissions whose paths begin with the same join                        | Recorded 2026-12-23, two runs |
+| Two Parent permissions over one many-to-many relationship, rows and counts         | Recorded 2026-12-23, two runs |
 
 The replay suites hold these recordings as case sets (`mirage/test/parity/cases/`):
 
