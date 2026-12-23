@@ -522,8 +522,10 @@ another kind of link. The inner link may hold columns only, and no condition or 
 read the enabled and fields settings.
 
 A column that the query uses only in an `<order>` of its root table is part of the answer, in every row that has a value
-(recorded 2026-12-22, two runs). Mirage leaves it out with `top`, `distinct` and `aggregate`, and lists it in `@odata.context`
-when the first row has it. Both follow a direct Dataverse read; the portal's own answer was not recorded there.
+(recorded 2026-12-22, two runs). That includes a query with `top`, because [the portal drops `top`](#top-and-order-in-portal-fetchxml).
+A `distinct` query and an order inside a `link-entity` add no column, and an aggregate query that orders by `attribute` fails.
+Mirage lists the column in `@odata.context` when the first row has it. This follows a direct Dataverse read; for the portal it
+was not recorded.
 
 Two access rules have no recording: Power Pages column permissions, and a column hidden by column security from a visitor under
 [enhanced authorization](#enhanced-authorization). The second one follows the rule recorded for Dataverse callers. Check both
