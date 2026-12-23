@@ -991,6 +991,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Dataset errors have stable `DATASET_…` codes. Dataset functions receive the portal, metadata and a `records` writer for
   [paged record storage](../mirage/docs/state-storage.md#paged-record-storage).
 - `personaGroups` filters only the persona lists, and **Show all groups** lists the rest.
+- A persona that a catalogue declares without an active contact row is refused with the catalogue and the contact ID,
+  not as unknown. Add or activate the contact with a preset or a dataset.
 - `copyState(from, to)`, `createSimulator({ seedState, stateFile })` and `stateFileHolder(file)` copy states and tell
   which Mirage holds one.
 - Portal profiles and [standalone projects](../mirage/docs/standalone-organization.md#companion-services) can start

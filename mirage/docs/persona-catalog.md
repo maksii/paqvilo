@@ -137,7 +137,9 @@ button protected by the portal token. GET never establishes a session; without `
 when the source site disables native local login.
 
 An unknown persona is refused with the closest keys and up to 20 of the available ones. This applies to
-`defaultPersona` of a startup profile, the sign-in link, the administration API and `createPersonaSession`.
+`defaultPersona` of a startup profile, the sign-in link, the administration API and `createPersonaSession`. A persona
+that a catalogue declares, while its contact row is missing or inactive, is not called unknown: the refusal names the
+catalogue and the contact ID. Add or activate the contact with a startup preset or a dataset of the profile.
 
 `paqvilo mirage inspect` checks the `defaultPersona` of every startup profile of a Power Pages site against the personas
 that the data packs, the saved state and the profile's preset and datasets declare. An unknown one fails with the same

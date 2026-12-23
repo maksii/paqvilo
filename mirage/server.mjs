@@ -47,7 +47,7 @@ import { DATASET_ERRORS } from './lib/dataset-error.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
 import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
-import { unknownPersona } from './lib/startup-persona.mjs';
+import { refusedPersona } from './lib/startup-persona.mjs';
 import { operationLayers, profileField } from './lib/operation-defaults.mjs';
 import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
 import { nameChoices } from './lib/close-matches.mjs';
@@ -4951,6 +4951,13 @@ async function startSimulator(options) {
     roleIds: identity.roleIds ?? [],
     roleSource: identity.roleSource ?? 'override',
   });
+  // The persona catalogues of the loaded packs and of the state, in the order they apply.
+  const declaredPersonaCatalogs = (stateCatalog) => [
+    ...(projectPacks ?? [])
+      .filter((pack) => pack.personaCatalog)
+      .map((pack) => ({ source: 'pack:' + pack.id, catalog: pack.personaCatalog })),
+    ...(stateCatalog ? [{ source: 'state', state: true, catalog: stateCatalog }] : []),
+  ];
   let personaCache;
   const personaReports = () => {
     const key = revision + ':' + store.dataRevision();
@@ -4977,10 +4984,7 @@ async function startSimulator(options) {
       accountName: accounts.get(personaContactId(contact.accountId)) ?? null,
       email: rows.get(personaContactId(contact.contactId))?.emailaddress1 ?? '',
     }));
-    const catalogs = (projectPacks ?? [])
-      .filter((pack) => pack.personaCatalog)
-      .map((pack) => ({ source: 'pack:' + pack.id, catalog: pack.personaCatalog }));
-    if (state.personaCatalog) catalogs.push({ source: 'state', state: true, catalog: state.personaCatalog });
+    const catalogs = declaredPersonaCatalogs(state.personaCatalog);
     const { focused, full } = personaViews(
       resolvePersonaCatalog({
         contacts,
@@ -5051,8 +5055,10 @@ async function startSimulator(options) {
   const findPersona = (key) => {
     const report = fullPersonaReport(),
       persona = report.personas.find((entry) => entry.key === key);
-    if (!report.enabled || !persona) throw error(unknownPersona(key, report.personas), 404, 'PersonaNotFound');
-    return persona;
+    if (report.enabled && persona) return persona;
+    const catalogs = declaredPersonaCatalogs(report.stateCatalog);
+    const refusal = refusedPersona(key, { catalogs, contacts: report.contacts, personas: report.personas });
+    throw error(refusal, 404, 'PersonaNotFound');
   };
   const personaRuntimes = createPersonaContexts({
     directory: path.join(projectRoot, '.paqvilo', 'persona-runtimes'),

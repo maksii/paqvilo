@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { personaChoices } from '../lib/close-matches.mjs';
 import { validatePersonaCatalog } from '../lib/persona-catalog.mjs';
 import { createPersonaSession } from '../testing/personas.mjs';
-import { personaFixture } from './fixtures/persona-catalog.mjs';
+import { contactId, personaFixture } from './fixtures/persona-catalog.mjs';
 
 const personas = (count) =>
   Array.from({ length: count }, (_, index) => ({ key: `person-${index}`, label: `P${index}` }));
@@ -66,4 +66,40 @@ test('a scenario of a catalogue names the personas it can use', () => {
   assert.throws(() => validatePersonaCatalog(catalogue), {
     message: /"byer" is not a declared persona\. Close matches: buyer\. Available personas: buyer\./,
   });
+});
+
+// @test-kind contract: a declared persona without an active contact row is named with its contact, not called unknown (mirage/docs/persona-catalog.md)
+test('a persona whose contact is missing or inactive is refused with its catalogue and contact ID', async (t) => {
+  const { app, call, initial } = await personaFixture(t);
+  const next = 'Add the contact with a startup preset or a dataset of the profile.';
+  const missing = [
+    ['state-missing', 'the persona catalogue of the state', contactId(160)],
+    ['pack-missing-one', 'the data pack persona-fixture', contactId(161)],
+  ];
+  for (const [key, source, id] of missing) {
+    const refusal = `Persona "${key}" is declared by ${source}, but its contact ${id} is not in the state. ${next}`;
+    const launched = await call('/personas/launch', 'POST', { personaKey: key });
+    assert.deepEqual([launched.response.status, launched.value.error.message], [404, refusal]);
+    const page = await fetch(`${app.url}/_sim/sign-in?persona=${key}`);
+    assert.equal(page.status, 404);
+    assert.match(await page.text(), new RegExp(`its contact ${id} is not in the state`));
+    await assert.rejects(createPersonaSession({ origin: app.url, personaKey: key }), {
+      message: new RegExp(`its contact ${id} is not in the state`),
+    });
+  }
+  const startupProfile = { name: 'team', datasets: [], companionServices: [], defaultPersona: 'pack-missing-one' };
+  await assert.rejects(personaFixture(t, { startupProfile }), {
+    message: /^Startup profile team: defaultPersona: Persona "pack-missing-one" is declared by the data pack /,
+  });
+  // The row is there, so the next step is to activate it.
+  const contact = initial.tables.contact.map((row, index) => (index === 2 ? { ...row, statecode: 1 } : row));
+  const inactive = await personaFixture(t, { initial: { ...initial, tables: { ...initial.tables, contact } } });
+  const refused = await inactive.call('/personas/launch', 'POST', { personaKey: 'person-3' });
+  assert.equal(refused.response.status, 404);
+  assert.match(
+    refused.value.error.message,
+    new RegExp(
+      `^Persona "person-3" is declared by the persona catalogue of the state, but its contact ${contactId(3)} is inactive\\. Activate`,
+    ),
+  );
 });

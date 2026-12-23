@@ -4,6 +4,7 @@
 // only a start decides.
 import { existsSync } from 'node:fs';
 import { personaChoices } from './close-matches.mjs';
+import { personaContactId } from './persona-catalog.mjs';
 import { resolvePreset } from './presets.mjs';
 import { recordSources } from './record-sources.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
@@ -11,6 +12,37 @@ import { datasetApplied, startupDataset } from './startup-dataset.mjs';
 
 /** The refusal of a persona key that no persona of `personas` has, the same at inspect and at a start. */
 export const unknownPersona = (key, personas) => `Unknown persona "${key}". ${personaChoices(key, personas)}`;
+
+// The definition of `key` a runtime would use, with where it is from: the state wins over the first pack.
+function declaration(key, catalogs) {
+  let found = null;
+  for (const { source, catalog, state } of catalogs) {
+    const entry = catalog.personas.find((persona) => persona.key === key);
+    if (entry && (state || !found)) found = { source, entry };
+  }
+  return found;
+}
+
+/**
+ * The refusal of `key` at a runtime that has no persona of that key. A persona that a catalogue declares lacks only an
+ * active contact row, so it is not called unknown. `catalogs` are those of resolvePersonaCatalog, `contacts` the
+ * contacts of the state and `personas` the personas the runtime has.
+ */
+export function refusedPersona(key, { catalogs, contacts, personas }) {
+  const declared = declaration(key, catalogs);
+  if (!declared) return unknownPersona(key, personas);
+  const contactId = personaContactId(declared.entry.contactId);
+  const source = declared.source.startsWith('pack:')
+    ? `the data pack ${declared.source.slice('pack:'.length)}`
+    : 'the persona catalogue of the state';
+  const inactive = contacts.some((contact) => personaContactId(contact.contactId) === contactId);
+  return (
+    `Persona "${key}" is declared by ${source}, but its contact ${contactId} is ` +
+    (inactive
+      ? 'inactive. Activate the contact, or select a startup preset or a dataset of the profile in which it is active.'
+      : 'not in the state. Add the contact with a startup preset or a dataset of the profile.')
+  );
+}
 
 const keysOf = (catalog) => (catalog?.personas ?? []).map((persona) => persona.key);
 
