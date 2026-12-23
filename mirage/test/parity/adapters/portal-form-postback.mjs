@@ -14,7 +14,8 @@
 // redirect's target (site path or external origin and path, query values with record ids replaced), the form's message
 // panel (kind and text), the validation summary entries and, with files, the attachments the created record lists.
 // `readBack` ({ table, match, columns }) adds the rows the post left: the recorded columns of the table's rows whose
-// `match` columns hold the posted values. `family` names the table permissions of an upstream page.
+// `match` columns hold the posted values. `family` names the table permissions of an upstream page. `cookies` are the
+// visitor's time zone cookies, as the text of a Cookie header, sent beside the session's from the first request on.
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'parse5';
@@ -259,7 +260,16 @@ function readRows(app, { table, match, columns }) {
     .map((row) => Object.fromEntries(columns.map((column) => [column, value(row, column)])));
 }
 
-export default async function run({ page, query = {}, fields, action, files = null, readBack = null, family }) {
+export default async function run({
+  page,
+  query = {},
+  fields,
+  action,
+  files = null,
+  readBack = null,
+  family,
+  cookies = '',
+}) {
   const sourceDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-form-postback-'));
   let app;
   try {
@@ -267,7 +277,8 @@ export default async function run({ page, query = {}, fields, action, files = nu
     const fixtureValue = fixtureValueOf(site);
     await site.write(sourceDir);
     app = await createSimulator(family ? site.options(sourceDir, undefined, family) : site.options(sourceDir));
-    const send = cookieJar(signInHeaders(app, site.contact, { roles: site.roles }).cookie);
+    const session = signInHeaders(app, site.contact, { roles: site.roles }).cookie;
+    const send = cookieJar([session, cookies].filter(Boolean).join('; '));
     const address = new URL(page, app.url);
     for (const [key, value] of Object.entries(query)) address.searchParams.set(key, fixtureValue(value));
     const served = await send(address);
