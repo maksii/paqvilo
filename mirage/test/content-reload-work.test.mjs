@@ -33,13 +33,17 @@ const views = (count) =>
     ]),
   );
 
-/** The files under `folder` that this process opens, lists or stats while `run` runs. */
+/**
+ * The files under `folder` that this process opens, lists or stats while `run` runs. A look at the folder itself is left
+ * out: the Windows watcher asks at any time whether it was replaced.
+ */
 async function filesTouched(t, folder, run) {
   const touched = [];
   const mocks = ['readFile', 'open', 'stat', 'lstat', 'readdir', 'opendir', 'realpath'].map((name) => {
     const original = fs[name];
     return t.mock.method(fs, name, (file, ...rest) => {
-      if (String(file).startsWith(folder)) touched.push(`${name} ${path.relative(folder, String(file))}`);
+      const isLook = name === 'stat' && String(file) === folder;
+      if (String(file).startsWith(folder) && !isLook) touched.push(`${name} ${path.relative(folder, String(file))}`);
       return original.call(fs, file, ...rest);
     });
   });

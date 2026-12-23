@@ -85,7 +85,8 @@ function windowsWatcher(t, portal) {
   };
   const watcher = watchSources([portal], { ignoreInitial: true }, { platform: 'win32', watchFolder });
   t.after(() => watcher.close());
-  return { watcher, handle: () => handles.find((item) => item.folder === portal) };
+  // The last one: a replaced folder is watched again.
+  return { watcher, handle: (folder = portal) => handles.findLast((item) => item.folder === folder) };
 }
 
 test('the Windows watcher compares the sources after an event without a name and after an error', async (t) => {
@@ -104,6 +105,28 @@ test('the Windows watcher compares the sources after an event without a name and
   await write('portal/b.yml', 'changed');
   const failure = Object.assign(new Error('Invented failure.'), { code: 'EPERM' });
   assert.deepEqual(await next((watch) => watch.emit('error', failure)), ['change', path.join(portal, 'b.yml')]);
+});
+
+test('an event without a name in a folder above the sources only tells the Windows watcher to look whether they were replaced', async (t) => {
+  const { root } = await workspace(t, { 'portal/a.yml': 'one' });
+  const portal = path.join(root, 'portal');
+  const { watcher, handle } = windowsWatcher(t, portal);
+  await once(watcher, 'ready');
+  await watcher.check();
+  let losses = 0;
+  watcher.on('lost', () => losses++);
+  const first = handle();
+  // The buffer of a busy folder, such as the temp folder, overflows again and again.
+  for (let notice = 0; notice < 3; notice++) handle(root).listener('rename', null);
+  assert.equal(losses, 0, 'the sources have lost nothing');
+  await fs.rename(portal, path.join(root, 'earlier'));
+  await fs.mkdir(portal);
+  const announced = once(watcher, 'all');
+  handle(root).listener('rename', null);
+  assert.deepEqual((await announced).slice(0, 2), ['addDir', portal]);
+  assert.notEqual(handle(), first, 'the new folder is watched');
+  handle().listener('change', null);
+  assert.equal(losses, 1, 'in the sources themselves it is a loss');
 });
 
 test('the Windows watcher announces a new file or folder as added, whichever of its notices comes last', async (t) => {
