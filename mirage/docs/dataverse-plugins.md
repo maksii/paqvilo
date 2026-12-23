@@ -1014,8 +1014,8 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   `Entity`, `EntityCollection`, `EntityReference`, `Money`, `Picklist` or `StringArray` is present with `null`. So
   `InputParameters.Contains` is true for each of them: test the value. A parameter sent as `null` is the same. A Web API
   call that sends an `EntityCollection` without rows (`[]`) answers 400 `0x80040216` "Custom state is not set for entity
-  type crmbaseentity.", as recorded; leave the parameter out instead. The arguments of a custom process action get the
-  same values here; what Dataverse gives them is not recorded.
+  type crmbaseentity.", as recorded; leave the parameter out instead. The optional arguments of a custom
+  process action follow the same rule, recorded for its steps in stages 20 and 40.
 - **Custom process actions.** An activated workflow definition of category 3 is a message named
   `<publisher prefix>_<UniqueName>`. It is bound to its `PrimaryEntity`, or unbound for `none`, and runs stages 10/20/40
   and asynchronous steps for Web API calls, the flow actions `PerformBoundAction` and `PerformUnboundAction`, SOAP and

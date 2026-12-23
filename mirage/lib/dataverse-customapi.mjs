@@ -596,7 +596,8 @@ function checkParameters(store, row, c) {
       // Optional arguments are always present. Native value types receive
       // their CLR default; reference-based SDK types receive null. Input
       // DateTime.MinValue has Unspecified Kind, independent of response defaults
-      // (a custom API recorded 2026-12-22 and 2026-12-23, two runs each, through the Web API and SOAP).
+      // (a custom API recorded 2026-12-22 and 2026-12-23, two runs each, and the arguments of a custom process action
+      // recorded 2026-12-23, two runs, all through the Web API and SOAP).
       assignMissingParameter(typed, p, type, row, c, value, absent);
       continue;
     }
