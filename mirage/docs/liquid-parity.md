@@ -262,9 +262,15 @@ Found page. The recorded site has that page, as Microsoft's site templates do; a
 its 404. The query of a web file is not checked, but the path rule holds for it: a file `a&b.txt` cannot be opened. `HEAD`
 answers the status of `GET` without a body, for a missing page too.
 
-A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500. The Web API,
-`/_sim/` and other local routes were not recorded and do not apply the rule. The diagnostics list shows
-`PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
+A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500.
+
+The path rule holds for a read through the Web API too (recorded 2026-12-22, two runs, `GET`): `/_api/x_items/a%26b` and
+`/_api/x_items(x_code='a%26b')` answer the same 500 page, not JSON. Read a row with such a key by its ID or with `$filter`.
+The query and the body of a Web API request are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. A
+write to such a path was not recorded; Mirage handles it like any other write. The local routes under `/_sim/` do not apply
+the rule.
+
+The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
 [`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.
 
 ## Site observations

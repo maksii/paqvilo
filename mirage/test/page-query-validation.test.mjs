@@ -207,6 +207,40 @@ test('the refusal does not scan Web API JSON or filters', async (t) => {
   assert.equal((await filtered.json()).value[0].title, title);
 });
 
+// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs, GET, signed in): a less-than, greater-than or ampersand character in the path of a portal Web API read answers the same 500 page, in the place of the table, below a table and in a key, while a query value or name with markup is accepted
+test('a refused character in the path of a Web API read answers the error page of the site', async (t) => {
+  const app = await start(t);
+  const read = (route) => fetch(app.url + '/_api/' + route);
+  for (const route of [
+    '%3Cscript',
+    '%3Ca%3E',
+    'a%26b',
+    '%26%2360%3B',
+    'validationwidgets/%3Ca%3E',
+    'validationwidgets/a%26b',
+    "validationwidgets(title='%3Ca')",
+  ]) {
+    const response = await read(route);
+    assert.equal(response.status, 500, route);
+    assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8', route);
+    assert.match(await response.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/, route);
+  }
+  for (const query of ['x=%3Cscript%3E', 'x=a%26%2360%3B', '%3Ca=1'])
+    assert.equal((await read(`validationwidgets?$select=title&$top=1&${query}`)).status, 200, query);
+  assert.equal((await read('nosuchwidgets')).headers.get('content-type').startsWith('application/json'), true);
+});
+
+// @test-kind unproven: a write to such a path has no recording and is handled as before
+test('the path rule does not reach a Web API write', async (t) => {
+  const app = await start(t);
+  const response = await fetch(app.url + '/_api/a%26b', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+    body: '{}',
+  });
+  assert.equal(response.headers.get('content-type').startsWith('application/json'), true);
+});
+
 test('query validation leaves page POST rendering and native form submission unchecked', async (t) => {
   const app = await start(t);
   const query = '?probe=%3Cb%3Eowned%3C%2Fb%3E';

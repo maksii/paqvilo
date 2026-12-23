@@ -241,6 +241,8 @@ Then check the lists below for what your project uses.
   site does. A web file with `&` in its name is refused too. Correct tests that expect the page. Send a FetchXML paging
   cookie in a form post. `observed.requestValidation: diagnostic` turns this
   [rule](../mirage/docs/liquid-parity.md#refused-page-addresses) off.
+- A portal Web API read with `<`, `>` or `&` in its path answers the same 500 page, for example a key such as
+  `x_items(x_code='a%26b')`. Read the row by its ID or with `$filter`.
 - A URL-encoded POST to a page without a form target answers the page, not 400. Correct tests that expect the refusal.
 - Ordinary portal pages use browser load timing. If a load handler depends on jQuery ready callbacks, enable
   [`mirage.compat.jqueryReadyBeforeLoad`](configuration.md#local-assets-and-compatibility).

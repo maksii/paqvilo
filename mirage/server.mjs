@@ -9778,6 +9778,13 @@ async function startSimulator(options) {
       });
       return answer(204);
     }
+    // The path rule of a page holds for a Web API read too, before its table is looked up (recorded live 2026-12-22, two equal
+    // runs, GET): the platform's own error page. A live site answers it itself.
+    const apiPathRefusal =
+      req.method === 'GET' && url.pathname.startsWith('/_api/') && config().mode !== 'live'
+        ? pagePathRefusal(url, config().observed ?? portal.observed)
+        : null;
+    if (apiPathRefusal) return refusePageAddress(req, res, url, apiPathRefusal);
     // The Azure Blob Storage file Web API (lib/portal-file-api.mjs); a live runtime forwards it with the rest of /_api.
     if (
       url.pathname.startsWith('/_api/file/') &&
