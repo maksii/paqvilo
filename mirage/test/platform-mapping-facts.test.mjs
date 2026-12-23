@@ -451,3 +451,108 @@ for (const prefix of Object.keys(MODELS)) {
     assert.deepEqual(mappingsOf(dry), declared);
   });
 }
+
+const TEXT = { dataverseType: 'nvarchar' };
+const EXT_ID = '20000000-0000-4000-8000-000000000091';
+const EXT = {
+  logicalName: 'x_ext',
+  entitySet: 'x_extensions',
+  idColumn: 'x_extid',
+  nameColumn: 'x_title',
+  fields: { x_title: TEXT, x_note: TEXT },
+  relationships: { x_owner: { entity: 'contact', from: 'x_ownerid', to: 'contactid', many: false } },
+};
+const extRelationship = (name) =>
+  `<EntityRelationship Name="${name}"><EntityRelationshipType>OneToMany</EntityRelationshipType><ReferencingEntityName>x_Item</ReferencingEntityName><ReferencedEntityName>x_ext</ReferencedEntityName><ReferencingAttributeName>${name}</ReferencingAttributeName></EntityRelationship>`;
+const namesExt = (...names) => ({
+  'solution/Other/Relationships.xml': `<EntityRelationships>${names.map(extRelationship).join('')}</EntityRelationships>`,
+  'solution/Entities/x_Item/Entity.xml': item({ lookups: ['x_first', 'x_second'] }),
+});
+const presetState = (mapping) => ({
+  version: 1,
+  mappings: {},
+  tables: {},
+  presets: {
+    demo: {
+      name: 'demo',
+      mappings: { x_ext: mapping },
+      tables: { x_ext: [{ x_extid: EXT_ID, x_title: 'One', x_note: 'Note' }] },
+    },
+  },
+});
+const removedFindings = (sim) =>
+  sim.store.state.simulator.importDiagnostics.filter(({ code }) => code === 'SOLUTION_MAPPING_REMOVED');
+const declaredOf = ({ entitySet, idColumn, nameColumn, fields }) => ({ entitySet, idColumn, nameColumn, fields });
+
+test('a preset mapping of a table that the Solutions only name keeps what it declares', async (t) => {
+  const site = await project(t, namesExt('x_first'));
+  const sim = await site.start({ initial: presetState(EXT) });
+  const read = () => mappingsOf(sim).x_ext;
+  const assertExt = (step, ...named) => {
+    assert.deepEqual(declaredOf(read()), declaredOf(EXT), step);
+    assert.deepEqual(Object.keys(read().relationships).sort(), ['x_owner', ...named].sort(), step);
+  };
+  await sim.applyPreset('demo');
+  assertExt('applied', 'x_first');
+  await sim.reload();
+  assertExt('reloaded', 'x_first');
+  await site.write(namesExt('x_second'));
+  await sim.reload();
+  assertExt('another relationship', 'x_second');
+  await sim.applyPreset('demo');
+  assertExt('applied again', 'x_second');
+  await site.write(namesExt());
+  await sim.reload();
+  assertExt('no longer named');
+  assert.deepEqual(removedFindings(sim), []);
+  await sim.applyPreset('demo');
+  assertExt('applied when no longer named');
+  await site.write(namesExt('x_first'));
+  await sim.reload();
+  await sim.applyPreset('demo');
+  assertExt('named again', 'x_first');
+
+  // A Solution that defines the table states it; the preset's other columns stay.
+  await site.write({
+    'solution/Entities/x_ext/Entity.xml': table(
+      'x_ext',
+      attribute('x_extid', 'primarykey') + attribute('x_title', 'nvarchar'),
+      '<EntitySetName>x_exts</EntitySetName>',
+    ),
+  });
+  await sim.reload();
+  assert.equal(read().entitySet, 'x_exts');
+  assert.equal(read().metadataSources.length, 1);
+  assert.deepEqual(Object.keys(read().fields), ['x_note']);
+});
+
+for (const standalone of [false, true])
+  test(`${standalone ? 'standalone' : 'portal'}: a table that the Solutions no longer name keeps its declared columns`, async (t) => {
+    const site = await project(t, namesExt('x_first'));
+    // What an earlier version kept of a declared mapping: the guesses of the Solution over it.
+    const guessed = {
+      ...EXT,
+      entitySet: 'x_exts',
+      inferred: true,
+      entitySetInferred: true,
+      idColumnInferred: true,
+      metadataSources: [],
+    };
+    const sim = await site.start({
+      standalone,
+      initial: { ...presetState(guessed), mappings: { x_ext: guessed }, tables: { x_ext: [] } },
+    });
+    await sim.reload();
+    assert.deepEqual(mappingsOf(sim).x_ext.fields, EXT.fields);
+    await site.write(namesExt());
+    await sim.reload();
+    const { nameColumn, fields, relationships: left } = mappingsOf(sim).x_ext;
+    assert.deepEqual([nameColumn, fields, left], ['x_title', EXT.fields, {}]);
+    assert.deepEqual(
+      removedFindings(sim).map(({ entity }) => entity),
+      ['x_ext'],
+    );
+    if (standalone) return;
+    await sim.applyPreset('demo');
+    assert.deepEqual(declaredOf(mappingsOf(sim).x_ext), { ...declaredOf(EXT), entitySet: 'x_exts' });
+  });

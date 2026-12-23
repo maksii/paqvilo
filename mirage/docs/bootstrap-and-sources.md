@@ -135,7 +135,11 @@ metadata and packs supply project behaviour. State writes follow the
   and choices; the tables that the API created, and their relationships, go.
 - A table that the Solutions no longer define, or no longer name in a relationship, is reported as
   `SOLUTION_MAPPING_REMOVED`. A platform table gets the platform's own definition back; any other table keeps an inferred
-  one. Its rows stay.
+  one. Its rows stay, and so do the columns and the name column that a data pack declared on a table that the Solutions
+  only named.
+- A preset can map a table that the Solutions only name in a relationship. Its entity set, key, name column and columns
+  are used, and the Solutions add their relationships. When they no longer name the table, only those relationships go,
+  without a finding. A Solution that defines the table replaces the preset's entity set and key.
 - The site's own tables (`adx_webrole` or `mspp_webrole`, for example) take their columns from the portal export. A
   Solution that exports such a table, a data pack and the metadata API can add columns or define one of these; their
   definition is used. A reload derives the other columns again, so a column that left the export or the Solution leaves

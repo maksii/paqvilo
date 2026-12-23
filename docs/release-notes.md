@@ -1073,6 +1073,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Yes/No column, a translated table label, and the relationships to a table that the API created. A reset keeps the
   column facts and labels too. Facts that an earlier version already lost do not come back: change the column or create
   the relationship again.
+- A preset that maps a table which the Solutions only name in a relationship keeps its own entity set, name column and
+  columns, also when a Solution no longer names the table. Before, a guessed entity set replaced the declared one. A
+  saved preset that already holds the guess keeps it: save the preset again with the right entity set.
 - A reload of unchanged sources does not write the state file.
 - A preset can declare a `version`; `PRESET_DRIFT` and `PRESET_VERSION_UNAVAILABLE` report a kept state that differs.
 - A kept state gains the tables that the sources name since. A file that is no state is refused with `StateFileInvalid`, and

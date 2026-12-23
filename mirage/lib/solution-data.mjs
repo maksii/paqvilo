@@ -502,23 +502,53 @@ function applyImportedMappings({
   applyWebApiFieldMetadata(result.mappings, metadata.schema, webApiTables, imported);
 }
 
+// A table that only relationships name has an empty list of sources: its entity set and key are guesses.
+const isNamedOnly = (mapping) => mapping?.metadataSources?.length === 0;
+
+/**
+ * Gives a mapping that a preset declares the relationships of a table the Solutions only name, in place of the ones an
+ * earlier import gave it (`solutionRelationships`). Without `named` they go. Everything else stays as declared.
+ */
+function withNamedRelationships({ solutionRelationships = [], ...mapping }, named) {
+  const relationships = { ...mapping.relationships };
+  for (const navigation of solutionRelationships) delete relationships[navigation];
+  const added = copyPlainGraph(named?.relationships ?? {});
+  return {
+    ...mapping,
+    relationships: { ...relationships, ...added },
+    ...(named ? { solutionRelationships: Object.keys(added) } : {}),
+  };
+}
+
+// The mapping the Solutions give a table, with what a data pack added to the imported one before it (`existing`).
+function importedMapping(existing, mapping, { seeded, schema, name }) {
+  const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
+  const next = copyPlainGraph(rest);
+  if (!existing) return next;
+  // A pack can supply structural order from CSDL independently of the Solution's field definitions.
+  if (Object.hasOwn(existing, 'odataPropertyOrder') && !Object.hasOwn(mapping, 'odataPropertyOrder'))
+    next.odataPropertyOrder = copyPlainGraph(existing.odataPropertyOrder);
+  // Columns a data pack declared on the imported table (mapping fields, docs/data-packs.md) stay declared; a column the
+  // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
+  const packFields = seeded ? null : packDeclaredFields(existing.fields, schema, name);
+  if (packFields) next.fields = packFields;
+  const wasNamedOnly = isNamedOnly(existing) || isRemovedMapping(existing);
+  if (wasNamedOnly && isNamedOnly(mapping) && existing.nameColumn !== undefined) next.nameColumn = existing.nameColumn;
+  return next;
+}
+
 function applyCurrentMapping(
   name,
   mapping,
   { resultMappings, solutionRelationships, relationshipsTaken, imported, dataverseSeeded, schema },
 ) {
   const existing = resultMappings[name];
-  if (!existing || imported(existing) || dataverseSeeded(existing)) {
-    const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
-    resultMappings[name] = copyPlainGraph(rest);
-    // A pack can supply structural order from CSDL independently of the Solution's field definitions.
-    if (existing && Object.hasOwn(existing, 'odataPropertyOrder') && !Object.hasOwn(mapping, 'odataPropertyOrder'))
-      resultMappings[name].odataPropertyOrder = copyPlainGraph(existing.odataPropertyOrder);
-    // Columns a data pack declared on the imported table (mapping fields, docs/data-packs.md) stay declared; a column the
-    // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
-    const packFields =
-      existing && !dataverseSeeded(existing) ? packDeclaredFields(existing.fields, schema, name) : null;
-    if (packFields) resultMappings[name].fields = packFields;
+  if (existing?.solutionRelationships && isNamedOnly(mapping)) {
+    resultMappings[name] = withNamedRelationships(existing, mapping);
+    return;
+  }
+  if (!existing || imported(existing) || dataverseSeeded(existing) || existing.solutionRelationships) {
+    resultMappings[name] = importedMapping(existing, mapping, { seeded: dataverseSeeded(existing), schema, name });
     return;
   }
   // A Solution N:N intersect stays one when a data pack or project maps the table first: association rights,
@@ -549,10 +579,15 @@ export const isRemovedMapping = (mapping) =>
   mapping.entitySetInferred !== undefined &&
   !mapping.metadataSources;
 
+// The name column and the columns of a table that the Solutions only named: a data pack declared them, or the platform.
+const declaredFacts = ({ nameColumn, fields }) =>
+  copyPlainGraph({ ...(nameColumn === undefined ? {} : { nameColumn }), ...(fields ? { fields } : {}) });
+
 function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
-  for (const [name, mapping] of untrackedEntries(resultMappings))
-    // A table that only relationships name has an empty list of sources.
-    if (!importedMappings[name] && mapping.userConfigured !== true && Array.isArray(mapping.metadataSources)) {
+  for (const [name, mapping] of untrackedEntries(resultMappings)) {
+    if (importedMappings[name] || mapping.userConfigured === true) continue;
+    if (mapping.solutionRelationships) resultMappings[name] = withNamedRelationships(mapping);
+    else if (Array.isArray(mapping.metadataSources)) {
       resultMappings[name] = {
         entitySet: standardTable(name)?.entitySet ?? pluralizeEntitySetName(name),
         entitySetSource: standardTable(name) ? 'dataverse-reference' : 'pluralized',
@@ -562,6 +597,7 @@ function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
         inferred: true,
         entitySetInferred: !standardTable(name),
         idColumnInferred: !standardTable(name),
+        ...(isNamedOnly(mapping) ? declaredFacts(mapping) : {}),
       };
       diagnostics.push({
         code: 'SOLUTION_MAPPING_REMOVED',
@@ -569,6 +605,7 @@ function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
         message: 'The selected solution layers no longer define this table; its imported mapping was reset.',
       });
     }
+  }
 }
 
 function applyWebApiFieldMetadata(mappings, schema, webApiTables, imported) {
@@ -797,21 +834,37 @@ function setUnresolvedPermissionReason(permission, byId, metadata) {
     permission.disabledReason = `Relationship '${rel.schemaName}' does not connect '${permission.entity}' to the required ${permission.scope === 'parent' ? 'parent permission table' : permission.scope} table.`;
 }
 
+// An earlier version wrote the guesses for a table that the Solutions only name over what the preset declares.
+const isDeclared = (mapping) =>
+  Boolean(mapping) &&
+  (isNamedOnly(mapping)
+    ? Boolean(mapping.nameColumn || mapping.fields)
+    : mapping.inferred !== true && !mapping.metadataSources);
+function withoutGuesses(mapping) {
+  if (!isNamedOnly(mapping)) return mapping;
+  const declared = { ...mapping };
+  for (const key of ['metadataSources', 'inferred', 'entitySetInferred', 'idColumnInferred']) delete declared[key];
+  return declared;
+}
+
+function presetMapping(declared, mapping) {
+  if (isNamedOnly(mapping) && isDeclared(declared)) return withNamedRelationships(withoutGuesses(declared), mapping);
+  const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
+  return {
+    ...declared,
+    ...copyPlainGraph(rest),
+    relationships: { ...declared?.relationships, ...copyPlainGraph(rest.relationships) },
+  };
+}
+
 function applyPresetMappings(presets, mappings) {
-  for (const preset of Object.values(presets ?? {})) {
-    if (!preset.mappings) continue;
-    for (const [name, mapping] of Object.entries(mappings)) {
-      if (preset.mappings[name]?.userConfigured === true) continue;
-      const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
-      preset.mappings[name] = {
-        ...preset.mappings[name],
-        ...copyPlainGraph(rest),
-        relationships: {
-          ...preset.mappings[name]?.relationships,
-          ...copyPlainGraph(rest.relationships),
-        },
-      };
-    }
+  for (const { mappings: declared } of Object.values(presets ?? {})) {
+    if (!declared) continue;
+    for (const [name, mapping] of Object.entries(declared))
+      if (mapping?.solutionRelationships && !isNamedOnly(mappings[name]))
+        declared[name] = withNamedRelationships(mapping);
+    for (const [name, mapping] of Object.entries(mappings))
+      if (declared[name]?.userConfigured !== true) declared[name] = presetMapping(declared[name], mapping);
   }
 }
 

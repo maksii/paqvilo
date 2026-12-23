@@ -221,7 +221,11 @@ function setRemovedMappingsAside(state) {
   const created = removed.length ? apiRelationships(state.mappings) : [];
   for (const [logical] of removed) delete state.mappings[logical];
   return () => {
-    for (const [logical, mapping] of removed) state.mappings[logical] ??= mapping;
+    for (const [logical, mapping] of removed) {
+      state.mappings[logical] ??= mapping;
+      // A column that a data pack declared stays with the platform's own ones.
+      if (mapping.fields) state.mappings[logical].fields = { ...mapping.fields, ...state.mappings[logical].fields };
+    }
     // The columns and relationships the metadata API added to such a table belong to the mapping it has now.
     if (removed.length) applyCustomColumns(state);
     restoreApiRelationships(state.mappings, created);
