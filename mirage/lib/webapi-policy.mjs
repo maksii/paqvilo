@@ -1365,23 +1365,19 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
     (node.children ?? []).some((child) =>
       child.name === 'link-entity' ? namesAttribute(child) : ['attribute', 'all-attributes'].includes(child.name),
     );
+  const readsAllColumns = (node) =>
+    node.name === 'entity' && allAttributesRefused && !plan.aggregate && !namesAttribute(node);
+  function assertAttribute(child, node, policy) {
+    if (!(ignoredNames && policy.virtualName?.(child.attrs.name)))
+      (policy.assertFetchAttribute ?? policy.assertFetch)(child.attrs.name);
+    else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
+  }
   function walkEntityChildren(node, policy) {
-    if (
-      node.name === 'entity' &&
-      allAttributesRefused &&
-      !plan.aggregate &&
-      refusesAllColumns(policy) &&
-      !namesAttribute(node)
-    )
-      allColumnsDenied(policy.mapping);
+    if (readsAllColumns(node) && refusesAllColumns(policy)) allColumnsDenied(policy.mapping);
     assertAggregatedChildren(node, policy);
     for (const child of node.children) {
       if (child.name === 'all-attributes' && refusesAllColumns(policy)) allColumnsDenied(policy.mapping);
-      if (child.name === 'attribute') {
-        if (!(ignoredNames && policy.virtualName?.(child.attrs.name)))
-          (policy.assertFetchAttribute ?? policy.assertFetch)(child.attrs.name);
-        else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
-      }
+      if (child.name === 'attribute') assertAttribute(child, node, policy);
       if (['condition', 'order'].includes(child.name) && child.attrs.attribute) assertCondition(child, policy);
       walk(child, policy);
     }
