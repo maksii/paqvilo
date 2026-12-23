@@ -156,7 +156,7 @@ export interface SimulatorOptions extends ConfigurationSelection {
   /** `bootstrap` applies the preset only when the state file does not exist. */
   presetMode?: 'always' | 'bootstrap';
   presetConfiguration?: 'data-only' | 'apply';
-  /** The body of a startup profile. Pass `profile` to select a configured one. */
+  /** The body of a startup profile; its `providers` lie over the `providers` option. Pass `profile` to select a configured one. */
   startupProfile?: JsonObject | null;
   /** IDs of applied datasets to replace by what the loaded packs provide now. */
   refreshDatasets?: string[];

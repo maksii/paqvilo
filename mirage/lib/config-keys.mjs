@@ -12,6 +12,9 @@ import {
   operationMap,
   operationGroups,
   expandOperationGroups,
+  inheritProfile,
+  mergeProviders,
+  PROVIDER_SETTINGS,
 } from './startup-profiles.mjs';
 import { unknownProfile } from './close-matches.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
@@ -235,7 +238,7 @@ function providersParse(value, label, base, diagnostics) {
   if (value == null) return value;
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
   for (const member of Object.keys(value))
-    if (!['storage', 'routes', 'messaging', 'outbox', 'azureEndpoints'].includes(member))
+    if (!PROVIDER_SETTINGS.includes(member))
       throw new Error(
         `Unknown ${label} key '${member}'; expected storage, routes, messaging, outbox or azureEndpoints`,
       );
@@ -835,14 +838,46 @@ export function runtimeOptions({ project = null, portal = null, catalogue = null
   return applyStartupOptions(options, args, selectedProfile(args, catalogue));
 }
 
+/** `providers` with those of a startup profile over them. `label` names the profile's setting in a refusal. */
+const profileProviders = (providers, profile, label) =>
+  profile?.providers == null ? providers : providersParse(mergeProviders(providers, profile.providers), label);
+
+/** Refuses startup profiles whose `providers` are invalid together with those of the merged settings they stand in. */
+export function checkProfileProviders(settings, label) {
+  for (const name of Object.keys(settings?.profiles ?? {}))
+    profileProviders(
+      settings.providers,
+      inheritProfile(settings.profiles, name, `${label}.profiles`),
+      `${label}.profiles.${name}.providers`,
+    );
+}
+
+/** Runtime options with the `providers` of their startup profile applied. Options that have them already stay the same. */
+export function withProfileProviders(options) {
+  const { startupProfile, additionalPortals } = options;
+  if (Array.isArray(additionalPortals))
+    for (const [index, portal] of additionalPortals.entries())
+      profileProviders(
+        options.providers,
+        portal.startupProfile,
+        `additionalPortals[${index}].startupProfile.providers`,
+      );
+  if (startupProfile?.providers == null) return options;
+  return { ...options, providers: profileProviders(options.providers, startupProfile, 'startupProfile.providers') };
+}
+
+function applyProfile(options, profile) {
+  options.startupProfile = profile;
+  if (profile.providers != null)
+    options.providers = profileProviders(options.providers, profile, `mirage.profiles.${profile.name}.providers`);
+  if (profile.environmentVariables)
+    options.environmentVariables = { ...options.environmentVariables, ...profile.environmentVariables };
+  if (profile.deploymentProfile)
+    options.deploymentProfiles = { ...options.deploymentProfiles, default: profile.deploymentProfile };
+}
+
 function applyStartupOptions(options, args, profile) {
-  if (profile) {
-    options.startupProfile = profile;
-    if (profile.environmentVariables)
-      options.environmentVariables = { ...options.environmentVariables, ...profile.environmentVariables };
-    if (profile.deploymentProfile)
-      options.deploymentProfiles = { ...options.deploymentProfiles, default: profile.deploymentProfile };
-  }
+  if (profile) applyProfile(options, profile);
   const port = args['dataverse-port'];
   if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
     throw new Error('--dataverse-port must be an integer from 0 to 65535.');

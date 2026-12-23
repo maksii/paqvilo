@@ -148,8 +148,8 @@ The path is relative to the file that has the comment. `paqvilo init` and `mirag
 A JSON project file cannot hold a comment, and the loader refuses a `$schema` key in it: name the schema in the
 `json.schemas` setting of the editor instead.
 
-The schema knows names, types, choices and ranges. It does not know your files or how settings depend on each other, so
-run `npx --no-install paqvilo init --check` as well.
+The schema knows names, types, choices, ranges and the form of IDs, operation keys and file names. It does not know your
+files or how settings depend on each other, so run `npx --no-install paqvilo init --check` as well.
 
 ## Choose an existing checkout for each environment
 

@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { combinedLaunchSettings } from './launch-settings.mjs';
 import { PORTAL_ENTRY_OPTIONS } from './runtime-option-names.mjs';
 import { OWN_ORIGIN } from './runtime-origin.mjs';
+import { mergeProviders } from './startup-profiles.mjs';
 
 export function sharedOrganizationHost() {
   const scopes = new AsyncLocalStorage();
@@ -155,12 +156,26 @@ const sharedProfileValues = (portals, field) =>
     'startup profile setting',
   );
 
+/** The `providers` of the startup profiles of all sites. Two profiles agree when it does not matter which one comes last. */
+function sharedProfileProviders(portals) {
+  const profiles = portals.map(({ startupProfile }) => startupProfile?.providers).filter(Boolean);
+  return profiles.reduce((shared, providers) => {
+    const merged = mergeProviders(shared, providers),
+      reversed = mergeProviders(providers, shared);
+    const conflict = Object.keys(merged).find((name) => !isDeepStrictEqual(merged[name], reversed[name]));
+    if (conflict) throw new Error('Conflicting shared startup profile setting providers.' + conflict + '.');
+    return merged;
+  }, {});
+}
+
 // One Dataverse listener, operation catalogue, rule list and set of environment values serve all sites.
 export function sharedStartupSettings(primary, siblings) {
   const portals = [primary, ...siblings];
+  const providers = sharedProfileProviders(portals);
   const dataverse = sharedProfileValues(portals, 'dataverse');
   const environmentVariables = sharedProfileValues(portals, 'environmentVariables');
   return {
+    ...(Object.keys(providers).length && { providers: mergeProviders(primary.providers, providers) }),
     ...(dataverse && { dataverse: { ...primary.dataverse, ...dataverse } }),
     ...(environmentVariables && { environmentVariables: { ...primary.environmentVariables, ...environmentVariables } }),
     // `operations` and `pluginRules` of the startup profiles, then the `operations` setting of the sites.

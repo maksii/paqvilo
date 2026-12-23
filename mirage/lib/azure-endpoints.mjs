@@ -237,7 +237,7 @@ export function createAzureEndpoints({
     },
     /** Values that logs must not show. */
     secrets: () => (keys ? [keys.storage, keys.serviceBus, ...Object.values(usable())] : []),
-    /** A data reset: removes the stored bytes of every blob. The rest is state, which the reset replaces. */
-    reset: () => blobs?.clear(accounts),
+    /** A data reset: removes the stored bytes of every blob, those of the `recorded` accounts of an earlier start too. */
+    reset: (recorded = []) => blobs?.clear(new Set([...accounts, ...recorded])),
   };
 }

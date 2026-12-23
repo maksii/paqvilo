@@ -273,6 +273,7 @@ function closedMappings(shape, at, found = new Map()) {
   if (isClosed(shape)) found.set(JSON.stringify(shape), at);
   const nested = [
     ...Object.entries(shape.properties ?? {}),
+    ...Object.entries(shape.patternProperties ?? {}),
     ...(isMap(shape.additionalProperties) ? [['*', shape.additionalProperties]] : []),
     ...(shape.items ? [['[]', shape.items]] : []),
     ...(shape.anyOf ?? []).map((alternative) => ['', alternative]),
@@ -311,9 +312,13 @@ for (const [key, samples] of Object.entries(SETTING_SAMPLES))
       const found = parts(document, shape, sample);
       const subject = { document, shape, sample, run };
       // Evidence may name only the settings of its own block, which a schema cannot say. The other two need a value.
-      const except = (at, word) =>
+      const observedException = (at, word) =>
         key === 'observed' &&
         (at === '.evidence' || ['dataverseAttributeErrorContexts', 'webApiWildcardExpiresAt'].includes(word));
+      // The parser refuses every value of these two for another kind of operation, but not the bare key.
+      const flowSetting = (at, word) =>
+        key === 'operations' && !at.startsWith('.cloud-flow:') && ['activation', 'steps'].includes(word);
+      const except = (at, word) => observedException(at, word) || flowSetting(at, word);
       assert.deepEqual([...keyDifferences(subject, found, { except }), ...valueDifferences(subject, found)], []);
       all.push(...found);
     }
@@ -343,6 +348,135 @@ test('the catalogue: the schema knows the keys and the values that the loader ac
   ])
     assertAllSampled(shape, at, all);
   valid(catalogue, normalizeCatalogue({ sites: { web: { environments: { dev: 'https://web.example.test' } } } }, 'c'));
+});
+
+test('the schemas refuse what the parsers refuse by a fixed pattern or list', () => {
+  const service = (settings) => [{ name: 'worker', command: ['node', 'a.mjs'], port: 0, ...settings }];
+  const profile = (settings) => ({ team: settings });
+  const [bus, files] = [
+    (settings) => ({ messaging: { local: { kind: 'local-queue', ...settings } } }),
+    (settings) => ({ storage: { files: { kind: 'azurite', connectionString: 'env:SAMPLE', ...settings } } }),
+  ];
+  const guid = '11111111-1111-4111-8111-111111111111';
+  // Setting, how a value stands in it, values that both accept and values that both refuse.
+  const cases = [
+    ['companionServices', (logFile) => service({ logFile }), ['a.log', 'logs/My out.LOG', 'a\\b.log', true]],
+    [
+      'companionServices',
+      (logFile) => service({ logFile }),
+      [],
+      ['out.txt', '../a.log', 'a/./b.log', '/a.log', 'C:\\a.log'],
+    ],
+    ['companionServices', (name) => service({ name }), ['a', 'Worker-2'], ['', '-a', 'a.b', 'a'.repeat(65)]],
+    ['companionServices', (part) => service({ command: ['node', part] }), ['', 'a b'], ['a\nb', 'a\0']],
+    ['companionServices', (key) => service({ env: { [key]: 'one' } }), ['SAMPLE', 'a.b'], ['A=B', 'A\0']],
+    ['companionServices', (value) => service({ env: { SAMPLE: value } }), ['', 'a\nb'], ['a\0b']],
+    ['companionServices', (key) => service({ passEnv: [key] }), ['SAMPLE_ROOT', '_a1', 'PORTAL', 'Nodes']],
+    [
+      'companionServices',
+      (key) => service({ passEnv: [key] }),
+      [],
+      [
+        ...['1A', 'A-B', 'Path', 'PORT', 'node_options', 'MIRAGE_ORIGIN', 'paqvilo_x', 'LD_A', 'dyld_a', 'COMPLUS_A'],
+        ...[
+          'DOTNET_STARTUP_HOOKS',
+          '__proto__',
+          'constructor',
+          'prototype',
+          'env',
+          'BASH_ENV',
+          'PYTHONPATH',
+          'RUBYOPT',
+        ],
+        ...['PERL5OPT', 'JAVA_TOOL_OPTIONS', 'PATHEXT', 'ComSpec', 'SystemRoot'],
+      ],
+    ],
+    ['companionServices', (readinessPath) => service({ readinessPath }), ['/', '/ready?a=1'], ['ready', '']],
+    [
+      'companionServices',
+      (url) => service({ rewriteFrom: [url] }),
+      ['https://a.example.test/', 'https://a.example.test'],
+      ['https://a.example.test/?a=1', 'https://a.example.test/#a', 'https:\\\\a.example.test\\'],
+    ],
+    [
+      'companionServices',
+      (to) => service({ pluginOutbound: { rewrites: [{ from: 'https://a.example.test/', to }] } }),
+      ['${origin}/api/', '${dataverseOrigin}/', 'http://127.0.0.1:81/'],
+      ['${origin}/?a=1'],
+    ],
+    [
+      'companionServices',
+      (clientId) => service({ clientId, entraAuthority: 'local' }),
+      [guid, 'sample.app'],
+      ['a b', `{${guid}}`],
+    ],
+    ['companionServices', (id) => service({ managedIdentity: id }), [guid, true], [`{${guid}}`, 'sample']],
+    ['companionServices', (group) => service({ operationGroups: [group] }), ['no-mail'], ['no mail']],
+    [
+      'companionServices',
+      (key) => service({ environmentVariables: { [key]: 'one' } }),
+      ['x_Url', 'x.y'],
+      ['1x', 'x-y', '_x'],
+    ],
+    [
+      'operations',
+      (key) => ({ [key]: { mode: 'disabled' } }),
+      ['cloud-flow:1', `plugin-step:{${guid}}`, 'server-logic:Sample'],
+      ['flow:1', 'cloud-flow:', 'cloud-flow:a b', 'Cloud-flow:1', 'x cloud-flow:1', `plugin-step:${'a'.repeat(251)}`],
+    ],
+    ['operations', (mode) => ({ 'plugin-step:1': { mode } }), ['clr', 'mock'], ['exported', 'off']],
+    ['operations', (mode) => ({ 'cloud-flow:1': { mode } }), ['exported', 'handler'], ['clr', 'off']],
+    ['operations', (mode) => ({ 'server-logic:1': { mode } }), ['exported'], ['clr']],
+    [
+      'operations',
+      (key) => ({ [key]: { mode: 'mock', activation: 'local-enabled' } }),
+      ['cloud-flow:1'],
+      ['plugin-step:1'],
+    ],
+    ['operations', (key) => ({ [key]: { mode: 'mock', steps: {} } }), ['cloud-flow:1'], ['server-logic:1']],
+    ['operationGroups', (name) => ({ [name]: {} }), ['no-mail', '1.a'], ['no mail', '-a']],
+    ['profiles', (name) => ({ [name]: {} }), ['team-a', '1.a'], ['team a', '-a', '']],
+    ['profiles', (preset) => profile({ preset }), ['core'], ['a b', '_a']],
+    ['profiles', (key) => profile({ [key]: 'a b' }), [], ['defaultPersona', 'deploymentProfile']],
+    ['profiles', (group) => profile({ personaGroups: [group] }), ['review'], ['a b']],
+    ['profiles', (startPath) => profile({ startPath }), ['/', '/a?b=1#c'], ['a', '//a', '/a\\b', '/a\nb']],
+    [
+      'profiles',
+      (dataset) => profile({ datasets: [dataset] }),
+      ['common', { id: 'a', pack: 'b' }],
+      ['a b', { id: '_a' }],
+    ],
+    ['profiles', (key) => profile({ environmentVariables: { [key]: 1 } }), ['x_Url'], ['x-y']],
+    ['profiles', (key) => profile({ providers: { [key]: {} } }), ['storage'], ['storages']],
+    ['providers', (id) => ({ storage: { [id]: { kind: 'local-disk' } } }), ['files-2'], ['Files', '2a']],
+    ['providers', (kind) => ({ storage: { files: { kind } } }), ['pack:a/b'], ['pack:', 'pack:a', 'disk']],
+    ['providers', (value) => files({ connectionString: value }), ['env:SAMPLE_1'], ['env:', 'env:1', 'env:a b', 'x']],
+    ['providers', (container) => files({ container }), ['abc', 'a-b-c'], ['ab', 'A-b', 'a--b', 'a'.repeat(64)]],
+    ['providers', (kind) => ({ messaging: { bus: { kind } } }), ['pack:@a/b'], ['pack:a', 'queue']],
+    ['providers', (id) => ({ messaging: { [id]: { kind: 'local-queue' } } }), ['bus-2'], ['Bus']],
+    ['providers', (target) => ({ messaging: { endpoints: { orders: target } } }), ['local/a/b'], ['orders', 'local/']],
+    ['providers', (name) => bus({ queues: { [name]: {} } }), ['orders.new'], ['a b', '-a', 'a/b']],
+    ['providers', (name) => bus({ topics: { a: { subscriptions: { [name]: {} } } } }), ['audit'], ['a/b']],
+    ['providers', (kind) => ({ outbox: { kind } }), ['local', 'pack:a'], ['pack:', 'pack:a/b']],
+    ['providers', (account) => ({ azureEndpoints: { storage: { account } } }), ['files1'], ['ab', 'Files']],
+    ['preset', (preset) => preset, ['core', '_a.b'], ['a b', '']],
+    ['environmentVariables', (key) => ({ [key]: 1 }), ['x_Url'], ['x-y']],
+  ];
+  for (const [key, place, good, bad = []] of cases)
+    for (const document of [catalogue, project]) {
+      const shape = document.definitions[key];
+      if (!shape) continue;
+      for (const [value, expected] of [...good.map((item) => [item, true]), ...bad.map((item) => [item, false])]) {
+        const setting = place(value);
+        const about = `${document.title}, ${key}: ${JSON.stringify(setting)}`;
+        assert.equal(
+          accepts(() => parserOf(key)(copy(setting))),
+          expected,
+          `parser of ${about}`,
+        );
+        assert.equal(schemaErrors(document, shape, setting).length === 0, expected, `schema of ${about}`);
+      }
+    }
 });
 
 test('a project file: the schema knows the keys that the loader accepts', async () => {

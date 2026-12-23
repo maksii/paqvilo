@@ -222,6 +222,10 @@ export function configuredRuntimeOptions(selection, options = {}, { configuredPr
     ...(project ? { project: projectSummary(project, portal?.id ?? null) } : {}),
     ...(project?.watch === false ? { watch: false } : {}),
     ...(startupProfile || configuredPreset ? presetOptions(selection, { profile, preset: settings.preset }) : {}),
+    // Providers that the caller passes win over those of the profile, which the runtime would apply again.
+    ...(startupProfile?.providers && settings.providers !== undefined
+      ? { startupProfile: { ...startupProfile, providers: undefined } }
+      : {}),
     ...settings,
     ...(startupProfile ? overProfile(configured, settings) : {}),
     ...selectedPluginSettings(catalogue),

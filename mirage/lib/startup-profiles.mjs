@@ -9,6 +9,9 @@ import { personaStartPath } from './persona-path.mjs';
 import { GUID_PATTERN } from './dataverse-settings.mjs';
 import { operationKey, operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
 
+/** The members of the `providers` setting. */
+export const PROVIDER_SETTINGS = Object.freeze(['storage', 'routes', 'messaging', 'outbox', 'azureEndpoints']);
+
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value);
 function map(value, at, fields) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(at + ' must be a mapping.');
@@ -326,9 +329,39 @@ export function expandOperationGroups(settings, label) {
   return settings;
 }
 
-// Settings a profile adds to by name; its other settings replace those of the profile it extends.
-const MERGED_SETTINGS = ['environmentVariables', 'operations', 'pluginRules', 'dataverse'];
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** The members of both maps; `merge` joins a map that both have, and any other member of `over` replaces that of `base`. */
+const overlaid = (base, over, merge) => ({
+  ...base,
+  ...Object.fromEntries(
+    Object.entries(over).map(([key, value]) => [
+      key,
+      isMap(value) && Object.hasOwn(base ?? {}, key) && isMap(base[key]) ? merge(base[key], value, key) : value,
+    ]),
+  ),
+});
+const byName = (base, over) => ({ ...base, ...over });
+
+/**
+ * The `providers` setting `over` on top of `base`. Storage and messaging providers, routes and service endpoints merge by
+ * name, `outbox` and `azureEndpoints` by field: `azureEndpoints: false` switches the endpoints of `base` off. Anything but
+ * a map is returned for the parser to refuse.
+ */
+export function mergeProviders(base, over) {
+  if (!isMap(over)) return over;
+  const messaging = (own, given) =>
+    overlaid(own, given, (entry, value, name) => (name === 'endpoints' ? byName(entry, value) : value));
+  return overlaid(base, over, (own, given, member) => (member === 'messaging' ? messaging : byName)(own, given));
+}
+
+// Settings a profile adds to by name; its other settings replace those of the profile it extends.
+const MERGED_SETTINGS = {
+  environmentVariables: byName,
+  operations: byName,
+  pluginRules: byName,
+  dataverse: byName,
+  providers: mergeProviders,
+};
 
 /** A declared profile as `{ parent, own }`: the profile it names in `extends`, and its other settings. */
 function declaredProfile(profiles, name, label) {
@@ -365,8 +398,8 @@ export function inheritProfile(profiles, name, label, chain = [name]) {
   if (chain.includes(parent)) throw new Error(`${at}.extends forms a cycle: ${[...chain, parent].join(' -> ')}.`);
   const inherited = inheritProfile(profiles, parent, label, [...chain, parent]);
   const merged = { ...inherited, ...own };
-  for (const key of MERGED_SETTINGS)
-    if (isMap(inherited[key]) && isMap(own[key])) merged[key] = { ...inherited[key], ...own[key] };
+  for (const [key, merge] of Object.entries(MERGED_SETTINGS))
+    if (isMap(inherited[key]) && isMap(own[key])) merged[key] = merge(inherited[key], own[key]);
   return merged;
 }
 
@@ -391,6 +424,7 @@ export function startupProfiles(value, label, base, outbound) {
         'operationGroups',
         'pluginRules',
         'dataverse',
+        'providers',
         'companionServices',
         'startupTimeout',
         'preStart',
@@ -408,6 +442,8 @@ export function startupProfiles(value, label, base, outbound) {
       }
       const datasets = profileDatasets(profile.datasets ?? [], at + '.datasets');
       if (profile.dataverse !== undefined) validateDataverse(profile.dataverse, at + '.dataverse');
+      // The values are checked over the site's `providers`, whose names they may use (profileProviders, config-keys.mjs).
+      if (profile.providers != null) map(profile.providers, at + '.providers', PROVIDER_SETTINGS);
       const operations = whenGiven(profile.operations, at + '.operations', operationMap);
       if (profile.operationGroups !== undefined) groupNames(profile.operationGroups, at + '.operationGroups');
       if (profile.pluginRules !== undefined) ruleSwitches(profile.pluginRules, at + '.pluginRules');

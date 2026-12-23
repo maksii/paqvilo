@@ -258,7 +258,7 @@
     "preStart": {
       "description": "Trusted commands (argument lists) that mirage start and dev run first; a failure stops the start.",
       "type": ["array", "null"],
-      "items": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      "items": { "type": "array", "items": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" }, "minItems": 1 }
     },
     "nodeHeapMb": {
       "description": "Heap limit of the runtime's Node process in MB (256 to 1048576).",
@@ -272,20 +272,40 @@
       "items": {
         "type": "object",
         "properties": {
-          "name": { "type": ["string", "null"] },
-          "command": { "type": ["array", "null"], "items": { "type": "string" }, "minItems": 1 },
+          "name": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$" },
+          "command": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" },
+            "minItems": 1
+          },
           "cwd": { "type": ["string", "null"] },
-          "env": { "type": ["object", "null"], "additionalProperties": { "type": "string" } },
-          "passEnv": { "type": ["array", "null"], "items": { "type": "string" } },
+          "env": {
+            "type": ["object", "null"],
+            "additionalProperties": { "type": "string", "pattern": "^[^\\u0000]*$" },
+            "propertyNames": { "pattern": "^[^=\\u0000]+$" }
+          },
+          "passEnv": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string",
+              "pattern": "^(?!(?:[Pp][Aa][Qq][Vv][Ii][Ll][Oo]|[Mm][Ii][Rr][Aa][Gg][Ee]|[Ll][Dd]|[Dd][Yy][Ll][Dd]|[Cc][Oo][Mm][Pp][Ll][Uu][Ss]|[Dd][Oo][Tt][Nn][Ee][Tt]_[Ss][Tt][Aa][Rr][Tt][Uu][Pp]|[Nn][Oo][Dd][Ee])_)(?!(?:[Pp][Oo][Rr][Tt]|__[Pp][Rr][Oo][Tt][Oo]__|[Cc][Oo][Nn][Ss][Tt][Rr][Uu][Cc][Tt][Oo][Rr]|[Pp][Rr][Oo][Tt][Oo][Tt][Yy][Pp][Ee]|[Ee][Nn][Vv]|[Bb][Aa][Ss][Hh]_[Ee][Nn][Vv]|[Pp][Yy][Tt][Hh][Oo][Nn][Pp][Aa][Tt][Hh]|[Rr][Uu][Bb][Yy][Oo][Pp][Tt]|[Pp][Ee][Rr][Ll]5[Oo][Pp][Tt]|[Jj][Aa][Vv][Aa]_[Tt][Oo][Oo][Ll]_[Oo][Pp][Tt][Ii][Oo][Nn][Ss]|[Pp][Aa][Tt][Hh]|[Pp][Aa][Tt][Hh][Ee][Xx][Tt]|[Cc][Oo][Mm][Ss][Pp][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm][Rr][Oo][Oo][Tt])$)[A-Za-z_][A-Za-z0-9_]*$"
+            }
+          },
           "captureStderr": { "type": ["boolean", "null"] },
           "stdin": { "enum": ["ignore", "pipe", null] },
           "outbound": { "enum": ["loopback-only", null] },
-          "logFile": { "anyOf": [{ "type": "boolean" }, { "type": "string" }, { "type": "null" }] },
+          "logFile": {
+            "anyOf": [
+              { "type": "boolean" },
+              { "type": "string", "pattern": "^(?:(?!\\.+[\\\\/])[\\w. -]+[\\\\/])*[\\w. -]+\\.[Ll][Oo][Gg]$" },
+              { "type": "null" }
+            ]
+          },
           "timeoutMs": { "type": ["integer", "null"], "minimum": 1000, "maximum": 300000 },
           "port": { "enum": [0, null] },
-          "readinessPath": { "type": ["string", "null"] },
+          "readinessPath": { "type": ["string", "null"], "pattern": "^/" },
           "readinessUrl": { "type": ["string", "null"] },
-          "rewriteFrom": { "type": ["array", "null"], "items": { "type": "string" } },
+          "rewriteFrom": { "type": ["array", "null"], "items": { "type": "string", "pattern": "^[^?#\\\\]+$" } },
           "pluginOutbound": {
             "type": ["object", "null"],
             "properties": {
@@ -293,7 +313,10 @@
                 "type": ["array", "null"],
                 "items": {
                   "type": "object",
-                  "properties": { "from": { "type": ["string", "null"] }, "to": { "type": ["string", "null"] } },
+                  "properties": {
+                    "from": { "type": ["string", "null"], "pattern": "^[^?#\\\\]+$" },
+                    "to": { "type": ["string", "null"], "pattern": "^[^?#\\\\]+$" }
+                  },
                   "additionalProperties": false,
                   "required": ["from", "to"]
                 }
@@ -302,21 +325,25 @@
             "additionalProperties": false
           },
           "entraAuthority": { "enum": ["local", null] },
-          "clientId": { "type": ["string", "null"] },
+          "clientId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
           "managedIdentity": {
             "anyOf": [
               { "type": "boolean" },
-              { "type": "string", "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$" },
+              { "type": "string", "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" },
               { "type": "null" }
             ]
           },
           "admin": { "type": ["boolean", "null"] },
           "operations": { "$ref": "#/definitions/operations" },
-          "operationGroups": { "type": ["array", "null"], "items": { "type": "string" } },
+          "operationGroups": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" }
+          },
           "pluginRules": { "type": ["object", "null"], "additionalProperties": { "type": "boolean" } },
           "environmentVariables": {
             "type": ["object", "null"],
-            "additionalProperties": { "type": ["string", "number", "boolean"] }
+            "additionalProperties": { "type": ["string", "number", "boolean"] },
+            "propertyNames": { "pattern": "^[A-Za-z][\\w.]*$" }
           }
         },
         "additionalProperties": false,
@@ -326,27 +353,48 @@
     "operations": {
       "description": "Default local modes and flow activation by operation key; a startup profile or an administration choice wins. See mirage/docs/operations.md.",
       "type": ["object", "null"],
-      "additionalProperties": {
-        "type": "object",
-        "properties": {
-          "mode": { "enum": ["placeholder", "mock", "exported", "handler", "disabled", "clr", null] },
-          "activation": { "enum": ["local-enabled", null] },
-          "status": { "type": ["integer", "null"], "minimum": 200, "maximum": 599 },
-          "body": {},
-          "steps": {
-            "type": ["object", "null"],
-            "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "mode": { "enum": ["exported", "mock", "disabled", null] },
-                "status": { "enum": ["Succeeded", "Failed", "Skipped", "TimedOut", null] },
-                "outputs": {}
-              },
-              "additionalProperties": false
-            }
-          }
+      "propertyNames": { "pattern": "^(?:server-logic|cloud-flow|plugin-step):\\S{1,250}$" },
+      "patternProperties": {
+        "^plugin-step:": {
+          "type": "object",
+          "properties": {
+            "mode": { "enum": ["placeholder", "mock", "handler", "disabled", "clr", null] },
+            "status": { "type": ["integer", "null"], "minimum": 200, "maximum": 599 },
+            "body": {}
+          },
+          "additionalProperties": false
         },
-        "additionalProperties": false
+        "^server-logic:": {
+          "type": "object",
+          "properties": {
+            "mode": { "enum": ["placeholder", "mock", "exported", "handler", "disabled", null] },
+            "status": { "type": ["integer", "null"], "minimum": 200, "maximum": 599 },
+            "body": {}
+          },
+          "additionalProperties": false
+        },
+        "^cloud-flow:": {
+          "type": "object",
+          "properties": {
+            "mode": { "enum": ["placeholder", "mock", "exported", "handler", "disabled", null] },
+            "activation": { "enum": ["local-enabled", null] },
+            "steps": {
+              "type": ["object", "null"],
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "mode": { "enum": ["exported", "mock", "disabled", null] },
+                  "status": { "enum": ["Succeeded", "Failed", "Skipped", "TimedOut", null] },
+                  "outputs": {}
+                },
+                "additionalProperties": false
+              }
+            },
+            "status": { "type": ["integer", "null"], "minimum": 200, "maximum": 599 },
+            "body": {}
+          },
+          "additionalProperties": false
+        }
       }
     },
     "operationGroups": {
@@ -359,9 +407,10 @@
           "pluginRules": { "type": ["object", "null"], "additionalProperties": { "type": "boolean" } }
         },
         "additionalProperties": false
-      }
+      },
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" }
     },
-    "preset": { "description": "Startup data preset ID.", "type": ["string", "null"] },
+    "preset": { "description": "Startup data preset ID.", "type": ["string", "null"], "pattern": "^[\\w.-]+$" },
     "presetMode": { "description": "always (default) or bootstrap.", "enum": ["always", "bootstrap", null] },
     "presetConfiguration": { "description": "data-only or apply.", "enum": ["data-only", "apply", null] },
     "confinePortalPages": {
@@ -1351,7 +1400,10 @@
           "type": ["array", "null"],
           "items": {
             "type": "object",
-            "properties": { "from": { "type": ["string", "null"] }, "to": { "type": ["string", "null"] } },
+            "properties": {
+              "from": { "type": ["string", "null"], "pattern": "^[^?#\\\\]+$" },
+              "to": { "type": ["string", "null"], "pattern": "^[^?#\\\\]+$" }
+            },
             "additionalProperties": false,
             "required": ["from", "to"]
           }
@@ -1726,7 +1778,8 @@
     "environmentVariables": {
       "description": "Local environment-variable values by schema name.",
       "type": ["object", "null"],
-      "additionalProperties": { "type": ["string", "number", "boolean"] }
+      "additionalProperties": { "type": ["string", "number", "boolean"] },
+      "propertyNames": { "pattern": "^[A-Za-z][\\w.]*$" }
     },
     "implicitGrant": {
       "description": "Stable implicit grant token signing keys: signingKeys of { privateKeyFile, thumbprint } (PEM RSA files outside the export; a thumbprint applies when CustomCertificates/ImplicitGrantflow names it).",
@@ -1907,8 +1960,8 @@
                 "type": "object",
                 "properties": {
                   "kind": { "enum": ["azurite", null] },
-                  "connectionString": { "type": ["string", "null"], "pattern": "^env:" },
-                  "container": { "type": ["string", "null"] },
+                  "connectionString": { "type": ["string", "null"], "pattern": "^env:[A-Za-z_]\\w*$" },
+                  "container": { "type": ["string", "null"], "pattern": "^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$" },
                   "start": { "enum": ["external", null] },
                   "timeoutMs": { "type": ["integer", "null"], "minimum": 100, "maximum": 600000 }
                 },
@@ -1917,30 +1970,33 @@
               {
                 "type": "object",
                 "properties": {
-                  "kind": { "type": ["string", "null"], "pattern": "^pack:" },
-                  "connectionString": { "type": ["string", "null"], "pattern": "^env:" },
-                  "container": { "type": ["string", "null"] },
+                  "kind": {
+                    "type": ["string", "null"],
+                    "pattern": "^pack:[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
+                  },
+                  "connectionString": { "type": ["string", "null"], "pattern": "^env:[A-Za-z_]\\w*$" },
+                  "container": { "type": ["string", "null"], "pattern": "^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$" },
                   "options": { "type": ["object", "null"] }
                 },
                 "additionalProperties": false
               }
             ]
-          }
+          },
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" }
         },
         "routes": {
           "type": ["object", "null"],
           "properties": {
-            "dataverseFiles": { "type": ["string", "null"] },
-            "annotations": { "type": ["string", "null"] },
-            "portalWebFiles": { "type": ["string", "null"] },
-            "portalCloudAttachments": { "type": ["string", "null"] },
-            "sharepointDocuments": { "type": ["string", "null"] }
+            "dataverseFiles": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+            "annotations": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+            "portalWebFiles": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+            "portalCloudAttachments": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+            "sharepointDocuments": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$" }
           },
           "additionalProperties": false
         },
         "messaging": {
           "type": ["object", "null"],
-          "properties": { "endpoints": { "type": "object", "additionalProperties": { "type": "string" } } },
           "additionalProperties": {
             "anyOf": [
               {
@@ -1973,7 +2029,8 @@
                         "duplicateDetection": { "type": ["boolean", "null"] }
                       },
                       "additionalProperties": false
-                    }
+                    },
+                    "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,259}$" }
                   },
                   "topics": {
                     "type": ["object", "null"],
@@ -2015,11 +2072,13 @@
                               }
                             },
                             "additionalProperties": false
-                          }
+                          },
+                          "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,259}$" }
                         }
                       },
                       "additionalProperties": false
-                    }
+                    },
+                    "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,259}$" }
                   }
                 },
                 "additionalProperties": false
@@ -2028,7 +2087,7 @@
                 "type": "object",
                 "properties": {
                   "kind": { "enum": ["servicebus-emulator", null] },
-                  "connectionString": { "type": ["string", "null"], "pattern": "^env:" },
+                  "connectionString": { "type": ["string", "null"], "pattern": "^env:[A-Za-z_]\\w*$" },
                   "amqpPort": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 }
                 },
                 "additionalProperties": false
@@ -2036,7 +2095,7 @@
               {
                 "type": "object",
                 "properties": {
-                  "kind": { "type": ["string", "null"], "pattern": "^pack:" },
+                  "kind": { "type": ["string", "null"], "pattern": "^pack:[A-Za-z0-9@._-]+/[A-Za-z0-9._-]+$" },
                   "retry": {
                     "type": ["object", "null"],
                     "properties": {
@@ -2050,17 +2109,33 @@
                     },
                     "additionalProperties": false
                   },
-                  "connectionString": { "type": ["string", "null"], "pattern": "^env:" }
+                  "connectionString": { "type": ["string", "null"], "pattern": "^env:[A-Za-z_]\\w*$" }
                 },
                 "additionalProperties": false
               }
             ]
+          },
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "properties": {
+            "endpoints": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,63}/[A-Za-z0-9][A-Za-z0-9._~-]{0,259}(?:/[A-Za-z0-9._~-]{1,260}){0,2}$"
+              }
+            }
           }
         },
         "outbox": {
           "type": ["object", "null"],
           "properties": {
-            "kind": { "anyOf": [{ "enum": ["local"] }, { "type": "string", "pattern": "^pack:" }, { "type": "null" }] },
+            "kind": {
+              "anyOf": [
+                { "enum": ["local"] },
+                { "type": "string", "pattern": "^pack:[a-z0-9][a-z0-9._-]*$" },
+                { "type": "null" }
+              ]
+            },
             "retention": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000000 }
           },
           "additionalProperties": false
@@ -2078,8 +2153,8 @@
                     {
                       "type": "object",
                       "properties": {
-                        "account": { "type": ["string", "null"] },
-                        "provider": { "type": ["string", "null"] },
+                        "account": { "type": ["string", "null"], "pattern": "^[a-z0-9]{3,24}$" },
+                        "provider": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$" },
                         "blobPort": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 },
                         "queuePort": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 },
                         "tablePort": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 }
@@ -2156,7 +2231,11 @@
           "devServer": {
             "type": ["object", "null"],
             "properties": {
-              "command": { "type": ["array", "null"], "items": { "type": "string" }, "minItems": 1 },
+              "command": {
+                "type": ["array", "null"],
+                "items": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" },
+                "minItems": 1
+              },
               "cwd": { "type": ["string", "null"] },
               "env": { "type": ["object", "null"], "additionalProperties": { "type": "string" } },
               "timeoutMs": { "type": ["integer", "null"], "minimum": 1000, "maximum": 300000 }

@@ -188,10 +188,28 @@ profiles:
 ```
 
 `api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
-`environmentVariables`, `operations`, `pluginRules` and `dataverse` merge by name. A profile extends one profile, which can extend
-another. The parent may stand in `defaults.mirage`, in the organization, in the site or in `paqvilo.config.local.yml`.
-An unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
+`environmentVariables`, `operations`, `pluginRules`, `dataverse` and `providers` merge by name. A profile extends one
+profile, which can extend another. The parent may stand in `defaults.mirage`, in the organization, in the site or in
+`paqvilo.config.local.yml`. An unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
 in catalogue and project files. They copy the anchor's settings and merge nothing by name.
+
+A profile sets `providers` for the services that only it needs. This site opens the
+[Azure SDK endpoints](azure-sdk-endpoints.md) for one team and leaves them off for the other:
+
+```yaml
+profiles:
+  pages: {}
+  functions:
+    providers:
+      azureEndpoints: true
+      messaging:
+        local: { kind: local-queue, queues: { orders: {} } }
+```
+
+The settings merge over the site's `providers`. A storage or messaging provider, a route or an entry of
+`messaging.endpoints` replaces the site's entry of the same name. `outbox` and `azureEndpoints` merge by field, so
+`azureEndpoints: { serviceBus: false }` closes one endpoint of the site and `azureEndpoints: false` closes them all. The
+sites of a [shared organization](toolkit-integration.md#shared-organizations) must not set the same provider differently.
 
 Profiles and companion services can share operation modes and rule switches through
 [operation groups](operations.md#operation-groups). Modes that every start needs belong in

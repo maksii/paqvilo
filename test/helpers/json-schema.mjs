@@ -21,7 +21,15 @@ const CHECKS = {
   maxItems: list((length, limit) => length <= limit),
   required: (keys, value) => !isMap(value) || keys.every((key) => Object.hasOwn(value, key)),
 };
-const NESTED = new Set(['$ref', 'anyOf', 'properties', 'additionalProperties', 'items']);
+const NESTED = new Set([
+  '$ref',
+  'anyOf',
+  'properties',
+  'patternProperties',
+  'propertyNames',
+  'additionalProperties',
+  'items',
+]);
 const nothing = () => {};
 
 /**
@@ -55,13 +63,18 @@ export function schemaErrors(document, shape, value, { visit = nothing, follow =
     const match = results.findIndex((errors) => !errors.length);
     return match < 0 ? results.flat() : inspect(shapes[match], item, place, report);
   };
-  const members = ({ properties = {}, additionalProperties = {} }, item, at, report) =>
-    Object.entries(item).flatMap(([key, entry]) => {
+  const members = (current, item, at, report) => {
+    const { properties = {}, patternProperties = {}, propertyNames = {}, additionalProperties = {} } = current;
+    return Object.entries(item).flatMap(([key, entry]) => {
+      // No mapping of the schemas has two patterns, or a name and a pattern, that match one key.
+      const matching = Object.keys(patternProperties).find((source) => new RegExp(source, 'u').test(key));
       const known = Object.hasOwn(properties, key);
-      if (!known && additionalProperties === false) return [`${at}.${key}: unknown key`];
-      if (entry === undefined) return [];
-      const next = known ? properties[key] : additionalProperties;
+      if (!known && !matching && additionalProperties === false) return [`${at}.${key}: unknown key`];
+      const name = inspect(propertyNames, key, { at: `${at}.${key}: key` }, nothing);
+      if (name.length || entry === undefined) return name;
+      const next = known ? properties[key] : (patternProperties[matching] ?? additionalProperties);
       return inspect(next, entry, { parent: item, key, at: `${at}.${key}` }, report);
     });
+  };
   return inspect(shape, value, { parent: null, key: null, at: '' }, visit);
 }

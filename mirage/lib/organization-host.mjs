@@ -64,6 +64,7 @@ import {
 import { messagingTopology } from './messaging-topology.mjs';
 import { createAzuriteStorage } from './storage-azurite.mjs';
 import { azureEndpointSettings } from './azure-endpoint-settings.mjs';
+import { clearBlobs } from './azure-blob-store.mjs';
 import { createAzureEndpoints } from './azure-endpoints.mjs';
 import { createServiceBusBroker } from './service-bus-broker.mjs';
 import { createOutbox, OUTBOX_TABLE } from './outbox.mjs';
@@ -388,6 +389,16 @@ function buildProviders(
     storage,
     messaging,
     azureEndpoints,
+    /** Removes the blobs of these accounts in a data reset. An earlier start may have stored them with the endpoints on. */
+    async resetBlobs(accounts) {
+      if (endpointConfig?.storage) return azureEndpoints.reset(accounts);
+      const providerOf = storageProviderOf(instances, () => store?.counters ?? null);
+      const local = Object.entries(storageConfig.storage).filter(([, { kind }]) => kind === 'local-disk');
+      await clearBlobs(
+        local.map(([id]) => providerOf(id)),
+        accounts,
+      );
+    },
     outbox,
     connectors,
     // The secret spans go to the host's trace store (store.traces is set once the host composes, so read per call).

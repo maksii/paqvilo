@@ -217,10 +217,11 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
 | `portalId`                     | The portal of a project with several, as `--portal`. Default: the project's `defaultPortal`. One call starts one portal. |
 
 - A profile applies its preset, datasets, deployment profile, environment variables, operation modes, plug-in rules,
-  Dataverse settings and companion services. `close()` stops the companion services and restores what they changed. An
-  unknown ID fails with the IDs of the site.
+  Dataverse settings, `providers` and companion services. `close()` stops the companion services and restores what they
+  changed. An unknown ID fails with the IDs of the site.
 - Use `profile` to start with a profile. `startupProfile` takes a profile that is already resolved, for a launcher that
-  passes the rest itself: it applies neither the preset nor the Dataverse settings of the profile.
+  passes the rest itself: it applies neither the preset nor the Dataverse settings of the profile. Its `providers` do
+  apply, over the `providers` option. Beside `profile`, a `providers` option replaces those of the site and the profile.
 - An option that would have no effect is refused with a `TypeError` that names what is missing: `env`, `sourceProfile`
   and `profile` need `config` and `site`, `repo` needs `config`, and `portalId` needs `projectFile`. A site without a
   portal takes no `env`.

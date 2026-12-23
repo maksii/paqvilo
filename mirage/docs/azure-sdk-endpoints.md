@@ -24,6 +24,9 @@ defaults:
                 audit: {}
 ```
 
+To open the endpoints for some starts only, set `providers` in a
+[startup profile](data-packs.md#startup-profiles). A profile can also switch them off with `azureEndpoints: false`.
+
 A standalone project uses `providers` at its root. Both Power Pages and standalone runtimes support the setting. Portals
 that share an organization share one set of endpoints.
 
@@ -74,6 +77,10 @@ await bus.CreateSender("events").SendMessageAsync(new ServiceBusMessage("paid") 
 Blob bytes live in the storage provider. Queue messages, table rows, Service Bus messages, container properties and
 index tags live in the runtime state. With a state file everything survives a restart. **Reset** clears all of it and
 keeps the keys. A runtime without a state file keeps data and keys in memory.
+
+A start with the endpoints off, for example with another startup profile, keeps the data for the next start that opens
+them. A reset during such a start clears the data too, except blobs in a storage provider that is not on local disk or
+that this start does not declare.
 
 As in Azure, these services take no part in a Dataverse transaction. A write commits and is saved at once, also while a
 synchronous plug-in step waits for the program that writes. It stays when the step fails later, and requests see only

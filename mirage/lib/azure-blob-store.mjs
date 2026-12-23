@@ -29,6 +29,13 @@ async function deleteAll(provider, items) {
   if (provider.deleteMany) await provider.deleteMany(items.map(({ key }) => ({ key })));
   else for (const { key } of items) await provider.delete(key);
 }
+/** The accounts with containers in `state`, whatever endpoints the runtime has now. */
+export const blobAccountsOf = (state) =>
+  new Set(Object.keys(state.simulator?.azureBlobs ?? {}).map((id) => id.slice(0, id.indexOf('/'))));
+/** Deletes the bytes of every blob of these accounts. */
+export async function clearBlobs(providers, accounts) {
+  for (const provider of providers) for (const account of accounts) await sweep(account, '', provider);
+}
 async function sweep(account, below, provider) {
   for (const root of [blobContainerKey(account, ''), `${BLOCKS}${account}/`])
     await deleteAll(provider, await objects(provider, root + below));
@@ -326,11 +333,10 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
     stagedBlocks,
     commit,
     /** Deletes the bytes of every blob of these accounts; the state sections are the reset's own. */
-    async clear(accounts) {
-      const providers = new Set(
-        [defaultStorage, ...bindings.map(({ storage }) => storage)].map((id) => providerOf(id)),
-      );
-      for (const provider of providers) for (const account of accounts) await sweep(account, '', provider);
-    },
+    clear: (accounts) =>
+      clearBlobs(
+        new Set([defaultStorage, ...bindings.map(({ storage }) => storage)].map((id) => providerOf(id))),
+        accounts,
+      ),
   };
 }

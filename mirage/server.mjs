@@ -50,6 +50,7 @@ import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
 import { operationLayers, profileField } from './lib/operation-defaults.mjs';
 import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
 import { nameChoices, personaChoices } from './lib/close-matches.mjs';
+import { blobAccountsOf } from './lib/azure-blob-store.mjs';
 import { companionOptions } from './lib/companion-options.mjs';
 import { assertKnownNames } from './lib/known-names.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
@@ -410,7 +411,7 @@ import { createMessagingRoutes, routes as MESSAGING_ROUTES } from './lib/sim-mes
 import { createFlowRoutes, routes as FLOW_ROUTES } from './lib/sim-flow-routes.mjs';
 import { createTraceChannel, createTraceRoutes, routes as TRACE_ROUTES } from './lib/sim-trace-routes.mjs';
 import { logPage, resolveRenderSources, writeActivityBundle } from './lib/sim-activity.mjs';
-import { LOG_RETAIN_DEFAULT } from './lib/config-keys.mjs';
+import { LOG_RETAIN_DEFAULT, withProfileProviders } from './lib/config-keys.mjs';
 import { recordHttpError, redactPayload, statusFromHttp, TRACE_HOSTS } from './lib/trace-store.mjs';
 import { browserProbe, setTraceHeaders, sseClients, traceSessionKey } from './lib/trace-hosts.mjs';
 import { buildSourceGraph } from './lib/source-graph.mjs';
@@ -1279,7 +1280,7 @@ async function startConfigured(call, options) {
     ? await (await import('./lib/configured-runtime.mjs')).expandConfiguredOptions(call, options)
     : options;
   requireRuntimeSources(call, resolved);
-  return atOwnOrigin(companionOptions(resolved), startSimulator);
+  return atOwnOrigin(companionOptions(withProfileProviders(resolved)), startSimulator);
 }
 
 async function startSimulator(options) {
@@ -7299,11 +7300,12 @@ async function startSimulator(options) {
     }
     if (relative === '/reset' && method === 'POST')
       return change(async () => {
+        const blobAccounts = blobAccountsOf(store.state);
         await resetState();
         localCaptcha?.clear();
         localAccounts.clear();
         await organization?.expireChanges();
-        await organizationHost.providers.azureEndpoints?.reset();
+        await organizationHost.providers.resetBlobs(blobAccounts);
         void stateResponse(req, res, stateReceipt());
       });
     if (relative === '/reload' && method === 'POST') {

@@ -1001,7 +1001,7 @@ const HELP = {
   },
   'setup.providers.azureEndpoints': {
     intro:
-      'azureEndpoints: true opens loopback Blob, Queue, Table and Service Bus endpoints for Azure SDK clients; the keys are generated locally and never shown.',
+      'azureEndpoints: true opens loopback Blob, Queue, Table and Service Bus endpoints for Azure SDK clients; the keys are generated locally and never shown. A startup profile can set it for its own starts.',
     doc: 'mirage/docs/azure-sdk-endpoints.md',
   },
   'setup.providers.connections': {

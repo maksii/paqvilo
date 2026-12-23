@@ -23,6 +23,11 @@ const choice = (...values) => ({ enum: values });
 const either = (...shapes) => ({ anyOf: shapes });
 const list = (items, limits = {}) => ({ type: 'array', items, ...limits });
 const map = (additionalProperties) => ({ type: 'object', additionalProperties });
+/** A mapping whose keys match the pattern of `name`. */
+const named = (name, additionalProperties) => ({
+  ...map(additionalProperties),
+  propertyNames: { pattern: name.pattern },
+});
 const ref = (name) => ({ $ref: `#/definitions/${name}` });
 const described = (description, shape) => ({ description, ...shape });
 
@@ -73,8 +78,26 @@ const COMPAT_ADAPTERS = [
 
 const port = integer(0, 65535);
 const guid = pattern(String.raw`^\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}?$`);
-const environmentReference = pattern('^env:');
-const command = list(text, { minItems: 1 });
+const plainGuid = pattern('^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$');
+const environmentReference = pattern(String.raw`^env:[A-Za-z_]\w*$`);
+const command = list(pattern(String.raw`^[^\u0000\r\n]*$`), { minItems: 1 });
+const environment = named(pattern(String.raw`^[^=\u0000]+$`), pattern(String.raw`^[^\u0000]*$`));
+
+// The names of profiles, presets, personas and groups, and of the providers of `providers`.
+const id = pattern('^[A-Za-z0-9][A-Za-z0-9._-]*$');
+const providerId = pattern('^[a-z][a-z0-9-]{0,63}$');
+const definitionValues = named(pattern(String.raw`^[A-Za-z][\w.]*$`), scalar);
+// The names that `passEnv` refuses (mirage/lib/startup-profiles.mjs), in any letter case.
+const RESERVED_PREFIXES = ['PAQVILO', 'MIRAGE', 'LD', 'DYLD', 'COMPLUS', 'DOTNET_STARTUP', 'NODE'];
+// prettier-ignore
+const RESERVED_VARIABLES = [
+  'PORT', '__proto__', 'constructor', 'prototype', 'ENV', 'BASH_ENV', 'PYTHONPATH', 'RUBYOPT', 'PERL5OPT',
+  'JAVA_TOOL_OPTIONS', 'PATH', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT',
+];
+const anyCaseOf = (names) => `(?:${names.join('|').replace(/[a-z]/gi, anyCaseLetter)})`;
+const passedVariable = pattern(
+  `^(?!${anyCaseOf(RESERVED_PREFIXES)}_)(?!${anyCaseOf(RESERVED_VARIABLES)}$)[A-Za-z_][A-Za-z0-9_]*$`,
+);
 
 // Folders, files and commands.
 const pluginFolder = either(text, closed({ sourceRoot: text }, ['sourceRoot']));
@@ -82,65 +105,76 @@ const pluginFolders = either(pluginFolder, list(pluginFolder, { minItems: 1 }));
 const profileFile = either(text, closed({ source: text }, ['source']), closed({ sourceRoot: text }, ['sourceRoot']));
 const profileSections = ['pages', 'environmentVariables', 'connectionReferences'];
 
-const rewrites = list(closed({ from: text, to: text }, ['from', 'to']));
+// No query, fragment or backslash.
+const urlPrefix = pattern(String.raw`^[^?#\\]+$`);
+const rewrites = list(closed({ from: urlPrefix, to: urlPrefix }, ['from', 'to']));
 const localHead = closed(same(['stylesheets', 'scripts'], list(text)));
 
-const operationMap = map(
-  closed({
-    mode: choice('placeholder', 'mock', 'exported', 'handler', 'disabled', 'clr'),
-    activation: choice('local-enabled'),
-    status: integer(200, 599),
-    body: anything,
-    steps: map(
-      closed({
-        mode: choice('exported', 'mock', 'disabled'),
-        status: choice('Succeeded', 'Failed', 'Skipped', 'TimedOut'),
-        outputs: anything,
-      }),
-    ),
-  }),
-);
+// The kind of an operation decides its modes, and only a cloud flow has an activation and steps.
+const operation = (modes, settings = {}) =>
+  closed({ mode: choice(...modes), ...settings, status: integer(200, 599), body: anything });
+const EXPORTED_MODES = ['placeholder', 'mock', 'exported', 'handler', 'disabled'];
+const operationMap = {
+  type: 'object',
+  propertyNames: { pattern: String.raw`^(?:server-logic|cloud-flow|plugin-step):\S{1,250}$` },
+  patternProperties: {
+    '^plugin-step:': operation(['placeholder', 'mock', 'handler', 'disabled', 'clr']),
+    '^server-logic:': operation(EXPORTED_MODES),
+    '^cloud-flow:': operation(EXPORTED_MODES, {
+      activation: choice('local-enabled'),
+      steps: map(
+        closed({
+          mode: choice('exported', 'mock', 'disabled'),
+          status: choice('Succeeded', 'Failed', 'Skipped', 'TimedOut'),
+          outputs: anything,
+        }),
+      ),
+    }),
+  },
+};
+// A relative path whose parts are plain names; only the last one ends in .log.
+const logFile = pattern(String.raw`^(?:(?!\.+[\\/])[\w. -]+[\\/])*[\w. -]+\.[Ll][Oo][Gg]$`);
 
 const companionService = closed(
   {
-    name: text,
+    name: pattern('^[A-Za-z0-9][A-Za-z0-9-]{0,63}$'),
     command,
     cwd: text,
-    env: map(text),
-    passEnv: list(text),
+    env: environment,
+    passEnv: list(passedVariable),
     captureStderr: flag,
     stdin: choice('ignore', 'pipe'),
     outbound: choice('loopback-only'),
-    logFile: either(flag, text),
+    logFile: either(flag, logFile),
     timeoutMs: integer(1000, 300_000),
     port: choice(0),
-    readinessPath: text,
+    readinessPath: pattern('^/'),
     readinessUrl: text,
-    rewriteFrom: list(text),
+    rewriteFrom: list(urlPrefix),
     pluginOutbound: closed({ rewrites }),
     entraAuthority: choice('local'),
-    clientId: text,
-    managedIdentity: either(flag, guid),
+    clientId: id,
+    managedIdentity: either(flag, plainGuid),
     admin: flag,
     operations: ref('operations'),
-    operationGroups: list(text),
+    operationGroups: list(id),
     pluginRules: map(flag),
-    environmentVariables: map(scalar),
+    environmentVariables: definitionValues,
   },
   ['name', 'command'],
 );
 
 const startupProfile = closed({
-  extends: text,
-  preset: text,
+  extends: id,
+  preset: id,
   datasets: list(
     either(
-      text,
+      id,
       closed(
         {
-          id: text,
-          pack: text,
-          profile: text,
+          id,
+          pack: id,
+          profile: id,
           seed: { type: ['integer', 'string'] },
           counts: map(integer(0)),
           patchRows: flag,
@@ -151,15 +185,16 @@ const startupProfile = closed({
       ),
     ),
   ),
-  defaultPersona: text,
-  startPath: text,
-  personaGroups: list(text),
-  deploymentProfile: text,
-  environmentVariables: map(scalar),
+  defaultPersona: id,
+  startPath: pattern(String.raw`^/(?!/)[^\\\u0000-\u001f\u007f]*$`),
+  personaGroups: list(id),
+  deploymentProfile: id,
+  environmentVariables: definitionValues,
   operations: ref('operations'),
-  operationGroups: list(text),
+  operationGroups: list(id),
   pluginRules: map(flag),
   dataverse: closed({ enabled: flag, port }),
+  providers: ref('providers'),
   companionServices: ref('companionServices'),
   startupTimeout: ref('startupTimeout'),
   preStart: ref('preStart'),
@@ -285,6 +320,11 @@ const receivePolicy = {
   deadLetterOnExpiration: flag,
   requiresSession: flag,
 };
+// A queue, a topic or a subscription, and what a service endpoint maps to: <provider>/<entity path>.
+const entityName = pattern('^[A-Za-z0-9][A-Za-z0-9._~-]{0,259}$');
+const endpointTarget = pattern(
+  '^[a-z][a-z0-9-]{0,63}/[A-Za-z0-9][A-Za-z0-9._~-]{0,259}(?:/[A-Za-z0-9._~-]{1,260}){0,2}$',
+);
 const messageFilter = closed({
   ...same(
     ['to', 'label', 'correlationId', 'messageId', 'replyTo', 'contentType', 'sessionId', 'replyToSessionId'],
@@ -294,7 +334,8 @@ const messageFilter = closed({
 });
 const topic = closed({
   duplicateDetection: flag,
-  subscriptions: map(
+  subscriptions: named(
+    entityName,
     nullable(closed({ ...receivePolicy, filters: list(messageFilter, { minItems: 1, maxItems: 100 }) })),
   ),
 });
@@ -303,29 +344,34 @@ const messagingProvider = either(
     kind: choice('local-queue'),
     retry,
     lockDurationMs,
-    queues: map(nullable(closed({ ...receivePolicy, duplicateDetection: flag }))),
-    topics: map(nullable(topic)),
+    queues: named(entityName, nullable(closed({ ...receivePolicy, duplicateDetection: flag }))),
+    topics: named(entityName, nullable(topic)),
   }),
   closed({
     kind: choice('servicebus-emulator'),
     connectionString: environmentReference,
     amqpPort: integer(1, 65535),
   }),
-  closed({ kind: pattern('^pack:'), retry, connectionString: environmentReference }),
+  closed({
+    kind: pattern('^pack:[A-Za-z0-9@._-]+/[A-Za-z0-9._-]+$'),
+    retry,
+    connectionString: environmentReference,
+  }),
 );
+const container = pattern('^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$');
 const storageProvider = either(
   closed({ kind: choice('local-disk'), root: text }),
   closed({
     kind: choice('azurite'),
     connectionString: environmentReference,
-    container: text,
+    container,
     start: choice('external'),
     timeoutMs: integer(100, 600_000),
   }),
   closed({
-    kind: pattern('^pack:'),
+    kind: pattern('^pack:[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'),
     connectionString: environmentReference,
-    container: text,
+    container,
     options: { type: 'object' },
   }),
 );
@@ -463,10 +509,10 @@ export const SETTING_SHAPES = {
   preStart: list(command),
   nodeHeapMb: integer(256, 1_048_576),
   companionServices: list(companionService),
-  profiles: map(startupProfile),
+  profiles: named(id, startupProfile),
   operations: operationMap,
-  operationGroups: map(closed({ operations: ref('operations'), pluginRules: map(flag) })),
-  preset: text,
+  operationGroups: named(id, closed({ operations: ref('operations'), pluginRules: map(flag) })),
+  preset: pattern(String.raw`^[\w.-]+$`),
   presetMode: choice('always', 'bootstrap'),
   presetConfiguration: choice('data-only', 'apply'),
   confinePortalPages: flag,
@@ -540,7 +586,7 @@ export const SETTING_SHAPES = {
       maxItems: 32,
     }),
   }),
-  environmentVariables: map(scalar),
+  environmentVariables: definitionValues,
   implicitGrant: closed({
     signingKeys: list(closed({ privateKeyFile: text, thumbprint: text }, ['privateKeyFile']), { minItems: 1 }),
   }),
@@ -548,17 +594,26 @@ export const SETTING_SHAPES = {
   secrets: map(secret),
   localServices: map(localService),
   providers: closed({
-    storage: map(storageProvider),
-    routes: closed(same(STORAGE_ROUTES, text)),
-    messaging: { type: 'object', properties: { endpoints: map(text) }, additionalProperties: messagingProvider },
-    outbox: closed({ kind: either(choice('local'), pattern('^pack:')), retention: integer(1, 1_000_000) }),
+    storage: named(providerId, storageProvider),
+    routes: closed(same(STORAGE_ROUTES, providerId)),
+    messaging: { ...named(providerId, messagingProvider), properties: { endpoints: map(endpointTarget) } },
+    outbox: closed({
+      kind: either(choice('local'), pattern('^pack:[a-z0-9][a-z0-9._-]*$')),
+      retention: integer(1, 1_000_000),
+    }),
     azureEndpoints: either(
       flag,
       closed({
         key: choice('generated', 'development'),
         storage: either(
           flag,
-          closed({ account: text, provider: text, blobPort: port, queuePort: port, tablePort: port }),
+          closed({
+            account: pattern('^[a-z0-9]{3,24}$'),
+            provider: providerId,
+            blobPort: port,
+            queuePort: port,
+            tablePort: port,
+          }),
         ),
         serviceBus: either(flag, closed({ port })),
       }),

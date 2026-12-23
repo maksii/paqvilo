@@ -651,7 +651,9 @@ async function describeConfiguration({
   return { description, sources, packs, portal, observedSettings, presets };
 }
 
-async function composePreflight(options) {
+async function composePreflight(given) {
+  const { withProfileProviders } = await import('./config-keys.mjs');
+  const options = withProfileProviders(given);
   const {
     solutionRoots = [],
     sourceDir = null,

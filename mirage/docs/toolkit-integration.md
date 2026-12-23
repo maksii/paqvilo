@@ -96,7 +96,7 @@ With `--profile billing`, each sibling that declares [the same startup profile](
 uses its own datasets, companions, persona and start path. Other siblings keep their defaults. The selected site
 loads first, then the remaining sites in catalogue order. The selected launch supplies **one base preset** for
 the organization. Profiles that specify a base must agree on it. An explicit `--preset` overrides that common base.
-Profiles can supply environment variables, operation defaults and Dataverse listener settings for the whole
+Profiles can supply environment variables, operation defaults, `providers` and Dataverse listener settings for the whole
 organization. Conflicting requests fail before startup. Explicit Dataverse CLI flags take precedence.
 
 Each site commits its dataset batch together. A failed generator leaves that site's batch unapplied and

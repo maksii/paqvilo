@@ -43,7 +43,7 @@ import {
 } from './browser-settings.mjs';
 import { deepMerge } from '../mirage/lib/merge-settings.mjs';
 export { deepMerge } from '../mirage/lib/merge-settings.mjs';
-import { resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
+import { checkProfileProviders, resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
 import { isLoopbackUrl } from '../mirage/lib/loopback-url.mjs';
 import { checkProfileParents, inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
@@ -569,9 +569,12 @@ export function catalogueRoot(base, local = {}, settings = {}) {
   );
   root = deepMerge(root, { sites: sitesFromEnv(settings, Object.keys(root.sites ?? {})) });
   validateCatalogue(root);
-  for (const [name, raw] of Object.entries(root.sites ?? {}))
-    if (isPlainObject(raw))
-      checkProfileParents(mergedCatalogueSite(name, raw, root).mirage?.profiles, `sites.${name}.mirage.profiles`);
+  for (const [name, raw] of Object.entries(root.sites ?? {})) {
+    if (!isPlainObject(raw)) continue;
+    const { mirage } = mergedCatalogueSite(name, raw, root);
+    checkProfileParents(mirage?.profiles, `sites.${name}.mirage.profiles`);
+    checkProfileProviders(mirage, `sites.${name}.mirage`);
+  }
   return root;
 }
 
