@@ -157,6 +157,64 @@ const DATE_COLUMNS = [
 const PATHS = Array.from({ length: 30 }, (_, index) => index + 1);
 const pathNumber = (n) => String(n).padStart(2, '0');
 const pathColumn = (n) => `ctso_c${pathNumber(n)}`;
+// The tables that belong to an item (list-j-joins): how the visitor reaches each, as the lookup its permission follows.
+const OF_ITEM = {
+  case: { ctso_visitor: 'contact' },
+  acct: { ctso_account: 'account' },
+  astep: { ctso_acct: 'ctso_upjacct' },
+  mixed: { ctso_visitor: 'contact', ctso_account: 'account' },
+  none: {},
+  noread: {},
+  part: {},
+};
+// Those a ref row points at.
+const OF_REF = ['case', 'acct', 'astep', 'mixed', 'none', 'noread'];
+const upj = (name) => `ctso_upj${name}`;
+const itemTables = () => {
+  const joined = (name, set, lookups, relationships = {}) =>
+    table(name, set, Object.fromEntries(Object.entries(lookups).map(([column, target]) => [column, lookup(target)])), {
+      ...Object.assign({}, ...Object.entries(lookups).map(([column, target]) => one(column, target))),
+      ...relationships,
+    });
+  const childrenOf = (name) => ({
+    [`ctso_item_ctso_upjitem_${upj(name)}`]: { entity: upj(name), from: 'ctso_upjitemid', to: 'ctso_item', many: true },
+  });
+  const cases = {
+    entity: 'ctso_upjcase',
+    from: 'ctso_upjitemid',
+    to: 'ctso_upjcaseid',
+    many: true,
+    intersect: { entity: 'ctso_upjitem_case', from: 'ctso_upjitemid', to: 'ctso_upjcaseid' },
+  };
+  return {
+    ctso_upjitem: joined(
+      'ctso_upjitem',
+      'ctso_upjitems',
+      {},
+      {
+        ...Object.assign({}, ...Object.keys(OF_ITEM).map(childrenOf)),
+        ctso_upjitem_case: cases,
+      },
+    ),
+    ...Object.fromEntries(
+      Object.entries(OF_ITEM).map(([name, lookups]) => [
+        upj(name),
+        joined(upj(name), `${upj(name)}s`, { ctso_item: 'ctso_upjitem', ...lookups }),
+      ]),
+    ),
+    ctso_upjref: joined(
+      'ctso_upjref',
+      'ctso_upjrefs',
+      Object.fromEntries(OF_REF.map((name) => [`ctso_r${name}`, upj(name)])),
+    ),
+    ctso_upjitem_case: {
+      logicalName: 'ctso_upjitem_case',
+      entitySet: 'ctso_upjitem_caseset',
+      idColumn: 'ctso_upjitem_caseid',
+      fields: { ctso_upjitemid: lookup('ctso_upjitem'), ctso_upjcaseid: lookup('ctso_upjcase') },
+    },
+  };
+};
 
 const mappings = () => ({
   contact: {
@@ -410,6 +468,7 @@ const mappings = () => ({
     },
     { ...one('ctso_row', 'ctso_upjrow'), ...one('ctso_visitor', 'contact') },
   ),
+  ...itemTables(),
   // The tables of the permission path recording (list-j-paths): parents with thirty lookups to a contact, and children
   // read through them.
   ctso_upwparent: table(
@@ -734,6 +793,71 @@ const hiddenOrderRows = () => ({
   ),
 });
 
+// The rows of the item recording, for a visitor who belongs to an account. The first item has two children of the visitor
+// and one of somebody else, the second only one of somebody else, the third one of the visitor and the fourth none; a
+// sixth child has no item. A mixed child is the visitor's by the contact, the account or both.
+const ITEM_CHILDREN = [
+  [1, true],
+  [1, true],
+  [1, false],
+  [2, false],
+  [3, true],
+  [null, true],
+];
+const ITEM_BASE = { case: 2710, acct: 2720, astep: 2730, mixed: 2750, none: 2760, noread: 2770, part: 2780 };
+const itemRows = () => {
+  const contact = (own) => (own ? ref(9001, 'contact', 'Invented visitor') : ref(9004, 'contact', 'Another visitor'));
+  const account = (own) => (own ? ref(9101, 'account', 'Invented account') : ref(9102, 'account', 'Another account'));
+  const reach = {
+    case: (own) => ({ ctso_visitor: contact(own) }),
+    acct: (own) => ({ ctso_account: account(own) }),
+    astep: (own) => ({ ctso_acct: ref(ITEM_BASE.acct + (own ? 1 : 3), 'ctso_upjacct', own ? 'X1' : 'X3') }),
+    mixed: (own, n) => ({ ctso_visitor: contact(own && n !== 2), ctso_account: account(own && n !== 1) }),
+  };
+  const children = (name) =>
+    ITEM_CHILDREN.map(([item, own], index) =>
+      row(upj(name), ITEM_BASE[name] + index + 1, {
+        ctso_name: `X${index + 1}`,
+        ctso_item: item && ref(2600 + item, 'ctso_upjitem', `I${item}`),
+        ...reach[name]?.(own, index + 1),
+      }),
+    );
+  const pointed = (child) =>
+    Object.fromEntries(
+      OF_REF.map((name) => [`ctso_r${name}`, child && ref(ITEM_BASE[name] + child, upj(name), `X${child}`)]),
+    );
+  return {
+    contact: [
+      {
+        contactid: UPSTREAM_CONTACT,
+        fullname: 'Invented visitor',
+        statecode: 0,
+        ...VISITOR_TEXT,
+        parentcustomerid: account(true),
+      },
+      { contactid: upstreamId(9004), fullname: 'Another visitor', statecode: 0 },
+    ],
+    account: [true, false].map((own) => ({ accountid: account(own).id, name: account(own).name, statecode: 0 })),
+    ctso_upjitem: [1, 2, 3, 4].map((n) => row('ctso_upjitem', 2600 + n, { ctso_name: `I${n}` })),
+    ...Object.fromEntries(Object.keys(OF_ITEM).map((name) => [upj(name), children(name)])),
+    ctso_upjitem_case: ITEM_CHILDREN.flatMap(([item], index) =>
+      item
+        ? [
+            {
+              ctso_upjitem_caseid: upstreamId(2701 + index),
+              ctso_upjitemid: upstreamId(2600 + item),
+              ctso_upjcaseid: upstreamId(ITEM_BASE.case + index + 1),
+            },
+          ]
+        : [],
+    ),
+    // One points at the visitor's children, one at somebody else's, one at none.
+    ctso_upjref: [1, 3, null].map((child, index) =>
+      row('ctso_upjref', 2790 + index, { ctso_name: `F${index + 1}`, ...pointed(child) }),
+    ),
+  };
+};
+
 const READ = ['read'],
   EDIT = ['read', 'update', 'create', 'append', 'appendTo'];
 const permission = (n, entity, operations, extra = { scope: 'global' }) => ({
@@ -767,6 +891,23 @@ const paths = (count, teams) => () => [
   ]),
   ...(teams ? [permission(2499, 'ctso_upwteam', READ)] : []),
 ];
+// Items, their parts and the refs are for every visitor; no permission names ctso_upjnone.
+const itemPermissions = () => [
+  ...FAMILY.global(),
+  permission(2811, 'ctso_upjitem', READ),
+  permission(2812, 'ctso_upjpart', READ),
+  permission(2813, 'ctso_upjref', READ),
+  permission(2814, 'ctso_upjcase', READ, { scope: 'contact', field: 'ctso_visitor' }),
+  permission(2815, 'ctso_upjacct', READ, { scope: 'account', field: 'ctso_account' }),
+  permission(2817, 'ctso_upjastep', READ, {
+    scope: 'parent',
+    parentPermissionId: upstreamId(2815),
+    relationship: { entity: 'ctso_upjacct', from: 'ctso_acct', to: 'ctso_upjacctid' },
+  }),
+  permission(2819, 'ctso_upjmixed', READ, { scope: 'contact', field: 'ctso_visitor' }),
+  permission(2820, 'ctso_upjmixed', READ, { scope: 'account', field: 'ctso_account' }),
+  permission(2821, 'ctso_upjnoread', ['create', 'update']),
+];
 // The permissions on the parent and child tables, which the recordings changed between their phases.
 const FAMILY = {
   global: () => [permission(130, 'ctso_upparent', EDIT), permission(131, 'ctso_upchild', READ)],
@@ -798,6 +939,8 @@ const FAMILY = {
   'paths-2': paths(2, false),
   'paths-15': paths(15, true),
   'paths-16': paths(16, true),
+  // The items and what belongs to them (itemRows).
+  items: itemPermissions,
   // No case names the visitor (siteTables clears them).
   'cases-unowned': () => FAMILY.global(),
   // The parts of one item (hiddenOrderRows).
@@ -885,6 +1028,9 @@ const SETTINGS = {
   ...web('ctso_upwparent', 'ctso_upwparentid,ctso_name'),
   ...web('ctso_upwchild', 'ctso_upwchildid,ctso_name,ctso_parent,ctso_team'),
   ...web('ctso_upwteam', 'ctso_upwteamid,ctso_name'),
+  ...web('ctso_upjitem', 'ctso_upjitemid,ctso_name'),
+  ...Object.assign({}, ...Object.keys(OF_ITEM).map((name) => web(upj(name), `${upj(name)}id,ctso_name,ctso_item`))),
+  ...web('ctso_upjref', `ctso_upjrefid,ctso_name,${OF_REF.map((name) => `ctso_r${name}`).join(',')}`),
 };
 
 // ---- The forms
@@ -1195,6 +1341,7 @@ function siteTables(family, named) {
   if (family === 'unowned') for (const parent of all.ctso_upparent) parent.ctso_owner = null;
   if (family === 'cases-unowned') for (const own of all.ctso_upgcase) own.ctso_visitor = null;
   if (family === 'hidden-order') Object.assign(all, hiddenOrderRows());
+  if (family === 'items') Object.assign(all, itemRows());
   if (family === 'piped') all.ctso_upttext = [...TEXT_ROWS, ...PIPED_ROWS].map(textRow);
   if (family === 'lookup') {
     const visitor = ref(9001, 'contact', 'Invented visitor');
