@@ -938,6 +938,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   lookup answers 400 `0x80041103` for every caller when the table has no column of that name.
 - In a Dataverse Web API collection read with `$expand=children($orderby=column)`, the related rows also carry a secured
   `$orderby` column that `$select` leaves out, for a caller who can read it.
+- `ExecuteCosmosSqlQuery` refuses every query of an elastic table that has a secured column, also for a System
+  Administrator: 400 `0x8009724b`. Before, only a filter or an order on a masked column was refused. Read such a table with
+  `$select` and `$filter`.
 - In the Dataverse Web API, aggregates that Dataverse refuses for every caller answer its errors: `min` and `max` of
   text 400 `0x8004112f`, counts of a money column 400 `0x80060888`.
 - A user reaches rows that it or one of its teams owns with a role of any depth, and with a Basic role held through a

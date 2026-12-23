@@ -7,7 +7,7 @@
 // Customizer.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CUST, readFixture } from './read-projection-fixture.mjs';
+import { ADMIN, CUST, readFixture } from './read-projection-fixture.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 
@@ -501,7 +501,7 @@ test('InitializeFrom and ExportRetainedData answer masked values and refuse a ma
   assert.deepEqual(right, wrong);
 });
 
-test('ExecuteCosmosSqlQuery answers masked values and refuses a masked WHERE or ORDER BY operand', async (t) => {
+test('ExecuteCosmosSqlQuery refuses every query of a table with a secured column, whoever asks', async (t) => {
   const elastic = {
     x_el: {
       logicalName: 'x_el',
@@ -552,25 +552,53 @@ test('ExecuteCosmosSqlQuery answers masked values and refuses a masked WHERE or 
       maskingruleid: { id: RULE, logical_name: 'maskingrule' },
     });
   });
-  const cosmos = async (sql) => {
+  const cosmos = async (sql, caller = CUST) => {
     const query = new URLSearchParams({ '@p0': `'${sql.replaceAll("'", "''")}'`, '@p1': "'x_el'" });
     const response = await f.request(
       'GET',
       `/ExecuteCosmosSqlQuery(QueryText=@p0,EntityLogicalName=@p1)?${query}`,
       undefined,
       {},
-      CUST,
+      caller,
     );
     return { status: response.status, body: await response.text() };
   };
-  const all = await cosmos('SELECT c.props.x_name, c.props.x_secret FROM c');
-  assert.equal(all.status, 200, all.body);
-  assert.doesNotMatch(all.body, /TOP-SECRET/);
-  assert.match(all.body, /\*{14}/);
-  const right = await cosmos(`SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${SECRET}'`);
-  const wrong = await cosmos(`SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${WRONG}'`);
-  assert.equal(right.status, 400, right.body);
-  assert.equal(JSON.parse(right.body).error.code, '0x80041155');
-  assert.deepEqual(right, wrong);
-  assert.equal((await cosmos('SELECT c.props.x_name FROM c ORDER BY c.props.x_secret DESC')).status, 400);
+  // Recorded 2026-12-24 in two runs, for the masked reader and the System Administrator: a masked column in the list or as an
+  // operand, a query of an unsecured column alone and count(1) have one refusal, before the text of the query is read.
+  const queries = [
+    'SELECT c.props.x_name, c.props.x_secret FROM c',
+    'SELECT c.props.x_name FROM c',
+    'SELECT * FROM c',
+    'SELECT COUNT(1) FROM c',
+    'SELECT c.props.x_name FROM c ORDER BY c.props.x_secret DESC',
+    `SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${SECRET}'`,
+    `SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${WRONG}'`,
+  ];
+  const assertRefused = async () => {
+    for (const caller of [CUST, ADMIN])
+      for (const sql of queries) {
+        const { status, body } = await cosmos(sql, caller);
+        assert.equal(status, 400, body);
+        const { error } = JSON.parse(body);
+        assert.equal(error.code, '0x8009724b', sql);
+        assert.equal(error.message, 'ExecuteCosmosSqlQuery is not supported for entities with secured attributes.');
+      }
+  };
+  await assertRefused();
+  // The rule does not matter: the column stays secured without it.
+  await f.store.transact(() => {
+    f.store.state.tables.attributemaskingrule = [];
+  });
+  await assertRefused();
+  // Without a secured column both callers get the documents. A column no read returns stays null in them.
+  await f.store.transact(() => {
+    f.store.state.mappings.x_el.fields.x_secret = { dataverseType: 'nvarchar' };
+    f.store.state.mappings.x_el.fields.x_name = { dataverseType: 'nvarchar', validForRead: false };
+  });
+  for (const caller of [CUST, ADMIN]) {
+    const { status, body } = await cosmos('SELECT c.props.x_name, c.props.x_secret FROM c', caller);
+    assert.equal(status, 200, body);
+    assert.deepEqual(JSON.parse(JSON.parse(body).Result), [{ x_name: null, x_secret: SECRET }]);
+    assert.equal((await cosmos("SELECT c.props.x_secret FROM c WHERE c.props.x_name = 'A'", caller)).status, 400);
+  }
 });

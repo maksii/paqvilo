@@ -610,6 +610,8 @@ function createFieldSecurity({
     /** Whether no read of this caller returns the column at all (hiddenKind), masked or not. */
     hiddenFrom: (user, logical, column) => hiddenKind(user, logical, column) !== null,
     isAdministrator: isAdmin,
+    /** Whether column security covers any column of a table, whoever asks. */
+    hasSecuredColumn: (logical) => securedNames(mappingOf(logical)).length > 0,
     /**
      * Projection hook: a secured column the caller may not read becomes null and loses its annotations; a readable one with a
      * masking rule answers its masked value unless c.unmasked (UnMaskedData=true) and CanReadUnmasked allow the clear value.
@@ -855,6 +857,7 @@ export const fieldSecurity = {
       maskedFor: fls.maskedFor,
       hiddenFrom: fls.hiddenFrom,
       isAdministrator: fls.isAdministrator,
+      hasSecuredColumn: fls.hasSecuredColumn,
       canRead: fls.canRead,
       canWrite: fls.canWrite,
       capabilities: fls.capabilities,

@@ -251,11 +251,18 @@ function installCosmosQuery(api) {
       }
       if (!isElastic(mapping)) throw refuse('ExecuteCosmosSqlQuery requires an elastic table.');
       api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'read', mapping });
+      // One secured column refuses every query of the table, whatever it reads and whoever asks, a System Administrator included
+      // (recorded 2026-12-24, two runs).
+      if (api.fieldSecurity?.hasSecuredColumn(mapping.logicalName))
+        throw new DataError(
+          'ExecuteCosmosSqlQuery is not supported for entities with secured attributes.',
+          400,
+          'InvalidRequest',
+          { innerCode: '0x8009724b' },
+        );
       const parameters = cosmosParameters(args.QueryParameters);
       const execute = compileCosmosQuery(args.QueryText, parameters);
-      // Column security as on every read: a masked column is never a WHERE or ORDER BY operand (0x80041155), and the documents
-      // carry what the caller receives (hidden columns null, masked columns masked), so a projection or DISTINCT sees no clear value.
-      const view = { unmask: false, single: false };
+      // A column no read returns (validForRead false) is no operand, and the documents carry it as null.
       const refusal = execute.operands
         .filter((path) => path[1] === 'props')
         .map((path) => api.records.operandRefusal(ctx, mapping.logicalName, String(path[2] ?? '')))
@@ -269,9 +276,9 @@ function installCosmosQuery(api) {
             (args.PartitionId == null || samePartition(row.partitionid, args.PartitionId)) &&
             (!readFilter || readFilter(row)),
         );
-      const masked = api.fieldSecurity?.maskAll?.(ctx.user, mapping.logicalName, visible, { view }) ?? visible;
+      const readable = api.fieldSecurity?.maskAll?.(ctx.user, mapping.logicalName, visible) ?? visible;
       const rows = visible.map((row, index) => {
-        const props = { ...masked[index] };
+        const props = { ...readable[index] };
         for (const [name, value] of Object.entries(props)) {
           if (typeof value !== 'string' || !/^\s*[[{]/.test(value)) continue;
           const definition = api.store.fieldDefinition(mapping.logicalName, name, api.metadataFields);

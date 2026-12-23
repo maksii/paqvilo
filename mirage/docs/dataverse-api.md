@@ -1246,7 +1246,10 @@ implemented.
 
 Elastic records have partition-aware identity and expiry (`ttlinseconds`); the same primary id can exist in distinct
 partitions, and bulk operations keep each target's partition. `ExecuteCosmosSqlQuery` evaluates a Cosmos SQL subset
-locally and returns an `expando` result with scoped paging cookies; unsupported SQL fails explicitly.
+locally and returns an `expando` result with scoped paging cookies; unsupported SQL fails explicitly. A table with a
+secured column refuses every query, also for a System Administrator and also when the query names only other columns:
+400 `0x8009724b` "ExecuteCosmosSqlQuery is not supported for entities with secured attributes." Read such a table with
+`$select` and `$filter`.
 
 Dataverse search actions and `/api/search/v1.0` and `v2.0` apply the caller's security and field security. Search is a
 local token matcher: no distributed index, Lucene, fuzzy matching, boosting or proximity.
@@ -1320,8 +1323,8 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     computed on stored values and masked as text, without a formatted value.
   - Every other use of a masked column that the read does not unmask is refused with the same error: another aggregate
     (`count` excepted), a filter, order or group through a navigation, an `$expand` option, a FetchXML condition, order,
-    group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows),
-    `ExportRetainedData` and `ExecuteCosmosSqlQuery` on `c.props.<column>`. How Dataverse answers these is not recorded.
+    group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows) and
+    `ExportRetainedData`. How Dataverse answers these is not recorded.
     For `ExportRetainedData` it cannot be: the recorded organization has no store for retained data, and Dataverse
     answers 400 "Insights store database is not provisioned for this organization.".
   - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
@@ -1333,8 +1336,7 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     that returns a masked column compares the masked text, so a guess of the clear value matches no row. `FIRST_VALUE`,
     `LAST_VALUE`, `LAG`, `LEAD`, `UNPIVOT` and a checksum in the select list work on the masked text, so they tell no
     more than it does; the column they give counts as masked too.
-  - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
-    columns as null and masked columns masked.
+  - `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden columns as null and masked columns masked.
 
 **Record hooks** (extension authors). Write hooks run in three stages: `beforeWrite` (pre-operation, before the store
 write), `external` (the main operation, after the store write passed every check, inside its transaction; virtual-table
