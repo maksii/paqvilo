@@ -1,7 +1,12 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { assertSignal, throwIfAborted } from './start-signal.mjs';
-import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import {
+  apiRelationships,
+  applyCustomColumns,
+  keepColumnFacts,
+  restoreApiRelationships,
+} from './dataverse-custom-columns.mjs';
 import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
 import {
   scanSolutionSources,
@@ -477,6 +482,9 @@ function applyImportedMappings({
   imported,
   dataverseSeeded,
 }) {
+  // What the metadata API wrote on the mappings replaced here. A state of an earlier version has its stamps only there.
+  const created = apiRelationships(result.mappings);
+  for (const logical of Object.keys(result.dataverse?.customColumns ?? {})) keepColumnFacts(result, logical);
   for (const [name, mapping] of Object.entries(metadata.mappings)) {
     applyCurrentMapping(name, mapping, {
       resultMappings: result.mappings,
@@ -490,6 +498,7 @@ function applyImportedMappings({
     if (!Object.hasOwn(result.tables, name)) result.tables[name] = [];
   }
   resetRemovedMappings(result.mappings, metadata.mappings, diagnostics);
+  restoreApiRelationships(result.mappings, created);
   applyWebApiFieldMetadata(result.mappings, metadata.schema, webApiTables, imported);
 }
 

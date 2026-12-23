@@ -7,7 +7,7 @@ import {
   stampSeededOwnership,
   uuidV5,
 } from './dataverse-security.mjs';
-import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import { apiRelationships, applyCustomColumns, restoreApiRelationships } from './dataverse-custom-columns.mjs';
 import { isRemovedMapping } from './solution-data.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
@@ -218,11 +218,13 @@ function maxRowVersion(state) {
 // state while the platform seeds its own. Answers what ends that: a table the platform has none for gets its mapping back.
 function setRemovedMappingsAside(state) {
   const removed = Object.entries(state.mappings ?? {}).filter(([, mapping]) => isRemovedMapping(mapping));
+  const created = removed.length ? apiRelationships(state.mappings) : [];
   for (const [logical] of removed) delete state.mappings[logical];
   return () => {
     for (const [logical, mapping] of removed) state.mappings[logical] ??= mapping;
-    // The columns the metadata API added to such a table belong to the mapping it has now.
+    // The columns and relationships the metadata API added to such a table belong to the mapping it has now.
     if (removed.length) applyCustomColumns(state);
+    restoreApiRelationships(state.mappings, created);
   };
 }
 

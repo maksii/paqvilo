@@ -2,15 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createSimulator } from '../api.mjs';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
-import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
+import { SOLUTION_FILES, admin, organization, solutionProject } from './support/solution-project.mjs';
 
-const APP = '22222222-2222-4222-8222-222222222229';
-const SECRET = 'PAQVILO_MAPPING_FACTS_SECRET';
 const PORTAL = {
   'portal/website.yml': 'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
   'portal/web-pages/Home.webpage.yml':
@@ -39,83 +35,17 @@ const relationships = (tables) =>
     )
     .join('')}</EntityRelationships>`;
 const SOLUTION = {
-  'solution/Other/Solution.xml':
-    '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
-  'solution/environmentvariabledefinitions/x_url/environmentvariabledefinition.xml':
-    '<environmentvariabledefinition schemaname="x_url"><isrequired>0</isrequired><type>100000000</type></environmentvariabledefinition>',
+  ...SOLUTION_FILES,
   // Document management: the import adds x_Item_SharePointDocuments to the platform table sharepointdocument.
   'solution/Entities/x_Item/Entity.xml': item({
     rest: '<IsDocumentManagementEnabled>1</IsDocumentManagementEnabled>',
   }),
 };
 
-async function project(t, files = {}) {
-  const owner = ownedFixture(t);
-  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mapping-facts-'));
-  owner.remove(() => removeFixtureDirectory(root));
-  process.env[SECRET] = 'local-test-secret';
-  const write = async (entries) => {
-    for (const [name, text] of Object.entries(entries)) {
-      await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
-      await fs.writeFile(path.join(root, name), text);
-    }
-  };
-  await write({ ...PORTAL, ...SOLUTION, ...files });
-  const stateFile = path.join(root, 'state', 'state.json');
-  const start = async ({ standalone = false, ...options } = {}) => {
-    const sim = await createSimulator({
-      ...(standalone ? { runtime: { kind: 'dataverse-api' } } : { sourceDir: path.join(root, 'portal') }),
-      solutionRoots: [path.join(root, 'solution')],
-      projectRoot: root,
-      stateFile,
-      port: 0,
-      watch: false,
-      dataverse: {
-        enabled: true,
-        port: 0,
-        applications: [
-          { appId: APP, displayName: 'A', secretEnvironmentVariable: SECRET, roles: ['System Administrator'] },
-        ],
-      },
-      ...options,
-    });
-    owner.add(() => sim.close());
-    return sim;
-  };
-  return { root, stateFile, write, start };
-}
+const project = (t, files = {}) => solutionProject(t, { ...PORTAL, ...SOLUTION, ...files });
 
 const mappingsOf = (sim) => JSON.parse(JSON.stringify(sim.store.state.mappings));
-async function admin(sim, method, route, body) {
-  const response = await fetch(`${sim.url}/_sim/api${route}`, {
-    method,
-    headers: { 'x-sim-csrf': sim.csrf, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await response.text();
-  assert.equal(response.status, 200, text);
-  return JSON.parse(text);
-}
 const setUrl = (sim, value) => admin(sim, 'PATCH', '/environment/variables', { values: { x_url: value } });
-async function organization(sim, method, route, body) {
-  const { origin, authority } = sim.dataverse;
-  const token = await fetch(`${authority}/oauth2/v2.0/token`, {
-    method: 'POST',
-    body: new URLSearchParams({
-      grant_type: 'client_credentials',
-      client_id: APP,
-      client_secret: process.env[SECRET],
-      scope: `${origin}/.default`,
-    }),
-  }).then((response) => response.json());
-  const response = await fetch(`${origin}/api/data/v9.2/${route}`, {
-    method,
-    headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await response.text();
-  return { status: response.status, json: text ? JSON.parse(text) : null };
-}
 const documentTable = async (sim) => {
   const definition = "EntityDefinitions(LogicalName='sharepointdocument')";
   const { json } = await organization(sim, 'GET', `${definition}?$select=PrimaryNameAttribute`);

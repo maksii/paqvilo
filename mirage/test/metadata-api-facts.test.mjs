@@ -1,0 +1,343 @@
+// @test-kind contract: what the metadata API created or changed stays when the Solutions are imported again
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { zipOf } from '../lib/dataverse-solutions.mjs';
+import {
+  SOLUTION_FILES,
+  admin,
+  organization as callOrganization,
+  solutionProject,
+} from './support/solution-project.mjs';
+
+const TYPE = 'Microsoft.Dynamics.CRM.';
+const MINUTE = 60_000;
+const attribute = (name, type) =>
+  `<attribute PhysicalName="${name}"><Type>${type}</Type><Name>${name}</Name><LogicalName>${name}</LogicalName></attribute>`;
+const table = (name, attributes) =>
+  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><attributes>${attributes}</attributes><EntitySetName>${name}s</EntitySetName></entity></EntityInfo></Entity>`;
+const FILES = {
+  'portal/website.yml': 'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
+  ...SOLUTION_FILES,
+  // One table of the Solution alone, and one the platform has too.
+  'solution/Entities/new_item/Entity.xml': table(
+    'new_item',
+    attribute('new_itemid', 'primarykey') + attribute('new_name', 'nvarchar'),
+  ),
+  'solution/Entities/account/Entity.xml': table('account', attribute('new_rank', 'nvarchar')),
+};
+const SOURCE_TABLES = ['new_item', 'account'];
+// A preset with its own mapping of a Solution table.
+const PACK = {
+  id: 'invented',
+  name: 'Invented',
+  description: 'Invented rows',
+  matches: () => true,
+  presets: () => ({
+    mapped: {
+      name: 'Mapped',
+      description: 'Maps an item',
+      mappings: {
+        new_item: { entitySet: 'new_items', idColumn: 'new_itemid', userConfigured: true, relationships: {} },
+      },
+      tables: { new_item: [] },
+    },
+  }),
+};
+
+async function project(t) {
+  const site = await solutionProject(t, FILES);
+  const time = { ahead: 0 };
+  const start = (standalone, options = {}) =>
+    site.start({ standalone, clock: () => Date.now() + time.ahead, ...options });
+  return { ...site, time, start };
+}
+
+async function organization(...call) {
+  const { status, json } = await callOrganization(...call);
+  assert.ok(status < 300, `${call[1]} ${call[2]}: ${JSON.stringify(json)}`);
+  return json;
+}
+
+const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
+const definition = (name) => `EntityDefinitions(LogicalName='${name}')`;
+const textColumn = (SchemaName, rest = {}) => ({
+  '@odata.type': `${TYPE}StringAttributeMetadata`,
+  SchemaName,
+  MaxLength: 20,
+  DisplayName: label(SchemaName),
+  ...rest,
+});
+const flagColumn = {
+  '@odata.type': `${TYPE}BooleanAttributeMetadata`,
+  SchemaName: 'new_Flag',
+  DefaultValue: true,
+  DisplayName: label('Flag'),
+  OptionSet: { TrueOption: { Value: 1, Label: label('Yes') }, FalseOption: { Value: 0, Label: label('No') } },
+};
+const tableLabelFile = (name, text) =>
+  zipOf([
+    {
+      name: 'CrmFieldTranslations.xml',
+      data: Buffer.from(
+        `<CrmFieldTranslations><LocLabels><LocLabel ObjectType="table" Name="${name}" Property="DisplayName" languagecode="1033" description="${text}" /></LocLabels></CrmFieldTranslations>`,
+      ),
+    },
+  ]).toString('base64');
+
+async function changeColumns(sim, time) {
+  for (const name of SOURCE_TABLES) {
+    await organization(sim, 'POST', `${definition(name)}/Attributes`, textColumn('new_Later'));
+    await organization(sim, 'POST', `${definition(name)}/Attributes`, flagColumn);
+  }
+  time.ahead += MINUTE;
+  for (const name of SOURCE_TABLES)
+    await organization(
+      sim,
+      'PUT',
+      `${definition(name)}/Attributes(LogicalName='new_later')`,
+      textColumn('new_Later', { LogicalName: 'new_later', MaxLength: 30 }),
+    );
+  await organization(sim, 'POST', 'GlobalOptionSetDefinitions', {
+    '@odata.type': `${TYPE}OptionSetMetadata`,
+    Name: 'new_choice',
+    DisplayName: label('Choice'),
+    OptionSetType: 'Picklist',
+    IsGlobal: true,
+    Options: [{ Value: 1, Label: label('One') }],
+  });
+  await organization(sim, 'POST', 'InsertOptionValue', { OptionSetName: 'new_choice', Value: 2, Label: label('Two') });
+  await organization(sim, 'POST', 'ImportFieldTranslation', { TranslationFile: tableLabelFile('new_item', 'Article') });
+}
+
+async function createTables(sim) {
+  await organization(sim, 'POST', 'EntityDefinitions', {
+    '@odata.type': `${TYPE}EntityMetadata`,
+    SchemaName: 'new_Made',
+    DisplayName: label('Made'),
+    DisplayCollectionName: label('Mades'),
+    OwnershipType: 'UserOwned',
+    IsActivity: false,
+    HasActivities: false,
+    HasNotes: false,
+    Attributes: [textColumn('new_Name', { IsPrimaryName: true })],
+  });
+  await organization(sim, 'POST', `${definition('new_made')}/Attributes`, textColumn('new_Code'));
+  await organization(sim, 'POST', `${definition('new_made')}/Keys`, {
+    '@odata.type': `${TYPE}EntityKeyMetadata`,
+    SchemaName: 'new_CodeKey',
+    DisplayName: label('Code'),
+    KeyAttributes: ['new_code'],
+  });
+  for (const name of SOURCE_TABLES) {
+    await organization(sim, 'POST', 'RelationshipDefinitions', {
+      '@odata.type': `${TYPE}OneToManyRelationshipMetadata`,
+      SchemaName: `new_${name}_made`,
+      ReferencedEntity: name,
+      ReferencingEntity: 'new_made',
+      Lookup: {
+        '@odata.type': `${TYPE}LookupAttributeMetadata`,
+        SchemaName: `new_${name}Ref`,
+        DisplayName: label(name),
+      },
+    });
+  }
+  await organization(sim, 'POST', 'RelationshipDefinitions', {
+    '@odata.type': `${TYPE}ManyToManyRelationshipMetadata`,
+    SchemaName: 'new_item_account',
+    Entity1LogicalName: 'new_item',
+    Entity2LogicalName: 'account',
+    IntersectEntityName: 'new_item_account',
+  });
+}
+
+const expand = '$expand=Attributes,Keys,OneToManyRelationships,ManyToOneRelationships,ManyToManyRelationships';
+async function definitions(sim, names) {
+  const answers = {};
+  for (const name of names) answers[name] = await organization(sim, 'GET', `${definition(name)}?${expand}`);
+  answers.choices = await organization(sim, 'GET', 'GlobalOptionSetDefinitions');
+  // Another start answers from another port.
+  return JSON.parse(JSON.stringify(answers), (key, value) => (key === '@odata.context' ? undefined : value));
+}
+// The columns, labels and choices, without the relationships of the tables the API created.
+const columnsOf = ({ choices, ...tables }) => ({
+  choices,
+  ...Object.fromEntries(
+    SOURCE_TABLES.map((name) => [name, { label: tables[name].DisplayName, columns: tables[name].Attributes }]),
+  ),
+});
+const defaultsOf = (sim) => SOURCE_TABLES.map((name) => sim.store.state.mappings[name].recordDefaults);
+
+// The stamps of the columns and the translated label of a table.
+const factsOf = (sim) =>
+  JSON.parse(JSON.stringify(SOURCE_TABLES.map((name) => sim.store.state.mappings[name].dataverseMetadata)));
+
+function assertStamped(answers, time) {
+  const column = answers.new_item.Attributes.find(({ LogicalName }) => LogicalName === 'new_later');
+  assert.equal(column.IntroducedVersion, '1.0');
+  assert.ok(Date.parse(column.CreatedOn) <= Date.now(), column.CreatedOn);
+  assert.ok(Date.parse(column.ModifiedOn) - Date.parse(column.CreatedOn) >= time.ahead - 1000, column.ModifiedOn);
+}
+
+const NAMES = [...SOURCE_TABLES, 'new_made'];
+const PORTAL_STEPS = {
+  reload: (sim) => admin(sim, 'POST', '/reload'),
+  variables: (sim) => admin(sim, 'PATCH', '/environment/variables', { values: { x_url: 'https://contoso.example' } }),
+  preset: (sim) => sim.applyPreset('empty-local'),
+  import: async (sim) => admin(sim, 'POST', '/state/import', await admin(sim, 'GET', '/state/export')),
+};
+const STANDALONE_STEPS = { reload: (sim) => sim.reload(), variables: PORTAL_STEPS.variables };
+
+for (const [standalone, steps] of [
+  [false, PORTAL_STEPS],
+  [true, STANDALONE_STEPS],
+]) {
+  const host = standalone ? 'standalone' : 'portal';
+
+  // Every step has a project of its own: the first import after a change is the one that lost it.
+  for (const step of [...Object.keys(steps), 'restart'])
+    test(`${host}: ${step} keeps the facts of what the metadata API made`, async (t) => {
+      const site = await project(t);
+      let sim = await site.start(standalone);
+      await changeColumns(sim, site.time);
+      await createTables(sim);
+      const before = await definitions(sim, NAMES);
+      const defaults = defaultsOf(sim);
+      const facts = factsOf(sim);
+      assert.deepEqual(facts[0].labels, { DisplayName: { 1033: 'Article' } });
+      assertStamped(before, site.time);
+      if (step === 'restart') {
+        await sim.close();
+        sim = await site.start(standalone);
+      } else await steps[step](sim);
+      assert.deepEqual(await definitions(sim, NAMES), before);
+      assert.deepEqual(defaultsOf(sim), defaults);
+      assert.deepEqual(factsOf(sim), facts);
+      // From here on unchanged sources cause no write.
+      await sim.reload();
+      const written = async () => (await fs.stat(site.stateFile, { bigint: true })).mtimeNs;
+      const saved = await written();
+      await sim.reload();
+      assert.equal(await written(), saved);
+      assert.deepEqual(await definitions(sim, NAMES), before);
+    });
+
+  test(`${host}: a changed source keeps the facts, and a table it no longer defines too`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone, { watch: true });
+    await changeColumns(sim, site.time);
+    await createTables(sim);
+    const before = await definitions(sim, NAMES);
+    const reloaded = async (done) => {
+      for (let attempt = 0; !done() && attempt < 400; attempt++) await new Promise((next) => setTimeout(next, 25));
+      assert.ok(done(), 'the edit was reloaded');
+    };
+    const stamped = (answers, name) =>
+      answers[name].Attributes.filter(({ LogicalName }) => ['new_later', 'new_flag'].includes(LogicalName));
+    await site.write({
+      'solution/Entities/new_item/Entity.xml': table(
+        'new_item',
+        ['new_name', 'new_more'].reduce(
+          (all, name) => all + attribute(name, 'nvarchar'),
+          attribute('new_itemid', 'primarykey'),
+        ),
+      ),
+    });
+    await reloaded(() => sim.store.state.mappings.new_item.fieldMetadata?.new_more);
+    const edited = await definitions(sim, NAMES);
+    assert.deepEqual(stamped(edited, 'new_item'), stamped(before, 'new_item'));
+    assert.deepEqual(edited.new_item.ManyToManyRelationships, before.new_item.ManyToManyRelationships);
+
+    await fs.rm(path.join(site.root, 'solution/Entities/account'), { recursive: true });
+    await reloaded(() => !sim.store.state.mappings.account.metadataSources);
+    const removed = await definitions(sim, NAMES);
+    assert.deepEqual(stamped(removed, 'account'), stamped(before, 'account'));
+    const custom = (answers) =>
+      ['OneToManyRelationships', 'ManyToManyRelationships'].flatMap((kind) =>
+        answers.account[kind].filter(({ SchemaName }) => ['new_account_made', 'new_item_account'].includes(SchemaName)),
+      );
+    assert.equal(custom(before).length, 2);
+    assert.deepEqual(custom(removed), custom(before));
+  });
+
+  test(`${host}: a deleted column leaves no facts, and one made again has its own`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone);
+    const columns = `${definition('new_item')}/Attributes`;
+    const read = () => organization(sim, 'GET', `${columns}(LogicalName='new_later')`);
+    await organization(sim, 'POST', columns, textColumn('new_Later'));
+    const first = await read();
+    await organization(sim, 'DELETE', `${columns}(LogicalName='new_later')`);
+    await sim.reload();
+    assert.equal(sim.store.state.dataverse.tableFacts.new_item, undefined);
+    assert.equal(sim.store.state.mappings.new_item.dataverseMetadata?.attributes?.new_later, undefined);
+    site.time.ahead += MINUTE;
+    await organization(sim, 'POST', columns, textColumn('new_Later'));
+    const second = await read();
+    assert.ok(Date.parse(second.CreatedOn) > Date.parse(first.CreatedOn));
+    await sim.reload();
+    assert.deepEqual(await read(), second);
+  });
+
+  test(`${host}: a state saved by an earlier version keeps the facts its mappings still have`, async (t) => {
+    const site = await project(t);
+    let sim = await site.start(standalone);
+    await changeColumns(sim, site.time);
+    const before = await definitions(sim, SOURCE_TABLES);
+    // An earlier version kept them on the mapping alone.
+    await sim.store.transact(() => {
+      delete sim.store.state.dataverse.tableFacts;
+    });
+    await sim.close();
+    sim = await site.start(standalone);
+    const after = await definitions(sim, SOURCE_TABLES);
+    for (const name of SOURCE_TABLES) assert.deepEqual(after[name].Attributes, before[name].Attributes);
+  });
+}
+
+for (const without of [false, true])
+  test(`portal: ${without ? 'an import without mappings' : 'a reset'} keeps the facts of the columns, labels and choices it keeps`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(false);
+    await changeColumns(sim, site.time);
+    const before = await definitions(sim, SOURCE_TABLES);
+    const defaults = defaultsOf(sim);
+    const facts = factsOf(sim);
+    assert.deepEqual(facts[0].labels, { DisplayName: { 1033: 'Article' } });
+    if (without) {
+      const { mappings: _mappings, ...state } = await admin(sim, 'GET', '/state/export');
+      await admin(sim, 'POST', '/state/import', state);
+    } else await admin(sim, 'POST', '/reset');
+    const after = await definitions(sim, SOURCE_TABLES);
+    assertStamped(after, site.time);
+    assert.deepEqual(columnsOf(after), columnsOf(before));
+    assert.deepEqual(defaultsOf(sim), defaults);
+    assert.deepEqual(factsOf(sim), facts);
+  });
+
+test('portal: a preset that maps a Solution table itself keeps the facts and relationships of the metadata API', async (t) => {
+  const site = await project(t);
+  const sim = await site.start(false, { packs: [PACK] });
+  await changeColumns(sim, site.time);
+  await createTables(sim);
+  const before = sim.store.snapshot().mappings.new_item;
+  await sim.applyPreset('mapped');
+  const after = sim.store.snapshot().mappings.new_item;
+  assert.equal(after.userConfigured, true);
+  assert.deepEqual(after.relationships, before.relationships);
+  assert.deepEqual(after.dataverseMetadata.attributes, before.dataverseMetadata.attributes);
+});
+
+test('a relationship that the Solution now defines replaces the one the metadata API made', async (t) => {
+  const site = await project(t);
+  const sim = await site.start(true);
+  await createTables(sim);
+  await site.write({
+    'solution/Other/Relationships.xml':
+      '<EntityRelationships><EntityRelationship Name="new_item_account"><EntityRelationshipType>ManyToMany</EntityRelationshipType><FirstEntityName>new_item</FirstEntityName><SecondEntityName>account</SecondEntityName><IntersectEntityName>new_item_account</IntersectEntityName></EntityRelationship></EntityRelationships>',
+  });
+  await sim.reload();
+  const { value } = await organization(sim, 'GET', `${definition('new_item')}/ManyToManyRelationships`);
+  assert.equal(value.filter(({ SchemaName }) => SchemaName === 'new_item_account').length, 1);
+});

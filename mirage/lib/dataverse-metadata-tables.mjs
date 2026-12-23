@@ -11,7 +11,7 @@ import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
 import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
-import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import { applyCustomColumns, keepColumnFacts, syncBooleanDefault } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
@@ -344,13 +344,6 @@ function setAutoNumberFormat(field, facts, format) {
   else delete field.autoNumberFormat;
 }
 
-// A Yes/No column's default reaches the rows created without it (live cov8-operations 1797663719365
-// r8-column-put-managed-flags-and-default.row: true after the PUT set DefaultValue true).
-function syncBooleanDefault(mapping, name, field) {
-  if (field.dataverseType !== 'bit') return;
-  mapping.recordDefaults = { ...mapping.recordDefaults, [name]: field.columnMetadata?.appDefaultValue === '1' };
-}
-
 // The formula of a calculated or rollup column.
 function applyFormulaDefinition(attr, facts) {
   if (typeof attr.FormulaDefinition === 'string' && attr.FormulaDefinition) {
@@ -523,9 +516,11 @@ function nameTaken(api, table, mapping, over) {
 
 // The default of a new column's rows and the stamps of a created one. An imported Yes/No column has the default its
 // solution states; without one, a new row keeps it empty.
-function finishColumn(api, mapping, name, field, { attr, imported }) {
+function finishColumn(api, table, mapping, name, field, { attr, imported }) {
   if (!imported || attr.DefaultValue !== undefined) syncBooleanDefault(mapping, name, field);
-  if (!imported) stampCreatedColumn(api, mapping, name, field.dataverseType);
+  if (imported) return;
+  stampCreatedColumn(api, mapping, name, field.dataverseType);
+  keepColumnFacts(api.store.state, table);
 }
 
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
@@ -572,7 +567,7 @@ function addColumn(
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
-  if (!system) finishColumn(api, mapping, name, field, { attr, imported });
+  if (!system) finishColumn(api, table, mapping, name, field, { attr, imported });
   if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
@@ -897,6 +892,7 @@ export function dropTable(api, logical) {
   delete api.store.state.mappings[logical];
   delete api.store.state.tables?.[logical];
   delete api.store.state.dataverse?.customColumns?.[logical];
+  delete api.store.state.dataverse?.tableFacts?.[logical];
   delete api.store.state.dataverse?.editedOptions?.[logical];
   logMetadataChange(api, 'delete', 'entity', logical);
   resyncMessageFilters(api); // the table's sdkmessagefilter rows go with it
@@ -956,6 +952,7 @@ function updateColumn(c, key, attributeId, body) {
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
   touchColumn(c.api, mapping, name);
+  keepColumnFacts(c.api.store.state, logical);
   syncBooleanDefault(mapping, name, field);
   logMetadataChange(c.api, 'change', 'attribute', logical, name);
   return { status: 204 };
@@ -1226,6 +1223,8 @@ export function dropColumn(api, logical, name) {
     delete bucket[column];
     for (const row of api.store.state.tables?.[logical] ?? []) delete row[column];
   }
+  delete mapping.dataverseMetadata?.attributes?.[name];
+  keepColumnFacts(api.store.state, logical);
   logMetadataChange(api, 'delete', 'attribute', logical, name);
 }
 

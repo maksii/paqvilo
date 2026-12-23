@@ -9,6 +9,7 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
+import { keepTableLabel } from './dataverse-custom-columns.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
@@ -297,6 +298,7 @@ async function importRows(api, rows) {
         mapping.dataverseMetadata ??= {};
         const labels = (mapping.dataverseMetadata.labels ??= {});
         labels[row.Property] = { ...labels[row.Property], [lcid]: text };
+        keepTableLabel(api.store.state, row.Name, row.Property, { [lcid]: text });
       } else if (row.ObjectType === 'field') {
         dv.locLabels ??= {};
         dv.locLabels[row.Name] = { ...dv.locLabels[row.Name], [lcid]: text };

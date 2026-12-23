@@ -109,6 +109,7 @@ const metadataKeys = Object.freeze([
   'globalOptionSets',
   'deletedChoices',
   'customColumns',
+  'tableFacts',
   'editedOptions',
   'metadataLog',
   'solutionComponents',

@@ -128,6 +128,11 @@ metadata and packs supply project behaviour. State writes follow the
   `asyncoperation` and `entity`, the managed flag of a table, column or key that an imported managed solution holds, and
   the `Failed` status of an alternate key with repeated values. A key that a reload adds is checked as at a start
   (`ALTERNATE_KEY_DUPLICATES`).
+- What the metadata API made stays as well: a column of a Solution or standard table with its `CreatedOn`, `ModifiedOn`
+  and `IntroducedVersion`, the default of a Yes/No column, a table label from a translation file, and the relationships
+  to tables that the API created. A relationship that a Solution defines under the same schema name replaces the one made
+  through the API. A reset (`POST /_sim/api/reset`) and an imported state without `mappings` keep the columns, labels
+  and choices; the tables that the API created, and their relationships, go.
 - A table that the Solutions no longer define, or no longer name in a relationship, is reported as
   `SOLUTION_MAPPING_REMOVED`. A platform table gets the platform's own definition back; any other table keeps an inferred
   one. Its rows stay.

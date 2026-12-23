@@ -1068,6 +1068,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A Solution may export site tables such as `adx_webrole` or `mspp_webpage`. Their labels stay after a reload, a changed
   environment variable is accepted in `dry-run`, and columns follow a changed export or Solution. A data pack can add
   columns to such a table. A kept state that lost the labels gets them back at the next start.
+- What the metadata API adds to a Solution or standard table stays after a reload, a changed environment variable, a
+  preset, a state import and a restart: `CreatedOn`, `ModifiedOn` and `IntroducedVersion` of a column, the default of a
+  Yes/No column, a translated table label, and the relationships to a table that the API created. A reset keeps the
+  column facts and labels too. Facts that an earlier version already lost do not come back: change the column or create
+  the relationship again.
 - A reload of unchanged sources does not write the state file.
 - A preset can declare a `version`; `PRESET_DRIFT` and `PRESET_VERSION_UNAVAILABLE` report a kept state that differs.
 - A kept state gains the tables that the sources name since. A file that is no state is refused with `StateFileInvalid`, and
