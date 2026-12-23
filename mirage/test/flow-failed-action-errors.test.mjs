@@ -72,16 +72,22 @@ test('outputs(), body() and actions() of a failed action read null, null and its
   assert.deepEqual(actions.Read.outputs, [null, null, 'InvalidTemplate', null]);
 });
 
-test('an expression of a condition or a loop fails its action with the reason alone', () => {
-  for (const action of [
-    { type: 'If', expression: '@equals(div(1, 0), 1)', actions: {} },
-    { type: 'Switch', expression: '@div(1, 0)', cases: {} },
-    { type: 'Foreach', foreach: '@div(1, 0)', actions: {} },
-    { type: 'Until', expression: '@equals(div(1, 0), 1)', actions: {} },
+test('an expression of a condition or a loop fails its action with a local reason inside the recorded message', () => {
+  for (const [action, line] of [
+    [{ type: 'If', expression: '@equals(div(1, 0), 1)', actions: {} }, 0],
+    [{ type: 'Switch', expression: '@div(1, 0)', cases: {} }, 0],
+    [{ type: 'Foreach', foreach: '@div(1, 0)', actions: {} }, 0],
+    [{ type: 'Until', expression: '@equals(div(1, 0), 1)', actions: {} }, 1],
   ])
     assert.deepEqual(
       failed(action),
-      { status: 'Failed', error: { code: 'InvalidTemplate', message: 'Division by zero.' } },
+      {
+        status: 'Failed',
+        error: {
+          code: 'InvalidTemplate',
+          message: `Unable to process template language expressions for action 'X' at line '${line}' and column '0': 'Division by zero.'.`,
+        },
+      },
       action.type,
     );
 });

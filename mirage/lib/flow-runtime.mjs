@@ -31,9 +31,15 @@ import {
 import { NUMBER_FUNCTIONS, decimalArithmetic, floatDecimals, isDecimalResult } from './flow-number-functions.mjs';
 import { flowTicks } from './flow-ticks.mjs';
 import {
+  comparisonFailure,
+  controlFailureText,
+  controlResultFailure,
+  flowTypeName,
   inputsFailureText,
+  integerFailure,
   parameterFailure,
   selectionFailure,
+  startsWithFailure,
   unknownFunctionFailure,
 } from './flow-template-errors.mjs';
 import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
@@ -1638,8 +1644,7 @@ function evaluateArithmetic(n, a, name, integer) {
 }
 function evaluateInt(value) {
   const raw = isExactNumeric(value) ? value.value : value;
-  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^[-+]?\d+$/.test(raw)))
-    fail('Invalid numeric conversion.', 400, 'LocalFlowExpression');
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^[-+]?\d+$/.test(raw))) throw integerFailure();
   const exact = exactNumeric(raw, 'Int64');
   if (
     decimalParts(exact).scale ||
@@ -1666,6 +1671,8 @@ function evaluateBooleanFunction(n, a) {
 // and any other operand mix is a 400.
 function compareComparisonOperands(a, name) {
   if (typeof a[0] === 'string' && typeof a[1] === 'string') return Number(a[0] > a[1]) - Number(a[0] < a[1]);
+  if (a.includes(null) && a.every((value) => value === null || isExactNumeric(value) || typeof value === 'number'))
+    throw comparisonFailure(name);
   requireNumericArguments(a, name);
   return compareNumeric(a[0], a[1]);
 }
@@ -1697,6 +1704,7 @@ function evaluateFlowCollection(n, a) {
   return fail('contains() requires a collection.', 400, 'LocalFlowExpression');
 }
 function evaluateStringMatch(n, a, name) {
+  if (n === 'startswith' && typeof a[0] !== 'string') throw startsWithFailure(a[0]);
   if (a.some((value) => typeof value !== 'string')) fail(name + '() requires strings.', 400, 'LocalFlowExpression');
   if (n === 'startswith') return a[0].toLowerCase().startsWith(a[1].toLowerCase());
   return a[0].toLowerCase().endsWith(a[1].toLowerCase());
@@ -1971,6 +1979,8 @@ function flowIdentity(definition, context, store, correlationId) {
     turns: reportsResults ? new WeakMap() : null,
   };
 }
+// How the own expression of an If, Switch or Foreach fails its action, before an action inside it starts.
+const CONTROL_EXPRESSION_CODES = new Set(['InvalidTemplate', 'ExpressionEvaluationFailed']);
 // The run's failed action as its failure reports it: the action's path, and its iteration path inside a loop.
 const failedActionOf = ({ key, at, action, status, error }) => ({
   action: key,
@@ -2283,6 +2293,7 @@ function startFlowActions(start, { stopped, pending, step, map, prefix, frame, c
   }
 }
 function* executeForeachAction({
+  name,
   action,
   frame,
   span,
@@ -2296,8 +2307,8 @@ function* executeForeachAction({
   markFailed,
 }) {
   const values = resolve(action.foreach);
-  if (!Array.isArray(values) || values.length > maxIterations)
-    fail('Foreach requires an array within the iteration limit.');
+  if (!Array.isArray(values)) throw controlResultFailure('Foreach', name, action.foreach, values);
+  if (values.length > maxIterations) fail('Foreach requires an array within the iteration limit.');
   const degree =
     frame.loops.length || String(action.operationOptions ?? '').includes('Sequential')
       ? 1
@@ -2334,9 +2345,7 @@ function* executeUntilAction({ action, span, key, iteration, run, stopped, condi
     if (!failed && status === 'Failed') recovered();
     status = failed ? 'Failed' : 'Succeeded';
     if (stopped()) break;
-    const test = condition(action.expression, scope(f));
-    if (typeof test !== 'boolean') fail('Until expression must be boolean.');
-    if (test) {
+    if (condition(action.expression, scope(f))) {
       met = true;
       break;
     }
@@ -2533,15 +2542,15 @@ export function executeFlowDefinition({
     until: waitDue(inputs, runClock(), name, { sealed: sealedRun() }),
   });
   const packActions = runtime.flowActions?.() ?? {};
-  // An expression that fails while an action is evaluated fails that action as InvalidTemplate. The message around the reason
-  // is recorded for the expressions of the inputs of `name`; for the one of a condition or a loop (null) it is not.
-  const evaluated = (name, evaluate) => {
+  // An expression that fails while an action is evaluated fails that action as InvalidTemplate. The text around the reason is
+  // the one of the inputs of `name`, or `around(name, reason)`.
+  const evaluated = (name, evaluate, around = inputsFailureText) => {
     try {
       return evaluate();
     } catch (error) {
       if (error?.code !== 'LocalFlowExpression') throw error;
       const text = (sealedRun() && error.sealed) || error.message;
-      throw new DataError(name === null ? text : inputsFailureText(name, text), 400, 'InvalidTemplate');
+      throw new DataError(around(name, text), 400, 'InvalidTemplate');
     }
   };
   // The data operations of an action (Select, Query, Join, Table, ParseJson) draw through the action's draw context (volatileDraw).
@@ -2653,12 +2662,15 @@ export function executeFlowDefinition({
     for (const [name, action] of Object.entries(map ?? {})) {
       record(frame, name, { status: 'Skipped', outputs: {} }, undefined, atOf(prefix + name, frame));
       trace(prefix + name, action, 'Skipped');
-      skip(action.actions, prefix + name + '/', frame);
-      skip(action.else?.actions, prefix + name + '/else/', frame);
-      for (const [branch, c] of Object.entries(action.cases ?? {}))
-        skip(c.actions, prefix + name + '/case:' + branch + '/', frame);
-      skip(action.default?.actions, prefix + name + '/default/', frame);
+      skipInside(action, prefix + name, frame);
     }
+  };
+  // The actions inside a skipped action, or inside a condition or a loop whose own expression failed.
+  const skipInside = (action, key, frame) => {
+    skip(action.actions, key + '/', frame);
+    skip(action.else?.actions, key + '/else/', frame);
+    for (const [branch, c] of Object.entries(action.cases ?? {})) skip(c.actions, key + '/case:' + branch + '/', frame);
+    skip(action.default?.actions, key + '/default/', frame);
   };
   // Runs a set of generators (loop iterations) with at most `degree` in flight; answers false when one failed. After a
   // suspension no further iteration starts (the resume continues there); errors other than a suspension stop the run.
@@ -2771,19 +2783,25 @@ export function executeFlowDefinition({
       // The step's scope carries its draw context, so the volatile draws of its inputs are keyed by its path (volatileDraw).
       sc = { ...scope(frame), draws: { at: atOf(key, frame), next: 0, tape: volatileTape } },
       resolve = (v) => evaluated(name, () => resolveFlowValue(v, sc)),
-      resolveExpression = (v) => evaluated(null, () => resolveFlowValue(v, sc)),
-      test = (v, at = sc) => evaluated(null, () => condition(v, at));
+      resolveExpression = (v) => evaluated(name, () => resolveFlowValue(v, sc), controlFailureText),
+      // The condition of an If, or of an Until in the scope of its iteration.
+      test = (v, at = sc) => {
+        const until = action.type === 'Until',
+          met = evaluated(
+            name,
+            () => condition(v, at),
+            (...parts) => controlFailureText(...parts, { until }),
+          );
+        if (typeof met !== 'boolean') throw controlResultFailure(action.type, name, v, met);
+        return met;
+      };
     if (++budget > maxActions || runClock() > deadline)
       fail('Local flow execution limit exceeded.', 504, 'LocalFlowTimeout');
     const statuses = action.runAfter ?? {};
     if (Object.entries(statuses).some(([dep, allowed]) => !allowed.includes(ctl.local[dep]?.status))) {
       record(frame, name, { status: 'Skipped', outputs: {} }, ctl.local, atOf(key, frame));
       trace(key, action, 'Skipped');
-      skip(action.actions, key + '/', frame);
-      skip(action.else?.actions, key + '/else/', frame);
-      for (const [branch, c] of Object.entries(action.cases ?? {}))
-        skip(c.actions, key + '/case:' + branch + '/', frame);
-      skip(action.default?.actions, key + '/default/', frame);
+      skipInside(action, key, frame);
       return;
     }
     if (suspension && mayWait(action)) {
@@ -2915,7 +2933,6 @@ export function executeFlowDefinition({
           }
           case 'If': {
             const met = test(action.expression);
-            if (typeof met !== 'boolean') fail('Flow condition must be boolean.');
             skip(met ? action.else?.actions : action.actions, key + (met ? '/else/' : '/'), frame);
             if (!(yield* run(met ? action.actions : action.else?.actions, key + (met ? '/' : '/else/'), frame, span)))
               status = 'Failed';
@@ -2926,6 +2943,7 @@ export function executeFlowDefinition({
             break;
           case 'Foreach':
             yield* executeForeachAction({
+              name,
               action,
               frame,
               span,
@@ -2946,8 +2964,10 @@ export function executeFlowDefinition({
             });
             break;
           case 'Switch': {
-            const value = resolveExpression(action.expression),
-              entry = Object.entries(action.cases ?? {}).find(([, c]) => equivalent(c.case, value));
+            const value = resolveExpression(action.expression);
+            if (!['String', 'Integer'].includes(flowTypeName(value)))
+              throw controlResultFailure('Switch', name, action.expression, value);
+            const entry = Object.entries(action.cases ?? {}).find(([, c]) => equivalent(c.case, value));
             for (const [branch, c] of Object.entries(action.cases ?? {}))
               if (branch !== entry?.[0]) skip(c.actions, key + '/case:' + branch + '/', frame);
             if (entry) skip(action.default?.actions, key + '/default/', frame);
@@ -3101,6 +3121,9 @@ export function executeFlowDefinition({
       // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22). A failed call
       // keeps its error in the outputs too: what a hosted action answers then is recorded for a missing row only.
       failure = { code: cause.code ?? 'LocalFlowError', message: cause.message };
+      // An Until reads its condition after a turn, so its actions have run.
+      if (['If', 'Switch', 'Foreach'].includes(action.type) && CONTROL_EXPRESSION_CODES.has(cause.code))
+        skipInside(action, key, frame);
       outputs = called ? { ...missingRowAnswer(cause), error: failure } : undefined;
     }
     finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, failure, called, started, turns });

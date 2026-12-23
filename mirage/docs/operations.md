@@ -554,12 +554,17 @@ is null.
 
 - **Recorded reasons:** `length` and `json` of an object, `json` of text that starts with no JSON value, `base64ToString` of
   null, `formDataValue`, `formDataMultiValues` and `multipartBody` of another type of body, `formDataValue` of a repeated
-  field, `xml` of form data or multipart content, `xpath` of content that is no XML, `?['name']` on a text, and a `Wait`
-  until a text that is no date. These have the text of the service. The names of other types in these texts (`Integer`,
+  field, `xml` of form data or multipart content, `xpath` of content that is no XML, `?['name']` on a text, `int` of a text
+  that is no integer, `greater` and `startsWith` of null, and a `Wait` until a text that is no date. These have the text of the service. The names of other types in these texts (`Integer`,
   `Boolean`), a property of a number or a yes/no value, and the `trigger...` form functions follow the recorded ones.
 - **Every other reason** is a local text, such as `Division by zero.`, inside the same message. Do not compare those texts.
-- **Conditions and loops.** An expression of an `If`, `Switch`, `Foreach` or `Until` that fails has the code
-  `InvalidTemplate` and the reason alone; the message around it is not recorded.
+- **Conditions and loops** (recorded 2026-12-23). An expression of an `If`, `Switch`, `Foreach` or `Until` that fails has the
+  code `InvalidTemplate` and the message `Unable to process template language expressions for action '<action>' at line '0' and
+column '0': '<reason>'.` An `Until` names line `1` and, on the service, a column that depends on the stored definition;
+  locally the column is always `0`. An `If` with a text, a `Switch` on anything but a text or an integer and a `Foreach` over
+  anything but an array fail with `ExpressionEvaluationFailed`, and an `Until` with a text with `ActionUntilConditionFailed`;
+  the message names the expression and the type of its value. The actions inside an `If`, `Switch` or `Foreach` that failed so
+  are `Skipped`. An `Until` runs its actions once before it reads its condition.
 - **Other failures before a call**, such as a `ParseJson` that does not match its schema or a `Wait` until a time without
   `Z` (`BadRequest`, recorded), have their `error` and no `outputs` too.
 - **A failed call** of a connector, `Http` or child flow has the `error` `ActionFailed` and keeps the answer, or the local

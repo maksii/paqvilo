@@ -43,7 +43,10 @@ test('prefix and suffix predicates reject invalid argument counts and non-string
         (error) => error.status === 400 && error.code === 'LocalFlowExpression',
       );
   }
-  assert.throws(() => value("@startsWith(triggerBody()?['missing'], 'x')"), /requires strings/);
+  assert.throws(
+    () => value("@startsWith(triggerBody()?['missing'], 'x')"),
+    /expects its first parameter to be of type string/,
+  );
   assert.equal(value("@startsWith(coalesce(triggerBody()?['missing'], ''), 'x')"), false);
 });
 

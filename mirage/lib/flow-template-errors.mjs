@@ -1,6 +1,7 @@
-// The error texts of workflow expressions, as recorded from hosted flows on 2026-12-22. A function fails with
+// The error texts of workflow expressions, as recorded from hosted flows on 2026-12-22 and 2026-12-23. A function fails with
 // LocalFlowExpression and the inner text; the step whose inputs hold the expression reports it as InvalidTemplate with the
-// text of inputsFailureText() (flow-runtime.mjs). A function that is not listed here has a local text.
+// text of inputsFailureText(), a condition or a loop with that of controlFailureText() (flow-runtime.mjs). A function that is
+// not listed here has a local text.
 import { DataError } from './data-error.mjs';
 import { decimalParts, isExactNumeric } from './exact-numeric.mjs';
 
@@ -11,11 +12,44 @@ const usage = (name) => `Please see https://aka.ms/logicexpressions${name && '#'
 export const inputsFailureText = (action, text) =>
   `Unable to process template language expressions in action '${action}' inputs at line '0' and column '0': '${text}'.`;
 
+/** The message of an If, Switch, Foreach or Until whose own expression failed with `text`. A hosted Until names line 1 and a
+ * column that depends on the stored definition; the column is always 0 here. */
+export const controlFailureText = (action, text, { until = false } = {}) =>
+  `Unable to process template language expressions for action '${action}' at line '${until ? 1 : 0}' and column '0': '${text}'.`;
+// The own expression of a condition or a loop that gives a value of another type: [code, message].
+const CONTROL_RESULTS = {
+  If: (action, expression, type) => [
+    'ExpressionEvaluationFailed',
+    `The execution of template action '${action}' failed: The result of the evaluation of 'if' action expression '${expression}' is not a valid. It is of type '${type}' but a boolean value is expected.`,
+  ],
+  Switch: (action, expression, type) => [
+    'ExpressionEvaluationFailed',
+    `The execution of template action '${action}' failed: The result of the evaluation of 'scope' action expression '${expression}' is not valid. It is of type '${type}' but is expected to be a value of type 'String, Integer'.`,
+  ],
+  Foreach: (action, expression, type) => [
+    'ExpressionEvaluationFailed',
+    `The execution of template action '${action}' failed: the result of the evaluation of 'foreach' expression '${expression}' is of type '${type}'. The result must be a valid array.`,
+  ],
+  Until: (action, expression, type) => [
+    'ActionUntilConditionFailed',
+    `The execution of template action '${action}' failed. The 'Until' condition expression '${expression}' result is not valid. It is of type '${type}' but a boolean value is expected.`,
+  ],
+};
+/** The failure of an If, Switch, Foreach or Until (`kind`) whose expression gives a value of a type that it does not take. */
+export function controlResultFailure(kind, action, expression, value) {
+  const [code, message] = CONTROL_RESULTS[kind](
+    action,
+    typeof expression === 'string' ? expression : JSON.stringify(expression),
+    flowTypeName(value),
+  );
+  return new DataError(message, 400, code);
+}
+
 /** A function that the language does not have. */
 export const unknownFunctionFailure = (name) => failure(`The template function '${name}' is not defined or not valid.`);
 
 /** The type of a value as these texts name it. 'Object', 'Null' and 'String' are recorded; the other names are JTokenType's. */
-function flowTypeName(value) {
+export function flowTypeName(value) {
   if (value == null) return 'Null';
   if (Array.isArray(value)) return 'Array';
   if (isExactNumeric(value)) return decimalParts(value)?.scale ? 'Float' : 'Integer';
@@ -27,6 +61,22 @@ function flowTypeName(value) {
 export const parameterFailure = (name, expected, value) =>
   failure(
     `The template language function '${name}' expects its parameter to be ${expected}. The provided value is of type '${flowTypeName(value)}'. ${usage(name)}`,
+  );
+
+/** int() of a value that is no integer. */
+export const integerFailure = () =>
+  failure(
+    "The template language function 'int' was invoked with a parameter that is not valid. The value cannot be converted to the target type.",
+  );
+/** A comparison with null, recorded for greater(). */
+export const comparisonFailure = (name) =>
+  failure(
+    `The template language function '${name}' expects all of its parameters to be either integer or decimal numbers. Found invalid parameter types: 'Null'.`,
+  );
+/** startsWith() of something that is no text. */
+export const startsWithFailure = (value) =>
+  failure(
+    `The template language function 'startsWith' expects its first parameter to be of type string. The provided value is of type '${flowTypeName(value)}'. ${usage('startswith')}`,
   );
 
 // A long text is cut in the message (a local bound): the error counts against the size of the run and is logged.

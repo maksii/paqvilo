@@ -236,9 +236,9 @@ test('equals converts null to an empty string beside a string or null only', () 
   assert.equal(value('equals(null,false)'), false);
 });
 
-// @test-kind compatibility: Microsoft Learn expression-functions-reference#logical-comparison-functions: the null-to-empty-string conversion applies to equals, while a Switch on null does not match a case of ""
+// @test-kind compatibility: Microsoft Learn expression-functions-reference#logical-comparison-functions: the null-to-empty-string conversion applies to equals, while a Switch on null does not match a case of "". That it fails was recorded on hosted flows, 2026-12-23, two runs
 test('Switch on null does not match a case of an empty string', () => {
-  const answer = executeFlowDefinition({
+  const { pick, hit, miss, after } = executeFlowDefinition({
     definition: definition({
       pick: {
         type: 'Switch',
@@ -248,10 +248,14 @@ test('Switch on null does not match a case of an empty string', () => {
         },
         default: { actions: { miss: { type: 'Response', inputs: { statusCode: 202, body: 'default' } } } },
       },
+      after: { type: 'Compose', runAfter: { pick: ['Failed'] }, inputs: 'handled' },
     }),
     input: {},
-  });
-  assert.deepEqual(answer, { status: 202, body: 'default' });
+    context: { background: true },
+  }).actions;
+  assert.deepEqual([pick.status, hit.status, miss.status], ['Failed', 'Skipped', 'Skipped']);
+  assert.equal(pick.error.code, 'ExpressionEvaluationFailed');
+  assert.equal(after.outputs, 'handled');
 });
 
 test('a provider call receives the remaining run deadline as timeoutMs only when limits.timeoutMs is supplied', async () => {

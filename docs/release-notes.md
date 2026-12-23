@@ -617,6 +617,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   or `result('Scope')`.
 - A failing expression has the code `InvalidTemplate` instead of `LocalFlowExpression`, and error texts follow Power
   Automate. Update tests that compare them.
+- A failing condition or loop names itself in its error message, and a value of the wrong type has the code
+  `ExpressionEvaluationFailed`, for an Until loop `ActionUntilConditionFailed`. The actions inside a failed If, Switch or
+  Apply to each are now `Skipped` in the results; until now they were missing. Update tests that compare them.
+- A `Switch` on null, a yes/no value, a number with decimals or an object fails instead of taking the default branch. Give it a
+  text, for example with `coalesce(<value>, '')` or `string(<value>)`.
 - `?['name']` on a text, number or yes/no value fails the action, and so does a character read by position. Check the type,
   parse with `json()` or use `substring`.
 - `json()` of `null`, a number or a yes/no value fails; leave it out there. `xml()` keeps other XML content unread, so
