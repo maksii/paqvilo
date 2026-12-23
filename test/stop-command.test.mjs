@@ -17,6 +17,17 @@ import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 
 const execute = promisify(execFile);
 const shells = process.platform === 'win32' ? ['cmd', 'cmd-delayed', 'powershell'] : ['posix'];
+// How each shell reads a command line from its standard input, as one that a person pastes. /k leaves the banner of cmd.exe
+// out, and `exit` ends it with the code of the command; without it the end of the input gives 0.
+const cmd = (expansion) => ({ file: 'cmd.exe', args: ['/d', '/q', expansion, '/k'], end: 'exit\r\n' });
+const SHELLS = {
+  cmd: cmd('/v:off'),
+  'cmd-delayed': cmd('/v:on'),
+  powershell: { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', '-'] },
+  // Git Bash starts from the Git in use (collectorFixture).
+  'git-bash': { args: ['--noprofile', '--norc', '-s'] },
+  posix: { file: '/bin/sh', args: ['-s'] },
+};
 const cases = [
   {
     values: ['D:\\demo\\model-proof\\mirage.project.yml', 'C:\\', '\\\\invented-host\\share\\'],
@@ -77,38 +88,23 @@ async function capture(
   // An encoded command starts the toolkit itself; the collector stands for it, as it does for npx.
   if (toolkit) command = withCollector(command, cli);
   if (shell === 'git-bash') command = 'npx(){ node "$PAQ_TEST_SHIM" "$@"; }; ' + command;
-  const cmd = shell.startsWith('cmd');
   const posix = shell === 'posix' || shell === 'git-bash';
-  const file = cmd
-    ? 'cmd.exe'
-    : shell === 'powershell'
-      ? 'powershell.exe'
-      : shell === 'git-bash'
-        ? bashFile
-        : '/bin/sh';
-  const args = cmd
-    ? ['/d', '/s', shell === 'cmd-delayed' ? '/v:on' : '/v:off', '/c', command]
-    : shell === 'powershell'
-      ? ['-NoProfile', '-NonInteractive', '-Command', command]
-      : shell === 'git-bash'
-        ? ['--noprofile', '--norc', '-s']
-        : ['-c', command];
+  const { file = bashFile, args, end = '' } = SHELLS[shell];
   const pending = execute(file, args, {
     cwd: directory,
     windowsHide: true,
-    windowsVerbatimArguments: cmd,
     env: {
       ...process.env,
       PATH: (posix ? path.join(directory, 'posix-bin') : directory) + path.delimiter + process.env.PATH,
       ...(shell === 'git-bash' && !pathConversion ? { MSYS2_ARG_CONV_EXCL: '*', MSYS_NO_PATHCONV: '1' } : {}),
+      // cmd.exe prints its prompt between the answers: a line break leaves nothing but the answers.
+      PROMPT: '$_',
       PAQ_STOP_TEST: 'EXPANSION_MUST_NOT_APPEAR',
       PAQ_TEST_CLI: cli,
       PAQ_TEST_SHIM: path.join(directory, 'shim.mjs'),
     },
   });
-  // Feed the script directly: Windows command-line quoting is not the POSIX
-  // parser being tested, and Git Bash's startup argv translation differs from CRT.
-  if (shell === 'git-bash') pending.child.stdin.end(command + '\n');
+  pending.child.stdin.end(`${command}\n${end}`);
   const result = await pending.catch((error) => {
     if (expectedCode === 0) throw error;
     return error;
