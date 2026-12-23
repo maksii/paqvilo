@@ -321,6 +321,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   with Dataverse's text. If a read now fails, the finding `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions:
   replace Parent permissions through the same lookup by one permission, or read the row with an OData list and
   `$filter`.
+- A portal Web API list answers 400 `9004010D` with `cdscode` `0x8004430d` when table permissions add more than 27 filter
+  links, for example 28 Parent permissions of one step. Mirage returned the rows. `PERMISSION_LINK_BUDGET_EXCEEDED` names
+  the permissions; replace several of them by one.
 - A Parent permission shows its child rows although its parent permission grants no Read. Check each such permission: to
   hide the rows, turn off Read on the child permission.
 - When a query has its own join to the parent table, the join that a permission adds is named
