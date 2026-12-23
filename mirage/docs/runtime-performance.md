@@ -73,15 +73,21 @@ query indexes, private copies of a transaction and tables with many short values
 runtimes share one process.
 
 The size covers a start, jobs with waiting flow runs, the startup preset applied again and a reset. In a measurement
-with 401,000 rows in 30 generated tables of 27 columns, `inMemoryBytes` was 282 MB, so the rule gives 1,640 MB:
+with 401,000 rows in 30 generated tables of 27 columns, `inMemoryBytes` was 282 MB, so the rule gives 1,640 MB. The pack
+joined nearly all text in code, with template strings:
 
-| Startup preset  | After the start | After three changesets | After the preset | After the reset | Largest heap after a full collection |
-| --------------- | --------------: | ---------------------: | ---------------: | --------------: | -----------------------------------: |
-| `load()`        |          607 MB |                 967 MB |           618 MB |          618 MB |                             1,452 MB |
-| `createOwned()` |          511 MB |                 534 MB |           523 MB |          522 MB |                               983 MB |
+| Startup preset                                          | After the start | After three changesets | After the reset | Largest heap after a full collection | Enough for all steps |
+| ------------------------------------------------------- | --------------: | ---------------------: | --------------: | -----------------------------------: | -------------------: |
+| `load()`                                                |          617 MB |                 977 MB |          627 MB |                             1,448 MB |             1,640 MB |
+| `createOwned()` with arrays                             |          522 MB |                 535 MB |          532 MB |                             1,640 MB |             1,700 MB |
+| `createOwned()` with `records.table()` and `primaryKey` |           79 MB |                  90 MB |           93 MB |                               108 MB |               524 MB |
 
-A preset with `load()` stays in memory beside the state. Use
-[`createOwned()`](data-packs.md) for a large generated one.
+Text that code joined takes several times its size until the runtime gets the rows, which then keeps the plain text only.
+A `createOwned()` that returns arrays is therefore largest when the preset is applied again or reset: the new rows are
+built while the running state stays, since a failed reset returns to it. If nearly all its text is joined, use
+512 + 5 x `inMemoryBytes`. For a large generated preset, stream the rows through
+[`records.table()`](state-storage.md#paged-record-storage) with a `primaryKey` instead: they never add up in memory.
+A preset with `load()` stays in memory beside the state.
 
 The runtime holds one version of each table: the newest. A flow run that waits for a time or an approval, a timer, a
 plug-in host or a connection that began inside a transaction keeps no earlier version. Used heap after a garbage

@@ -1274,6 +1274,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   run added up to the size of the tables it changed until the run ended, and a large project needed a restart or ran out
   of memory at a reset. Plug-in hosts, timers and the row counts of the administration keep no old version either. If you
   raised `mirage.nodeHeapMb` for this reason, you can go back to the value of the heap rule.
+- Text that a data pack joins in code, for example with template strings, no longer takes several times its size for as
+  long as the state lives. The runtime keeps the plain text of the rows that a preset or a dataset returns. A pack needs
+  no change; the [guide](../mirage/docs/runtime-performance.md#table-sizes-and-heap) says what a large preset needs while
+  it is built.
 - A start no longer counts the rows each visitor can read. The counts are made when the administration state is read, so
   a large project starts faster. `status.permissionModel.visibleCounts` of `simulator.state()` holds the counts of the
   moment you first read it: read it before you change data that you compare with.

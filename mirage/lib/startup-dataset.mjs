@@ -1,5 +1,6 @@
 import { assertDatasetPermissionWebsite } from './dataset-permissions.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
+import { flattenRows } from './flat-text.mjs';
 import { recordSources } from './record-sources.mjs';
 
 // Older checkpoints only have the ordered list. When a receipt also records the source,
@@ -90,6 +91,7 @@ export async function startupDataset(packs, item, { portal, metadata, records = 
   let fragment = slice;
   if (slice === undefined) fragment = await pack.dataset(args);
   else if (typeof slice === 'function') fragment = await slice.call(pack, args);
+  flattenRows(fragment?.tables);
   const current = version ?? fragment?.provenance?.version;
   return { packId: pack.id, fragment, ...(current === undefined ? {} : { version: current }) };
 }

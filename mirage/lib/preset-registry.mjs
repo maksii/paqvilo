@@ -12,6 +12,7 @@ import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { configurationPresetReport, experimentId } from './experiment-presets.mjs';
 import { validatePackDataFiles } from './pack-data-files.mjs';
+import { flattenRows } from './flat-text.mjs';
 import { recordSources, finishRecordSources } from './record-sources.mjs';
 
 /**
@@ -528,6 +529,8 @@ export function defineLazyPreset(
   };
   const build = (context) => {
     let value = loadBody(context);
+    // Before any copy: the body of a generated preset is the largest graph of a start and of a reset.
+    flattenRows(value.tables);
     // A lazy descriptor's configuration link is also part of its hydrated preset.
     // Reject contradictory metadata rather than listing one scenario and applying another.
     if (entry.configurationPreset !== undefined) {

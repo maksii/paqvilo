@@ -1,3 +1,4 @@
+import { flattenRow } from './flat-text.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 
 const sources = new WeakMap();
@@ -26,7 +27,9 @@ export function materializeRecordSource(value, project = (row) => row) {
       for (const row of source.rows) yield project(row);
     } else for (let index = 0; index < paged.length; index++) yield project(paged.raw(index));
   }
-  return session ? session.from(rows(), { primaryKey: source?.primaryKey ?? paged?.keyColumn }) : Array.from(rows());
+  if (session) return session.from(rows(), { primaryKey: source?.primaryKey ?? paged?.keyColumn });
+  // Row by row, so that the parts of joined text never add up.
+  return Array.from(rows(), flattenRow);
 }
 
 export function finishRecordSources(body) {
