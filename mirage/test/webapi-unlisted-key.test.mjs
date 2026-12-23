@@ -212,7 +212,7 @@ test('the two names of a lookup are listed apart: x_groupref for FetchXML, _x_gr
   await spelled(t, `x_name,x_groupref,${WIRE}`, { odata: true, fetched: true });
 });
 
-// @test-kind unproven: an order, a grouping, valueof and a condition in a link name the lookup as the recorded condition does
+// @test-kind observation: recorded live 2026-12-23, two equal runs: an order, a grouping, countcolumn, valueof and a condition in a link are refused while only _<lookup>_value is listed
 test('every other FetchXML use of a lookup needs its logical name in the list', async (t) => {
   const grouped = encodeURIComponent(
     '<fetch aggregate="true"><entity name="x_item"><attribute name="x_groupref" alias="g" groupby="true"/><attribute name="x_name" alias="n" aggregate="count"/></entity></fetch>',
@@ -229,6 +229,23 @@ test('every other FetchXML use of a lookup needs its logical name in the list', 
   ];
   await spelled(t, 'x_name,x_groupref', { odata: false, fetched: true, other });
   await spelled(t, `x_name,${WIRE}`, { odata: true, fetched: false, other });
+});
+
+// @test-kind observation: recorded live 2026-12-23, two equal runs: the refusal names an unlisted key that is counted before an unlisted lookup is grouped, and expanded child rows carry their lookup whatever order they have
+test('a count before a grouping names the key, and expanded rows carry their lookup', async (t) => {
+  const both = encodeURIComponent(
+    '<fetch aggregate="true"><entity name="x_item"><attribute name="x_itemid" alias="n" aggregate="count"/><attribute name="x_groupref" alias="g" groupby="true"/></entity></fetch>',
+  );
+  refused(await (await start(t, { items: `x_name,${WIRE}` }))(`/_api/x_items?fetchXml=${both}`), 'x_itemid', 'x_item');
+  for (const items of [`x_name,x_groupref,${WIRE}`, 'x_name,x_groupref']) {
+    const call = await start(t, { items });
+    for (const options of ['$select=x_name', '$select=x_name;$orderby=x_name']) {
+      const { json } = await call(
+        `/_api/x_groups?$select=x_name&$expand=x_group_items(${encodeURIComponent(options)})`,
+      );
+      assert.equal(json.value[0].x_group_items[0][WIRE], GROUP, `${items} ${options}`);
+    }
+  }
 });
 
 // @test-kind observation: recorded live 2026-12-23, two equal runs: $select=<a>&$orderby=_<lookup>_value answers <a> only, also when the first row has the lookup; a scalar order column is part of the row (dec17-portal recording, runs a and b)
