@@ -994,6 +994,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `mirage inspect` warns `PORTAL_FETCHXML_TOP_IGNORED`, with file and line, for FetchXML `top` in a portal's Liquid
   sources and scripts: the portal never applies it, so use `count`, or OData `$top` on `/_api`. It warns
   `PORTAL_FETCHXML_CHECK_INCOMPLETE` when the site's analysis budget left sources out of that check.
+- `mirage inspect` and `analyze` read a web file whose name has no extension by the type in its metadata. They skipped such
+  scripts without a word, so a report can show more findings. Text without any type is named as not read.
 - `mirage render-sweep` takes
   [expected cases and a baseline of known failures](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline), and
   `--published-only`. One baseline entry can cover several pages, and `renderSweep` from `paqvilo/mirage/acceptance` runs

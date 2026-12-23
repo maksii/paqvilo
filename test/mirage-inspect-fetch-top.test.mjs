@@ -17,6 +17,56 @@ async function topWarnings(run, ...args) {
   return diagnostics.filter((item) => item.code === 'PORTAL_FETCHXML_TOP_IGNORED');
 }
 
+/** Writes a web file with its record; `fields` replace those of a script whose URL and attachment end in .js. */
+function webFile(write, name, content, fields = {}) {
+  const record = { adx_partialurl: 'x.js', filename: 'x.js', mimetype: 'text/javascript', ...fields };
+  const lines = Object.entries(record).map(([key, value]) => `${key}: ${value}\n`);
+  write(`portal/web-files/${name}`, content);
+  write(`portal/web-files/${name}.webfile.yml`, `adx_name: ${name}\n${lines.join('')}`);
+}
+const unnamed = { adx_partialurl: 'x', filename: 'x', mimetype: 'application/octet-stream' };
+
+// @test-kind contract: docs/static-analysis.md, "Bounded local inventory": the metadata names the type of a web file without a known extension
+test(
+  'inspect and analyze read a script whose web file has no extension',
+  { timeout: SCENARIO_HANG_GUARD_MS },
+  async (t) => {
+    const { write, run } = smallPortal(t);
+    const script = `const q = '${query('top="1"')}';\n`;
+    webFile(write, 'Orders.js', script);
+    webFile(write, 'Orders-Script', script);
+    // Each source of the type alone, in the order in which they count.
+    webFile(write, 'By name', script, { ...unnamed, filename: 'x.mjs', mimetype: 'image/png' });
+    webFile(write, 'By type v1.2', script, { ...unnamed, mimetype: 'application/x-javascript; charset=utf-8' });
+    webFile(write, 'By url', script, { ...unnamed, adx_partialurl: 'x.js' });
+    // Not scripts, or files of which nothing is known.
+    webFile(write, 'Styles', `/* ${query('top="1"')} */ a { color: red }`, { ...unnamed, mimetype: 'text/css' });
+    webFile(write, 'Picture', `\0${script}`, { ...unnamed, mimetype: 'image/png' });
+    webFile(write, 'Binary', `\0${script}`, unnamed);
+    webFile(write, 'Notes', script, { ...unnamed, mimetype: 'text/plain' });
+    write('portal/web-files/Loose', script);
+    const found = async () =>
+      (await topWarnings(run, '--source', 'portal')).map(({ file }) => file.split(/[\\/]/).at(-1));
+    const scripts = ['By name', 'By type v1.2', 'By url', 'Orders-Script', 'Orders.js'];
+    assert.deepEqual((await found()).toSorted(), scripts);
+    const [{ analysis: analyzed }] = JSON.parse((await run('analyze', '--source', 'portal', '--json')).stdout).reports;
+    const unbounded = analyzed.findings.filter(({ ruleId }) => ruleId === 'content.fetchxml-unbounded');
+    assert.deepEqual(unbounded.map(({ file }) => file.split('/').at(-1)).toSorted(), scripts);
+    assert.deepEqual([analyzed.complete, analyzed.coverage.skipped], [true, []]);
+
+    // Text of which nothing names the type is reported by both.
+    webFile(write, 'Mystery', script, unnamed);
+    const { stdout } = await run('mirage', 'inspect', '--source', 'portal', '--json');
+    const [untyped] = JSON.parse(stdout).diagnostics.filter(({ code }) => code === 'PORTAL_FETCHXML_CHECK_INCOMPLETE');
+    assert.match(untyped.message, /did not read web-files\/Mystery: neither its name nor its metadata names a type/);
+    const [{ analysis: incomplete }] = JSON.parse(
+      (await run('analyze', '--source', 'portal', '--json')).stdout,
+    ).reports;
+    assert.deepEqual(incomplete.coverage.skipped, [{ file: 'web-files/Mystery', reason: 'unknown-web-file-type' }]);
+    assert.equal(incomplete.complete, false);
+  },
+);
+
 test(
   'inspect warns about FetchXML top in Liquid sources and portal scripts',
   { timeout: SCENARIO_HANG_GUARD_MS },

@@ -13,6 +13,7 @@ import {
 } from '../../mirage/lib/dataverse-solution-assets.mjs';
 
 import { ANALYSIS_LIMITS, parseAnalysisLimits } from './limits.mjs';
+import { webFileKind } from './web-file-kind.mjs';
 
 export { ANALYSIS_LIMITS };
 // A caller may lower a ceiling or raise it up to its maximum (limits.mjs ANALYSIS_LIMIT_MAXIMUMS).
@@ -195,6 +196,13 @@ function classify(file, platform = false) {
   return null;
 }
 
+/** The type of a web file by its metadata; text without any type is reported, because it may be a script. */
+function webFileType(state, root, absolute, file) {
+  const kind = webFileKind(root, absolute, state.webFiles);
+  if (kind === 'unknown') skip(state, file, 'unknown-web-file-type');
+  return kind && kind !== 'unknown' ? { kind, declared: true } : null;
+}
+
 function skip(state, file, reason) {
   state.complete = false;
   state.gaps++;
@@ -222,6 +230,7 @@ function addSourceBytes(state, bytes, file, type, relativeFile = file, archiveDe
   const text = stripByteOrderMark(bytes.toString('utf8'));
   const input = { file, relativeFile, rootId, text, line: 1, column: 1, exactLocation: true };
   if (archiveDepth === 0) input.rootName = state.rootName;
+  if (type.declared) input.kind = type.kind;
   state.inputs.push(input);
   const first = state.records.length;
   try {
@@ -371,7 +380,7 @@ function inspectEntry(state, root, directory, pending, entry) {
   }
   if (!entry.isFile()) return true;
   if (state.seenFiles.has(absolute)) return true;
-  const type = classify(file, state.platform);
+  const type = classify(file, state.platform) ?? webFileType(state, root, absolute, file);
   if (!type) return true;
   if (++state.stats.candidates > state.limits.files) {
     skip(state, file, 'file-count-limit');
@@ -445,6 +454,7 @@ export function collectAnalysisInputs(roots, overrides, { platform = true } = {}
     platform,
     roots: [],
     seenFiles: new Set(),
+    webFiles: new Map(),
     digest: createHash('sha256'),
   };
   if (!Array.isArray(roots)) throw new Error('Static analysis roots must be an array');
@@ -465,6 +475,7 @@ export function collectAnalysisInputs(roots, overrides, { platform = true } = {}
   state.sourceDigest = state.digest.digest('hex');
   delete state.digest;
   delete state.seenFiles;
+  delete state.webFiles;
   delete state.rootId;
   delete state.prefix;
   delete state.rootPaths;

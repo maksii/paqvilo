@@ -39,6 +39,32 @@ test('analysis exposes stable rule identities and validates every failure thresh
   assert.ok(sources.some((source) => source.repository === 'microsoft/power-platform-skills'));
 });
 
+// @test-kind contract: docs/static-analysis.md, "Bounded local inventory": the type of a web file without a known extension
+test('a web file of the component layout is read by the type in its component', (t) => {
+  const query = 'const q = \'<fetch><entity name="x_row"/></fetch>\';\n';
+  const file = (id, name, type, body) => ({
+    [`powerpagecomponents/${id}/powerpagecomponent.xml`]: component(
+      3,
+      { partialurl: 'x' },
+      `<filecontent mimetype="${type}">${name}</filecontent>`,
+    ),
+    [`powerpagecomponents/${id}/filecontent/${name}`]: body,
+  });
+  const root = project(t, {
+    ...file('a', 'Orders', 'text/javascript', query),
+    ...file('b', 'Styles', 'text/css', 'a { color: red }'),
+    ...file('c', 'Picture', 'image/png', query),
+    ...file('d', 'Mystery', 'application/octet-stream', query),
+  });
+  const { units, skipped } = collectAnalysisInputs([{ id: 'source', path: root }]);
+  const kinds = units.filter((unit) => unit.file.includes('/filecontent/'));
+  assert.deepEqual(kinds.map((unit) => [path.posix.basename(unit.file), unit.kind]).toSorted(), [
+    ['Orders', 'js'],
+    ['Styles', 'css'],
+  ]);
+  assert.deepEqual(skipped, [{ file: 'powerpagecomponents/d/filecontent/Mystery', reason: 'unknown-web-file-type' }]);
+});
+
 test('analysis limits reject values past their maximum, unknown and invalid caller values', (t) => {
   const root = project(t, { 'body.html': '<p>review</p>' });
   assert.deepEqual(analyzeProject(root).coverage.limits, ANALYSIS_LIMITS);

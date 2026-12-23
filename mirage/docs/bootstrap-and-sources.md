@@ -163,7 +163,7 @@ Liquid `fetchxml` block and `/_api?fetchXml=` return all matching rows, although
 `count`, or OData `$top` on `/_api`. Comments, server logic and Solution files (saved views, flows, workflows) are not
 read. The check reads the source folder within the [analysis budget](../../docs/static-analysis.md#bounded-local-inventory)
 of the site (`sites.<id>.analysis.limits`); when that leaves sources out, the warning `PORTAL_FETCHXML_CHECK_INCOMPLETE`
-says so.
+says so. The same warning names a web file of text whose type neither its name nor its metadata tells.
 
 ## Bootstrap report
 

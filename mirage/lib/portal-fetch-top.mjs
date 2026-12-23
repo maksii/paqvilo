@@ -23,6 +23,18 @@ function lineCounter() {
   };
 }
 
+/** A warning for each web file of text whose type the export does not name: it may be a script. */
+const untyped = (sourceDir, skipped) =>
+  skipped
+    .filter(({ reason }) => reason === 'unknown-web-file-type')
+    .map(({ file }) => ({
+      code: 'PORTAL_FETCHXML_CHECK_INCOMPLETE',
+      severity: 'warning',
+      file: path.join(sourceDir, file),
+      skipped: 1,
+      message: `The check of FetchXML top did not read ${file}: neither its name nor its metadata names a type. If it is a script, give the web file a name that ends in .js.`,
+    }));
+
 /** One warning when the analysis budget left sources out: a clean report would otherwise say nothing about them. */
 function unread(sourceDir, skipped) {
   const left = skipped.filter(({ reason }) => LIMIT_REASONS[reason]);
@@ -62,5 +74,5 @@ export function portalFetchTopFindings({ sourceDir, serverLogics = [] }, limits)
       message: `${unit.file} line ${line}: ${paged ? PAGED : IGNORED}`,
     };
   });
-  return [...unread(root, skipped), ...found];
+  return [...unread(root, skipped), ...untyped(root, skipped), ...found];
 }
