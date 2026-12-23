@@ -181,8 +181,9 @@ export const POWER_PAGES_TABLES = new Map(
       segment: mapping.entitySet,
       table: mapping.logicalName,
     });
+  const value = String(settings[prefix + 'fields'] ?? '');
   const fields = new Set(
-    String(settings[prefix + 'fields'] ?? '')
+    value
       .split(',')
       .map((field) => field.trim())
       .filter(Boolean),
@@ -202,9 +203,9 @@ export const POWER_PAGES_TABLES = new Map(
         if (['lookup', 'customer', 'owner'].includes(columnType(field.name))) fields.add(`_${field.name}_value`);
       }
   }
-  // A star beside a column is ignored: every answer of x_name,* and *,x_name equals the one of x_name (recorded live
-  // 2026-12-23 on two sites).
-  if (!wildcardExempt && fields.size > 1) fields.delete('*');
+  // A star is a wildcard only as the whole value. Beside a comma it matches no column: x_name,* and *,x_name answer as
+  // x_name does, and *, and *,* list nothing (recorded live 2026-12-23 on two sites).
+  if (!wildcardExempt && value.trim() !== '*') fields.delete('*');
   return fields;
 }
 
@@ -384,11 +385,17 @@ const settingOn = (value) =>
  * Webapi/contact/fields listing fullname,contactid and no Webapi/contact/enabled, $expand=pqpcf_contact($select=fullname)
  * answered 200; scope-item-contact-parent: with no contact list the same expansion named fullname as not enabled).
  *
- * wildcard: what a list that is only `*` does to the request. It refuses reads alone (recorded live 2026-12-23), so a
- * write passes 'write' and every column is enabled. A read is refused after its unknown columns and its table permission:
- * a route that checks those passes 'deferred' and calls assertWildcard() after them. 'refused' refuses at once.
+ * wildcard: what a list that is only `*` does to the request (recorded live 2026-12-23). A write passes 'allowed': every
+ * column is enabled, as in a table read through $expand. A read of the table itself is refused, after its unknown columns
+ * and its table permission: a route that checks those passes 'deferred' and calls assertWildcard() after them. 'refused'
+ * refuses at once.
  */
-export function webApiPolicy(portal, store, entity, { expansion = false, wildcard = 'refused' } = {}) {
+export function webApiPolicy(
+  portal,
+  store,
+  entity,
+  { expansion = false, wildcard = expansion ? 'allowed' : 'refused' } = {},
+) {
   const mapping = store.resolveMapping(entity),
     prefix = `Webapi/${mapping.logicalName}/`,
     settings = webApiSettings(portal, prefix);
@@ -411,7 +418,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false, wildcar
   const fields = configuredWebApiFields(portal, mapping, prefix, settings, columnType, wildcardExempt, expansion);
   const everyColumn = fields.has('*');
   const assertWildcard = () => {
-    if (everyColumn && !wildcardExempt && wildcard !== 'write') wildcardDenied(mapping);
+    if (everyColumn && !wildcardExempt && wildcard !== 'allowed') wildcardDenied(mapping);
   };
   if (wildcard === 'refused') assertWildcard();
   // The configured list in its own order: a select-less read reads these columns (selectLessColumns).
@@ -1005,7 +1012,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false, wildcar
     assertWriteDateValue(column, value, dateDefinition);
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object') {
       assertRelatedRecords(mapping, column, rel, value);
-      const target = webApiPolicy(portal, store, rel.entity, { wildcard: 'write' });
+      const target = webApiPolicy(portal, store, rel.entity, { wildcard: 'allowed' });
       for (const row of Array.isArray(value) ? value : [value]) target.assertWrite(row, operation);
     }
   };
@@ -1062,7 +1069,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false, wildcar
       return { skip: true };
     let written = value;
     if (rel && !name.endsWith('@odata.bind') && value && typeof value === 'object') {
-      const target = webApiPolicy(portal, store, rel.entity, { wildcard: 'write' });
+      const target = webApiPolicy(portal, store, rel.entity, { wildcard: 'allowed' });
       written = Array.isArray(value)
         ? value.map((row) => target.prepareWrite(row, operation))
         : target.prepareWrite(value, operation);
@@ -1176,6 +1183,7 @@ export function webApiPolicy(portal, store, entity, { expansion = false, wildcar
     assertQuery: query,
     assertExpand: expand,
     assertWrite: write,
+    assertExists,
     prepareWrite,
     fileColumnsOf: (body) => Object.keys(body).filter(isFileValue),
     project: (row) => project(row, allowed),

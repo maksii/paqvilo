@@ -955,11 +955,12 @@ throwing:
   A portal write, policy edit or site reload invalidates these entries. Collection queries and expansions still
   follow the data revision. This option does not cache the Liquid `user` object.
 
-A `*` beside a column in `Webapi/<table>/fields` is ignored: `x_name,*` and `*,x_name` answer every request as `x_name`
-does. A list that is only `*` refuses each read with 403 `90040122` ("You are unauthorized to process this request."),
+A `*` in `Webapi/<table>/fields` is a wildcard only as the whole value. Beside a comma it is ignored: `x_name,*` and
+`*,x_name` answer every request as `x_name` does, and `*,` lists no column. A list that is only `*` refuses each read with 403 `90040122` ("You are unauthorized to process this request."),
 after an unknown column (400 `9004010A`), a missing row (404) and a missing table permission (403 `90040120`). It refuses
 no write: every column can be written, and an unknown one fails in Dataverse (400 `9004010D`). With any list, a missing
-table permission is reported before a column that the list does not name.
+row and then a missing table permission are reported before a column that the list does not name. A table that is read
+through `$expand` keeps the wildcard: its list `*` answers every column.
 
 For a table exported as a custom activity, each inherited `activitypointer` column (`activityid`, `subject`,
 `description` and the others) a request names is checked against `Webapi/activitypointer/fields`, whatever the table's

@@ -250,9 +250,34 @@ test('a star beside a column is ignored and a star alone refuses reads after the
   });
   const unknown = await complete(row, { method: 'PATCH', body: { x_missing: 1 } });
   assert.deepEqual([unknown.status, error(unknown)?.code, error(unknown)?.cdscode], [400, '9004010D', '0x80048d19']);
+  const property = await complete(`${row}/x_missing`, { method: 'PUT', body: { value: 1 } });
+  assert.deepEqual([property.status, error(property)?.code], [400, '9004010A']);
 });
 
-// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: without a table permission an unlisted column in $select (collection and row), $filter, $orderby, /$count, one property and FetchXML answer 403 90040120; only a column the table does not have answers first, 400 9004010A, in FetchXML 500; invented schema and data, not a replay case
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: in "*," and "*,*" the star names no column, so reads answer 403 90040101 (without $select "Attribute All Columns") and writes are refused with the same code, while "*" with spaces around it is the wildcard; a table read through $expand keeps the wildcard of its own list; invented schema and data, not a replay case
+test('a star is a wildcard as the whole value only, and in a table read through $expand', async (t) => {
+  const row = `/_api/x_cards(${G(1)})`;
+  for (const fields of ['*,', '*,*']) {
+    const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': fields });
+    const answers = [
+      await call('/_api/x_cards?$select=x_name'),
+      await call('/_api/x_cards'),
+      await call(row, { method: 'PATCH', body: { x_name: 'Renamed' } }),
+    ];
+    for (const answer of answers) assert.deepEqual([answer.status, error(answer)?.code], [403, '90040101'], fields);
+    assert.equal(error(answers[1]).message, 'Attribute All Columns in table x_card is not enabled for Web Api.');
+  }
+  const spaced = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': ' * ' });
+  assert.equal(error(await spaced('/_api/x_cards?$select=x_name')).code, '90040122');
+  for (const select of ['($select=x_cardid)', '($select=x_rank)', '']) {
+    const read = await spaced(`/_api/x_boards(${G(12)})?$select=x_name&$expand=x_board_cards${select}`);
+    assert.equal(read.status, 200, select + JSON.stringify(read.json));
+    const [card] = read.json.x_board_cards;
+    assert.deepEqual([card.x_cardid, card.x_rank], [G(1), select === '($select=x_cardid)' ? undefined : 1], select);
+  }
+});
+
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: without a table permission an unlisted column in $select (collection and row), $filter, $orderby, /$count, one property and FetchXML answer 403 90040120; only a column the table does not have (400 9004010A, in FetchXML 500) and then a missing row (404 9004010D) answer first; invented schema and data, not a replay case
 test('a missing table permission is reported before the column list and after an unknown column', async (t) => {
   const row = `/_api/x_cards(${G(1)})`;
   const fetched = (column) =>
@@ -279,6 +304,10 @@ test('a missing table permission is reported before the column list and after an
     for (const route of unlisted) assert.deepEqual(await answered(route), [403, '90040120'], `${fields} ${route}`);
     assert.deepEqual(await answered('/_api/x_cards?$select=x_missing'), [400, '9004010A'], fields);
     assert.deepEqual(await answered(fetched('x_missing')), [500, '9004010A'], fields);
+    const missing = `/_api/x_cards(${G(99)})`;
+    for (const query of ['', '?$select=x_cardid', '?$select=x_rank', '?$select=x_rank&$expand=x_board($select=x_name)'])
+      assert.deepEqual(await answered(missing + query), [404, '9004010D'], `${fields} ${query}`);
+    assert.deepEqual(await answered(`${missing}?$select=x_missing`), [400, '9004010A'], fields);
   }
 });
 

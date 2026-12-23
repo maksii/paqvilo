@@ -1349,12 +1349,12 @@ function assertPortalReadQuery(t) {
 function assertOwnTableRead(t, kind, params) {
   const read = pick(params, kind === 'entity' ? ['$select', '$expand'] : ['$filter']);
   if (kind === 'entity') assertKeyedQuery(t, params);
-  else assertListedQuery(t, t.mapping, () => t.policy.assertQuery(read));
-  if (kind === 'count') {
+  else {
+    assertListedQuery(t, t.mapping, () => t.policy.assertQuery(read));
     assertTableReadable(t, t.mapping);
     t.policy.assertWildcard();
+    t.policy.assertSelectLess();
   }
-  if (!read.has('$select')) t.policy.assertSelectLess();
   if (kind === 'entity') assertReadExpansion(t, t.mapping, read.get('$expand'), true);
   if (kind === 'count') {
     assertQueryBackend(t, t.mapping, read);
@@ -1832,7 +1832,7 @@ const DEFERS_WILDCARD = new Set(['collection', 'count', 'entity', 'member']);
 // recorded live 2026-12-23 also for a PUT of one column and the PATCH of a lookup).
 function requestPolicy(store, deps, mapping, target, method) {
   const read = DEFERS_WILDCARD.has(target.kind) ? 'deferred' : 'refused';
-  const wildcard = method === 'GET' ? read : 'write';
+  const wildcard = method === 'GET' ? read : 'allowed';
   return webApiPolicy(policyPortal(store, deps), store, mapping.logicalName, { wildcard });
 }
 
@@ -2999,18 +2999,29 @@ async function entityResponse(
 // A column refused in an expanded table is reported as that table's missing read grant when the caller holds none
 // (dec17-portal scope-item-contact-parent-ab-1797636566155 contactread.a and contactread.b: $expand=pqpcf_contact($select=
 // fullname) answered 403 90040120 for contact, whose columns the site never enables; 90040101 while the grant existed).
+// The refusal by a column list comes after a missing row (404) and a missing permission on the table itself (recorded live
+// 2026-12-23, two sites, with and without $select and with $expand).
 function assertKeyedQuery(t, params) {
   try {
-    assertListedQuery(t, t.mapping, () => t.policy.assertQuery(params));
+    t.policy.assertQuery(params);
+    if (!params.has('$select') && !t.policy.fields.includes('*')) t.policy.assertSelectLess();
   } catch (error) {
-    if (
-      error?.code === 'WebApiFieldNotEnabled' &&
-      error.details?.table &&
-      error.details.table !== t.mapping.logicalName
-    )
+    if (error?.code !== 'WebApiFieldNotEnabled') throw error;
+    assertRowExists(t);
+    assertTableReadable(t, t.mapping);
+    if (error.details?.table && error.details.table !== t.mapping.logicalName)
       assertExpandReadable(t, t.mapping, params.get('$expand'));
     throw error;
   }
+}
+
+// 404 when the row of a keyed request is not stored. The rows of a virtual table are at its provider, which is not asked.
+function assertRowExists(t) {
+  const { mapping, store, target } = t;
+  if (store.recordPipeline?.virtualProviders?.status(mapping.logicalName).virtual) return;
+  const { id } = locate(t, mapping, target.key);
+  if (id == null || !store.findByKey(mapping, id, { portalRequest: true, readOnly: true }))
+    throw readNotFound(t, mapping, id ?? target.key);
 }
 
 async function entityProjection(t) {
@@ -3018,9 +3029,8 @@ async function entityProjection(t) {
   // Every supplied option is column-checked, even ones a single entity ignores.
   assertKeyedQuery(t, url.searchParams);
   const params = pick(url.searchParams, ['$select', '$expand']);
-  // A select-less keyed read is refused like a select-less collection, before the row is read (hosted session F1,
-  // API-02c, two runs: no backend query). It then returns the listed columns (fillDeclaredColumns).
-  if (!params.has('$select') && !policy.fields.includes('*')) policy.assertSelectLess();
+  // A select-less keyed read is refused like a select-less collection. It then returns the listed columns
+  // (fillDeclaredColumns).
   const { id } = locate(t, mapping, target.key);
   // A keyed read granted only by a scope permission without a relationship fails as a collection does (dec17-portal
   // scope-self-and-account account.a and account.b: GET <set>(<id>) answered 500 9004010A).
@@ -3526,7 +3536,9 @@ async function createInNavigation(t) {
   const { id } = locate(t, mapping, target.key);
   await readRecord(t, mapping, id, target.key);
   const childMapping = store.resolveMapping(rel.entity);
-  const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName, { wildcard: 'write' });
+  const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName, {
+    wildcard: 'allowed',
+  });
   const body = await readBody(t);
   assertBindOrigins(t, body, childMapping);
   const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
@@ -3637,6 +3649,13 @@ async function deleteEntity(t) {
 
 async function putProperty(t) {
   const { mapping, policy, target } = t;
+  // A column the table does not have is part of the address here: 400 9004010A, whatever the column list says (recorded
+  // live 2026-12-23, two runs). In a body the same name is a payload error, 9004010D.
+  try {
+    policy.assertExists(target.segment, { write: true });
+  } catch (error) {
+    throw error?.code === 'InvalidAttribute' ? unreadableSegment() : error;
+  }
   const body = await readBody(t);
   // Without "value" the payload names no property of the column (dec17-portal spare-more put-single-property-no-value, runs
   // a and b: 400 9004010D, cdscode 0x80048d19).
@@ -4147,7 +4166,7 @@ function assertReferenceWrite(t, rel) {
     rel.to
   ) {
     t.policy.assertWrite({ [rel.from]: null }, 'update');
-    const child = webApiPolicy(policyPortal(t.store, t.deps), t.store, rel.entity, { wildcard: 'write' });
+    const child = webApiPolicy(policyPortal(t.store, t.deps), t.store, rel.entity, { wildcard: 'allowed' });
     child.assertWrite({ [rel.to]: null }, 'update');
     // The observed $id form advanced the child ETag even after a prior unlink.
     return { touchNullLookup: t.target.targetKey == null && t.url.searchParams.has('$id') };
