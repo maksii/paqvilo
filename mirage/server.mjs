@@ -3104,7 +3104,7 @@ async function startSimulator(options) {
     });
     res.end(req.method === 'HEAD' ? undefined : platformErrorDocument());
   };
-  const recordDiagnostic = (d) => {
+  const recordFinding = (d, options) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
       const previous = diagnostics.find(
         (item) => item.code === d.code && item.pack === d.pack && item.preset === d.preset,
@@ -3120,11 +3120,13 @@ async function startSimulator(options) {
     }
     // A diagnostic raised in a span (a request, a job) names it; load and source findings name none (D-M-4).
     const span = d.traceId || !traces.enabled ? null : traces.current();
-    const recorded = diagnostics.record({
+    const recorded = withSeverity({
       ...d,
       ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
       time: new Date().toISOString(),
     });
+    diagnostics.record(recorded, options);
+    // The log has a line for each occurrence, also of a finding the list keeps once.
     publishLog('diagnostic', {
       level: recorded.severity,
       traceId: recorded.traceId ?? null,
@@ -3132,6 +3134,9 @@ async function startSimulator(options) {
       diagnostic: recorded,
     });
   };
+  const recordDiagnostic = (d) => recordFinding(d);
+  /** A finding about the project that every request to `path` raises again: one entry with a count. */
+  const recordPageFinding = (d, path) => recordFinding({ ...d, path }, { repeats: true });
   sourceDiagnostic = recordDiagnostic;
   earlySourceDiagnostics.splice(0).forEach(recordDiagnostic);
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
@@ -4166,7 +4171,7 @@ async function startSimulator(options) {
             webApi,
             // Local-only explicit dataset binding of the Liquid tag (packet 04; default "none", as Power Pages).
             liquidDatasetBinding: settingOptionsRest.pcf?.liquidDatasetBinding,
-            diagnostic: (entry) => recordDiagnostic({ ...entry, path: context?.request?.path }),
+            diagnostic: (entry) => recordPageFinding(entry, context?.request?.path),
             onRendered: (binding) => bindings.push(binding),
           });
           return provenance(html);
@@ -4195,7 +4200,7 @@ async function startSimulator(options) {
                 metadata: modelMetadata(),
                 language: context?.__language ?? portal.language,
                 mappings: store.snapshot({ sections: ['mappings'] }).mappings,
-                diagnostic: (entry) => recordDiagnostic({ ...entry, path: context?.request?.path }),
+                diagnostic: (entry) => recordPageFinding(entry, context?.request?.path),
               }),
             // Field hosts write the platform libraries before their first bundle, once per page render: the same page
             // state the Liquid codecomponent tag uses (lib/code-components.mjs pcfPlatformScripts).
@@ -4222,7 +4227,7 @@ async function startSimulator(options) {
             onProgressRendered: (binding) => bindings.push(binding),
             onComponentRendered: (component) => components.push(component),
             // Component diagnostics name the page that rendered the component.
-            diagnostic: (entry) => recordDiagnostic({ ...entry, path: entry.path ?? context?.request?.path }),
+            diagnostic: (entry) => recordPageFinding(entry, entry.path ?? context?.request?.path),
           },
         );
         return provenance(renderedComponent);
@@ -5558,7 +5563,7 @@ async function startSimulator(options) {
   // The import keeps its findings in the state: a loader finding that is among them is listed once.
   const isImported = (cfg, { code, source, message }) =>
     (cfg.importDiagnostics ?? []).some((d) => d.code === code && d.source === source && d.message === message);
-  const allDiagnostics = (cfg = config()) =>
+  const allDiagnostics = (cfg = config(), options = {}) =>
     [
       ...packConfigurations.diagnostics,
       ...configurationPresetCollisions(store.state, packConfigurations.presets),
@@ -5589,7 +5594,7 @@ async function startSimulator(options) {
       // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
       ...loaderFindings(solutionScan).filter((item) => !isImported(cfg, item)),
       ...packState.findings(),
-      ...diagnostics.list(),
+      ...diagnostics.list(options),
     ].map((entry) => withSeverity(entry));
   // The startup profile's persona (found once, at startup), else the configured visitor; all null when anonymous.
   let startupPersona = null;
@@ -6414,7 +6419,7 @@ async function startSimulator(options) {
       traces,
       audit,
       logs: () => logLines,
-      diagnostics: () => allDiagnostics(),
+      diagnostics: () => allDiagnostics(config(), { earlier: true }),
       evidence: async () => {
         const current = await evidenceState(true);
         return observedEvidence(evidence, current);
@@ -6591,9 +6596,10 @@ async function startSimulator(options) {
     }
     if (method === 'GET' && relative === '/diagnostics') {
       // traceId (optional): the findings and portal requests of one trace (D-M-4). The answer keeps its two fields.
+      const traceId = url.searchParams.get('traceId')?.trim();
       const answer = diagnosticsOfTrace(
-        { diagnostics: allDiagnostics(), requests },
-        url.searchParams.get('traceId')?.trim(),
+        { diagnostics: allDiagnostics(config(), { earlier: Boolean(traceId) }), requests },
+        traceId,
       );
       return json(res, 200, { diagnostics: answer.diagnostics, requests: answer.requests });
     }
@@ -7942,7 +7948,7 @@ async function startSimulator(options) {
       previewCookie: requestPublishingPreview(req),
       request: { url: url.href, path: url.pathname, params: requestParams(req, url, {}), method: req.method },
     });
-    for (const diagnostic of rendered.diagnostics ?? []) recordDiagnostic({ ...diagnostic, path: url.pathname });
+    for (const diagnostic of rendered.diagnostics ?? []) recordPageFinding(diagnostic, url.pathname);
     const applied = applyAccountPageContent(String(rendered.html ?? ''), content, shell, language?.id ?? null);
     let html = applied.html;
     // A browser document gets the render provenance of the composed page: the exported header, footer and copy keep
@@ -8508,12 +8514,11 @@ async function startSimulator(options) {
           res.setHeader(name, value);
         } catch (error_) {
           // A value Node refuses (ERR_INVALID_CHAR) never fails the response: the header is dropped and reported.
-          recordDiagnostic({
-            code: 'PORTAL_HTTP_HEADER_INVALID',
-            severity: 'warning',
-            header: name,
-            message: `The ${name} header could not be sent (${error_.code ?? 'invalid value'}) and was dropped.`,
-          });
+          const message = `The ${name} header could not be sent (${error_.code ?? 'invalid value'}) and was dropped.`;
+          recordFinding(
+            { code: 'PORTAL_HTTP_HEADER_INVALID', severity: 'warning', header: name, message },
+            { repeats: true },
+          );
         }
       }
       return writeHead.call(this, status, ...rest);
@@ -9052,7 +9057,7 @@ async function startSimulator(options) {
         languageCode: locale?.code,
         languageId: locale?.id,
         action: searchLanguage?.kind === 'rewrite' ? `/${encodeURIComponent(searchLanguage.code)}/search/` : '/search/',
-        diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+        diagnostic: (entry) => recordPageFinding(entry, url.pathname),
       });
       // The same page response headers as every portal page: site HTTP/* settings, the confinement CSP, nosniff.
       // The default search page is the platform's (platform-shell:search-page), configured by the Search/* settings.
@@ -9208,7 +9213,7 @@ async function startSimulator(options) {
           language: quickLanguage,
           schemas: { ...solutionMetadata.componentSchemas, ...config().componentSchemas },
           onComponentRendered: (item) => quickComponents.push(item),
-          diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+          diagnostic: (entry) => recordPageFinding(entry, url.pathname),
         });
         const quickRequest = {
           url: url.href,
@@ -9236,8 +9241,7 @@ async function startSimulator(options) {
         const quickStyles =
           quickPlatform.remaining.stylesheets.map(resource).join('') +
           formContentStyles(sourceStyles.content, config().shellProfile);
-        for (const item of formStyleDiagnostics(body, config().shellProfile))
-          recordDiagnostic({ ...item, path: url.pathname });
+        for (const item of formStyleDiagnostics(body, config().shellProfile)) recordPageFinding(item, url.pathname);
         // The form posts back to the document's own path (./{websiteId}?query); only the entity form view script loads.
         const quickAntiForgeryPath = `/_portal/${quickSite}/Layout/GetAntiForgeryToken`;
         let quickContent = null;
@@ -10079,11 +10083,11 @@ async function startSimulator(options) {
               metadata: modelMetadata(),
               language: context?.__language ?? portal.language,
               mappings: store.snapshot({ sections: ['mappings'] }).mappings,
-              diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+              diagnostic: (entry) => recordPageFinding(entry, url.pathname),
             }),
           // The modal form is its own document: its field hosts write the platform libraries once for it.
           pcfPlatformScripts: (pageState) => pcfPlatformScripts(pcfPlatform.libraries, pageState),
-          diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+          diagnostic: (entry) => recordPageFinding(entry, url.pathname),
           sourceDependencies,
           richTextCompatibility: richTextCompatibility(),
           managedControls: config().managedControls ?? config().shellProfile?.managedControls,
@@ -10294,7 +10298,7 @@ async function startSimulator(options) {
       const modalToken = requestTokens.issue(req, res);
       res.writeHead(200, headers);
       for (const item of formStyleDiagnostics(modalDocument, config().shellProfile))
-        recordDiagnostic({ ...item, path: url.pathname });
+        recordPageFinding(item, url.pathname);
       // The local head goes in here, once, with its proof. The statement that answers below keeps the text its
       // reviewed CodeQL disposition is matched by: its own injectLocalHead call finds every asset already there, and
       // the proof is shown the document through `sent`.
@@ -10939,7 +10943,7 @@ async function startSimulator(options) {
       rendered = await renderCurrentPage();
     }
     let html = typeof rendered === 'string' ? rendered : rendered.html;
-    for (const diagnostic of rendered.diagnostics ?? []) recordDiagnostic({ ...diagnostic, path: url.pathname });
+    for (const diagnostic of rendered.diagnostics ?? []) recordPageFinding(diagnostic, url.pathname);
     // A page whose render failed with a server exception answers the site's observed error page (hosted session F3).
     if (rendered.failure) {
       const presentation = observedPageErrorResponse({
@@ -11000,16 +11004,17 @@ async function startSimulator(options) {
         rendered.provenance ?? null,
         injected,
       );
-      for (const item of formStyleDiagnostics(html, renderedSource.shellProfile))
-        recordDiagnostic({ ...item, path: url.pathname });
+      for (const item of formStyleDiagnostics(html, renderedSource.shellProfile)) recordPageFinding(item, url.pathname);
       if (localOverrides.assets.length || Object.keys(localOverrides.compat).length)
-        recordDiagnostic({
-          code: 'LOCAL_ONLY_OVERRIDES',
-          severity: 'info',
-          path: url.pathname,
-          message: 'Project compat switches and local head additions are active.',
-          localOverrides,
-        });
+        recordPageFinding(
+          {
+            code: 'LOCAL_ONLY_OVERRIDES',
+            severity: 'info',
+            message: 'Project compat switches and local head additions are active.',
+            localOverrides,
+          },
+          url.pathname,
+        );
     } else if (browserDocument) html = portalAssets(html);
     // Page headers: no-cache, no-store, must-revalidate and only the HTTP/* site-setting
     // headers; the loopback policy only with config.confinePortalPages (lib/response-headers.mjs).

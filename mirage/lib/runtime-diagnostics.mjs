@@ -1,4 +1,5 @@
 // The runtime findings of both hosts: their severity and the bounded buffers they are kept in.
+import { isDeepStrictEqual } from 'node:util';
 
 // The severities a diagnostic answers with; the level of its log line is the same word.
 const SEVERITIES = new Set(['info', 'warning', 'error']);
@@ -24,6 +25,17 @@ const PROGRESS = new Set([
 ]);
 // Entries written for every run, successful or not: only one that carries an error is more than information.
 const RUN_RECORDS = new Set(['CONNECTOR_INVOKE', 'FLOW_ACTION']);
+// Findings about a query of the project, raised by every read that runs it. Their other fields and the text can name what
+// one visitor holds, so CAUSE_FIELDS alone tell two causes apart.
+const QUERY_FINDINGS = new Set([
+  'PERMISSION_ANY_LINK_UNCHECKED',
+  'PERMISSION_JOIN_WITHOUT_READ',
+  'PERMISSION_LAMBDA_UNCHECKED',
+  'PERMISSION_LINK_BUDGET_EXCEEDED',
+  'PERMISSION_QUERY_DISTINCT_FORCED',
+  'PERMISSION_VIEW_JOIN_UNCHECKED',
+]);
+const CAUSE_FIELDS = ['code', 'table', 'view', 'path'];
 
 // The severity of a diagnostic: its own when valid, else derived from its code, its error and its HTTP status.
 function diagnosticSeverity(entry) {
@@ -40,24 +52,64 @@ export const withSeverity = (entry) => {
   return entry?.severity === severity ? entry : { ...entry, severity };
 };
 
+// What an occurrence says without when it was and in which activity.
+const withoutOccurrence = ({ time: _time, traceId: _trace, spanId: _span, ...finding }) => finding;
+
+/** Whether two findings have one cause: the same query of the project, else the same finding word for word. */
+function sameCause(a, b) {
+  if (CAUSE_FIELDS.some((field) => a[field] !== b[field])) return false;
+  return QUERY_FINDINGS.has(a.code) || isDeepStrictEqual(withoutOccurrence(a), withoutOccurrence(b));
+}
+
+/**
+ * The entry of a cause: the details of its latest occurrence, the time of the first one, how often it occurred and when it
+ * last did. A finding whose own `count` counts something else (the pages a search leaves out) is its latest occurrence, so
+ * `count` is a number of occurrences exactly where `lastTime` is.
+ */
+const causeEntry = (occurrence, times, first) =>
+  occurrence.count === undefined
+    ? { ...occurrence, time: first ?? occurrence.time, count: times, lastTime: occurrence.time }
+    : occurrence;
+
 /**
  * The bounded runtime diagnostics of one host. Plug-in trace and telemetry lines have a buffer of their own, so a chatty
- * plug-in never pushes a finding out; `list()` answers both in the order they were recorded.
+ * plug-in never pushes a finding out. A finding that every request can repeat is one entry per cause, for the same reason.
+ * `list()` answers all in the order they were last recorded.
  */
 export function createDiagnosticLog({ limit }) {
-  const buffers = { findings: [], output: [] };
+  // `earlier` holds the entry of a cause as it was after an earlier activity, so that activity still names its finding.
+  const buffers = { findings: [], output: [], earlier: [] };
   let sequence = 0;
   const kept = () => [...buffers.findings, ...buffers.output];
+  const keep = (buffer, item) => {
+    buffer.push(item);
+    if (buffer.length > limit) buffer.shift();
+    return item.entry;
+  };
+  function recordCause(occurrence) {
+    const index = buffers.findings.findIndex((item) => item.occurrence && sameCause(item.occurrence, occurrence));
+    const previous = index < 0 ? null : buffers.findings.splice(index, 1)[0];
+    if (previous && previous.occurrence.traceId !== occurrence.traceId) keep(buffers.earlier, previous);
+    const times = (previous?.times ?? 0) + 1;
+    return keep(buffers.findings, {
+      sequence: ++sequence,
+      cause: previous?.cause ?? sequence,
+      occurrence,
+      times,
+      entry: causeEntry(occurrence, times, previous?.entry.time),
+    });
+  }
   return Object.freeze({
-    record(entry) {
+    /** `repeats`: a finding about the project that every request to the same page raises again. */
+    record(entry, { repeats = false } = {}) {
       const recorded = withSeverity(entry);
+      if (repeats || QUERY_FINDINGS.has(recorded.code)) return recordCause(recorded);
       const buffer = PLUGIN_OUTPUT.has(recorded.code) ? buffers.output : buffers.findings;
-      buffer.push({ sequence: ++sequence, entry: recorded });
-      if (buffer.length > limit) buffer.shift();
-      return recorded;
+      return keep(buffer, { sequence: ++sequence, entry: recorded });
     },
-    list: () =>
-      kept()
+    /** With `earlier`, also the entry of each cause as earlier activities left it: what a reader of one activity needs. */
+    list: ({ earlier = false } = {}) =>
+      [...(earlier ? buffers.earlier : []), ...kept()]
         .sort((a, b) => a.sequence - b.sequence)
         .map((item) => item.entry),
     find: (matches) => kept().find((item) => matches(item.entry))?.entry,
@@ -65,8 +117,10 @@ export function createDiagnosticLog({ limit }) {
     /** Drops the given entries (known by identity), as a reload replaces the findings of the previous one. */
     remove(entries) {
       const dropped = new Set(entries);
-      for (const [name, buffer] of Object.entries(buffers))
-        buffers[name] = buffer.filter((item) => !dropped.has(item.entry));
+      const causes = new Set(buffers.findings.filter((item) => dropped.has(item.entry)).map((item) => item.cause));
+      buffers.earlier = buffers.earlier.filter((item) => !causes.has(item.cause));
+      for (const name of ['findings', 'output'])
+        buffers[name] = buffers[name].filter((item) => !dropped.has(item.entry));
     },
   });
 }

@@ -1582,7 +1582,10 @@ export function timelineRange(startedAt, now = Date.now(), buckets = 24) {
   if (!Number.isFinite(from) || now < from) return null;
   return { from, to: now, bucketMs: Math.max(1000, Math.ceil((now - from) / (buckets - 1)) || 1000) };
 }
-/** Findings per bucket of `range` from the /diagnostics items (`time`, `count`; a grouped finding at its time). */
+/**
+ * Findings per bucket of `range` from the /diagnostics items (`time`, `count`; a grouped finding at its time). A repeated
+ * finding has a `lastTime` and is one finding, as in the tile's total: it counts once, when it was first seen.
+ */
 export function findingsTimeline(items, range) {
   if (!range) return null;
   const values = Array.from({ length: Math.floor((range.to - range.from) / range.bucketMs) + 1 }, () => 0);
@@ -1590,7 +1593,7 @@ export function findingsTimeline(items, range) {
     const at = Date.parse(item?.time ?? '');
     if (!Number.isFinite(at) || at > range.to) continue;
     // A finding recorded before the start (source loading) counts in the first bucket.
-    values[Math.max(0, Math.floor((at - range.from) / range.bucketMs))] += num(item.count) ?? 1;
+    values[Math.max(0, Math.floor((at - range.from) / range.bucketMs))] += item.lastTime ? 1 : (num(item.count) ?? 1);
   }
   return values;
 }

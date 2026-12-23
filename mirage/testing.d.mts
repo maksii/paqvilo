@@ -130,6 +130,10 @@ export interface RuntimeClient {
   audit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   exportAudit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   readonly trace: RemoteTraceMethods;
+  /**
+   * The findings and the portal requests. A finding that every request repeats is listed once: `count` occurrences from
+   * `time` to `lastTime`, with the details and the ids of the latest. `traceId` finds it for the earlier activities too.
+   */
   diagnostics(filters?: { traceId?: string }): Promise<any>;
   /** The retained log lines after sequence `since` or before sequence `before`, else the newest ones. */
   logs(options?: {

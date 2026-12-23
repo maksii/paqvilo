@@ -7481,7 +7481,7 @@ export class DataStore {
           code: 'PERMISSION_LAMBDA_UNCHECKED',
           severity: 'warning',
           table,
-          message: `The $filter tests rows of ${table} with any or all. The portal checks the table permission and the condition on separate rows, so the result can depend on rows that the visitor may not read.`,
+          message: `The $filter tests rows of ${table} with any or all. The portal checks the table permission and the condition on separate rows, so the result can depend on rows that the visitor may not read. Remove the condition where that matters, and do not rely on table permissions to keep such values secret.`,
         });
   }
   queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options }) {
@@ -10136,7 +10136,7 @@ export class DataStore {
       filterLinks: error.details.filterLinks,
       grantPaths: permissionQuery.grantPaths,
       repeatedJoins,
-      message: `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the limit that was passed is ${error.details.setting} (${limit}).${repeated}${note}`,
+      message: `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the limit that was passed is ${error.details.setting} (${limit}). Replace several permissions by one, or remove joins from the query.${repeated}${note}`,
     };
   }
   /**

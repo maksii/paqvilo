@@ -509,7 +509,7 @@ async function requestTarget(simulator, url, headers) {
   const pathname = new URL(url, 'http://local.invalid').pathname; // NOSONAR: reserved or loopback placeholder host, not a real transport
   const recorded = await (await fetch(`${simulator.url}/__sim/api/diagnostics`)).json();
   const diagnostics = (recorded.diagnostics ?? []).filter(
-    (diagnostic) => diagnostic.path === pathname && diagnostic.time >= requestStarted,
+    (diagnostic) => diagnostic.path === pathname && (diagnostic.lastTime ?? diagnostic.time) >= requestStarted,
   );
   const classified = classifyResponse({ status, contentType, body, diagnostics });
   return {

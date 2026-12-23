@@ -1154,9 +1154,26 @@ The Power Pages host also serves the reads that join other facts to an activity.
   its log line has the same `level`. Lines a CLR plug-in writes through `ITracingService` (`PLUGIN_CLR_TRACE`) or
   `ILogger` (`PLUGIN_CLR_TELEMETRY`) are `info` and are kept in a bounded buffer of their own, so a plug-in that traces
   much never pushes a finding out of the list. The Power Pages host keeps the last 300 findings and the last 300 output
-  lines, the standalone host 500 of each; the answer lists both in the order they were recorded.
+  lines, the standalone host 500 of each; the answer lists both in the order they were last recorded.
+- A finding about the project that a request repeats is one entry for each cause, so a page or a grid in use never pushes
+  the other findings out. `count` says how often it occurred, `time` when it did first and `lastTime` when it did last. The
+  other fields, `traceId` and `spanId` included, are those of the latest occurrence. `status.diagnostics` (`total`,
+  `byCode`) counts these entries. A reload of the sources removes the entries, and their counts start again.
+  - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_ANY_LINK_UNCHECKED`, `PERMISSION_LAMBDA_UNCHECKED`,
+    `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED` and `PERMISSION_QUERY_DISTINCT_FORCED` have one
+    entry for each code, `table`, `view` and `path`. Two pages or two tables give two entries. Details that depend on the
+    visitor, such as `grantPaths`, are those of the latest occurrence.
+  - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
+    `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same.
+  - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.
+    They are listed once too, with the time of the latest occurrence and without `lastTime`.
+  - A refused or failed request, a run (plug-in, flow, connector) and a finding of the sources keep an entry each, without
+    `lastTime`.
+- To follow new findings, read `/logs?type=diagnostic&since=<sequence>`: the log has a line for each occurrence, with its
+  own `time`, `traceId` and details. In `/diagnostics`, compare `lastTime`, or `time` where there is none.
 - `GET /_sim/api/diagnostics?traceId=<id>` narrows the findings and the portal request ring to one activity. A finding
-  raised during a request carries `traceId` and `spanId`; one raised while loading sources carries neither. Plug-in step
+  raised during a request carries `traceId` and `spanId`; one raised while loading sources carries neither. An activity
+  also finds an entry that a later one repeated, as it was then (the last 300). Plug-in step
   and flow trigger completions (`PLUGIN_ASYNC_COMPLETED`, `PLUGIN_ASYNC_FAILED`, `FLOW_TRIGGER_COMPLETED`,
   `FLOW_TRIGGER_SKIPPED`), connector calls (`CONNECTOR_INVOKE`) and flow actions (`FLOW_ACTION`) also carry `name`,
   `entity` (when there is one) and, for plug-in steps, `message`.

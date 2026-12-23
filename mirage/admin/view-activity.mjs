@@ -2139,6 +2139,9 @@ function logLines(d, lines, { openLinks = true } = {}) {
     })
     .join('')}</ol>`;
 }
+/** How often a finding that is listed once occurred, and since when; its item shows the latest time. */
+const occurrences = (item) =>
+  item.lastTime && item.count > 1 ? ` <span class="ui-help">×${e(item.count)}, first ${when(item.time)}</span>` : '';
 function findingItems(d, items, { openLinks = true } = {}) {
   return `<ul class="ui-finding-list">${items
     .map((item) => {
@@ -2156,7 +2159,7 @@ function findingItems(d, items, { openLinks = true } = {}) {
         () => '<span class="ui-help">startup / outside any request</span>',
       );
       return (
-        `<li class="data-line ui-finding">${item.time ? when(item.time) + ' ' : ''}${item.severity ? kit.badge(item.severity, LEVEL_TONES[item.severity] ?? 'neutral') : ''} ${e(findingText(item) || JSON.stringify(item))}` +
+        `<li class="data-line ui-finding">${item.time ? when(item.lastTime ?? item.time) + ' ' : ''}${item.severity ? kit.badge(item.severity, LEVEL_TONES[item.severity] ?? 'neutral') : ''} ${e(findingText(item) || JSON.stringify(item))}${occurrences(item)}` +
         (where ? `<span class="ui-help ui-finding-where">${e(where)}</span>` : '') +
         `<span class="ui-drawer-actions">${cause}${route ? ' <a class="ui-button ui-small" href="' + e(route) + '" target="_blank" rel="noopener">Open page ↗</a>' : ''}</span></li>`
       );
@@ -2856,7 +2859,7 @@ function sortedBy(ctx, id, items, columns, fallback) {
   const sort = ctx.pager(id).sort ?? fallback;
   return { sort, items: kit.sortItems(items, columns, sort) };
 }
-const FINDING_META = new Set(['code', 'severity', 'level', 'time', 'traceId', 'spanId', 'path', 'message']);
+const FINDING_META = new Set(['code', 'severity', 'level', 'time', 'lastTime', 'traceId', 'spanId', 'path', 'message']);
 // A finding's human names, best first: what ran (step, flow, action), then the table and the route.
 const FINDING_NAMES = [
   'name',
@@ -2925,7 +2928,7 @@ function findingsPanel(ctx, d) {
   const q = d.filters.q.toLowerCase();
   const items = (answer.diagnostics ?? []).filter(
     (item) =>
-      (!Number.isFinite(from) || !item.time || Date.parse(item.time) >= from) &&
+      (!Number.isFinite(from) || !item.time || Date.parse(item.lastTime ?? item.time) >= from) &&
       (!Number.isFinite(to) || !item.time || Date.parse(item.time) <= to) &&
       (!q || valueContains(item, q)),
   );

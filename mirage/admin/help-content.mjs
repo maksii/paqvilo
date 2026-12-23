@@ -207,7 +207,7 @@ const HELP = {
   },
   'activity.findings': {
     intro:
-      'Findings (diagnostics) grouped by code. A finding raised during an activity links to it; one raised while loading sources says startup / outside any request. The guide of each area explains its codes, for example PROVIDER_* in storage providers, SERVICE_ENDPOINT_* in messaging, FLOW_* in operations and PACK_EXPORT_* in data packs.',
+      'Findings (diagnostics) grouped by code. A finding that every request to a page repeats is listed once, with how often it occurred; it links to its latest activity. A finding raised during an activity links to it; one raised while loading sources says startup / outside any request. The guide of each area explains its codes, for example PROVIDER_* in storage providers, SERVICE_ENDPOINT_* in messaging, FLOW_* in operations and PACK_EXPORT_* in data packs.',
     doc: STACK,
   },
   'activity.pages': {

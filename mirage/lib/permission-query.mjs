@@ -262,7 +262,7 @@ function reportAnyLinks(context, grants) {
         code: 'PERMISSION_ANY_LINK_UNCHECKED',
         severity: 'warning',
         table,
-        message: `The query tests rows of ${table} with link-type="any" in a filter. The portal applies no table permission there, so the result can depend on rows that the visitor may not read.`,
+        message: `The query tests rows of ${table} with link-type="any" in a filter. The portal applies no table permission there, so the result can depend on rows that the visitor may not read. Remove the condition, or join ${table} outside the filter under a table permission with Read.`,
       });
 }
 /**
@@ -289,7 +289,7 @@ function reportViewJoins(context, grants) {
         severity: 'warning',
         table,
         view: portalView.name,
-        message: `The view "${portalView.name}" joins ${table}. The portal applies no table permission to a joined table of a list, subgrid or entityview, so every visitor of the list can see or test the rows of ${table} that it joins.`,
+        message: `The view "${portalView.name}" joins ${table}. The portal applies no table permission to a joined table of a list, subgrid or entityview, so every visitor of the list can see or test the rows of ${table} that it joins. To hide them, remove the join and its columns from the view.`,
       });
 }
 /** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */
@@ -429,7 +429,7 @@ function writeLinkFilters(context) {
       code: 'PERMISSION_JOIN_WITHOUT_READ',
       severity: 'warning',
       table,
-      message: `The query joins ${table}, which no table permission lets the visitor read. Liquid on the portal then returns all its rows.`,
+      message: `The query joins ${table}, which no table permission lets the visitor read. Liquid on the portal then returns all its rows. Add a table permission with Read on ${table} for the visitor's web role, or remove the join.`,
     });
 }
 

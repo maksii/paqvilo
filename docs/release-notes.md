@@ -160,6 +160,10 @@ Then check the lists below for what your project uses.
   site is refused. Correct the selection.
 - `PATCH /config`, `POST /reset`, `POST /reload` and `POST /presets/<id>/apply` answer a small receipt. Add `?full=1` to
   read the state from the answer, or `?summary=1` for its summary.
+- `/_sim/api/diagnostics` lists a finding that every request to a page repeats once, with `count`, `time` (first) and
+  `lastTime` (latest), and `status.diagnostics` counts these entries. In a test or a script that counts occurrences, add up
+  `count`; one that looks for findings after a time compares `lastTime`, or reads `/_sim/api/logs?type=diagnostic`, which
+  has a line for each. See [the findings that are listed once](../mirage/docs/sim-administration.md#activity-and-trace-routes).
 - `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read `/_sim/api/mappings`,
   `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now `capabilityReport`.
 - Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your Solutions
@@ -885,6 +889,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Administration
 
+- A warning that a page or a grid repeats on every request, such as `PERMISSION_JOIN_WITHOUT_READ`, no longer pushes the
+  other findings out of the list of 300. Findings about reads without a table permission now say what to do.
 - Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a permission decision.
 - In a Power Pages preview, **Tweaks → Data presets** finds and reviews a preset. **Apply now** replaces its sections for
   everyone using that runtime. Check [where edits are saved](../mirage/docs/sim-administration.md#data-presets) first.

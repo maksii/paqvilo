@@ -1618,6 +1618,27 @@ test('Findings group by code; each links to its activity or says it was startup 
   assert.match(activity.render(ctx), /2 findings in 2 codes · 1 during an activity/);
 });
 
+test('a finding that is listed once shows how often it occurred, and a range that holds its latest time keeps it', async () => {
+  const repeated = {
+    code: 'PERMISSION_JOIN_WITHOUT_READ',
+    severity: 'warning',
+    message: 'Invented join',
+    path: '/items/',
+    time: '2026-10-22T09:00:00.000Z',
+    lastTime: '2026-10-22T09:05:00.000Z',
+    count: 320,
+    traceId: 'latest',
+  };
+  const responses = activityResponses({ '/diagnostics': { diagnostics: [repeated], requests: [] } });
+  const ctx = activityContext({ responses });
+  activity.route(ctx, new URLSearchParams({ tab: 'findings', from: '2026-10-22T09:04:00.000Z' }));
+  await activity.load(ctx);
+  const html = activity.render(ctx);
+  safeMarkup(html);
+  assert.match(html, /1 finding in 1 code/);
+  assert.match(html, /Invented join <span class="ui-help">×320, first <time/);
+});
+
 test('every Activity table sorts from its headers: log, findings, pages and the Stats breakdown', async () => {
   const ctx = activityContext();
   const rendered = async (tab) => {

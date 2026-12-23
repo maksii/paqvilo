@@ -228,7 +228,8 @@ filter out of `q.xml` and checks the rows; the native-classic profile compares t
 #### Reads that no table permission checks
 
 The hosted site leaves some reads open (recorded 2026-12-23, two runs, standard permission model). Mirage does the same and
-warns with one finding for each query, because a visitor then sees or can test rows that they may not read:
+warns, because a visitor then sees or can test rows that they may not read. The finding is listed once for each table and page
+address, with a [`count`](sim-administration.md#activity-and-trace-routes), and its message says what to do:
 
 | Query                                                                                                            | Answer                                                                                                                                                                                                                                    | Finding                         |
 | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
@@ -246,7 +247,8 @@ The view of a list, a subgrid or an `entityview` gets no permission filter for a
 joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
 rows that the visitor may not read, also when the visitor has no permission on that table. A view that only filters on the
 joined table, or joins it with an inner join, lists rows by such values. The finding `PERMISSION_VIEW_JOIN_UNCHECKED` names
-the view and the table, unless the visitor holds a Global permission on it. To hide the values, remove the join and its
+the view and the table, unless the visitor holds a Global permission on it. It is listed once for each view, table and
+address. To hide the values, remove the join and its
 column from the view.
 
 - The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
