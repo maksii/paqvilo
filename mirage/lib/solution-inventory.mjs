@@ -665,6 +665,19 @@ function fieldPermissionsOf(node) {
 }
 
 const isLinkOfColumn = (record) => Boolean(record.entity && record.attribute);
+// What a masking rule or a link defines, and whether it is complete; null for any other record.
+function maskingDefinition(record) {
+  if (record.component === 'maskingrule') {
+    const { displayName, description, regularExpression, maskedCharacter } = record;
+    return {
+      columns: { displayName, description, regularExpression, maskedCharacter },
+      complete: Boolean(regularExpression),
+    };
+  }
+  if (record.component !== 'attributemaskingrule' || !isLinkOfColumn(record)) return null;
+  const { entity, attribute, rule } = record;
+  return { columns: { entity, attribute, rule }, complete: Boolean(rule) };
+}
 
 /**
  * The security definitions of a Solution source: `{ securityRoles: [{ id, name, solution, managed, privileges }],
@@ -697,14 +710,10 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
       define(roles, { ...base, privileges: record.privileges });
     if (record.component === 'fieldsecurityprofile' && Array.isArray(record.permissions))
       define(profiles, { ...base, permissions: record.permissions });
-    const key = record.name.toLowerCase();
-    if (record.component === 'maskingrule' && (record.regularExpression || !maskingRules.has(key))) {
-      const { displayName, description, regularExpression, maskedCharacter } = record;
-      define(maskingRules, { ...base, displayName, description, regularExpression, maskedCharacter });
-    }
-    if (record.component === 'attributemaskingrule' && isLinkOfColumn(record))
-      if (record.rule || !maskingRuleLinks.has(key))
-        define(maskingRuleLinks, { ...base, entity: record.entity, attribute: record.attribute, rule: record.rule });
+    const masking = maskingDefinition(record);
+    const known = record.component === 'maskingrule' ? maskingRules : maskingRuleLinks;
+    if (masking && (masking.complete || !known.has(record.name.toLowerCase())))
+      define(known, { ...base, ...masking.columns });
   }
   return {
     securityRoles: [...roles.values()],
