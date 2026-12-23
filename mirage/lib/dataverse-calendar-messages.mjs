@@ -1099,7 +1099,11 @@ function storedActivity(store, id, typed = null) {
     const row = rowOf(store, logical, 'activityid', id);
     if (row) return { logical, row };
   }
-  throw notFound(typed ?? APPOINTMENT, id);
+  const logical = typed ?? APPOINTMENT;
+  throw new DataError(`Entity '${logical}' With Id = ${id} Does Not Exist`, 404, 'NotFound', {
+    id,
+    innerCode: '0x80040217',
+  });
 }
 
 function seriesOf(store, id) {
@@ -1166,7 +1170,7 @@ async function reschedule(api, c) {
     const { logical, row } = activity;
     allow(api, c, logical, 'write', row);
     const { activityid, ...columns } = activityColumns(args);
-    const window = movedWindow(columns, windowOf(store, activity));
+    const window = movedWindow(columns, windowOf(store, activity), logical);
     const parties = partiesIn(api, c, logical, columns, activity);
     const attendees = parties ? resourceIds(parties) : attendeesOf(store, row.activityid, logical);
     const errors = conflictsFor(store, attendees, window.startMs, window.endMs, { id: row.activityid, logical });
@@ -1179,16 +1183,19 @@ async function reschedule(api, c) {
     await writeMessageRecord(api, c, APPOINTMENT, { ...ownColumns(APPOINTMENT, columns), ...times }, row.activityid);
     keepTimes(store, row.activityid, window.startMs, window.endMs);
     if (parties) await setParties(api, c, APPOINTMENT, row.activityid, parties);
-    return { activityId: row.activityid, errors };
+    return { activityId: row.activityid, errors, trace: null };
   });
   return scheduled(c, 'Reschedule', moved);
 }
 
-// A time that is not given stays. A series names its window by starttime and endtime, or by its duration.
-function movedWindow(columns, stored) {
+// A time that is not given stays. A series names its window by starttime and endtime, or by its duration. The refusal of an
+// appointment that would end before it starts is recorded (2026-12-23, two runs).
+function movedWindow(columns, stored, logical) {
   const startMs = optionalInstant(columns.scheduledstart ?? columns.starttime) ?? stored.startMs;
   const givenEnd = optionalInstant(columns.scheduledend ?? columns.endtime);
   const endMs = givenEnd ?? (columns.duration == null ? stored.endMs : startMs + Number(columns.duration) * MIN);
+  if (logical === APPOINTMENT && endMs < startMs)
+    throw invalid('scheduled start must be less than or equal to scheduled end');
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) throw schedulingInvalid();
   return { startMs, endMs, moved: startMs !== stored.startMs || endMs !== stored.endMs };
 }
@@ -1354,29 +1361,52 @@ const partyText = (parties) =>
     .toSorted((left, right) => left.localeCompare(right))
     .join();
 
-/** Validate: whether each appointment's or series' attendees are free at its time, itself left out. */
+/**
+ * Validate: whether each appointment's or series' attendees are free at its time, itself left out. The time of an appointment is
+ * the one the request sends, not the stored one; it and the refusals are recorded (2026-12-23, two runs).
+ */
 function validate(api, c) {
   const { store } = api;
   tablePrivilegeCheck(api)(c, APPOINTMENT, 'Read');
   const activities = argsOf(c).Activities;
   if (!Array.isArray(activities)) throw invalid('Activities must be a collection.');
+  if (!activities.length) throw unsupportedTable('Validate', 'activitypointer');
   const Result = activities.map((activity) => {
     // A typed activity of a table without a scheduling processor is refused before any row is read (recorded
     // native Validate.absent with activitypointer).
     const typed = typeOf(activity);
     if (typed && !SCHEDULED_TABLES.has(typed)) throw unsupportedTable('Validate', typed);
     const id = targetId(activity) ?? idOf(activity);
+    if (!id) throw invalid('activityid');
+    const sent = typed === SERIES ? null : sentWindow(activity);
     const found = [APPOINTMENT, SERIES]
       .filter((logical) => !typed || typed === logical)
       .map((logical) => ({ logical, row: rowOf(store, logical, 'activityid', id) }))
       .find(({ row }) => row);
     if (!found) throw notFound('activitypointer', id);
     allow(api, c, found.logical, 'read', found.row);
-    const { startMs, endMs } = windowOf(store, found);
+    const { startMs, endMs } = sent ?? windowOf(store, found);
     const attendees = attendeesOf(store, id, found.logical);
     return validationResult(id, conflictsFor(store, attendees, startMs, endMs, { id, logical: found.logical }));
   });
   return respond(c, 'Validate', { Result });
+}
+function sentWindow(activity) {
+  const [startMs, endMs] = ['scheduledstart', 'scheduledend'].map((name) => {
+    const ms = optionalInstant(activity[name]);
+    if (ms === null) throw invalid(name);
+    return ms;
+  });
+  if (endMs < startMs)
+    throw invalid(
+      `TimeInterval start time should be before end time. Start: ${invariantTime(startMs)}, End: ${invariantTime(endMs)}`,
+    );
+  return { startMs, endMs };
+}
+// MM/dd/yyyy HH:mm:ss, in UTC.
+function invariantTime(ms) {
+  const [year, month, day, time] = iso(ms).split(/[-T.]/);
+  return `${month}/${day}/${year} ${time}`;
 }
 
 /**
@@ -1643,7 +1673,7 @@ async function instanceFor(api, c, master, originalMs) {
 // The columns and parties the Target names; a time it leaves out stays.
 async function writeException(api, c, id, columns) {
   const row = rowOf(api.store, APPOINTMENT, 'activityid', id);
-  const window = movedWindow(columns, instanceWindow(row));
+  const window = movedWindow(columns, instanceWindow(row), APPOINTMENT);
   const parties = partiesIn(api, c, APPOINTMENT, columns, { logical: APPOINTMENT, row });
   const times = { scheduledstart: iso(window.startMs), scheduledend: iso(window.endMs) };
   if (Object.keys(columns).length)

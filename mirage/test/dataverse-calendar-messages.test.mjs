@@ -368,7 +368,10 @@ test('Book keeps the parties of a same-ID email out of appointment scheduling', 
     body: { scheduledstart, scheduledend, requiredattendees: [RESOURCE] },
   });
   assert.equal(other.body.ValidationResult.ValidationSuccess, true);
-  const validated = await action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid }] } });
+  const validated = await action(t.api, 'Validate', {
+    user: t.admin,
+    body: { Activities: [{ activityid, scheduledstart, scheduledend }] },
+  });
   assert.equal(validated.body.Result[0].ValidationSuccess, true);
 });
 
@@ -420,10 +423,14 @@ test('Reschedule moves an appointment when it is free, and Validate reports its 
   });
   assert.equal(moved.body.ValidationResult.ValidationSuccess, true);
   assert.equal(rows(t, 'appointment')[0].scheduledstart, '2026-11-22T12:00:00.000Z');
-  const validated = await action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid: id }] } });
+  const own = { scheduledstart: '2026-11-22T12:00:00Z', scheduledend: '2026-11-22T13:00:00Z' };
+  const validated = await action(t.api, 'Validate', {
+    user: t.admin,
+    body: { Activities: [{ activityid: id, ...own }] },
+  });
   assert.equal(validated.body.Result[0].ValidationSuccess, true);
   await assert.rejects(
-    action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid: UNKNOWN }] } }),
+    action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid: UNKNOWN, ...own }] } }),
     (e) => e.status === 404,
   );
 });

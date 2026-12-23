@@ -478,6 +478,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   and `ReplacePrivileges`.
 - `Book` of an appointment without times answers `0x80040275`, and one that ends before it starts `0x80040203`, instead
   of `0x80060914`.
+- Send `scheduledstart` and `scheduledend` with each appointment in `Validate`; it no longer reads the stored times.
+- `Reschedule` of an appointment to an end before its start answers `0x80040203` instead of `0x80060914`.
 - `Book`, `Reschedule` and `Validate` find conflicts only when the organization has the `commitment` table. Add it if your
   tests need conflicts.
 - `Reschedule` of a series with new times or a new pattern makes new instances with new IDs; finished ones of a begun

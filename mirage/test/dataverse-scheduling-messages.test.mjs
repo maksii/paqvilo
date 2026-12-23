@@ -189,11 +189,15 @@ test('an appointment the Web API created takes its attendees’ time, and Book, 
   });
   assert.equal(succeeded(clash), false);
   assert.equal(clash.ValidationResult.TraceInfo.ErrorInfoList[0].ResourceList[0].ResourceId, required);
-  const validated = await admin.send('POST', '/Validate', { Activities: [appointmentTarget(created.activityid)] });
+  const validated = await admin.send('POST', '/Validate', {
+    Activities: [appointmentTarget(created.activityid, slot(day, '10:00', '11:00'))],
+  });
   assert.equal(validated.Result[0].ValidationSuccess, true, 'an appointment does not conflict with itself');
 
   const second = await appointment(admin, { ...slot(day, '10:00', '11:00'), ...attending(party(required, 5)) });
-  const both = await admin.send('POST', '/Validate', { Activities: [appointmentTarget(second.activityid)] });
+  const both = await admin.send('POST', '/Validate', {
+    Activities: [appointmentTarget(second.activityid, slot(day, '10:00', '11:00'))],
+  });
   assert.equal(both.Result[0].ValidationSuccess, false);
   await admin.send('PATCH', `/appointments(${second.activityid})`, { statecode: 2, statuscode: 4 });
   assert.equal((await busy(required, day)).length, 1, 'a cancelled appointment takes no time');
@@ -279,7 +283,7 @@ test('Reschedule moves an appointment by its Target', async () => {
   assert.equal(succeeded(await move({})), true, 'an unchanged time stays');
   assert.equal(succeeded(await move(slot(day, '14:30', '15:30'))), false);
   const reversed = await move(slot(day, '18:00', '17:00'), 400);
-  assert.equal(reversed.error.code, '0x80060914');
+  assert.equal(reversed.error.code, '0x80040203', 'recorded 2026-12-23, two runs');
   assert.deepEqual(times(), [`${day}T12:00`, `${day}T14:00`], 'a conflict and a refusal write nothing');
   await admin.send('POST', '/Reschedule', { Target: appointmentTarget(UNKNOWN, slot(day, '18:00', '19:00')) }, 404);
 });
@@ -381,7 +385,7 @@ test('a user without rights on another user’s appointment or series cannot sch
   await basic.send('PATCH', `/appointments(${foreign})`, { subject: 'x' }, 403);
   await basic.send('POST', '/Reschedule', { Target: appointmentTarget(foreign, slot(day, '12:00', '13:00')) }, 403);
   await basic.send('POST', '/Reschedule', { Target: seriesTarget(series, { duration: 30 }) }, 403);
-  await basic.send('POST', '/Validate', { Activities: [appointmentTarget(foreign)] }, 403);
+  await basic.send('POST', '/Validate', { Activities: [appointmentTarget(foreign, slot(day, '09:00', '10:00'))] }, 403);
   await basic.send(
     'POST',
     `/appointments(${foreign})/Microsoft.Dynamics.CRM.AddRecurrence`,

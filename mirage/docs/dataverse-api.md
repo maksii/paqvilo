@@ -919,7 +919,13 @@ These answers are as recorded on an organization without the Dynamics 365 schedu
 
 - `Book` answers `ValidationSuccess` true, the ID and a null `TraceInfo`. An appointment without times is refused with
   400 `0x80040275`, one that ends before it starts with 400 `0x80040203`. Without an end it ends at its start.
-- `Book` finds no conflicts, not even for a required attendee who is busy at that time.
+- `Book`, `Reschedule` and `Validate` find no conflicts, not even for a required, optional or organizing attendee who is
+  busy at that time. `TraceInfo` is null, and in `Validate` an object with an empty `ErrorInfoList`.
+- `Reschedule` of an appointment stores what the `Target` names; a time that is not sent stays. An end before the start
+  answers 400 `0x80040203`, and a missing row 404 `0x80040217`.
+- `Validate` reads the time of an appointment from the request, not from the stored row. It answers 400 `0x80040203`
+  without `activityid` or `scheduledstart`, or with an end before the start, and 400 `0x80040800` for an empty list and
+  for a table other than appointments and series.
 - `Reschedule` of a series with new times or a new pattern makes its instances again, with new IDs:
   - When the whole series lies ahead, every instance is deleted, moved, completed and canceled ones too.
   - When the series has begun, its finished instances keep their ID, times and state and move to a second series, which
@@ -958,9 +964,9 @@ These rules are local choices, because the platform's answers are not recorded:
 
 - A person is busy at each open or scheduled appointment and series that names them as attendee, organizer or resource.
   The owner and the regarding record of an appointment do not attend it. A series is checked at its first occurrence.
-- `Reschedule` and `Validate` find no conflicts either. An organization with the `commitment` table (the scheduling apps)
-  has them: `Book` and `Reschedule` then answer 200 with `ValidationSuccess` false and write nothing, and `Validate`
-  reports them.
+- An organization with the `commitment` table (the scheduling apps) has conflicts: `Book` and `Reschedule` then answer
+  200 with `ValidationSuccess` false and write nothing, and `Validate` reports them. The recording was made without these
+  apps, where there is no `commitment` and no `equipment` table and so no resource to be busy.
 - `Book` and `Reschedule` read the `Target`: its columns, its times and its parties (`appointment_activity_parties`).
   `Book` with an ID in use answers 412. Over SOAP the parties are the SDK's party lists (`requiredattendees`,
   `optionalattendees`, `organizer`, `resources`); a list replaces the parties of its own type only.
