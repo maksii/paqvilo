@@ -233,7 +233,14 @@ export async function callbackHost(t, flows, { portal = false, level = null, sch
     restarted: async () => {
       const copy = path.join(root, 'restarted');
       await fs.cp(path.dirname(stateFile), copy, { recursive: true, filter: (file) => !file.endsWith('.lock') });
-      const next = await createSimulator({ ...settings, stateFile: path.join(copy, 'state.json') });
+      // The first host still runs, and a save of it would hold the lock of a data file that both write.
+      for (const name of ['rows.json', 'pack.mjs']) await fs.copyFile(path.join(root, name), path.join(copy, name));
+      const next = await createSimulator({
+        ...settings,
+        projectRoot: copy,
+        dataPacks: [{ id: 'contoso-data', module: path.join(copy, 'pack.mjs') }],
+        stateFile: path.join(copy, 'state.json'),
+      });
       ownedFixture(t).add(() => next.close());
       return next;
     },
