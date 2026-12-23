@@ -304,7 +304,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
   solutionOrder: {
     scopes: ['catalogue', 'project'],
     option: 'solutionOrder',
-    doc: 'derived (Solution dependency order, default) or explicit (listed order).',
+    doc: 'derived (Solution dependency order, independent Solutions as listed; default) or explicit (listed order).',
     parse: choice(
       ['derived', 'explicit'],
       'must be derived (Solution dependency order, the default) or explicit (the listed solutionRoots order)',

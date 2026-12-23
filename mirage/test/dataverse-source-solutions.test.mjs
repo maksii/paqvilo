@@ -1371,7 +1371,7 @@ test('a Solution in several sources is exported with the files of all', async (t
     'WebResources/xx_more.js.data.xml':
       '<WebResource><WebResourceId>{11111111-1111-4111-8111-1111111111f9}</WebResourceId><Name>xx_more.js</Name><WebResourceType>3</WebResourceType><FileName>/WebResources/xx_more1111</FileName></WebResource>',
   };
-  const source = await start(t, await sources(t, { solution: ORDERS, second }), { persist: true });
+  const source = await start(t, await sources(t, { second, solution: ORDERS }), { persist: true });
   const parts = partsOf(await exportOf(source));
   assert.equal(parts['WebResources/xx_more1111'], 'more();');
   assert.equal(parts['WebResources/xx_settingsxml1111'], ORDERS['WebResources/xx_settings.xml']);

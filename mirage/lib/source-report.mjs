@@ -139,16 +139,17 @@ export const timingsLine = ({ cache, ...timings }) =>
 /** The registered assemblies and steps, with the step verdicts a runtime of this configuration reaches. */
 export async function reportPlugins(inputs, { sources, portal = null }) {
   const { plugins, diagnostics } = sources.metadata;
-  const { operations, diagnostics: unresolved } = await resolvedOperations({
+  const resolved = await resolvedOperations({
     ...inputs.host,
     sources,
     portal,
     runtime: inputs.runtime,
     environmentVariables: inputs.environmentVariables,
   });
+  const { operations } = resolved;
   // One finding for a missing builds folder replaces the importer's finding for each of its files.
   const builds = pluginBuildFindings(plugins, inputs.pluginAssemblyBuilds);
-  const others = diagnostics.filter((item) => !isPluginBuildFinding(item));
+  const others = resolved.sourceFindings(diagnostics).filter((item) => !isPluginBuildFinding(item));
   // A portal report has no plug-in sections, so its findings name each step that does not run.
   const verdicts = portal ? withStepsNotRun : withStepVerdicts;
   return {
@@ -160,7 +161,7 @@ export async function reportPlugins(inputs, { sources, portal = null }) {
       hasContent: Boolean(assembly.content),
     })),
     pluginSteps: pluginStepRows(operations),
-    diagnostics: [...verdicts(others, operations), ...builds, ...unresolved],
+    diagnostics: [...verdicts(others, operations), ...builds, ...resolved.diagnostics],
   };
 }
 

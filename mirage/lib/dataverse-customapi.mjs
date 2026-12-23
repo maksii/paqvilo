@@ -65,6 +65,7 @@ import {
   validateServiceProfile,
 } from './local-organization-service.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
+import { customApiPluginTypeId } from './custom-api-plugin-type.mjs';
 import {
   customMessageRows,
   messageParametersOf as parametersOf,
@@ -184,9 +185,10 @@ export function responsePropertyTypes(store, name) {
 /**
  * Parses unpacked custom API files. Each file is { path, text } with a path relative to the customapis folder:
  * <api>/customapi.xml, <api>/customapirequestparameters/<name>/customapirequestparameter.xml and
- * <api>/customapiresponseproperties/<name>/customapiresponseproperty.xml. Returns rows keyed by table.
+ * <api>/customapiresponseproperties/<name>/customapiresponseproperty.xml. Returns rows keyed by table. pluginTypes are the
+ * registered types of all layers (importSolutionPlugins), which an export key of a main operation is looked up in.
  */
-export function parseCustomApiFiles(files, { organizationId, fxexpressions = [] } = {}) {
+export function parseCustomApiFiles(files, { organizationId, fxexpressions = [], pluginTypes = [] } = {}) {
   const ns = organizationId ?? FIXED_NAMESPACE;
   const rows = { customapi: [], customapirequestparameter: [], customapiresponseproperty: [] };
   const flag = (node, name) => ['1', 'true'].includes(childText(node, name));
@@ -220,6 +222,7 @@ export function parseCustomApiFiles(files, { organizationId, fxexpressions = [] 
       description: child(root, 'description')?.attrs?.default ?? null,
     };
     if (kind === 'customapi') {
+      const pluginTypeId = customApiPluginTypeId(root, pluginTypes);
       rows.customapi.push({
         ...common,
         customapiid,
@@ -230,6 +233,7 @@ export function parseCustomApiFiles(files, { organizationId, fxexpressions = [] 
         allowedcustomprocessingsteptype: numberOf(root, 'allowedcustomprocessingsteptype'),
         executeprivilegename: textOf(root, 'executeprivilegename'),
         workflowsdkstepenabled: flag(root, 'workflowsdkstepenabled'),
+        ...(pluginTypeId ? { plugintypeid: { id: pluginTypeId, logical_name: 'plugintype' } } : {}),
         ...(fxReference(root) ? { fxexpressionid: fxReference(root) } : {}),
       });
     } else if (kind === 'customapirequestparameter') {

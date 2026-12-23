@@ -119,8 +119,8 @@ export function hostInputs(args, { project = null, portal = null, catalogue = nu
 
 /**
  * The operation catalogue a fresh runtime of these sources starts with, composed without listeners or state as preflight
- * composes it. A pack or definition that cannot be loaded is a finding of the report: the steps are then judged from the
- * Solution files alone.
+ * composes it, and `sourceFindings(diagnostics)`, which leaves out what its packs and registrations settle. A pack or
+ * definition that cannot be loaded is a finding of the report: the steps are then judged from the Solution files alone.
  */
 export async function resolvedOperations({
   sources,
@@ -140,10 +140,11 @@ export async function resolvedOperations({
     const packs = await discoverPacks({ project, portal, explicit: dataPacks });
     const description = await composeHostDescription({ sources, portal, packs, runtime, projectRoot, preset, config });
     await description.close();
-    return { operations: description.operations, diagnostics: [] };
+    return { operations: description.operations, sourceFindings: description.sourceFindings, diagnostics: [] };
   } catch (error) {
     return {
       operations: pluginCatalogue({ plugins: sources.metadata.plugins, uploadedAssemblies: config.uploadedAssemblies }),
+      sourceFindings: (diagnostics) => diagnostics,
       diagnostics: [
         {
           code: 'PLUGIN_STEP_HANDLERS_UNRESOLVED',

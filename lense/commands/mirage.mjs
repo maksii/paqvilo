@@ -308,7 +308,7 @@ const rootNames = (roots) => roots.map((root) => path.basename(root)).join(' →
 /**
  * Solution roots in their dependency order, the order Solution discovery, bootstrap and the
  * data scaffold apply: a root exporting a table's full definition precedes roots that only
- * extend it; independent roots keep name order. Cycles are added to `diagnostics`.
+ * extend it; independent roots keep their listed order. Cycles are added to `diagnostics`.
  */
 export async function derivedSolutionOrder(roots, { diagnostics = [], cacheFile = solutionOrderCache() } = {}) {
   const resolved = [...new Set(roots.map((root) => path.resolve(root)))];
@@ -2991,7 +2991,7 @@ export async function start(
           '. Restore that checkout, pass --solution-root explicitly, or set "solutionRoots: []" for this site in paqvilo.config.local.yml to use sibling discovery.',
       },
     );
-    // Catalogue and command-line roots are a set: the dependency order applies unless the site
+    // Catalogue and command-line roots: the dependency order, then the listed one, applies unless the site
     // sets mirage.solutionOrder: explicit (the Mirage keeps the order it is given).
     if (args['solution-root']?.length > 1 && solutionOrderOf(cfg) !== 'explicit')
       args = {
@@ -3782,7 +3782,8 @@ async function matchingPacks(cfg, dataPacks) {
     ...(schemaComment ? [`#${schemaComment}`] : []),
     `# Mirage project for the "${cfg.siteName}" portal, written by paqvilo mirage init (${cfg.siteName} @ ${cfg.envName}).`,
     '# Paths are relative to this file; the first reference is the selected environment. solutionOrder derived layers the',
-    '# solutions in their dependency order (written in that order); explicit keeps the listed order.',
+    '# solutions in their dependency order (written in that order), and independent ones as listed; explicit keeps the',
+    '# listed order.',
     '# Source import reads local files only; recording a reference origin does not connect to it.',
     '# Set preset: <id> to apply a data preset at each start; --preset overrides it.',
   ].join('\n');
@@ -5622,7 +5623,7 @@ function printInitSolutions(value) {
   for (const solution of value.solutions) console.log(`  solution   ${solution.id}  ${solution.root}`);
   if (value.solutions.length > 1)
     console.log(
-      `  order      ${value.solutionOrder === 'explicit' ? 'explicit (listed order)' : 'derived (Solution dependency order)'}`,
+      `  order      ${value.solutionOrder === 'explicit' ? 'explicit (listed order)' : 'derived (Solution dependency order, then the listed order)'}`,
     );
   if (!value.solutions.length) console.log('  solution   none configured or discovered');
 }

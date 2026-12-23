@@ -194,7 +194,10 @@ export async function sourceOrganizationExtensions({
     });
     const rows = { fxexpression, customapi: [], customapirequestparameter: [], customapiresponseproperty: [] };
     for (const files of folderFiles(layers, /^customapis$/i)) {
-      const parsed = parseCustomApiFiles(relative(files), { fxexpressions: fxexpression });
+      const parsed = parseCustomApiFiles(relative(files), {
+        fxexpressions: fxexpression,
+        pluginTypes: pluginsOf()?.types,
+      });
       for (const logical of Object.keys(parsed)) rows[logical].push(...parsed[logical]);
     }
     return layered(rows);

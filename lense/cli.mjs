@@ -157,7 +157,8 @@ Mirage and model-driven projects
                     deep also allows schema changes
   --solution-root <dir> mirage: add a Solution folder or Solution ZIP (repeatable; default:
                     mirage.solutionRoots, else unpacked solutions next to the portal repository)
-  --solution-order <derived|explicit> mirage inspect: derive the layer order (default) or keep the listed one
+  --solution-order <derived|explicit> mirage inspect: dependency order, then the listed
+                    order (derived, default), or only the listed order (explicit)
   --data-model <standard|enhanced> mirage inspect: data model of a YAML source
                     (a .powerpages-site export defaults to enhanced)
   --deployment-profile <name> mirage inspect: exported Pages deployment profile to apply

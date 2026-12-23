@@ -107,6 +107,7 @@ import { ANONYMOUS_ROOT, browserProbe, setTraceHeaders } from './trace-hosts.mjs
 import { writeActivityBundle } from './sim-activity.mjs';
 import { buildSourceGraph } from './source-graph.mjs';
 import { stepVerdicts, withStepVerdicts } from './plugin-step-report.mjs';
+import { isUnknownPluginType } from './custom-api-plugin-type.mjs';
 import { largestTables } from './table-sizes.mjs';
 import { scenarioSettings } from './capability-report.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './sim-dashboard-routes.mjs';
@@ -412,6 +413,9 @@ function profileDefaultLocation({ setup, project }) {
   // The steps this runtime cannot run and what its sources failed to load, then its notes.
   const allDiagnostics = () => [
     ...stepVerdicts(organizationHost.operations()).map((entry) => withSeverity(entry)),
+    ...organizationHost
+      .sourceFindings(sources.metadata.diagnostics.filter(isUnknownPluginType))
+      .map((entry) => withSeverity(entry)),
     ...loaderFindings(sources.scan).map((entry) => withSeverity(entry)),
     ...notedDiagnostics(),
   ];
@@ -731,7 +735,10 @@ function profileDefaultLocation({ setup, project }) {
           }
         : { mappings: listedMappings() }),
       diagnostics: [
-        ...withStepVerdicts(sources.metadata.diagnostics, organizationHost.operations()),
+        ...withStepVerdicts(
+          organizationHost.sourceFindings(sources.metadata.diagnostics),
+          organizationHost.operations(),
+        ),
         ...loaderFindings(sources.scan),
         ...notedDiagnostics(),
       ].map((entry) => withSeverity(entry)),

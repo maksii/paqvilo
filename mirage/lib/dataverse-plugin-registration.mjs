@@ -531,6 +531,7 @@ function solutionTypeRow(type, assemblyById, org) {
     typename: type.name,
     name: type.name,
     friendlyname: type.friendlyName ?? type.name,
+    ...(type.exportKey ? { plugintypeexportkey: type.exportKey } : {}),
     pluginassemblyid: type.assemblyId ?? null,
     assemblyname: assembly?.name ?? null,
     version: assembly?.version ?? null,

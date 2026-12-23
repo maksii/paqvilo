@@ -1027,6 +1027,14 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   the calling user: `Set(ThisRecord.column, value)` or `Set(column, value)` changes any column of the row; a secured
   column the caller may not write refuses the write (403 `0x8004f502` on create, `0x8004f507` on update); `Error(...)`
   refuses it with its message.
+- **Main plug-in in source.** `<plugintypeid>` of `customapis/<name>/customapi.xml` holds a nested
+  `<plugintypeexportkey>` or `<plugintypeid>`, the two forms
+  [Learn](https://learn.microsoft.com/power-apps/developer/data-platform/create-custom-api-solution) describes. The type
+  may come from any selected Solution. An export key is compared with the `PluginTypeExportKey` of the exported plug-in
+  types; a key that no type states is taken as a plug-in type id. When no Solution holds the type,
+  `CUSTOM_API_PLUGIN_TYPE_UNKNOWN` names the custom API and the reference in `inspect`, the bootstrap report and the
+  runtime's diagnostics, unless a data pack supplies the `plugintype` row or a `customApis` handler. How an export writes
+  the key of a type is not recorded.
 - **Source layout.** `fxexpressions/<uniquename>/fxexpression.xml` (root `<fxexpression uniquename="...">` with
   `fxexpressionid`, `name`, `expression`, `context`, `parameters`, `messagename`, `entitylogicalname`, `statecode`
   children); `customapi.xml` names it with `<fxexpressionid>` as id text, a nested id, or a nested `<uniquename>`. An

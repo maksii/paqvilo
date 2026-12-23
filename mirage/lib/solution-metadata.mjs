@@ -24,6 +24,7 @@ import { mapLimit } from './solution-cache.mjs';
 import { importSolutionPlugins, pluginUnsupported, resolvePluginSourceFiles } from './exported-plugins.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
+import { unknownPluginTypeFindings } from './custom-api-plugin-type.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { standardFields } from './dataverse-standard.mjs';
@@ -716,7 +717,7 @@ function selectFormTabs(tree, definition, lcid) {
     portal?.sourceDir,
   );
   fingerprint.update(plugins.fingerprint);
-  diagnostics.push(...plugins.diagnostics);
+  diagnostics.push(...plugins.diagnostics, ...unknownPluginTypeFindings(scan.layers, plugins.types));
   // The merged schema also reaches trusted pack code (presets, dataset). The definitions are kept between reloads, so
   // they share no object with it: a pack that edits what it was given changes no page. Copied once per Solution read.
   const kept = structuredClone({ layers: schema.layers, tables });

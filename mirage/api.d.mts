@@ -10,6 +10,7 @@ export type JsonObject = Record<string, any>;
 export type NumberInput = number | string | null;
 
 export type RuntimeKind = 'power-pages' | 'model-driven' | 'dataverse-api';
+/** `derived`: dependency order, independent Solutions as listed. `explicit`: the listed order alone. */
 export type SolutionOrder = 'explicit' | 'derived';
 
 /** A finding of the runtime or of an import. `message` never contains a secret value. */

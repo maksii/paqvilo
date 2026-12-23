@@ -756,15 +756,18 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.
 - Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
   256 and 256 MiB. Imported scripts, assemblies, controls and workflow XAML are retained and exported again but never
-  executed by the import, and an imported assembly or step adds no `pluginassembly` or `sdkmessageprocessingstep` row;
-  `PublishWorkflows` does not activate imported workflows; export-settings flags are not modelled.
+  executed by the import, and an imported assembly, step or custom API adds no `pluginassembly`,
+  `sdkmessageprocessingstep` or `customapi` row; `PublishWorkflows` does not activate imported workflows;
+  export-settings flags are not modelled.
 
 ### Custom APIs
 
 Custom APIs come from the Solution's `customapi` rows. Unbound, entity-bound and collection-bound functions answer GET,
-actions POST. Without a handler, response properties take their defaults. A trusted pack can supply a handler
-([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); a Dataverse Function or an uploaded or
-trusted plug-in can be the main operation ([plug-ins](dataverse-plugins.md#custom-apis-and-dataverse-functions)).
+actions POST. A custom API that names no implementation answers the defaults of its response properties. A trusted pack
+can supply a handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); a Dataverse Function
+or an uploaded or trusted plug-in can be the main operation
+([plug-ins](dataverse-plugins.md#custom-apis-and-dataverse-functions)). `plugintypeid` in `customapi.xml` names that
+plug-in; when nothing local can run it, a call answers 501.
 
 The Web API has no `EntityReference`. An output of that type answers the row it names with only its key column. The row
 is not looked up, so an id without a row answers the same. This holds for a custom API and a custom process action:

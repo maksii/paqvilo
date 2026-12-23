@@ -11,9 +11,12 @@ reads them; a copy elsewhere is ignored and reported as `ENHANCED_SITE_METADATA_
 be parsed is skipped with a diagnostic and the rest of the Solution loads. `serve` also requires a recognized page.
 
 Solution roots contribute table/entity-set identities, columns, relationships, views, system forms, choices, environment
-variables and permission relationships. Roots are a set layered in dependency order; explicit ordering is an opt-in and
-doctor reports disagreement. Source caches are keyed by physical file properties and implementation fingerprints; local
-state and source provenance remain distinct.
+variables and permission relationships. By default (`solutionOrder: derived`) a root that holds the full definition of a
+table comes before the roots that only extend it, and roots without such a dependency keep their listed order. The later
+layer wins, so list the Solution that should win last. Solutions in one root folder, and roots found beside the portal
+repository, are ordered by name. `solutionOrder: explicit` keeps the listed order alone, and doctor reports where it
+differs from the dependency order. Source caches are keyed by physical file properties and
+implementation fingerprints; local state and source provenance remain distinct.
 
 A root is an unpacked Solution folder, a folder that holds unpacked Solutions, a Solution ZIP or an XML metadata file.
 `solutionRoots` of a site, `solutions[].path` of a project file and `--solution-root` take each of them. A ZIP that is

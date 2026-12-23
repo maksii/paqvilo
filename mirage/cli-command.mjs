@@ -146,7 +146,10 @@ const OPTION_HELP = Object.freeze({
   project: ['FILE', 'Mirage project file.'],
   portal: ['ID', 'Portal of --project (default: its defaultPortal).'],
   'solution-root': ['DIR', 'Unpacked Solution folder or Solution ZIP (repeatable).'],
-  'solution-order': ['derived|explicit', 'Keep the listed solution order with explicit.'],
+  'solution-order': [
+    'derived|explicit',
+    'Dependency order, then the listed order (derived, default), or only the listed order (explicit).',
+  ],
   'data-model': ['standard|enhanced', 'Data model of a YAML source (a .powerpages-site export defaults to enhanced).'],
   runtime: ['power-pages|model-driven|dataverse-api', 'Runtime kind.'],
   simulation: ['dry-run|simulation|deep', 'Simulation level.'],
@@ -682,13 +685,13 @@ async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...sou
  */
 async function inspectedMetadata({ portal, metadata, solutionData }, args, runtime, settings) {
   const { hostInputs, resolvedOperations, withStepsNotRun } = await import('./lib/plugin-step-report.mjs');
-  const { operations, diagnostics } = await resolvedOperations({
+  const { operations, sourceFindings, diagnostics } = await resolvedOperations({
     ...hostInputs(args, settings),
     sources: { metadata, solutionData },
     portal,
     runtime,
   });
-  return [...withStepsNotRun(metadata.diagnostics, operations), ...diagnostics];
+  return [...withStepsNotRun(sourceFindings(metadata.diagnostics), operations), ...diagnostics];
 }
 
 /** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
@@ -862,7 +865,7 @@ Also accepted: setup (the same as paqvilo setup)
 
 Options (each command accepts its own subset; paqvilo mirage COMMAND --help lists them):
 ${mirageOptionLines(Object.keys(OPTION_HELP))}
-Solution roots (--solution-root, else the catalogue site's mirage solutionRoots, else unpacked solution repositories discovered next to the portal repository) are a set layered definition-before-extension; --solution-order explicit (or solutionOrder: explicit in the catalogue site or project file) keeps the listed order.
+Solution roots (--solution-root, else the catalogue site's mirage solutionRoots, else unpacked solution repositories discovered next to the portal repository) are layered definition-before-extension, and otherwise in the listed order; --solution-order explicit (or solutionOrder: explicit in the catalogue site or project file) keeps only the listed order.
 Admin: /_sim/. New workspaces use local data/page modes; saved modes persist.
 Default state and evidence paths are under .paqvilo. Map deploymentProfiles in config and pin locally in /_sim/ → Environment; legacy exported Pages profiles use --deployment-profile.
 Presets (registry; a portal lists only packs that match it): ${Object.entries(
@@ -1017,7 +1020,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             entities: Object.keys(source.metadata.entities),
             diagnostics: [
               ...(project?.diagnostics ?? []),
-              ...withStepsNotRun(source.metadata.diagnostics, steps.operations),
+              ...withStepsNotRun(steps.sourceFindings(source.metadata.diagnostics), steps.operations),
               ...steps.diagnostics,
               ...source.solutionData.diagnostics,
               ...source.clientResources.diagnostics,

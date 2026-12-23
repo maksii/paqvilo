@@ -62,8 +62,8 @@ The preview can execute their code.
   `defaultPortal`, initially the first website. The Solution list is shared. Use **All settings → Exported files**
   to edit other websites or put the Solution folders in a particular order.
 - In both formats, Quick setup keeps the order of existing Solution folders and appends new choices.
-  [Layer order](../mirage/docs/bootstrap-and-sources.md) defaults to dependency order. Set
-  `solutionOrder: explicit` to use the listed order at runtime.
+  [Layer order](../mirage/docs/bootstrap-and-sources.md) defaults to dependency order, with independent
+  Solutions in the listed order. Set `solutionOrder: explicit` to use only the listed order at runtime.
 
 To save record changes to project files, check that a data module provides a writable file for each table you
 intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).

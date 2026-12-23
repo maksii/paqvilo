@@ -26,6 +26,7 @@ import { operationLayers } from './operation-defaults.mjs';
 import { operationCatalogue } from './operation-catalogue.mjs';
 import { classicWorkflowReadiness, workflowHandlers, workflowsWithActivation } from './dataverse-workflows.mjs';
 import { customApiHandlers, powerFxRequirements } from './dataverse-customapi.mjs';
+import { isUnknownPluginType, withoutAnsweredApis } from './custom-api-plugin-type.mjs';
 import { addonHandlers } from './dataverse-addon-common.mjs';
 import { sourceOrganizationExtensions } from './source-organization-extensions.mjs';
 import { createOrganizationRuntime, unsetApplicationSecrets } from './dataverse-organization.mjs';
@@ -1339,6 +1340,9 @@ function assembleOrganizationHost(c, options) {
     pluginSteps: c.pluginSteps,
     workflows: c.workflows,
     operations: c.operations,
+    /** The findings of the Solution import without those that a row or a pack of this organization settles. */
+    sourceFindings: (diagnostics) =>
+      withoutAnsweredApis(diagnostics, { types: c.store.tableRows('plugintype'), handlers: c.handlers.customApis }),
     cloudFlow: c.cloudFlow,
     traces: c.traces,
     /**
@@ -2392,13 +2396,18 @@ const isPendingHandler = (step) => Boolean(step.eventHandlerId) && !step.service
 
 /**
  * The rows of the startup preset that decide what runs on a step. A preset is data, often a whole generated data set, so
- * its factory runs only when an exported step waits for a handler that nothing else names. `presets` is the library that
- * the caller has already listed; without one the packs are asked for their presets in that case alone.
+ * its factory runs only when an exported step waits for a handler, or a custom API for a plug-in type, that nothing else
+ * names. `presets` is the library that the caller has already listed; without one the packs are asked for their presets
+ * in that case alone.
  */
 function startupRegistrations({ preset, presets, packs, portal, sources }) {
   const none = { tables: {}, diagnostics: [] };
   if (!preset) return none;
-  const run = (sources.metadata?.plugins?.steps ?? []).some(isPendingHandler);
+  const run =
+    (sources.metadata?.plugins?.steps ?? []).some(isPendingHandler) ||
+    withoutAnsweredApis(sources.metadata?.diagnostics ?? [], { handlers: customApiHandlers(packs) }).some(
+      isUnknownPluginType,
+    );
   if (!run && !presets) return none;
   const library = presets ?? presetLibrary({ packs, portal, metadata: sources.solutionData });
   if (!Object.hasOwn(library, preset))
@@ -2544,6 +2553,7 @@ export async function composeHostDescription({
     canvas: composed.canvas,
     registry: composed.capabilities(),
     operations: composed.operations(),
+    sourceFindings: composed.sourceFindings,
     providers: providerDescriptors(composed.providers),
     // The state of this description is empty, so the caller passes the `dataverse` section of the saved state.
     unsetSecrets: (dataverse) => unsetApplicationSecrets(organization.settings, dataverse),

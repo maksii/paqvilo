@@ -58,7 +58,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@32';
+export const SCHEMA_PARSER_ID = 'schema@33';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -1850,7 +1850,8 @@ function reportInventoryRecords(layer, records, diagnostics) {
 /**
  * Definition-before-extension: a layer that exports the full definition of a table
  * (primary key plus the standard system columns) precedes layers that export only
- * columns or a shell of that table. Ties keep root order, then solution name order.
+ * columns or a shell of that table. Independent roots keep their listed order, and
+ * independent Solutions inside one root are ordered by name.
  */
 function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = {}) {
   const definitionsOf = (members) => {
@@ -1863,7 +1864,7 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
     return { full, partial };
   };
   // Stable topological sort; `tie` orders independent nodes, cycles fall back to it.
-  const sort = (nodes, definitions, tie, describe) => {
+  const sort = (nodes, definitions, tie, describe, tieName) => {
     const before = new Map(nodes.map((node) => [node, new Set()]));
     for (const a of nodes)
       for (const b of nodes)
@@ -1881,7 +1882,7 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
         diagnostics.push({
           code: 'SOLUTION_ORDER_CYCLE',
           layer: describe(next),
-          message: "Solution layers define and extend each other's tables; the remaining layers keep name order.",
+          message: `Solution layers define and extend each other's tables; the remaining layers keep ${tieName} order.`,
         });
       }
       done.add(next);
@@ -1896,12 +1897,9 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
       ? sort(
           inputs,
           new Map(inputs.map((input) => [input, definitionsOf(membersOf(input))])),
-          (a, b) =>
-            compare(
-              path.basename(membersOf(a)[0].input).toLowerCase(),
-              path.basename(membersOf(b)[0].input).toLowerCase(),
-            ) || a - b,
+          (a, b) => a - b,
           (input) => membersOf(input)[0].input,
+          'the listed',
         )
       : inputs;
   const result = [];
@@ -1913,6 +1911,7 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
         new Map(members.map((layer) => [layer, definitionsOf([layer])])),
         (a, b) => compare(a.name.toLowerCase(), b.name.toLowerCase()) || compare(a.dir, b.dir),
         (layer) => layer.dir,
+        'name',
       ),
     );
   }

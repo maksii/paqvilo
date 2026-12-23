@@ -33,7 +33,7 @@ async function repositoryRoot(directory) {
  * level below) is a candidate root. Nothing depends on repository names. The roots
  * are returned in the derived layer order: a root that exports the full definition
  * of a table (primary key and standard system columns) precedes roots that export
- * only columns of that table; independent roots keep name order. A candidate whose
+ * only columns of that table; independent roots are ordered by name. A candidate whose
  * Solution cannot be read is left out. An explicit order
  * (CLI --solution-root or project configuration) always replaces this discovery.
  */
@@ -56,10 +56,12 @@ export async function discoverSolutionRoots(
     return [];
   }
   const roots = [];
+  // Independent roots keep this order: the same on every file system, without regard to case first.
   const byName = (a, b) => {
-    if (a.name < b.name) return -1;
-    if (a.name > b.name) return 1;
-    return 0;
+    const [left, right] = [a.name.toLowerCase(), b.name.toLowerCase()];
+    if (left !== right) return left < right ? -1 : 1;
+    if (a.name === b.name) return 0;
+    return a.name < b.name ? -1 : 1;
   };
   for (const entry of siblings
     .filter((e) => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith('.'))
@@ -93,7 +95,7 @@ export function assertSolutionOrder(order, project) {
  * Solution roots of a run, resolved alike by `serve`, `bootstrap-report` and project-less
  * tools: explicit --solution-root values, else the catalogue site's mirage
  * `solutionRoots`, else roots discovered next to the portal repository. The roots are a
- * set layered in derived order (definition before extension, independent roots by name)
+ * set layered in derived order (definition before extension, independent roots as listed)
  * unless the order is explicit. For either list, `--solution-order` takes precedence
  * over the catalogue site's `solutionOrder`. Discovery always derives its own order.
  */

@@ -1,15 +1,18 @@
 // @test-kind contract: Mirage Solution layer order is Paqvilo's designed runtime behaviour, checked with local fixtures
-// Solution layer order: catalogue roots are a set layered in their dependency order (the order
+// Solution layer order: catalogue roots are layered in their dependency order, then as listed (the order
 // Solution discovery, bootstrap and the data scaffold use) unless a site sets
 // mirage.solutionOrder: explicit.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { createFixture, tempDirSync } from './fixture.mjs';
 import { loadConfig } from '../lense/config.mjs';
 import { mirageSettings } from '../lense/config-schema.mjs';
+import { discoverSolutionRoots } from '../mirage/lib/solution-roots.mjs';
+import { scanSolutionSources } from '../mirage/lib/solution-schema.mjs';
 import {
   derivedSolutionOrder,
   discoveries,
@@ -98,6 +101,54 @@ test('Solution roots are layered in their dependency order, whatever the order t
     /solutionOrder must be derived .* or explicit/,
   );
   assert.doesNotThrow(() => mirageSettings({ solutionOrder: 'explicit' }, 'sites.site.mirage'));
+});
+
+// @test-kind contract: independent Solutions keep the order they are listed in, so the listed order decides which one applies last (mirage/docs/bootstrap-and-sources.md)
+test('Solution roots without a dependency between them keep their listed order', async (t) => {
+  const work = tempDirSync('paqvilo-solution-listed-');
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const { extension, core } = solutionRoots(work);
+  const independent = (name) => {
+    const root = path.join(work, 'solutions', name);
+    fs.mkdirSync(path.join(root, 'Other'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'Other', 'Solution.xml'), solutionXml(name));
+    return root;
+  };
+  const [first, last] = [independent('M_First'), independent('B_Last')];
+  // One cache for every listing: the order is not part of what it holds.
+  const cacheFile = path.join(work, 'cache/solution-discovery.json');
+  const order = (...roots) => derivedSolutionOrder(roots, { cacheFile });
+  assert.deepEqual(await order(first, last), [first, last]);
+  assert.deepEqual(await order(last, first), [last, first]);
+  // Dependencies come first, and only a root that waits for one moves.
+  assert.deepEqual(await order(extension, first, core, last), [first, core, extension, last]);
+});
+
+// @test-kind contract: roots nobody listed are ordered by name without regard to case, the same on every file system
+test('Solution roots found beside the portal, and Solutions in one root, are ordered by name', async (t) => {
+  const work = fs.realpathSync(tempDirSync('paqvilo-solution-found-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  for (const name of ['c_third', 'B_second', 'a_first']) {
+    fs.mkdirSync(path.join(work, name, 'Other'), { recursive: true });
+    fs.writeFileSync(path.join(work, name, 'Other', 'Solution.xml'), solutionXml(name));
+  }
+  const nested = await scanSolutionSources([work], { order: 'derived' });
+  const names = ['a_first', 'B_second', 'c_third'];
+  assert.deepEqual(
+    nested.layers.map((layer) => layer.name),
+    names,
+  );
+  const portal = path.join(work, 'portal');
+  fs.mkdirSync(path.join(portal, '.git'), { recursive: true });
+  const readdir = fsPromises.readdir;
+  for (const listed of [(entries) => entries, (entries) => entries.reverse()]) {
+    t.mock.method(fsPromises, 'readdir', async (...args) => listed(await readdir(...args)));
+    assert.deepEqual(
+      (await discoverSolutionRoots(portal)).map((root) => path.basename(root)),
+      names,
+    );
+    t.mock.restoreAll();
+  }
 });
 
 async function writtenProject(t) {

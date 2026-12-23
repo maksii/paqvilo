@@ -1401,7 +1401,7 @@ async function resolveProject(
   const lcid = raw.lcid ?? (raw.dataverse ?? inherited.dataverse)?.localeId ?? 1033;
   if (!Number.isInteger(lcid) || lcid <= 0) throw new Error('lcid must be a positive integer');
   if (raw.watch !== undefined && typeof raw.watch !== 'boolean') throw new Error('watch must be a boolean');
-  // Solution roots are a set layered in dependency order; "explicit" keeps the listed order.
+  // Solution roots are layered in dependency order, then as listed; "explicit" keeps the listed order alone.
   const solutionOrder = raw.solutionOrder ?? inherited.solutionOrder ?? 'derived';
   if (!['explicit', 'derived'].includes(solutionOrder)) throw new Error('solutionOrder must be explicit or derived');
   const stateDirectoryValue = raw.stateDirectory ?? raw.state_directory;

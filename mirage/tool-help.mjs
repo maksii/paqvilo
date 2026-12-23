@@ -29,7 +29,8 @@ export const TOOL_HELP = {
       source: 'Exported portal source directory (instead of --site).',
       'solution-root':
         "Unpacked Solution folder or Solution ZIP (default: the site's own, else discovered beside the source).",
-      'solution-order': 'Derive the layer order from the Solutions (default), or keep the listed order with explicit.',
+      'solution-order':
+        'Dependency order, then the listed order (derived, default), or only the listed order (explicit).',
       project: 'Mirage project file (instead of --site or --source).',
       profile: 'Startup profile of a Power Pages catalogue site whose settings and operation modes apply.',
       state: "State file whose table sizes are reported (default: the site's or project's own state; never written).",

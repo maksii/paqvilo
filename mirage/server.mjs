@@ -5589,7 +5589,10 @@ async function startSimulator(options) {
       ].filter(Boolean),
       ...(cfg.importDiagnostics ?? []),
       ...(appliedPermissionModel?.diagnostics ?? []),
-      ...withStepVerdicts(solutionMetadata.diagnostics ?? [], organizationHost.operations()),
+      ...withStepVerdicts(
+        organizationHost.sourceFindings(solutionMetadata.diagnostics ?? []),
+        organizationHost.operations(),
+      ),
       // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
       ...loaderFindings(solutionScan).filter((item) => !isImported(cfg, item)),
       ...packState.findings(),
@@ -6572,9 +6575,10 @@ async function startSimulator(options) {
         roots: solutionRoots,
       };
       current.diagnostics.push(
-        ...withStepVerdicts(solutionMetadata.diagnostics, organizationHost.operations()).map((entry) =>
-          withSeverity(entry),
-        ),
+        ...withStepVerdicts(
+          organizationHost.sourceFindings(solutionMetadata.diagnostics),
+          organizationHost.operations(),
+        ).map((entry) => withSeverity(entry)),
       );
       const report = observedEvidence(evidence, current);
       return json(res, 200, {

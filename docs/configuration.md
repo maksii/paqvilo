@@ -333,7 +333,7 @@ report as a `PROJECT_CONFIG_KEY_UNKNOWN` warning; a version 2 file is refused.
 | ------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `project`                 | catalogue                  | Project file of this site, relative to the catalogue folder.                                                                                                                                                                                              |
 | `solutionRoots`           | catalogue                  | Unpacked Solution folders and Solution ZIPs, relative to the portal checkout root.                                                                                                                                                                        |
-| `solutionOrder`           | catalogue, project         | `derived` (Solution dependency order, default) or `explicit` (listed order).                                                                                                                                                                              |
+| `solutionOrder`           | catalogue, project         | `derived` (Solution dependency order, independent Solutions as listed; default) or `explicit` (listed order).                                                                                                                                             |
 | `dataPacks`               | catalogue, project         | Trusted pack modules (`{ id, module }` or a path); [data packs](../mirage/docs/data-packs.md).                                                                                                                                                            |
 | `connectorScripts`        | catalogue, project         | Trusted custom connector C# scripts (`{ connector, sha256 }`); any other `script.csx` is refused.                                                                                                                                                         |
 | `port`                    | catalogue, project         | Local port (default 8787; 0 chooses a free port). A project with several portals uses consecutive ports from this one.                                                                                                                                    |
@@ -555,8 +555,8 @@ A version 2 Mirage project file contains `defaultPortal`, `portals`, `solutions`
 project-scope settings above. Portals are
 `{ id, path, origin?, solutions?, reference?, deploymentProfile?, observed?, dataModel? }`, Solutions `{ id, path }`,
 references `{ id, origin, default? }`. Paths are project-relative and each portal has its own state. References select
-context; they authorize no network reads or writes. Solutions layer in dependency order unless
-`solutionOrder: explicit`.
+context; they authorize no network reads or writes. Solutions layer in dependency order, and
+independent Solutions in the listed order, unless `solutionOrder: explicit`.
 
 `stateDirectory` moves the saved state of a project from `.paqvilo/` to `<stateDirectory>/<portal>/state.json`; API and
 model-driven projects use `organization` as `<portal>`. With `simulation.level: dry-run` no state file is read or

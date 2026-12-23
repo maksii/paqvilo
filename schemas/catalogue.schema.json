@@ -454,7 +454,7 @@
       "items": { "type": "string" }
     },
     "solutionOrder": {
-      "description": "derived (Solution dependency order, default) or explicit (listed order).",
+      "description": "derived (Solution dependency order, independent Solutions as listed; default) or explicit (listed order).",
       "enum": ["derived", "explicit", null]
     },
     "dataPacks": {
