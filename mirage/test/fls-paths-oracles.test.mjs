@@ -218,22 +218,25 @@ test('a hidden column on a navigation, lambda, $expand, $apply or FetchXML path 
   );
 });
 
-// @test-kind security: a group of a hidden column of a lookup is one group without a value (Dataverse Web API, recorded 2026-12-23, two runs); an aggregate over it, in $apply and in a FetchXML link-entity, has no recording and stays refused
-test('a navigation groupby over a hidden column shows no value and an aggregate answers 403', async (t) => {
+// @test-kind security: a group of a hidden column of a lookup is one group without a value (Dataverse Web API, recorded 2026-12-23, two runs); an extreme of it, in $apply and in a FetchXML link-entity, has the refusal of every caller (recorded 2026-12-24, two runs with different hidden values)
+test('a navigation groupby over a hidden column shows no value and an aggregate answers the refusal of every caller', async (t) => {
   const f = await setup(t, 'hidden');
   const grouped = await f.answer(`/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`);
   assert.equal(grouped.status, 200, grouped.body);
   assert.deepEqual(JSON.parse(grouped.body).value, [{}]);
-  for (const path of [
-    `/x_children?$apply=${q('groupby((x_name),aggregate(x_itemid/x_secret with max as m))')}`,
-    fx(
-      'x_children',
-      '<fetch aggregate="true"><entity name="x_child"><link-entity name="x_item" from="x_itemid" to="x_itemid" alias="p"><attribute name="x_secret" aggregate="max" alias="m"/></link-entity></entity></fetch>',
-    ),
+  for (const [path, code] of [
+    [`/x_children?$apply=${q('groupby((x_name),aggregate(x_itemid/x_secret with max as m))')}`, '0x80041103'],
+    [
+      fx(
+        'x_children',
+        '<fetch aggregate="true"><entity name="x_child"><link-entity name="x_item" from="x_itemid" to="x_itemid" alias="p"><attribute name="x_secret" aggregate="max" alias="m"/></link-entity></entity></fetch>',
+      ),
+      '0x8004112f',
+    ],
   ]) {
     const { status, body } = await f.answer(path);
-    assert.equal(status, 403, `${path}: ${body}`);
-    assert.equal(JSON.parse(body).error.code, '0x8004f508');
+    assert.equal(status, 400, `${path}: ${body}`);
+    assert.equal(JSON.parse(body).error.code, code);
     assert.doesNotMatch(body, /TOP-SECRET|AAA-LOW/);
   }
 });

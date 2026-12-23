@@ -1239,6 +1239,10 @@ function validatePortalDateOnlyIn(operator, definition, values) {
 const webApiExtreme = (plan, column, value) =>
   plan.dataverseWebApi ? extremeAggregate(value, column.definition) : value;
 
+// Over the Web API a whole number without a value to aggregate answers 0 and the other types no value: when no row matches,
+// for a column hidden from the caller, and in a link-entity without a row (recorded 2026-12-23, two runs).
+const webApiValueless = (plan, column) => (plan.dataverseWebApi ? emptyAggregate(column.definition) : null);
+
 // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
 function addTieGroups(specs, groups) {
   for (const column of groups)
@@ -2611,14 +2615,6 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     }
   }
 
-  // A direct read answers 0 for a whole number of the table itself that is hidden from the caller, whatever the aggregate, and
-  // no value for the other types (recorded 2026-12-23, two runs).
-  function hiddenAggregate(column) {
-    if (!plan.dataverseWebApi || column.alias != null) return null;
-    const hidden = ctx.hiddenColumn?.(rootMapping, column.attribute)?.({}) === true;
-    return hidden ? emptyAggregate(column.definition) : null;
-  }
-
   function aggregateBucket(bucket, groups, aggregates, read) {
     const entity = {};
     const projectGroups = () =>
@@ -2640,7 +2636,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         value = calculateAggregate(column, values, bucket.rows.length, exact);
         if (column.aggregate === 'min' || column.aggregate === 'max') value = webApiExtreme(plan, column, value);
       }
-      value ??= hiddenAggregate(column);
+      value ??= webApiValueless(plan, column);
       if (value != null) entity[column.key] = value;
     }
     if (plan.dataverseWebApi) projectGroups();

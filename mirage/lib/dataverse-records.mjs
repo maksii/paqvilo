@@ -4482,13 +4482,28 @@ export function createRecordHandlers({
     method === 'groupby' ||
     (['sum', 'max'].includes(method) &&
       ['integer', 'number'].includes(fieldKind(readDefinition(mapping, target?.column))));
+  // The kind of a secured column whose hidden values are recorded through a link and a lookup (2026-12-24, two runs), else null.
+  // The base amount of a money column does not say that it is secured: it is not recorded there.
+  const linkedKindOf = (logical, column) => {
+    const definition = readDefinition(store.resolveMapping(logical), column);
+    const kind = fieldKind(definition);
+    return isSecuredField(definition) && ['integer', 'decimal', 'money', 'string'].includes(kind) ? kind : null;
+  };
+  // Whether a direct $apply answers a path through one lookup whose column is hidden from the caller.
+  function answersThroughLookup(c, mapping, target, method, params) {
+    if (!readsNatively(c) || !target) return false;
+    const recorded = linkedKindOf(target.logical, target.column) !== null;
+    if (method === 'groupby') return recorded || !params.get('$orderby');
+    return !params.get('$orderby') && (recorded || Boolean(readDefinition(mapping, target.column)));
+  }
   // $apply: a filter step on a masked path is refused; every groupby and aggregate path is resolved to its table and column
   // and checked by assertAggregate (hidden 403, masked 400). A direct read computes the sum, the maximum and the groups of the
   // table's own masked column on its stored values and masks the result (recorded 2026-12-22, two runs; nativeApplyPage). It
   // reads a hidden column as null in a group, its own or that of a lookup's table, and in every aggregate of its own columns
   // (recorded 2026-12-23, two runs). An aggregate through a lookup reads the column of that name of the table itself; without
-  // one it is not recorded and stays refused. An $orderby beside the table's own columns has its own refusal, whoever asks;
-  // one beside a path through a lookup is not recorded and stays refused here.
+  // one it is refused for every caller by the missing column, and an $orderby beside a group has its own refusal, whoever asks
+  // (recorded 2026-12-24, two runs, for the types of linkedKindOf). A hidden column of another type through a lookup, and an
+  // $orderby beside an aggregate through one, are not recorded and stay refused here.
   function assertApply(c, mapping, params, parsed) {
     if (!security()) return;
     const logical = mapping.logicalName;
@@ -4504,12 +4519,7 @@ export function createRecordHandlers({
         const target = columnOf(logical, path);
         const own = readsNatively(c) && path.length === 1;
         const masksResult = own && answersMasked(mapping, target, method);
-        const throughLookup =
-          readsNatively(c) &&
-          path.length === 2 &&
-          !params.get('$orderby') &&
-          (method === 'groupby' || Boolean(readDefinition(mapping, path.at(-1))));
-        const hiddenAsNull = own || throughLookup;
+        const hiddenAsNull = own || (path.length === 2 && answersThroughLookup(c, mapping, target, method, params));
         return target ? [{ ...target, method, masksResult, hiddenAsNull }] : [];
       }),
     );
@@ -4568,19 +4578,25 @@ export function createRecordHandlers({
     Object.entries(readFieldsOf(logical))
       .filter(([, field]) => !unreadableField(field))
       .map(([name]) => name);
+  // The amounts of a link-entity a direct read answers for a hidden column of that kind (linkedKindOf).
+  const answersLinked = (kind, method) => kind !== null && (kind !== 'string' || ['min', 'max'].includes(method));
   // A FetchXML document's column-security operand rule, for the Web API and SDK reads alike. Aggregates read raw columns: a
   // hidden secured one is refused (403) and a masked one too (400 0x80041155), on the root or any link-entity, as $apply is.
   // A condition or order on a masked column is refused, as $filter and $orderby are, and so is distinct="true" over one (it
   // groups on the clear value, the same equality oracle as groupby). Hidden columns in conditions and orders read null. A
-  // direct read answers groups and aggregates of the root's own hidden column, read as null too, and the groups and counts of
-  // a link-entity's (recorded 2026-12-23, two runs); the other aggregates of a link-entity are not recorded and stay refused.
+  // direct read answers groups and aggregates of a hidden column, read as null too (recorded 2026-12-23, two runs). Of a
+  // link-entity that is every group and count, min, max, sum and avg of a number, and the refusal of min and max of a text
+  // (recorded 2026-12-24, two runs); the others are not recorded there and stay refused.
   function assertFetchOperands(c, xml) {
     if (!security()) return;
     const { aggregate, distinct, frames } = fetchFrames(xml);
     for (const [index, frame] of frames.entries()) {
       const target = store.resolveMapping(frame.entity);
-      const hiddenAsNull = (method) =>
-        readsNatively(c) && (index === 0 || ['groupby', 'count', 'countcolumn'].includes(method));
+      const hiddenAsNull = ({ column, method }) =>
+        readsNatively(c) &&
+        (index === 0 ||
+          ['groupby', 'count', 'countcolumn'].includes(method) ||
+          answersLinked(linkedKindOf(target.logicalName, column), method));
       if (aggregate)
         security().assertAggregate(
           c,
@@ -4588,7 +4604,7 @@ export function createRecordHandlers({
           frame.attributes.map((item) => ({
             logical: target.logicalName,
             ...item,
-            hiddenAsNull: hiddenAsNull(item.method),
+            hiddenAsNull: hiddenAsNull(item),
           })),
         );
       else if (distinct)
@@ -4619,6 +4635,27 @@ export function createRecordHandlers({
       } else if (['min', 'max', 'sum', 'avg'].includes(method))
         assertAggregateColumns([{ path: [column], method }], mapping, { definition: readDefinition });
     }
+  }
+  // A direct read refuses any count of a money column of a link-entity as well, also when the column is hidden from the caller
+  // (recorded 2026-12-23, two runs).
+  function assertLinkedCounts(c, xml) {
+    const { aggregate, frames } = fetchFrames(xml);
+    if (!aggregate || !readsNatively(c)) return;
+    for (const { entity, attributes } of frames.slice(1))
+      for (const { column, method } of attributes) {
+        const definition = readDefinition(store.resolveMapping(entity), column);
+        if (['count', 'countcolumn'].includes(method) && fieldKind(definition) === 'money')
+          assertCountableColumn(definition);
+      }
+  }
+  // The largest or smallest text of a link-entity is refused for its type, whoever asks (recorded 2026-12-24, two runs).
+  function assertLinkedExtremes(xml) {
+    for (const { entity, attributes } of fetchFrames(xml).frames.slice(1))
+      for (const { column, method } of attributes)
+        if (['min', 'max'].includes(method) && linkedKindOf(entity, column) === 'string')
+          assertAggregateColumns([{ path: [column], method }], store.resolveMapping(entity), {
+            definition: readDefinition,
+          });
   }
   // The $filter beside a direct read's FetchXML, and the $filter of an $expand beside it, narrow the rows as a $filter alone
   // does, so they ask for the same permission.
@@ -5392,8 +5429,12 @@ export function createRecordHandlers({
     for (const [, linked] of xml.matchAll(/<link-entity\b[^>]*?\bname\s*=\s*["']([^"']+)["']/gi)) {
       authorize(c, linked, 'read', store.resolveMapping(linked));
     }
+    assertLinkedCounts(c, xml);
     assertFetchOperands(c, xml);
-    if (native && document.attrs.aggregate === 'true') assertFetchAggregateColumns(mapping, xml);
+    if (native && document.attrs.aggregate === 'true') {
+      assertFetchAggregateColumns(mapping, xml);
+      assertLinkedExtremes(xml);
+    }
   }
   // HTTP FetchXML includes requested totals even without returntotalrecordcount. An uncounted result reports -1.
   function addFetchCountAnnotations(c, body, xml, fetched, service, { odataCount = false } = {}) {

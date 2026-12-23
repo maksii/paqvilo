@@ -891,7 +891,8 @@ as follows.
 
 ### Hidden columns in the Dataverse Web API
 
-These are the answers of the Dataverse Web API to a caller who cannot read the column (recorded 2026-12-23, two runs).
+These are the answers of the Dataverse Web API to a caller who cannot read the column (recorded 2026-12-23 and
+2026-12-24, two runs each).
 The portal Web API and the local organization service keep the rules above.
 
 - A condition on the table's own hidden column matches no row, also under `not`. The other parts of the condition count
@@ -907,8 +908,13 @@ The portal Web API and the local organization service keep the rules above.
   are left out, except `countdistinct` of a decimal, which is 0. In `fetchXml`, `count` is the number of rows and
   `countcolumn` is 0, also with `distinct="true"`.
 - The base amount (`<column>_base`) of a hidden money column is hidden with it, although its metadata does not say so.
-- A group through a lookup leaves out the rows without that lookup. A group or a count of a hidden column in a
-  `link-entity` answers like one of the table itself.
+- A group through a lookup leaves out the rows without that lookup. In a `link-entity`, a group, a count, and `min`,
+  `max`, `sum` and `avg` of a hidden column answer like those of the table itself: 0 for a whole number, nothing for a
+  decimal or money column. This holds from child to parent and from parent to child, for `inner` and `outer` links,
+  beside a visible group or count, and when no row matches.
+- A condition on the hidden column in the `link-entity` counts no row, for a right value too.
+- `$orderby=parent/column` with `$expand=parent(...)` returns every row with the value `null`. The order of the rows
+  does not follow the hidden values.
 - A field share reveals the column in the shared row only: its value counts there in reads, conditions, orders, groups
   and aggregates, and every other row counts as null.
 - **An expansion reveals an order.** In a collection read, `$expand=children($orderby=column)` returns the related
@@ -923,11 +929,17 @@ These answers are the same for every caller and for a readable column:
 
 - `$apply` with `$orderby` on a group column answers 400 `0x80041134`, and on the alias of an aggregate 501.
 - `min` and `max` of a text column answer 400 `0x8004112f`. `countdistinct`, `count` and `countcolumn` of a money
-  column answer 400 `0x80060888`.
+  column answer 400 `0x80060888`. All of them do so in a `link-entity` too.
+- In `fetchXml`, `min`, `max`, `sum` and `avg` of a whole number answer 0 when no row matches, and in a group whose
+  `outer` link found no row. A decimal or money column has no property then. A group of the table's own rows that all
+  have an empty number was not recorded; Mirage answers 0 there too.
 - **An aggregate through a lookup can read another column than the one you name.** When the table and the table of the
   lookup both have a column of that name, `aggregate(parent/amount with sum as total)` sums the table's own `amount`
   over all its rows. This is Dataverse's own behaviour. Give the columns different names, or use `fetchXml` with a
-  `link-entity`.
+  `link-entity`. Without a column of that name in the table itself, the aggregate answers 400 `0x80041103`, and
+  `average` of a text column 400 `0x80060888`.
+- `$orderby=parent/column` without `$expand=parent` answers 400 `0x80041108` when the table itself has no column of that
+  name.
 - `all` never returns a row without related rows, and neither does `not children/all(...)`.
 - A related row with an empty column does not meet a comparison such as `gt`, so `any` ignores it and `all` is false.
   An empty column does meet `ne 'A'`. At the top level, `not (column gt 'A')` leaves out the rows with an empty column.
@@ -935,9 +947,13 @@ These answers are the same for every caller and for a readable column:
   the read of one row it is accepted, and one-to-many collections below another one-to-many collection come back
   empty, with or without `$orderby`.
 
-Not recorded, and refused with 403 `0x8004f508`: `min`, `max`, `sum` and `avg` of a hidden column in a `link-entity`,
-an aggregate through a lookup when the table has no column of that name, `$orderby` beside a hidden column of a
-lookup, and a group or aggregate of a column with a masking rule that a field share reveals.
+Not recorded, and refused with 403 `0x8004f508`:
+
+- `min`, `max`, `sum` and `avg` in a `link-entity` of a hidden column of another type (a date or a choice, for example)
+  and of the base amount of a hidden money column, and `sum` and `avg` of a hidden text column there.
+- An aggregate through a lookup over a hidden column of another type that the table itself does not have.
+- `$orderby` beside an aggregate over a hidden column of a lookup, or beside a group on one of another type.
+- A group or aggregate of a column with a masking rule that a field share reveals.
 
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.

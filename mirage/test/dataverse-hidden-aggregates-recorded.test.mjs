@@ -517,10 +517,97 @@ test('a field share reveals its row in reads, conditions, groups, aggregates and
     assert.equal(namesOf((await read('shared', `x_parts?$select=x_name&$orderby=${q(order)}`)).value), names, order);
 });
 
-// @test-kind security: an aggregate through a lookup without a column of that name in the table itself, and the largest value of a link-entity, have no recording and stay refused
+const itemsWith = (inner) =>
+  `x_items?fetchXml=${q(`<fetch aggregate="true"><entity name="x_item">${inner}</entity></fetch>`)}`;
+const partsOf = (name, inner, type = 'inner') =>
+  `<link-entity name="x_part" from="x_item" to="x_itemid" link-type="${type}" alias="p">${inner(name)}</link-entity>`;
+const counts = (name) =>
+  aggregate(name, 'count', 'c') +
+  aggregate(name, 'countcolumn', 'cc') +
+  `<attribute name="${name}" alias="cd" aggregate="countcolumn" distinct="true"/>`;
+const amounts = (name) => ['min', 'max', 'sum', 'avg'].map((method) => aggregate(name, method, method)).join('');
+const everything = (name) => counts(name) + amounts(name);
+const total = (name) => aggregate(name, 'sum', 'v');
+const linkedRows = async (who, inner) => plain((await read(who, itemsWith(inner))).value);
+const zero = (c) => ({ c, cc: 0, cd: 0, min: 0, max: 0, sum: 0, avg: 0 });
+
+test('every aggregate of a hidden whole number of a link-entity is 0, and a hidden decimal has only its counts', async () => {
+  assert.deepEqual(await linkedRows('none', partsOf('x_num', everything)), [zero(5)]);
+  assert.deepEqual(await linkedRows('none', partsOf('x_num', everything, 'outer')), [zero(6)]);
+  assert.deepEqual(await linkedRows('admin', partsOf('x_num', everything)), [
+    { c: 5, cc: 4, cd: 4, min: 7, max: 30, sum: 56, avg: 14 },
+  ]);
+  assert.deepEqual(await linkedRows('none', partsOf('x_dec', everything)), [{ c: 5, cc: 0, cd: 0 }]);
+});
+
+test('groups by a visible column keep the zeros of a link-entity, for a readable column without a row too', async () => {
+  const names = '<attribute name="x_name" alias="name" groupby="true"/>';
+  const grouped = (type) => names + partsOf('x_num', everything, type) + '<order alias="name"/>';
+  const hidden = [
+    { name: 'I1', ...zero(3) },
+    { name: 'I2', ...zero(1) },
+    { name: 'I3', ...zero(1) },
+  ];
+  assert.deepEqual(await linkedRows('none', grouped('inner')), hidden);
+  assert.deepEqual(await linkedRows('none', grouped('outer')), [...hidden, { name: 'I4', ...zero(1) }]);
+  assert.deepEqual((await linkedRows('admin', grouped('outer'))).at(-1), { name: 'I4', ...zero(1) });
+  const ordered = (name) => `${total(name)}<order alias="v" descending="true"/>`;
+  assert.deepEqual(await linkedRows('none', names + partsOf('x_num', ordered)), [
+    { name: 'I1', v: 0 },
+    { name: 'I2', v: 0 },
+    { name: 'I3', v: 0 },
+  ]);
+});
+
+test('a hidden number of the parent sums to 0 in a link-entity, and a field share counts in its row', async () => {
+  const toParent = `<link-entity name="x_item" from="x_itemid" to="x_item" alias="i">${total('x_num')}</link-entity>`;
+  assert.deepEqual(await fetched('none', aggregate('x_partid', 'count') + toParent), [{ n: 5, v: 0 }]);
+  assert.deepEqual(await linkedRows('shared', partsOf('x_num', total)), [{ v: 30 }]);
+});
+
+test('a count of a money column of a link-entity is refused for every caller', async () => {
+  for (const who of BOTH)
+    for (const inner of [counts, everything]) await refused(who, itemsWith(partsOf('x_mon', inner)), MONEY_COUNT);
+});
+
+test('an aggregate over no row is 0 for a whole number and absent for the other types', async () => {
+  const none = '<filter><condition attribute="x_name" operator="eq" value="none"/></filter>';
+  for (const who of BOTH) {
+    assert.deepEqual(await fetched(who, everything('x_num') + none), [zero(0)], who);
+    assert.deepEqual(await fetched(who, everything('x_dec') + none), [{ c: 0, cc: 0, cd: 0 }], who);
+    assert.deepEqual(await fetched(who, amounts('x_mon') + none), [{}], who);
+  }
+});
+
+test('an aggregate through a lookup is refused for every caller when the table has no column of that name', async () => {
+  for (const who of [...BOTH, 'shared'])
+    for (const method of ['sum', 'max'])
+      await refused(who, apply(`aggregate(x_item/x_only with ${method} as n)`), [
+        400,
+        '0x80041103',
+        "'x_part' entity doesn't contain attribute with Name = 'x_only' and NameMapping = 'Platform' (look up attribute by name is case-sensitive).",
+      ]);
+  assert.deepEqual(await applied('none', 'groupby((x_item/x_only),aggregate($count as n))'), [{ n: 5 }]);
+});
+
+// @test-kind security: a hidden whole number of a link-entity is answered as 0, an amount without a value, and an extreme of a text and an $orderby beside a group of a lookup have the refusal of every caller (recorded 2026-12-24, two runs with different hidden values); the sum of a text and an $orderby beside an aggregate through a lookup have no recording there and stay refused
 test('the other aggregates of a hidden column of a lookup stay refused', async () => {
-  const linked = `<link-entity name="x_item" from="x_itemid" to="x_item" alias="i">${aggregate('x_num', 'max')}</link-entity>`;
-  for (const route of [apply('aggregate(x_item/x_only with max as n)'), fetch(linked)]) {
+  const linked = (name, method) =>
+    fetch(`<link-entity name="x_item" from="x_itemid" to="x_item" alias="i">${aggregate(name, method)}</link-entity>`);
+  assert.deepEqual(plain((await read('none', linked('x_num', 'max'))).value), [{ n: 0 }]);
+  assert.deepEqual(plain((await read('none', itemsWith(partsOf('x_mon', amounts)))).value), [{}]);
+  await refused('none', linked('x_secret', 'max'), TEXT_EXTREME);
+  await refused('none', `${apply('groupby((x_item/x_only))')}&$orderby=${q('x_item/x_only')}`, [
+    400,
+    '0x80041134',
+    'An alias is required for an order clause for an aggregate Query.',
+  ]);
+  for (const route of [
+    linked('x_secret', 'sum'),
+    linked('x_secret', 'avg'),
+    `${apply('aggregate(x_item/x_only with max as n)')}&$orderby=n`,
+    `${apply('groupby((x_item/x_code),aggregate(x_item/x_only with max as n))')}&$orderby=${q('x_item/x_code')}`,
+  ]) {
     const { status, body } = await organization.call('none', 'GET', route);
     assert.deepEqual([status, body.error.code], [403, '0x8004f508'], route);
   }

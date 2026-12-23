@@ -273,7 +273,7 @@ test('only an answer with a linked column declares charset=utf-8', async () => {
   assert.equal(joinedOnly.headers?.['Content-Type'], undefined);
 });
 
-test('an integer sum over no values answers 0 and an average divides as integers', async () => {
+test('an integer sum and average over no values answer 0 and an average divides as integers', async () => {
   const { send } = await setup();
   const aggregate = (filter) =>
     send(
@@ -284,8 +284,8 @@ test('an integer sum over no values answers 0 and an average divides as integers
       ),
     );
   const none = await aggregate('<filter><condition attribute="contoso_name" operator="eq" value="none" /></filter>');
-  assert.equal(none.body.value[0].s, 0);
-  assert.equal(Object.hasOwn(none.body.value[0], 'a'), false);
+  // The average is 0 too: recorded on hosted Dataverse on 2026-12-23, two runs, for min, max, sum and avg of a whole number.
+  assert.deepEqual([none.body.value[0].s, none.body.value[0].a], [0, 0]);
   const two = await aggregate('<filter><condition attribute="contoso_qty" operator="le" value="2" /></filter>');
   assert.equal(two.body.value[0].s, 3);
   assert.equal(two.body.value[0].a, 1);

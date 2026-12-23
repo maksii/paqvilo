@@ -802,8 +802,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   caller.
 - In the Dataverse Web API, groups and aggregates over a hidden column, in `$apply` and FetchXML, answer 200 with the
   column read as null instead of 403 `0x8004f508`: 0 for a whole number, no property for a decimal or money column.
-  Groups and counts of a hidden column in a `link-entity` do too. A field share counts in its row in groups and
-  aggregates, and every other row counts as null, instead of 403.
+  A hidden column in a `link-entity` does too. A field share counts in its row in groups and aggregates, and every
+  other row counts as null, instead of 403.
+- In the Dataverse Web API, some reads of a hidden column through a `link-entity` or a lookup answer the error every
+  caller gets instead of 403 `0x8004f508`: `min` and `max` of text 400 `0x8004112f`, `$orderby` beside a group
+  400 `0x80041134`. If your code checks for the 403, check for these codes too.
+- In Dataverse Web API FetchXML, `min`, `max` and `avg` of a whole number answer 0 instead of no property when no row
+  matches, as `sum` does. A count of a money column in a `link-entity` answers 400 `0x80060888`. An aggregate through a
+  lookup answers 400 `0x80041103` for every caller when the table has no column of that name.
 - In a Dataverse Web API collection read with `$expand=children($orderby=column)`, the related rows also carry a secured
   `$orderby` column that `$select` leaves out, for a caller who can read it.
 - In the Dataverse Web API, aggregates that Dataverse refuses for every caller answer its errors: `min` and `max` of

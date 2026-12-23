@@ -2776,25 +2776,21 @@ async function securedSetup(options = {}) {
   return t;
 }
 
-// @test-kind security: A group and an aggregate of a secured field through a lookup must be refused before checking the order expression, even for an empty table. An order by the table's own secured field, or by the alias of a count beside it, is refused as such for every caller (Dataverse Web API, recorded 2026-12-23, two runs).
+// @test-kind security: An aggregate of a secured field through a lookup must be refused before checking the order expression, even for an empty table. An order by the table's own secured field, by the alias of a count beside it, or by a secured field that a lookup groups by, is refused as such for every caller (Dataverse Web API, recorded 2026-12-23 and 2026-12-24, two runs each).
 test('HTTP $apply refuses secured operands before ordering their keys or aliases', async (t) => {
   const runtime = await securedSetup();
   ownedFixture(t).add(() => runtime.handlers.close());
   const denied = [403, '0x8004f508'];
+  const unnamed = [400, 'An alias is required for an order clause for an aggregate Query.'];
   for (const [set, key, order, expected = denied] of [
-    [
-      'widgets',
-      'groupby((secret))',
-      'secret',
-      [400, 'An alias is required for an order clause for an aggregate Query.'],
-    ],
+    ['widgets', 'groupby((secret))', 'secret', unnamed],
     [
       'widgets',
       'groupby((secret),aggregate($count as records))',
       'records',
       [501, 'The query node SingleValueOpenPropertyAccess is not supported'],
     ],
-    ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret'],
+    ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret', unnamed],
     ['gadgets', 'aggregate(widgetid/secret with max as latest)', 'latest'],
   ]) {
     const params = new URLSearchParams({ $apply: key, $orderby: order });
