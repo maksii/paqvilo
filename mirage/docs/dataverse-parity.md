@@ -181,7 +181,7 @@ evidence in the owning project.
 
 Portal FetchXML reads (Liquid `{% fetchxml %}` and the portal Web API `fetchXml` option) compile the root table's
 effective grants into outer relationship joins and an OR permission filter before RetrieveMultiple observers execute.
-The compiler retains separate relationship paths, shares equivalent paths, traverses imported N:N intersections, and
+The compiler retains separate relationship paths, compiles equal permissions once, traverses imported N:N intersections, and
 applies the configured Dataverse link-entity budget to the expanded query. The returned `xml` is the query used for
 local execution. `permissionQuery` reports authored/generated join counts, diagnostics and `qualification: "modeled"`:
 the XML comes from the local compiler and need not equal the hosted Power Pages rewrite byte for byte. Microsoft's
@@ -200,14 +200,31 @@ gets three more changes, which `q.xml` shows:
   means false: a join then returns the root row once per joined row. Add `distinct="true"` where a page needs each row once.
 - The operator `neq` becomes `ne`, which means the same.
 
-When the visitor reads a joined table only through Contact permissions, or through Parent permissions that lead to one,
-`q.xml` also shows those permissions as a filter in the join. For a Contact permission that is a `link-type="any"` link to
-`contact`. For a Parent permission it is a `link-type="any"` link to the parent table with an inner link to `contact`. The
-join then returns only rows in the scope of the permission. The filter is the same for a visitor who owns no parent: such
-a join has no rows and its count is 0. Mirage writes the filter when the visitor's contact row exists in the local data.
+The scope of a joined table applies whatever permission the queried table has. A Global permission on the queried table
+does not open the tables it joins. `q.xml` shows the permissions of a joined table as a filter in the join, unless one of
+them is Global. The filter stands before the joins nested in that join, and each nested join has its own:
 
-Joined tables with other scopes were not recorded. Their rows are checked, but `q.xml` does not show how; the
-[native-classic profile](#native-classic-profile) does not check them.
+| Permission of the joined table                       | Filter in the join                                                                           |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Contact                                              | A `link-type="any"` link to `contact`                                                        |
+| Account                                              | A `link-type="any"` link to `account`                                                        |
+| Self                                                 | A condition on the key of the table                                                          |
+| Custom Access                                        | The filter of the permission                                                                 |
+| Parent                                               | A `link-type="any"` link to the parent table, with the filter of the parent permission in it |
+| Several permissions, for example Contact and Account | All of them, joined with `or`                                                                |
+
+The join then returns only rows in the scope of a permission: an inner join drops the other rows, and an outer join leaves
+their columns empty. A visitor who meets no permission, for example an Account permission without an account, gets no row
+of the joined table. The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
+
+The portal Web API applies the same scopes to joins and to `$expand`. The hosted site sends the same filters there.
+Mirage writes them into a Web API query in the [native-classic profile](#native-classic-profile) only; without it, Mirage
+checks the rows and leaves the query as written.
+
+The filter ends at the visitor's contact or account row. When the local data has no such row, the default profile leaves the
+filter out of `q.xml` and checks the rows; the native-classic profile compares the column with the ID.
+
+A joined table that no permission covers has no rows by default. The native-classic profile reads it without a filter.
 
 When the child is the root table of the query, `q.xml` has a condition on `generated_alias_<parent>_0` in a filter with
 `hint="union"`, and an outer link to the parent at the end.
@@ -235,7 +252,9 @@ joined row.
 | The Parent permission of a joined table or of the root table in `q.xml`          | Recorded 2026-12-22           |
 | The Contact permission of a table joined to its child table in `q.xml`           | Recorded 2026-12-22, two runs |
 | The same Contact permission in any other join                                    | Inferred                      |
-| A join from a Global table to a table with a scoped permission                   | Not recorded: read as Global  |
+| A join from a Global table to a table with a Contact or Parent permission        | Recorded 2026-12-22, two runs |
+| A join to a table with Account, Self, Custom Access or several permissions       | Inferred: the same filter     |
+| A join by a visitor who meets no permission of the joined table                  | Inferred: no rows             |
 | An aggregate over rows that two many-to-many permission paths reach              | Recorded 2026-12-22, two runs |
 | Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
 
@@ -441,7 +460,7 @@ existential operator.
 
 In native-classic authored Liquid, a structural N:N traversal reuses the verified endpoint link's backend context.
 The endpoint's authored filters and projections still apply, as do the compiled permissions on the root and the filter
-that Contact permissions write into the endpoint's link ([default query shape](#default-query-shape)). An intersect
+that scoped permissions write into the endpoint's link ([default query shape](#default-query-shape)). An intersect
 without an explicit endpoint uses the usual endpoint row checks.
 
 The profile compiles scoped Liquid and Web API FetchXML with `distinct="true"`, including when the author supplied

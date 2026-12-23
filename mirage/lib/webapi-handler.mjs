@@ -2921,20 +2921,24 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
   }
 }
 
+function plannedRootLinks(fetched, nativePolicy, xml, store) {
+  const source = nativePolicy ? (fetched.executedXml ?? fetched.xml ?? xml) : xml;
+  const plan = planFetch(parseXmlDocument(source, { root: 'fetch' }), {
+    profile: 'webapi',
+    limits: store.querySettings().fetchLimits,
+    linkBudgetError: store.observed?.fetchLinkBudgetError,
+  });
+  return plan.root.children
+    .filter((node) => node.name === 'link-entity')
+    .map((link) => ({ alias: plan.aliasOf.get(link), to: link.attrs.to }));
+}
+
 function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store) {
   // Outside the native permission profile, report only the caller's root links. The planner names an unaliased
   // link even for an empty result (dec17-portal spare-more2 a/b fetchxml-link-type-in-filter:exists).
   if (nativePolicy || xml.includes('<link-entity')) {
-    const source = nativePolicy ? (fetched.executedXml ?? fetched.xml ?? xml) : xml;
-    const plan = planFetch(parseXmlDocument(source, { root: 'fetch' }), {
-      profile: 'webapi',
-      limits: store.querySettings().fetchLimits,
-      linkBudgetError: store.observed?.fetchLinkBudgetError,
-    });
-    for (const link of plan.root.children.filter((node) => node.name === 'link-entity')) {
-      const alias = plan.aliasOf.get(link);
-      if (alias) body[`@${alias}.OData.Community.Display.V1.CurrentEntityField`] = link.attrs.to;
-    }
+    for (const { alias, to } of (nativePolicy && info.rootLinks) || plannedRootLinks(fetched, nativePolicy, xml, store))
+      if (alias) body[`@${alias}.OData.Community.Display.V1.CurrentEntityField`] = to;
   }
   // The final page carries neither morerecords nor the paging cookie (fetchxml/page-results).
   if (!fetched.more_records) return;

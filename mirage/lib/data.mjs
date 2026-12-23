@@ -5330,8 +5330,12 @@ export class DataStore {
     if (extra) resolved.relationships = { ...extra, ...m?.relationships };
     return resolved;
   }
-  /** The permissions that give `identity` an operation on a table, or that a read may pass through (PARENT_OF_READ). */
-  rules(entity, operation, identity = {}) {
+  /**
+   * The permissions that give `identity` an operation on a table, or that a read may pass through (PARENT_OF_READ).
+   * `unusable` adds those that the visitor's roles hold and that can grant nothing: Custom Access outside enhanced
+   * authorization, and scopes that need a contact for a visitor without one.
+   */
+  rules(entity, operation, identity = {}, { unusable = false } = {}) {
     // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
     if (operation === PARENT_OF_READ && this.portalAuthorization?.describe().model === 'enhanced')
       return this.rules(entity, 'read', identity);
@@ -5356,13 +5360,13 @@ export class DataStore {
     const granted = (this.portalPermissions ?? this.state.permissions).filter(
       (p) =>
         p.enabled !== false &&
-        (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
+        (unusable || p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
         (p.entity === entity || p.entity === '*') &&
         grantsRight(p, operation) &&
         (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
           ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
           : !p.roles?.length || p.roles.some((r) => roles.has(r))) &&
-        (!anonymous || this.grantsWithoutContact(p)),
+        (unusable || !anonymous || this.grantsWithoutContact(p)),
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
     return this.portalAuthorization
@@ -9830,16 +9834,25 @@ export class DataStore {
     return { operation, unscopedCreate: operation === 'create' };
   }
   /**
-   * Whether the Liquid tag writes the permissions of a joined table into the query. The path ends at the row of the
-   * visitor's contact: without one in the data the query would lose rows that the permissions allow, so it stays unwritten.
+   * How the Liquid tag writes the permissions of a joined table into the query. The default pipeline also checks the rows of
+   * the table; native-classic relies on the query alone. The native-classic Web API names its links itself
+   * (linkedPermissionOrdinals).
    */
-  writesLinkedPermissions(identity, options) {
-    if (options.liquidTag !== true || !identity.contactId || !this.state.mappings.contact) return false;
-    const mapping = this.resolveMapping('contact');
-    const rows =
-      this.primaryKeySubset(mapping, [identity.contactId]) ??
-      this.tableRows('contact').filter((row) => equal(row[mapping.idColumn], identity.contactId));
-    return rows.length > 0;
+  linkedPermissionOptions(identity, options) {
+    return {
+      writeLinkedPermissions: options.liquidTag === true,
+      rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
+      tableOf: (name) => this.resolveMapping(name).logicalName,
+      holdsUnusableGrant: (table) => this.rules(table, 'read', identity, { unusable: true }).length > 0,
+      principalExists: (table, id) => {
+        if (!own(this.state.mappings, table)) return false;
+        const mapping = this.resolveMapping(table);
+        const rows =
+          this.primaryKeySubset(mapping, [id]) ??
+          this.tableRows(mapping.logicalName).filter((row) => equal(row[mapping.idColumn], id));
+        return rows.length > 0;
+      },
+    };
   }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';
@@ -9866,7 +9879,7 @@ export class DataStore {
       forceScopedDistinct: !identity.admin,
       seedAliasesFromAuthoredLinks: native || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
-      writeLinkedPermissions: this.writesLinkedPermissions(identity, options),
+      ...this.linkedPermissionOptions(identity, options),
       ...this.liquidFetchPermissionOptions(options),
     });
     preview.authoredXml = authoredXml;
@@ -9993,7 +10006,7 @@ export class DataStore {
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
-      writeLinkedPermissions: this.writesLinkedPermissions(identity, options),
+      ...this.linkedPermissionOptions(identity, options),
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
@@ -10048,6 +10061,7 @@ export class DataStore {
       planFetch(parseFetchXml(permissionQuery.xml), {
         profile: 'webapi',
         limits: this.querySettings().fetchLimits,
+        generatedLinkOrdinals: permissionQuery.generatedLinkOrdinals,
         linkBudgetError: this.observed?.fetchLinkBudgetError,
       });
     if (nativeAdmission && options.profile !== 'webapi' && !permissionQuery.permissionGranted) {
@@ -10178,6 +10192,7 @@ export class DataStore {
           }
         : tableLimits,
       generatedAnyAllAliases: options.permissionQuery?.generatedAnyAllAliases ?? [],
+      generatedLinkOrdinals: options.permissionQuery?.generatedLinkOrdinals ?? [],
       // A direct Dataverse read reports its counts (live cov-fetchxml link.sixteen, link.filter-links-budget).
       linkBudgetError:
         options.dataverseWebApi === true && options.portalRequest !== true
@@ -10235,7 +10250,15 @@ export class DataStore {
       options.permissionQuery?.permissionGranted;
     let rawQueryNodes;
     if (nativeBackend) {
-      const nodes = [plan.root, ...plan.links];
+      // An "all" link asks whether any row exists before its filter applies, so the filter of the permissions in the link
+      // cannot hide one: the rows of a table with scoped permissions are checked instead.
+      const checked = (link) => {
+        if (link.attrs['link-type'] !== 'all') return false;
+        const table = this.resolveMapping(link.attrs.name).logicalName;
+        const held = this.rules(table, 'read', identity, { unusable: true });
+        return held.length > 0 && !held.some((rule) => (rule.scope ?? 'global') === 'global');
+      };
+      const nodes = [plan.root, ...plan.links.filter((link) => !checked(link))];
       // Retain the store predicate for Custom Access even if an observed legacy pipeline is configured
       // and a trusted query observer replaces the compiler's root/linked filters.
       rawQueryNodes = new Set(

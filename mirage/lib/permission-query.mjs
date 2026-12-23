@@ -136,6 +136,10 @@ export function compilePermissionFetchXml(
     seedAliasesFromAuthoredLinks = false,
     liquidTag = false,
     writeLinkedPermissions = false,
+    rowsChecked = false,
+    tableOf = (name) => name,
+    holdsUnusableGrant = () => false,
+    principalExists = () => true,
   } = {},
 ) {
   const tree = parseXmlDocument(xml, { root: 'fetch' });
@@ -158,6 +162,10 @@ export function compilePermissionFetchXml(
     seedAliasesFromAuthoredLinks,
     liquidTag,
     maxPathDepth,
+    rowsChecked,
+    tableOf,
+    holdsUnusableGrant,
+    principalExists,
     authoredLinkCount: [...walk(tree)].filter((element) => element.name === 'link-entity').length,
     authoredLinks: [...walk(tree)].filter((element) => element.name === 'link-entity'),
     generatedNodes: new Set(),
@@ -334,16 +342,27 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
 }
 
 /**
- * Writes the permissions of a joined table into its link, when every grant of the table is a Contact permission or a
- * Parent permission that leads to one (recorded 2026-12-22, two runs). Other scopes were not recorded and stay
- * unwritten: the default pipeline still checks the rows of the table, the native-classic one does not.
+ * Writes the permissions of a joined table into its link, unless one of them is Global or the visitor holds none
+ * (Contact and Parent permissions recorded 2026-12-22, two runs; Account, Self and Custom ones follow the same shape).
+ * When the visitor meets none of them, as an Account permission without an account, the link matches no row. A caller that
+ * checks the rows itself gets the recorded shape only: local data may lack the contact or account row that shape needs.
  */
 function writeLinkFilters(context) {
-  const leadsToContact = (grant) => linkedGrantAncestor(grant, context.permissions)?.scope === 'contact';
   for (const link of context.authoredLinks) {
-    const grants = selectPermissionGrants(context, link.attrs.name, 'read');
-    if (grants.length && grants.every(leadsToContact)) addLinkedAlternatives(context, link, grants);
+    const table = context.tableOf(link.attrs.name);
+    const grants = selectPermissionGrants(context, table, 'read');
+    if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) continue;
+    if (context.rowsChecked && grants.some((grant) => principalMissing(context, grant))) continue;
+    if (!grants.length && (context.rowsChecked || !context.holdsUnusableGrant(table))) continue;
+    if (!addLinkedAlternatives(context, link, grants))
+      addLinkFilter(link, [node('condition', { attribute: primaryPermissionKey(context, table), operator: 'null' })]);
   }
+}
+
+/** The portal writes filters before links, in a link as in the entity: the filter precedes the author's nested links. */
+function addLinkFilter(link, children) {
+  const nested = link.children.findIndex((child) => child.name === 'link-entity');
+  link.children.splice(nested < 0 ? link.children.length : nested, 0, node('filter', { type: 'and' }, children));
 }
 
 /** Adds the filter with one existential path per grant to a link; false when no grant has a path. */
@@ -362,7 +381,7 @@ function addLinkedAlternatives(context, link, linkedGrants) {
       if (element.name === 'link-entity') context.generatedNodes.add(element);
   }
   if (!alternatives.length) return false;
-  link.children.push(node('filter', { type: 'and' }, [node('filter', { type: 'or' }, alternatives)]));
+  addLinkFilter(link, [node('filter', { type: 'or' }, alternatives)]);
   return true;
 }
 
@@ -373,19 +392,22 @@ function linkedAlternative(context, link, grant) {
       grantPaths: [{ ...describeGrantPath(grant, []), authoredTable: link.attrs.name }],
     };
   let firstSelection = true;
-  const single = compilePermissionFetchXml(`<fetch><entity name="${xmlEscapeAttribute(link.attrs.name)}" /></fetch>`, {
-    permissions: context.permissions,
-    identity: context.identity,
-    mappings: context.mappings,
-    maxPathDepth: context.maxPathDepth,
-    rules: (entity, right) => {
-      if (firstSelection) {
-        firstSelection = false;
-        return [grant];
-      }
-      return selectPermissionGrants(context, entity, right);
+  const single = compilePermissionFetchXml(
+    `<fetch><entity name="${xmlEscapeAttribute(context.tableOf(link.attrs.name))}" /></fetch>`,
+    {
+      permissions: context.permissions,
+      identity: context.identity,
+      mappings: context.mappings,
+      maxPathDepth: context.maxPathDepth,
+      rules: (entity, right) => {
+        if (firstSelection) {
+          firstSelection = false;
+          return [grant];
+        }
+        return selectPermissionGrants(context, entity, right);
+      },
     },
-  });
+  );
   if (!single.permissionGranted) return null;
   const singleRoot = parseXmlDocument(single.xml, { root: 'fetch' }).children.find(
     (element) => element.name === 'entity',
@@ -395,13 +417,18 @@ function linkedAlternative(context, link, grant) {
   const ancestor = linkedGrantAncestor(grant, context.permissions);
   if (!terminal || !ancestor) return null;
   const last = normalizeLinkedPath(path);
+  const principal = ancestor.scope === 'account' ? 'account' : 'contact';
   const condition = node(
     'condition',
     Object.fromEntries(Object.entries(terminal.attrs).filter(([name]) => name !== 'entityname')),
     structuredClone(terminal.children),
   );
   return {
-    alternative: makeLinkedAlternative(path, last, terminal, ancestor, condition, context.mappings),
+    alternative: makeLinkedAlternative(path, last, terminal, ancestor, condition, {
+      name: principal,
+      idColumn: primaryPermissionKey(context, principal),
+      missing: principalMissing(context, grant),
+    }),
     grantPaths: single.grantPaths.map((item) => ({ ...item, authoredTable: link.attrs.name, multiplicative: false })),
   };
 }
@@ -419,6 +446,15 @@ function linkedGrantAncestor(grant, permissions) {
   return ancestor;
 }
 
+/** Whether the path of a grant ends at a contact or account row of the visitor that the data does not hold. */
+function principalMissing(context, grant) {
+  const { scope, identityRelationship, observedOrphanParent } = linkedGrantAncestor(grant, context.permissions) ?? {};
+  if (!['contact', 'account'].includes(scope) || identityRelationship || observedOrphanParent) return false;
+  const { accountId, contactId, id } = context.identity;
+  const value = scope === 'account' ? accountId : (contactId ?? id);
+  return !value || !context.principalExists(scope, value);
+}
+
 function normalizeLinkedPath(path) {
   let last = path;
   if (!path) return last;
@@ -432,11 +468,14 @@ function normalizeLinkedPath(path) {
   return last;
 }
 
-function makeLinkedAlternative(path, last, terminal, ancestor, condition, mappings) {
+// The path ends in a link to the visitor's own contact or account row. Local data may lack that row; the last column is
+// then compared with its id instead, which selects the same rows.
+function makeLinkedAlternative(path, last, terminal, ancestor, condition, principal) {
   let alternative = path;
   if (
     ancestor.identityRelationship ||
     ancestor.scope === 'self' ||
+    principal.missing ||
     ancestor.observedOrphanParent ||
     (ancestor.scope ?? 'global') === 'global'
   ) {
@@ -445,11 +484,10 @@ function makeLinkedAlternative(path, last, terminal, ancestor, condition, mappin
     else alternative = condition;
     return alternative;
   }
-  const principal = ancestor.scope === 'account' ? 'account' : 'contact';
-  const principalKey = mappings[principal]?.idColumn ?? `${principal}id`;
+  const principalKey = principal.idColumn;
   const principalLink = node(
     'link-entity',
-    { name: principal, from: principalKey, to: terminal.attrs.attribute, 'link-type': path ? 'inner' : 'any' },
+    { name: principal.name, from: principalKey, to: terminal.attrs.attribute, 'link-type': path ? 'inner' : 'any' },
     [
       node('filter', {}, [
         node(
