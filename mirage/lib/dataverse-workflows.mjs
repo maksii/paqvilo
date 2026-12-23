@@ -1261,8 +1261,6 @@ function runCloudFlow(api, config, run) {
   }
   if (flow.mode !== 'exported' || !flow.definition) throw canceled(PLACEHOLDER_CANCEL);
   const input = { ...cloneStateData(run.target.row), SdkMessage: 'Update' }; // the message the flow receives is a guess
-  // Not isolated: each connector write is its own SDK boundary, so a later failed action keeps earlier completed writes
-  // (the HTTP and trigger paths do the same; mirage/docs/operations.md).
   // Connector actions go through the host's connector runtime and the flow's own connection references. With the host's
   // run store (api.flowRuns) the run is a tracked flowrun that can wait and resume (flow-runtime.mjs runTrackedFlow).
   // The flowrun triggertype text of an ExecuteWorkflow run is a guess.
@@ -1271,7 +1269,7 @@ function runCloudFlow(api, config, run) {
     processId: bare(run.row.workflowid),
     name: flow.name ?? run.row.name ?? null,
     trigger: 'ExecuteWorkflow',
-    wrap: (fn) => api.change(() => api.store.transact(async () => await fn(), { cloneResult: false, tracked: true })),
+    commit: (fn) => api.change(() => api.store.transact(async () => await fn(), { cloneResult: false, tracked: true })),
     definition: flow.definition,
     input,
     store: api.store,

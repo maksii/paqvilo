@@ -647,6 +647,8 @@ export function createFlowRunStore({
     },
 
     get: (runId) => view(runId),
+    /** Whether the state still holds the run: a reset or a preset removes it. */
+    recorded: (runId) => runEntry(runId) !== undefined,
     list({ processId, status } = {}) {
       return newestFirst(
         visibleRows().filter(
@@ -723,8 +725,8 @@ export const flowRunsOf = (store) => (store && attached.get(store)) ?? null;
 
 /**
  * The host composition (organization-host.mjs): a run store whose resumeRun replays a waiting run through runTrackedFlow with
- * the flow's current source and choices (flowOf = host cloudFlow), inside the organization's change slot and a store
- * transaction. attach(api) sets api.flowRuns and api.resumeRun (sim-flow-routes.mjs), registers the store for flowRunsOf and
+ * the flow's current source and choices (flowOf = host cloudFlow); each action takes the organization's change slot and a
+ * store transaction for its own commit. attach(api) sets api.flowRuns and api.resumeRun (sim-flow-routes.mjs), registers the store for flowRunsOf and
  * re-arms recorded wait timers (unless `rearm: false`); close() stops the timers (only this store's scheduler handles) and unregisters.
  * Every kind of run (row trigger, ExecuteWorkflow, portal request, child flow) replays the same way: its input, steps and
  * journal are in the run state, and the definition, identity and connections come from flowOf(processId).
@@ -867,7 +869,7 @@ export function createHostFlowRuns({
         resume: { runId, outcome, waitId },
         processId: run?.processId,
         name: flow?.name ?? null,
-        wrap: (fn) => change(() => store.transact(fn, { cloneResult: false, tracked: true })),
+        commit: (fn) => change(() => store.transact(fn, { cloneResult: false, tracked: true })),
         definition: flow?.definition,
         store,
         serviceProfile:
@@ -929,7 +931,7 @@ export function createHostFlowRuns({
     },
     attach(api, { rearm = true } = {}) {
       closed = false;
-      // The resumed run owns the change slot (runOwned), so a custom API it calls joins its transaction (no self-wait).
+      // Each action of a resumed run takes the change slot for its own commit.
       if (typeof api?.change === 'function') change = (fn) => api.change(() => runOwned(fn));
       api.flowRuns = runs;
       api.resumeRun = resumeRun;

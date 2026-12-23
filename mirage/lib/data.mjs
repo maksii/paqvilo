@@ -307,6 +307,8 @@ const unchangedSince = (state, backup) =>
   lazyBackup(backup) ? backup.equals(state) : privateRecordEqual(state, backup);
 // Per async context, the transaction frame of each DataStore (see DataStore#transact).
 const transactionFrames = new AsyncLocalStorage();
+// The transaction frame that plain transact calls of this async context join (DataStore#joinTransaction).
+const joinedFrames = new AsyncLocalStorage();
 const portalRowSources = new AsyncLocalStorage();
 // Rows one organization request reads for a table a platform service answers per read (store.requestRowTables;
 // sharepoint-document-table.mjs): request-local, never stored, never seen by another request.
@@ -525,7 +527,11 @@ const callbackQueue = Symbol('callbackQueue');
 // step's callback queue.
 const callbackRequests = new AsyncLocalStorage();
 function callbackConflict() {
-  throw new DataError('A concurrent Web API request changed data in use by the plug-in.', 409, 'StateConflict');
+  throw new DataError(
+    'A concurrent Web API request changed data in use by the waiting plug-in or flow run.',
+    409,
+    'StateConflict',
+  );
 }
 
 // The rows of a merged table, private to the merge; the row objects stay the ones of the committed state until replaced.
@@ -562,6 +568,32 @@ function rebasePluginRow(store, merge, { table, key, keyOf, remove }) {
   store.rowIndexes?.delete(rows);
 }
 
+const isPlainMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/**
+ * One section of the state after both sides changed it. The entries of its maps (a stored file, the details of an audit
+ * row, a flow run) are apart from each other as rows are; one entry changed on both sides is a conflict. An autonumber
+ * counter goes on from the higher side: the two sides never took the same number (DataStore#applyAutoNumbers).
+ */
+function mergedSection(states, name, depth = 0) {
+  const [base, pending, committed] = states;
+  if (privateRecordEqual(base, pending)) return committed;
+  if (privateRecordEqual(base, committed)) return pending;
+  if (name.startsWith('settings.autoNumberSequences.')) return Math.max(Number(pending ?? 0), Number(committed ?? 0));
+  // Two creates may initialize the same empty file map. Identical settings edits can instead be two
+  // allocations of the same sequence number, so never coalesce settings.
+  if (!name.startsWith('settings') && privateRecordEqual(pending, committed)) return committed;
+  if (depth === 2 || !isPlainMap(pending) || !isPlainMap(committed) || !(base == null || isPlainMap(base)))
+    callbackConflict();
+  const merged = new Map(Object.entries(committed));
+  for (const key of new Set([...Object.keys(base ?? {}), ...Object.keys(pending)])) {
+    const entry = [base, pending, committed].map((state) => ownMember(state, key)),
+      value = mergedSection(entry, `${name}.${key}`, depth + 1);
+    if (value === undefined) merged.delete(key);
+    else merged.set(key, value);
+  }
+  return Object.fromEntries(merged);
+}
+
 /**
  * The committed state with the waiting transaction's own changes. It shares what neither side changed (and the side that
  * did) with `committed` and `pending`: only a fork of it (StateTracker.fork) or a copy may be changed.
@@ -569,15 +601,11 @@ function rebasePluginRow(store, merge, { table, key, keyOf, remove }) {
 function rebaseAfterCallbacks(store, ...states) {
   const [base, pending, committed] = states.map((state) => untracked(state)),
     merged = { ...committed, tables: { ...committed.tables } };
-  // Two creates may initialize the same empty file map. Identical settings edits can instead be two
-  // allocations of the same sequence number, so never coalesce settings.
   for (const section of new Set([...Object.keys(base), ...Object.keys(pending)])) {
-    if (section === 'tables' || section === 'rowVersion' || privateRecordEqual(base[section], pending[section]))
-      continue;
-    if (section !== 'settings' && privateRecordEqual(pending[section], committed[section])) continue;
-    if (!privateRecordEqual(base[section], committed[section])) callbackConflict();
-    if (Object.hasOwn(pending, section)) merged[section] = pending[section];
-    else delete merged[section];
+    if (section === 'tables' || section === 'rowVersion') continue;
+    const value = mergedSection([base[section], pending[section], committed[section]], section);
+    if (value === undefined) delete merged[section];
+    else merged[section] = value;
   }
   const merge = { base, pending, merged, owned: new Set() };
   for (const change of laneChanges(base, pending)) rebasePluginRow(store, merge, change);
@@ -3429,6 +3457,13 @@ export class DataStore {
     const frame = transactionFrameOf(this);
     return frame?.store === this && !frame.closed;
   }
+  /**
+   * Runs fn so that every transaction it opens joins the open one of this async context, for code that opens its own (a
+   * message handler, a file upload) and is awaited inside a transaction: queued behind that one it would wait for itself.
+   */
+  joinTransaction(fn) {
+    return this.inTransaction() ? joinedFrames.run(transactionFrameOf(this), fn) : fn();
+  }
   /** A whole copy of the state (the current one by default), counted in the store's work (stateCopies). */
   copyState(state = this.state) {
     countWork(this, 'stateCopies', 1);
@@ -3449,6 +3484,7 @@ export class DataStore {
   }
   // A CLR step can call a service that reads the organization before returning. Keep the existing working
   // objects (the pipeline holds references into them) and expose the transaction's starting state to other readers.
+  // A flow run does the same before it waits for a service, a pack handler or a retry (connector-runtime.mjs).
   isolatePluginTransaction() {
     this.ensureReadSnapshot();
     transactionFrameOf(this)?.isolate?.();
@@ -3480,6 +3516,15 @@ export class DataStore {
   #requestCallbackQueue() {
     const request = callbackRequests.getStore();
     return request?.store === this && !request.closed && !request.writes.closed ? request.writes : null;
+  }
+  // The next number of each autonumber column that a waiting transaction took numbers from and has not committed. It and
+  // the requests beside it take their numbers from one row, as in Dataverse, where a number is not given out again.
+  #takenNumbers(working) {
+    const numbers = this.#callbackWrites?.numbers ?? new Map(),
+      committed = untracked(this._state).settings?.autoNumberSequences;
+    for (const [key, next] of Object.entries(untracked(working).settings?.autoNumberSequences ?? {}))
+      if (next !== committed?.[key]) numbers.set(key, Math.max(next, numbers.get(key) ?? 0));
+    return numbers;
   }
   async #finishPluginCallbacks(writes) {
     writes.closed = true;
@@ -3653,8 +3698,9 @@ export class DataStore {
     assertPluginExecutionActive(this);
     assertTransactionAllowed(this);
     const active = transactionFrameOf(this);
-    const service = owner.service === true;
-    if (!service && (nested || active?.working) && active?.store === this && !active.closed)
+    const service = owner.service === true,
+      joins = nested || active?.working || (active && Object.is(joinedFrames.getStore(), active));
+    if (!service && joins && active?.store === this && !active.closed)
       return (async () => {
         // A read beside a transaction joins further reads; anything else needs the queue.
         if (active.readOnly && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
@@ -3777,7 +3823,11 @@ export class DataStore {
           frame.isolate = () => {
             if (frame.callbacks || privateInitialization || !boundary.persistenceBackup) return;
             detach();
-            frame.callbacks = { previous: this.#callbackWrites, queue: Promise.resolve() };
+            frame.callbacks = {
+              previous: this.#callbackWrites,
+              queue: Promise.resolve(),
+              numbers: this.#takenNumbers(frame.working),
+            };
             this.#callbackWrites = frame.callbacks;
           };
           try {
@@ -8384,12 +8434,15 @@ export class DataStore {
       const format = definition?.autoNumberFormat;
       if (!format || (row[name] != null && row[name] !== '')) continue;
       const counters = (this.state.settings.autoNumberSequences ??= {});
-      const key = `${mapping.logicalName}.${name}`;
-      const value = Number(
-        counters[key] ?? this.state.settings.autoNumberSeeds?.[key] ?? definition.autoNumberSeed ?? 1000,
+      const key = `${mapping.logicalName}.${name}`,
+        taken = this.#callbackWrites?.numbers;
+      const value = Math.max(
+        Number(counters[key] ?? this.state.settings.autoNumberSeeds?.[key] ?? definition.autoNumberSeed ?? 1000),
+        taken?.get(key) ?? -Infinity,
       );
       if (!Number.isSafeInteger(value)) throw new DataError('Autonumber sequence is invalid', 400, 'InvalidAutoNumber');
       counters[key] = value + 1;
+      taken?.set(key, value + 1);
       let random = 0;
       row[name] = format
         .replace(/\{SEQNUM:(\d+)\}/g, (_all, width) => String(value).padStart(Number(width), '0'))

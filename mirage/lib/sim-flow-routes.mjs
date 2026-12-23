@@ -175,8 +175,8 @@ async function startRun(api, processId, input, { kinds, trigger }) {
     secrets: flow.secrets,
     context: { background: true },
     diagnostic: api.diagnostic ?? (() => {}),
-    // The run owns the change slot (runOwned): a custom API it calls joins the run's transaction instead of queueing behind it.
-    wrap: (fn) => (typeof api.change === 'function' ? api.change(() => runOwned(() => transact(fn))) : transact(fn)),
+    // Each action takes the change slot for its own commit.
+    commit: (fn) => (typeof api.change === 'function' ? api.change(() => runOwned(() => transact(fn))) : transact(fn)),
   }).catch((error) => {
     throw Object.assign(error, { runId });
   });

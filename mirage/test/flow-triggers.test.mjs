@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of row-triggered flow runs, their filters and activation; no recording of a hosted run is cited
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -237,4 +238,35 @@ test('committed Dataverse trigger conditions filter before flow history or conne
   assert.equal(store.state.tables.audit.length, 1);
   assert.equal(runs.list().length, 1);
   assert.ok(notes.some((note) => note.code === 'FLOW_TRIGGER_FAILED' && note.error.code === 'LocalFlowExpression'));
+});
+// @test-kind contract: a job whose start is not committed stays Ready and runs again (lib/committed-work.mjs)
+test('A run whose start cannot be committed runs once when its job is tried again', async (t) => {
+  const { store, runner, notes } = setup(t);
+  const runs = createHostFlowRuns({ store, flowOf: () => null });
+  runs.attach({ store });
+  t.after(() => runs.close());
+  const transact = store.transact.bind(store);
+  let failures = 0;
+  store.transact = (fn, options) =>
+    transact(async () => {
+      const result = await fn();
+      if (!options?.nested && !failures && runs.list({}).some((run) => run.status === 'Running')) {
+        failures++;
+        throw new Error('Invented commit failure');
+      }
+      return result;
+    }, options);
+  await store.create('widget', { title: 'Allowed' }, { admin: true });
+  await runner.drain();
+  assert.equal(failures, 1);
+  assert.deepEqual(
+    notes.filter((n) => n.code === 'FLOW_TRIGGER_QUEUE_FAILED').map((n) => n.error.message),
+    ['Invented commit failure'],
+  );
+  assert.equal(store.state.tables.audit.length, 1);
+  assert.deepEqual(
+    runs.list({}).map((run) => run.status),
+    ['Succeeded'],
+  );
+  assert.equal(store.tableRows('asyncoperation').filter((job) => job.statecode === 0).length, 0);
 });

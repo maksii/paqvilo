@@ -284,8 +284,9 @@ Uncaptured trigger headers or status metadata and secret parameters are not inve
 **Committed-event queue.** Only committed events trigger runs: a failed primary write emits nothing, while an
 independently committed top-level PreValidation SDK write keeps its events. Each accepted run is a Ready
 `asyncoperation` row (System Event) holding the event, run FIFO by the store's durable job runner together with
-asynchronous plug-in steps ([Dataverse plug-ins](dataverse-plugins.md)); the row is removed when the run ends, and Ready
-rows resume once after a restart, at the end of the start. The queue never drops runs: past 100 queued runs (and each further 100) it records
+asynchronous plug-in steps ([Dataverse plug-ins](dataverse-plugins.md)); the row is removed when the run starts, and Ready
+rows resume once after a restart, at the end of the start. A run that the restart interrupted ends `Failed`
+([Flow runs](#flow-runs-waits-and-approvals)). The queue never drops runs: past 100 queued runs (and each further 100) it records
 `FLOW_TRIGGER_BACKLOG`. Recursive plug-in and flow chains are bounded (depth 8 by default, at most 16) and drain
 before reload or stop. A run that waits stays in its chain after the wait and after a restart: a flow that waits and then
 updates its own row stops after 8 cycles with `FLOW_TRIGGER_LIMIT`, and the next change of the row starts a new chain.
@@ -762,8 +763,9 @@ and file actions, and bound and unbound actions: a bound action needs read acces
 - `CreateRecord` (Add a new row), `UpdateRecord` (Upsert: updates the row with that id or creates it with that id),
   `UpdateOnlyRecord` (a missing row fails `NotFound`) and `DeleteRecord` run the organization record pipeline (state
   defaults, hooks, audit and version columns, alternate-key answers) and answer the row in the body. An asynchronous
-  hook remainder that fails afterwards reports `SDK_DEFERRED_EFFECT`. Each operation keeps its own plug-in transaction
-  boundary, so a later failed action keeps earlier completed writes.
+  hook remainder that fails afterwards reports `SDK_DEFERRED_EFFECT`. Each operation is committed when it answers
+  ([Services that call back](#flow-runs-waits-and-approvals)), so a later failed action keeps earlier completed writes.
+  An action on a missing row fails with `NotFound`; its outputs are status 404 and the error code `0x80040217`.
 - `GetItem` (`$select` of direct columns and `_<lookup>_value` properties, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
   `$expand`, `fetchXml`, `$skiptoken`) return the Web API read projection (computed columns, column security).
   `ListRecords` answers at most 5,000 rows per page with `@odata.nextLink`
@@ -787,7 +789,7 @@ and file actions, and bound and unbound actions: a bound action needs read acces
   (`grants: [{ message: 'x_Echo', operations: ['execute'] }]`, else 403 `LocalBackendPermissionDenied`; grant and
   `actionName` compare without the `Microsoft.Dynamics.CRM.` prefix and without case), a bound action also `read` on its
   row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
-  handler joins the run's transaction. Without an organization these four answer 501 `OperationUnsupported`.
+  handler has a transaction of its own. Without an organization these four answer 501 `OperationUnsupported`.
 - Not run: `GetRelevantRows` (no relevance index; 501), background operations, the `…WithOrganization` operations and
   the MCP operations. Connector headers and generated service identifiers can differ.
 - For OData reads, `ListRecords` and `GetItem` include full metadata by default. Set
@@ -850,7 +852,8 @@ token in memory until `expires_in`. Authorization code (`flow: accessCode`, need
 `POST /_sim/api/connections/<connection id>/authorize`: it answers 202
 `{ connectionId, authorizeUrl, redirectUri, expiresAt }`; open `authorizeUrl` in a browser within 10 minutes. The
 authorization server redirects to a one-time loopback listener (`http://127.0.0.1:<port>/callback`, PKCE `S256`),
-which exchanges the code and refreshes the token later with its refresh token. `GET /_sim/api/connections` lists the
+which exchanges the code and refreshes the token later with its refresh token. A refreshed token stays when the flow
+run that needed it fails. `GET /_sim/api/connections` lists the
 connections and `GET /_sim/api/connections/<connection id>/authorization` answers
 `{ signedIn, expiresAt, refreshable }`; a connection of another flow answers 400 `ConnectionNotAuthorizationCode`, an
 unknown one 404 `ConnectionNotFound`. Until sign-in, or on a refused sign-in or token request, calls answer 401
@@ -871,14 +874,15 @@ Anything else blocks the connector and makes its actions unsupported with a name
 ### Flow runs, waits and approvals
 
 Both hosts keep one run store (capability `flow-runs`). Every flow kind (row triggers, `ExecuteWorkflow`, portal
-request flows, child flows) runs as a tracked run inside the caller's transaction; run-store writes happen outside it,
-so a rolled-back execution keeps its `Failed` row.
+request flows, child flows) runs as a tracked run. The run and its actions commit as they go, so a failed run keeps its
+`Failed` row and the rows it wrote.
 
 - **Rows.** Mirage writes history immediately. Scheduled runs use `Scheduled` in the table and `Recurrence`
   in the simulator. Use `workflow` to expand the related workflow and `createdon` or `modifiedon` for time filters.
   Each run records `flowrunid`, `workflowid`, `status` (`Running`, `Waiting`, `Succeeded`,
   `Failed`, `Cancelled`, `TimedOut`), `starttime`, `endtime`, `duration`, `triggertype`, `correlationid`, and
-  `errorcode`/`errormessage` on failure. Replay state lives in `state.simulator.flowRuns[<runId>]` (definition hash,
+  `errorcode`/`errormessage` on failure. A run that a failed action failed has `ActionFailed` "An action failed. No
+  dependent actions succeeded."; its journal, its trace and the diagnostics name the action. Replay state lives in `state.simulator.flowRuns[<runId>]` (definition hash,
   trigger input until the run ends, configured `steps`, the journal of executed connector actions, the current wait).
 - **Retention.** The organization's `flowruntimetoliveinseconds` sets the lifetime of completed rows
   (28 days by default). Zero discards completed history. Local limits also apply. The newest 200 runs, the journals of the newest 50 finished runs and 200 finished approvals are kept
@@ -912,8 +916,20 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   and 5xx are retried up to `count` times after the first attempt on the scheduler (exponential waits
   interval × 2^(n−1)), each attempt journalled under `attempts`; other answers are not retried. A policy on a built-in
   action or with invalid values is 400 `InvalidRequest`.
+- **Services that call back.** Each Dataverse action of a run is a request of its own and is committed when it answers;
+  only a `ChangeSet` is atomic. So a service that an `Http` action, a custom connector or a pack handler calls can read
+  and change the row that the run just created, and write other rows, before it answers. Later actions of the run see
+  those changes, an update writes its own columns only, and the last write to a column stays. No request waits for the
+  run, also during a retry, and the finished actions stay when the run fails. Child flows, parallel branches and loops
+  work the same way. Recorded on 2026-12-23 in two runs, with a delay in the place of the service; a `ChangeSet`
+  follows its [documentation](https://learn.microsoft.com/power-automate/dataverse/change-set).
+  A run that starts inside an open transaction, for example when pack code starts it in `store.transact`, is part of
+  that transaction and commits nothing on its own. While it waits, a service does not see its rows. When both change the
+  same row, the change of the service stays and the transaction fails with 409 `StateConflict`, as for
+  [CLR steps](dataverse-plugins.md#service-callbacks-during-clr-execution).
+  A reset or a preset does not wait for a run either: a run that it removed starts no further action.
 - **Child flows.** A `Workflow` action runs its child through the internal `flow` connector (`RunChildFlow`) as its
-  own run (trigger type `ChildFlow`) inside the parent's transaction. The child needs an exported definition (404
+  own run (trigger type `ChildFlow`), whose rows stay when the parent fails later. The child needs an exported definition (404
   `ChildFlowNotFound`) with a manual `Button` trigger, or an HTTP Request trigger that anyone may call (else 400
   `ChildFlowTriggerUnsupported`), and a Response (else the action fails `LocalFlowFailed`). It needs no exported choice of
   its own, but a child in mock, disabled or handler mode fails 501 `ChildFlowNotExecutable`. The answer of a Response of the
@@ -927,7 +943,7 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   `FlowWaitOwnedByChild`. Only an untracked parent cancels a waiting child and fails 501
   `ChildFlowSuspendUnsupported`.
 - **Cancel.** `CancelAllCloudFlowRuns` cancels the workflow's `Running` and `Waiting` runs (stopping timers and
-  pending approvals), then updates other open `flowrun` rows to `Cancelled` through the record path; `flowrun` is an
+  pending approvals; a call in progress is ended), then updates other open `flowrun` rows to `Cancelled` through the record path; `flowrun` is an
   elastic table, so a failed update does not roll back earlier ones.
 
 **Sealed values.** Secure outputs, authorization-code tokens and per-flow HTTP callback keys are sealed with

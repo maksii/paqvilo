@@ -15,6 +15,7 @@ import {
   DATAVERSE_CONNECTOR,
   CHILD_FLOW_CONNECTOR,
   HTTP_AUTHENTICATION_TYPES,
+  waitOutside,
 } from './connector-runtime.mjs';
 import { FLOW_ACTIONS, CONTROL_ACTIONS, flowValueText } from './flow-actions.mjs';
 import { COLLECTION_FUNCTIONS } from './flow-collection-functions.mjs';
@@ -2197,6 +2198,17 @@ function named(error, failed) {
     Object.assign(error, { action: failed.action, failedAction: failed });
   return error;
 }
+// What a Dataverse action answers for a row that does not exist (recorded 2026-12-23, two runs).
+const missingRowAnswer = ({ code, message, details }) =>
+  code === 'NotFound' && details?.innerCode === '0x80040217'
+    ? { statusCode: 404, body: { error: { code: details.innerCode, message } } }
+    : {};
+// How the run history names the end of a run that a failed action failed (recorded 2026-12-23, two runs). The caller and the
+// diagnostics receive the local error, which names the action.
+const recordedFailure = ({ code = 'LocalFlowFailed', message, action }) =>
+  code === 'LocalFlowFailed' && action
+    ? { code: 'ActionFailed', message: 'An action failed. No dependent actions succeeded.' }
+    : { code, message };
 function flowFailure(failed, text = 'Local triggered flow actions failed') {
   return named(
     new DataError(
@@ -2372,6 +2384,7 @@ function createStateMeter(state, { withoutInput }) {
  * attempts? }) receives every executed connector action (secure: outputs under secureData or inputs naming a Secret parameter).
  * context.signal (an AbortSignal) cancels the run: no action is scheduled after it aborts, provider calls receive it, and the
  * run answers { status: 'Cancelled', actions } (or throws FlowRunCancelled when its trigger expects a Response it never sent).
+ * So does context.removed() once it answers true, except that a provider call in flight goes on.
  * onOutcome({ status, error? }) receives the run outcome when a Response answered the caller: the Response is the caller's
  * answer, the outcome is the run's (a later failed action fails the run although the caller got its Response). */
 export function executeFlowDefinition({
@@ -2491,7 +2504,7 @@ export function executeFlowDefinition({
   const signal = context.signal ?? null;
   const stopped = () => {
     if (terminated || cancelled) return true;
-    if (signal?.aborted) {
+    if (signal?.aborted || context.removed?.()) {
       cancelled = true;
       return true;
     }
@@ -3086,9 +3099,9 @@ export function executeFlowDefinition({
       else if (cause.status === 504) status = 'TimedOut';
       else status = 'Failed';
       // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22). A failed call
-      // keeps its error in the outputs too: what a hosted action answers then is not recorded.
+      // keeps its error in the outputs too: what a hosted action answers then is recorded for a missing row only.
       failure = { code: cause.code ?? 'LocalFlowError', message: cause.message };
-      outputs = called ? { error: failure } : undefined;
+      outputs = called ? { ...missingRowAnswer(cause), error: failure } : undefined;
     }
     finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, failure, called, started, turns });
   };
@@ -3195,6 +3208,7 @@ export function executeFlowDefinition({
               },
             }
           : {}),
+        ...ownCommit(context),
       },
     });
   };
@@ -3207,7 +3221,8 @@ export function executeFlowDefinition({
     if (own(request, 'wait')) return request.wait;
     if (own(request, 'secret')) return resolveSecret(request);
     if (unconsumed.size) diverged(request.key);
-    if (own(request, 'packAction'))
+    if (own(request, 'packAction')) {
+      waitOutside(store);
       return request.packAction(structuredClone(request.request), {
         caller: 'flow',
         initiatingUserId: context.initiatingUserId ?? null,
@@ -3218,6 +3233,7 @@ export function executeFlowDefinition({
         ...(signal ? { signal } : {}),
         ...providerTimeout(),
       });
+    }
     return invokeConnector(request);
   };
   // Power Pages request flows can omit the Response action entirely.
@@ -3344,10 +3360,11 @@ export function triggerPrincipal(connectors, definition, connectionReferences) {
 }
 /**
  * One flow run through the run store `runs` (flow-runs.mjs): start (or resume: { runId, outcome, waitId? } replays the journal as
- * mocks), execute inside wrap(fn) (the caller's transaction), journal the executed connector actions, then suspend on a
- * waiting action or complete Succeeded/Failed. Run store writes happen outside wrap, so a failed transaction keeps them.
+ * mocks), execute (flowCommit says when its writes commit), journal the executed connector actions, then suspend on a
+ * waiting action or complete Succeeded/Failed.
+ * begin(fn) makes the write that records the start of the run (a durable job ends in the same commit).
  * flowOf(processId) answers a child flow's { definition, mode, steps, serviceProfile, connectors, connectionReferences, secrets }
- * (organization-host.mjs cloudFlow). Without runs this is executeFlowDefinition inside wrap.
+ * (organization-host.mjs cloudFlow). Without runs this is executeFlowDefinition alone.
  * A Waiting answer carries runId; onRun(runId) is called once the run is started or resumed.
  * name: the flow's display name (the flow-run span name); sealed: a sealed parent run's child (tracing captures no payload);
  * target: the trigger row { entity, recordId } of a row-triggered run (the flow-run span's entity and record id).
@@ -3364,6 +3381,17 @@ export async function runTrackedFlow(options) {
     throw error;
   }
 }
+/**
+ * When the writes of a run commit. Each Dataverse action is a request of its own: it is committed when it answers, and only
+ * a change set is atomic (https://learn.microsoft.com/power-automate/dataverse/change-set). So between its actions a run
+ * holds no transaction: a service that it calls sees its rows and can change them, it sees what others wrote meanwhile, and
+ * the later write to a row stays. Recorded 2026-12-23 in two runs, also for a child flow; change sets are documented only.
+ * A run that starts inside a transaction joins it instead: it must not commit what its caller has not committed.
+ * Answers how one action commits (connector-runtime.mjs calls it), or null for a run that joins. commit: the host's own way.
+ */
+export const flowCommit = (store, commit = (fn) => store.transact(fn, { cloneResult: false, tracked: true })) =>
+  store?.transact && !store.inTransaction?.() ? commit : null;
+const ownCommit = ({ commit }) => (commit ? { commit } : {});
 /** The flow-run span of an untracked run (exported-operations.mjs): fn's answer, synchronous when fn answers synchronously. */
 export function traceFlowRun(store, meta, fn) {
   const trace = { span: flowRunSpan(store, meta), status: null, failure: null, sealed: Boolean(meta?.sealed) };
@@ -3524,6 +3552,7 @@ async function runTrackedChildFlow({
   depth,
   args,
   correlationId,
+  commit,
 }) {
   if (depth + 1 > FLOW_MAX_DEPTH)
     throw new DataError('Child flows nest deeper than ' + FLOW_MAX_DEPTH + ' levels.', 400, 'ChildFlowDepthExceeded');
@@ -3556,6 +3585,7 @@ async function runTrackedChildFlow({
     diagnostic: args.diagnostic,
     limits: args.limits,
     context: { correlationId, initiatingUserId: args.context?.initiatingUserId ?? null },
+    commit,
   });
   if (answer?.status === 'Skipped')
     throw new DataError(
@@ -3632,6 +3662,19 @@ function restoreTrackedFlowRun(resumed, { resume, sealed, args, processId, name,
     chain,
   };
 }
+// What a run sets on the store while it goes on (its trigger chain) is its own, also between its commits. The actions of a
+// run that joined its caller's transaction end with that transaction, so none moves the point to which the caller rolls back.
+async function inFlowRun(store, fn) {
+  if (!store?.withOperationContext) return fn();
+  if (!store.inTransaction()) return store.withOperationContext(fn, { fresh: true });
+  const joined = store.pluginInTransaction;
+  store.pluginInTransaction = true;
+  try {
+    return await fn();
+  } finally {
+    store.pluginInTransaction = joined;
+  }
+}
 async function withFlowChain(store, chain, fn) {
   const outer = store.flowChain;
   store.flowChain = chain;
@@ -3648,7 +3691,8 @@ async function withFlowChain(store, chain, fn) {
     name = null,
     sealed = false,
     trigger = null,
-    wrap = (fn) => fn(),
+    commit,
+    begin = (fn) => fn(),
     flowOf = runs?.flowOf ?? null,
     depth = 0,
     resume = null,
@@ -3663,9 +3707,14 @@ async function withFlowChain(store, chain, fn) {
       sealed ||= flowSealed(args.definition, flowParameters(args.definition, args.store));
     trace.span = flowRunSpan(args.store, { processId, name, trigger, depth, input: args.input, sealed, target });
     trace.sealed = sealed;
-    return wrap(() =>
+    await begin(() => null);
+    return inFlowRun(args.store, () =>
       within(args.store, trace.span, () =>
-        executeFlowDefinition({ ...args, sealed, context: { ...args.context, flow: { processId, name } } }),
+        executeFlowDefinition({
+          ...args,
+          sealed,
+          context: { ...args.context, flow: { processId, name }, commit: flowCommit(args.store, commit) },
+        }),
       ),
     );
   }
@@ -3679,7 +3728,8 @@ async function withFlowChain(store, chain, fn) {
   // The non-secret parameter values are frozen at run start; a resume replays them instead of the current environment
   // variable values (assumed: a native run binds its parameter values once per run).
   // An on-demand run (context.background: no Response needed) keeps that context across a resume.
-  let replayJournal = {},
+  let chained = (fn) => fn(),
+    replayJournal = {},
     background = Boolean(args.context?.background),
     // The volatile draws of the run's earlier attempts (volatileDraw), kept with its suspension in the run store.
     volatileTape = {};
@@ -3711,8 +3761,7 @@ async function withFlowChain(store, chain, fn) {
     // The run goes on at its own nesting depth and in its own trigger chain, so a wait never lifts either limit. Without a
     // chain it starts none: the caller of the resume lends it nothing.
     depth = restored.depth;
-    const attempt = wrap;
-    wrap = (fn) => attempt(() => withFlowChain(args.store, restored.chain, fn));
+    chained = (fn) => withFlowChain(args.store, restored.chain, fn);
   } else {
     const declared = flowParameters(args.definition, args.store);
     parameters = declared.values;
@@ -3728,22 +3777,24 @@ async function withFlowChain(store, chain, fn) {
     }
     trace.span = flowRunSpan(args.store, { processId, name, trigger, depth, input, sealed, target });
     trace.sealed = sealed;
-    runId = (
-      await runs.start({
-        processId: canonicalId(processId),
-        trigger,
-        input,
-        correlationId,
-        definitionHash,
-        steps,
-        parameters,
-        background,
-        sealed,
-        secureInput: Object.values(args.definition?.triggers ?? {}).some(securedTrigger),
-        depth,
-        chain: args.store?.flowChain ?? null,
-      })
-    ).id;
+    const chain = args.store?.flowChain ?? null,
+      started = await begin(() =>
+        runs.start({
+          processId: canonicalId(processId),
+          trigger,
+          input,
+          correlationId,
+          definitionHash,
+          steps,
+          parameters,
+          background,
+          sealed,
+          secureInput: Object.values(args.definition?.triggers ?? {}).some(securedTrigger),
+          depth,
+          chain,
+        }),
+      );
+    runId = started.id;
     if (trace.span?.traceId)
       args.store.traces.remember?.('flow-run:' + runId, {
         traceId: trace.span.traceId,
@@ -3752,9 +3803,9 @@ async function withFlowChain(store, chain, fn) {
   }
   trace.span?.set({ runId });
   onRun?.(runId);
-  // A child flow (action type Workflow) is its own tracked run, one level deeper, inside the parent's transaction.
+  // A child flow (action type Workflow) is its own tracked run, one level deeper. It commits as its parent does.
   const runChildFlow = (target, body, { canSuspend = false, sealed: sealedParent = false } = {}) =>
-    runTrackedChildFlow({ target, body, canSuspend, sealedParent, runs, flowOf, depth, args, correlationId });
+    runTrackedChildFlow({ target, body, canSuspend, sealedParent, runs, flowOf, depth, args, correlationId, commit });
   // The run's cancellation signal (runs.cancel aborts it) joins the caller's; outcome: the run's own end after a Response answered.
   const journal = [],
     cancel = runs.signalOf?.(runId) ?? null,
@@ -3766,35 +3817,42 @@ async function withFlowChain(store, chain, fn) {
     failure,
     outcome = null;
   try {
-    result = await wrap(() =>
-      within(args.store, trace.span, () =>
-        executeFlowDefinition({
-          ...args,
-          sealed,
-          input,
-          steps,
-          ...(parameters ? { parameters } : {}),
-          journal: (path, entry) => journal.push([path, entry]),
-          onOutcome: (value) => {
-            outcome = value;
-          },
-          context: {
-            ...args.context,
-            flow: { processId, name },
-            ...(background ? { background } : {}),
-            // A parent waits for the Response of its child flow, whatever the trigger of the child is.
-            childFlow: runs.get(runId)?.triggertype === 'ChildFlow',
-            // A request that stopped waiting for this run (flow-runs.mjs closeResponse) fails its Response action.
-            ...(typeof runs.responseClosed === 'function' ? { responseClosed: () => runs.responseClosed(runId) } : {}),
-            correlationId,
-            runId,
-            runChildFlow,
-            replay,
-            journal: replayJournal,
-            volatile: volatileTape,
-            ...(signal ? { signal } : {}),
-          },
-        }),
+    result = await inFlowRun(args.store, () =>
+      chained(() =>
+        within(args.store, trace.span, () =>
+          executeFlowDefinition({
+            ...args,
+            sealed,
+            input,
+            steps,
+            ...(parameters ? { parameters } : {}),
+            journal: (path, entry) => journal.push([path, entry]),
+            onOutcome: (value) => {
+              outcome = value;
+            },
+            context: {
+              ...args.context,
+              flow: { processId, name },
+              ...(background ? { background } : {}),
+              // A parent waits for the Response of its child flow, whatever the trigger of the child is.
+              childFlow: runs.get(runId)?.triggertype === 'ChildFlow',
+              // A request that stopped waiting for this run (flow-runs.mjs closeResponse) fails its Response action.
+              ...(typeof runs.responseClosed === 'function'
+                ? { responseClosed: () => runs.responseClosed(runId) }
+                : {}),
+              // A reset does not wait for a run between two actions: a run that is not recorded any more writes nothing more.
+              ...(typeof runs.recorded === 'function' ? { removed: () => !runs.recorded(runId) } : {}),
+              correlationId,
+              runId,
+              runChildFlow,
+              replay,
+              journal: replayJournal,
+              volatile: volatileTape,
+              ...(signal ? { signal } : {}),
+              commit: flowCommit(args.store, commit),
+            },
+          }),
+        ),
       ),
     );
   } catch (error) {
@@ -3805,13 +3863,21 @@ async function withFlowChain(store, chain, fn) {
     if (failure) throw failure;
     return result;
   } // cancelled meanwhile: its status stays
-  for (const [path, entry] of journal) await runs.journal(runId, path, entry);
+  // One commit; a run cancelled just now has no journal to keep.
+  if (journal.length)
+    await args.store.transact(
+      async () => {
+        if (runs.get(runId)?.status !== 'Running') return;
+        for (const [path, entry] of journal) await runs.journal(runId, path, entry);
+      },
+      { nested: true, tracked: true },
+    );
   if (failure) {
     await runs.complete(
       runId,
       failure.code === 'FlowRunCancelled'
         ? { status: 'Cancelled' }
-        : { status: 'Failed', error: { code: failure.code ?? 'LocalFlowFailed', message: failure.message } },
+        : { status: 'Failed', error: recordedFailure(failure) },
     );
     throw failure;
   }
@@ -3833,7 +3899,7 @@ async function withFlowChain(store, chain, fn) {
   trace.failure = outcome;
   await runs.complete(runId, {
     status: outcome?.status ?? 'Succeeded',
-    ...(outcome?.error ? { error: outcome.error } : {}),
+    ...(outcome?.error ? { error: recordedFailure(outcome.error) } : {}),
     ...(Number.isInteger(result?.status) ? { outputs: childFlowAnswer(args.definition, result) } : {}),
   });
   return result;

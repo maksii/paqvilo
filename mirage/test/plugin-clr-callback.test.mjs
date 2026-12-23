@@ -1060,6 +1060,62 @@ test('two writers claiming the same sequence conflict and retain the independent
   assert.deepEqual(store.state.settings.pluginSequences, { serial: 1 });
 });
 
+// What a waiting transaction and an independent commit beside it make of one starting state, changed by each in turn.
+async function besideWaiting(start, waitingChange, otherChange) {
+  const store = new DataStore({ state: { ...emptyState(), dataverse: start } });
+  const waiting = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const outer = store.transact(async () => {
+    waitingChange(store.state.dataverse);
+    store.isolatePluginTransaction();
+    waiting.resolve();
+    await release.promise;
+  });
+  await waiting.promise;
+  await store.tryPluginCallback(() => {
+    otherChange(store.state.dataverse);
+  });
+  release.resolve();
+  await outer.catch((error) => assert.equal(error.code, 'StateConflict'));
+  return { kept: store.state.dataverse, conflict: await outer.then(() => false).catch(() => true) };
+}
+
+test('two writers of one section keep entries apart, and one entry changed by both is a conflict', async () => {
+  const start = () => ({ files: { a: { size: 1 }, b: { size: 1 }, c: { size: 1 } } });
+  const apart = await besideWaiting(
+    start(),
+    (section) => {
+      section.files.own = { size: 2 };
+      delete section.files.a;
+      section.auditDetails = { own: {} };
+    },
+    (section) => {
+      section.files.other = { size: 3 };
+      delete section.files.b;
+      section.auditDetails = { other: {} };
+    },
+  );
+  assert.deepEqual(apart, {
+    conflict: false,
+    kept: {
+      files: { c: { size: 1 }, own: { size: 2 }, other: { size: 3 } },
+      auditDetails: { own: {}, other: {} },
+    },
+  });
+  for (const [own, other] of [
+    [({ files }) => (files.a = { size: 2 }), ({ files }) => (files.a = { size: 3 })],
+    [({ files }) => (files.a.size = 2), ({ files }) => (files.a.name = 'other')],
+    [({ files }) => delete files.a, ({ files }) => (files.a = { size: 3 })],
+    [({ files }) => (files.a = { size: 2 }), ({ files }) => delete files.a],
+  ]) {
+    const { kept, conflict } = await besideWaiting(start(), own, other),
+      expected = start();
+    other(expected);
+    assert.equal(conflict, true);
+    assert.deepEqual(kept, expected);
+  }
+});
+
 test('a change set rollback retains callback change tracking and excludes the aborted row', async () => {
   const state = emptyState();
   state.mappings.widget = { entitySet: 'widgets', idColumn: 'widgetid' };

@@ -18,11 +18,58 @@ import { registerPackExport } from './pack-exports.mjs';
 import { customMessageRows } from './custom-process-actions.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { DataError } from './data-error.mjs';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 const definitionOf = (workflow) => workflow?.definition?.properties?.definition ?? workflow?.definition?.definition;
 const flowItems = (items) =>
   items().filter((i) => i.kind === 'cloud-flow' && i.contract?.trigger?.kind === 'dataverse');
 const hostedRunners = new WeakMap();
+// A job run reaches the state only through the store while it runs: its rollback backup copies what it reached.
+const TRACKED = { tracked: true, cloneResult: false };
+/**
+ * The commits of one durable job. The start of its run takes the job's row away and records the run in one commit, so others
+ * see the run and can cancel it, and a run that fails is not started a second time.
+ */
+function jobCommits(store, id) {
+  let taken = false,
+    unsaved = false;
+  const ready = () => {
+    const { rows, index } = liveJob(store, id);
+    return rows[index]?.statecode === 0 ? { rows, index } : null;
+  };
+  const take = () => {
+    const job = ready();
+    if (job) store.removeRow('asyncoperation', job.rows, job.index);
+    return Boolean(job);
+  };
+  return {
+    /** fn's answer, or null when the job no longer waits to run. */
+    read: (fn) => store.transact(() => (ready() ? fn() : null), { ...TRACKED, skipSaveIfUnchanged: true }),
+    async begin(fn) {
+      let refused = false;
+      try {
+        const answer = await store.transact(async () => {
+          try {
+            if (!take()) throw new DataError('The job of this flow run was cancelled.', 409, 'FlowRunCancelled');
+            return await fn();
+          } catch (error) {
+            refused = true;
+            throw error;
+          }
+        }, TRACKED);
+        taken = true;
+        return answer;
+      } catch (error) {
+        // The commit failed: the job is still Ready and runs again.
+        unsaved = !refused;
+        throw error;
+      }
+    },
+    unsaved: () => unsaved,
+    /** Takes the row of a job away whose run did not start. */
+    end: () => (taken || unsaved ? null : store.transact(take, TRACKED)),
+  };
+}
 // Tracing (docs/design/tracing.md): a flow job's span is parented explicitly by the span that staged it (remembered by the
 // trace store for the job id: committed-work.mjs jobParent), never by the scheduler's inherited context. Without it the job
 // is the root of a new trace; the committing request's correlation stays an attribute.
@@ -428,83 +475,7 @@ export function createFlowTriggerRunner({
         clock: store.clock,
         ...(job ? { traceId: job.traceId, spanId: job.spanId } : {}),
       }),
-      () =>
-        within(store, job, () =>
-          store.transact(async () => {
-            const { rows, index } = liveJob(store, id);
-            if (index < 0 || rows[index].statecode !== 0) return null;
-            store.removeRow('asyncoperation', rows, index);
-            const oldChain = store.flowChain;
-            store.flowChain = { id: chain.id, depth: chain.depth + 1 };
-            try {
-              const item = registeredFlowItem(items, key);
-              const workflow = workflows().get(item.processId),
-                definition = definitionOf(workflow),
-                trigger = inspectFlowTrigger(definition),
-                mapping = store.resolveMapping(trigger.table);
-              nameFlowJob(job, item.processId, workflow?.name);
-              requireSupportedTrigger(trigger);
-              checkTriggerActivation(item, workflow, record);
-              const connectionReferences = workflow.definition?.properties?.connectionReferences;
-              const profile = triggerServiceProfile(item, definition, connectionReferences, identities, connectors);
-              requireTriggerReadGrant(store, profile, event);
-              if (
-                event.operation === 'update' &&
-                trigger.selectColumns.length &&
-                !triggerSelectColumnsMatch(trigger, event, store)
-              )
-                return skipped('SelectColumns');
-              if (trigger.filter && !triggerFilterMatches(trigger, event, store, profile, mapping))
-                return skipped('FilterExpression');
-              requireExportedFlowMode(item);
-              // The trigger body is the connector's Web API row (_<lookup>_value with annotations, choice integers).
-              const input = {
-                  ...dataverseConnectorRow(store, event.entity, cloneStateData(event.row)),
-                  SdkMessage: { create: 'Create', update: 'Update', delete: 'Delete' }[event.operation],
-                },
-                answer = await runTrackedFlow({
-                  runs: flowRunsOf(store),
-                  processId: item.processId,
-                  name: workflow.name ?? null,
-                  trigger: 'Automated',
-                  depth: chain.depth + 1,
-                  definition,
-                  input,
-                  store,
-                  serviceProfile: profile,
-                  steps: item.configuration?.steps,
-                  connectors: connectors ?? undefined,
-                  connectionReferences,
-                  secrets,
-                  context: { correlationId },
-                  target,
-                  diagnostic: (d) => record(d.code, { ...d, operationKey: item.key, chainId: chain.id, correlationId }), // NOSONAR: callbacks capture request-scoped state
-                });
-              recordFlowTriggerAnswer({
-                answer,
-                workflow,
-                item,
-                event,
-                chain,
-                correlationId,
-                skipped,
-                record,
-                flowFacts,
-              });
-            } catch (error) {
-              job?.fail(error);
-              record('FLOW_TRIGGER_FAILED', {
-                operationKey: key,
-                chainId: chain.id,
-                error: { code: error.code ?? 'LocalFlowTriggerUnsupported', message: error.message },
-              });
-            } finally {
-              store.flowChain = oldChain;
-            }
-            return null;
-            // The run finds its job row by id and reaches the state through the store (DataStore#transact `tracked`).
-          }, TRACKED),
-        ),
+      () => within(store, job, () => store.withOperationContext(() => runJob(), { fresh: true })),
     )
       .catch((error) => {
         job?.fail(error);
@@ -514,38 +485,104 @@ export function createFlowTriggerRunner({
         job?.end();
         own.delete(id);
       });
+
+    async function runJob() {
+      const work = jobCommits(store, id);
+      store.flowChain = { id: chain.id, depth: chain.depth + 1 };
+      try {
+        const prepared = await work.read(prepare);
+        if (prepared) {
+          const { item, workflow, ...flow } = prepared;
+          const answer = await runTrackedFlow({
+            ...flow,
+            runs: flowRunsOf(store),
+            processId: item.processId,
+            name: workflow.name ?? null,
+            trigger: 'Automated',
+            depth: chain.depth + 1,
+            store,
+            steps: item.configuration?.steps,
+            connectors: connectors ?? undefined,
+            secrets,
+            context: { correlationId },
+            target,
+            begin: work.begin,
+            diagnostic: (d) => record(d.code, { ...d, operationKey: item.key, chainId: chain.id, correlationId }),
+          });
+          recordFlowTriggerAnswer({
+            answer,
+            workflow,
+            item,
+            event,
+            chain,
+            correlationId,
+            skipped,
+            record,
+            flowFacts,
+          });
+        }
+      } catch (error) {
+        if (work.unsaved()) throw error;
+        job?.fail(error);
+        record('FLOW_TRIGGER_FAILED', {
+          operationKey: key,
+          chainId: chain.id,
+          error: { code: error.code ?? 'LocalFlowTriggerUnsupported', message: error.message },
+        });
+      }
+      await work.end();
+    }
+    // What the run needs, or null when it does not start.
+    function prepare() {
+      const item = registeredFlowItem(items, key);
+      const workflow = workflows().get(item.processId),
+        definition = definitionOf(workflow),
+        trigger = inspectFlowTrigger(definition),
+        mapping = store.resolveMapping(trigger.table);
+      nameFlowJob(job, item.processId, workflow?.name);
+      requireSupportedTrigger(trigger);
+      checkTriggerActivation(item, workflow, record);
+      const connectionReferences = workflow.definition?.properties?.connectionReferences;
+      const serviceProfile = triggerServiceProfile(item, definition, connectionReferences, identities, connectors);
+      requireTriggerReadGrant(store, serviceProfile, event);
+      if (
+        event.operation === 'update' &&
+        trigger.selectColumns.length &&
+        !triggerSelectColumnsMatch(trigger, event, store)
+      )
+        return skipped('SelectColumns');
+      if (trigger.filter && !triggerFilterMatches(trigger, event, store, serviceProfile, mapping))
+        return skipped('FilterExpression');
+      requireExportedFlowMode(item);
+      // The trigger body is the connector's Web API row (_<lookup>_value with annotations, choice integers).
+      const input = {
+        ...dataverseConnectorRow(store, event.entity, cloneStateData(event.row)),
+        SdkMessage: { create: 'Create', update: 'Update', delete: 'Delete' }[event.operation],
+      };
+      return { item, workflow, definition, connectionReferences, serviceProfile, input };
+    }
   };
   const unregister = jobs.register('flow', run);
   const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
-  // One durable "When an action is performed" job: its row is removed and its run executes in one transaction, as a row-trigger
-  // job, so a restart before it ran still runs it (committedJobs resume).
+  // One durable "When an action is performed" job, as a row-trigger job: a restart before it ran still runs it (committedJobs
+  // resume).
   const runAction = ({ id, payload: { key, input, attempts } }) => {
     const job = jobSpan(store, key, jobParent(store, id), {
       kind: 'flow-action',
       jobId: id,
       attempt: (Number(attempts) || 0) + 1,
     });
-    return within(store, job, () =>
-      store.transact(
-        /* NOSONAR: constant return value is part of the handler contract */ async () => {
-          const { rows, index } = liveJob(store, id);
-          if (index < 0 || rows[index].statecode !== 0) return null;
-          store.removeRow('asyncoperation', rows, index);
-          const current = candidates().get(key);
-          if (current) nameFlowJob(job, current.item.processId, current.workflow?.name);
-          await start(
-            hosts.get(key) ?? {
-              key,
-              kind: 'dataverse-action',
-              hash: current ? flowDefinitionHash(current.definition) : null,
-            },
-            { input, trigger: 'Automated', wrap: (fn) => fn() },
-          );
-          return null;
-        },
-        { cloneResult: false, tracked: true },
-      ),
-    )
+    const runJob = async () => {
+      const work = jobCommits(store, id);
+      const current = await work.read(() => candidates().get(key) ?? {});
+      if (!current) return;
+      if (current.item) nameFlowJob(job, current.item.processId, current.workflow?.name);
+      const hash = current.definition ? flowDefinitionHash(current.definition) : null,
+        host = hosts.get(key) ?? { key, kind: 'dataverse-action', hash };
+      await start(host, { input, trigger: 'Automated', begin: work.begin });
+      await work.end();
+    };
+    return within(store, job, runJob)
       .catch((error) => {
         job?.fail(error);
         record('FLOW_TRIGGER_QUEUE_FAILED', { operationKey: key, error: { code: error.code, message: error.message } });
@@ -678,12 +715,9 @@ export function createFlowTriggerRunner({
       }
     return result;
   };
-  // One hosted run: a tracked run (trigger type Recurrence or Automated) in its own transaction, reported by FLOW_TRIGGER_* diagnostics.
+  // One hosted run: a tracked run (trigger type Recurrence or Automated), reported by FLOW_TRIGGER_* diagnostics.
   // job: the occurrence's job span, failed (with the run's own error) when the run fails.
-  async function start(
-    host,
-    { input, trigger, job = null, wrap = (fn) => store.transact(fn, { cloneResult: false, tracked: true }) },
-  ) {
+  async function start(host, { input, trigger, job = null, begin }) {
     const current = candidates().get(host.key);
     if (closed || !current || !eligible(current.item) || flowDefinitionHash(current.definition) !== host.hash) {
       record('FLOW_TRIGGER_STOPPED', {
@@ -712,7 +746,7 @@ export function createFlowTriggerRunner({
         connectionReferences,
         secrets,
         context: { correlationId },
-        wrap,
+        begin,
         diagnostic: (d) => record(d.code, { ...d, operationKey: item.key, correlationId }),
       });
       record(answer?.status === 'Skipped' ? 'FLOW_TRIGGER_SKIPPED' : 'FLOW_TRIGGER_COMPLETED', {
@@ -995,8 +1029,6 @@ async function callbackKey(store, vault, processId, create) {
   );
   return key;
 }
-// A job run reaches the state only through the store while it runs: its rollback backup copies what it reached.
-const TRACKED = { tracked: true };
 const signature = (key, processId, triggerName, sp, sv, version) =>
   createHmac('sha256', key)
     .update([callbackId(processId), triggerName, sp, sv, version].join('\n'))

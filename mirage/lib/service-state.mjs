@@ -1,5 +1,6 @@
 /**
- * The part of the state that belongs to the local Azure services: Blob, Queue and Table Storage and the local Service Bus.
+ * The part of the state that belongs to the local Azure services: Blob, Queue and Table Storage and the local Service Bus,
+ * and the OAuth tokens of the connections: an authorization server does not take a refresh back when a flow run fails.
  * These services take no part in a Dataverse transaction. Their writes have a queue of their own
  * (DataStore#serviceTransact), so one commits while a transaction waits, for example for the service that writes. This
  * module names the part and says how a transaction that ends later is put on what was committed meanwhile.
@@ -14,7 +15,7 @@ export const QUEUE_SESSION_TABLE = 'paqvilo_queuesession';
 export const QUEUE_RULE_TABLE = 'paqvilo_queuerule';
 export const DEAD_LETTER_SUFFIX = '/$deadletterqueue';
 const TABLES = [QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE, QUEUE_SESSION_TABLE, QUEUE_RULE_TABLE];
-const SIMULATOR_MEMBERS = ['azureBlobs', 'azureQueues', 'azureQueueMetadata', 'azureTables'];
+const SIMULATOR_MEMBERS = ['azureBlobs', 'azureQueues', 'azureQueueMetadata', 'azureTables', 'connectionTokens'];
 
 const conflict = () =>
   new DataError(

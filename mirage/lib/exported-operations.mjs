@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { DataError, parseFetchXml } from './data.mjs';
 import { parseSolutionXml, descendants, childText } from './solution-xml.mjs';
-import { executeFlowDefinition, runTrackedFlow, traceFlowRun } from './flow-runtime.mjs';
+import { executeFlowDefinition, flowCommit, runTrackedFlow, traceFlowRun } from './flow-runtime.mjs';
 import { flowRunsOf } from './flow-runs.mjs';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
@@ -1043,7 +1043,7 @@ export function runExportedCloudFlow({
     const answer = traceFlowRun(
       store,
       { processId: record.processId, name: record.name ?? workflow.name ?? null, trigger: 'PowerPages', input },
-      () => executeFlowDefinition(args),
+      () => executeFlowDefinition({ ...args, context: { ...args.context, commit: flowCommit(store) } }),
     );
     return typeof answer?.then === 'function' ? answer.then(portalAnswer) : portalAnswer(answer);
   }

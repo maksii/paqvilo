@@ -3607,20 +3607,8 @@ async function startSimulator(options) {
         body: Object.hasOwn(item.configuration, 'body') ? item.configuration.body : {},
       };
     if (item.mode === 'exported') {
-      let failure;
-      const value = await store.transact(
-        async () => {
-          try {
-            return await runExportedCloudFlow(context);
-          } catch (error) {
-            failure = error;
-            return null;
-          }
-        },
-        { tracked: true },
-      );
-      if (failure) throw failure;
-      // A run that waited before its Response: the request waits for it outside the transaction.
+      const value = await runExportedCloudFlow(context);
+      // A run that waited before its Response: the request waits for it.
       return awaitPortalFlowResponse(store, value, { requestedAt });
     }
     return packHandlerAnswer(

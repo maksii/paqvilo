@@ -880,8 +880,9 @@ repeating a side effect. A successful run records Succeeded (30) unless the step
 An independent write can commit during the wait. This covers single records, a `$batch` and its change sets, bulk
 messages such as `CreateMultiple`, `ExecuteTransaction` and other messages over SOAP, custom APIs, and portal
 `/_api` writes. Mirage drains those writes before publishing the waiting transaction. A callback write survives a
-plug-in exception or sandbox timeout. Overlapping changes to the same row or conflicting settings fail the waiting
-writer with HTTP 409. This is a local conflict model.
+plug-in exception or sandbox timeout. Changes on both sides to the same row, or to the same setting, fail the waiting
+writer with HTTP 409. An autonumber is given out once: both sides take their numbers from one sequence. This is a local
+conflict model.
 
 The service can also write to the local [Azure Storage and Service Bus endpoints](azure-sdk-endpoints.md#state) during the
 wait. These writes are no part of the Dataverse transaction: they commit at once and stay when the step fails.
