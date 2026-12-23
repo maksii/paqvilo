@@ -7,6 +7,7 @@ import { EventEmitter, once } from 'node:events';
 import { createSimulator } from '../mirage/server.mjs';
 import { watchSources } from '../lense/commands/dev.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { passFileTimes } from '../mirage/test/support/file-times.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { holdFile } from './helpers/held-file.mjs';
 import { ENTITY, silentWatchers, workspace } from './helpers/silent-sources.mjs';
@@ -143,6 +144,7 @@ test('Lense keeps the previous version of a held file and shows the file after i
   const watchers = silentWatchers(t);
   const file = path.join(root, 'portal/web-files/app.js');
   await write('portal/web-files/app.js', 'one');
+  passFileTimes(root);
   const refreshed = [],
     lines = [];
   const session = Object.assign(new EventEmitter(), {
