@@ -1144,7 +1144,21 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
   root.children.push(filterNode('or', branches));
 }
 
-function applySort(fetch, sort) {
+/**
+ * A grid whose view reads joined tables without a table permission (recorded 2026-12-23): its search and its sort name
+ * columns of the listed table only. Lookup and associate dialogs, the portal search and the grid of a dataset code
+ * component, which can send conditions of its own, are not recorded.
+ */
+const isViewGrid = (model, context) => ['list', 'subgrid', 'entityview'].includes(model.kind) && !context.secure?.pcf;
+
+/** What the store must know about the view of such a grid. A calendar feed and a download are not recorded. */
+function portalViewOptions(model, request, context) {
+  if (!isViewGrid(model, context) || context.calendarWindow || request.download) return null;
+  return { portalView: { name: model.view.name }, reportUncheckedRead: context.reportUncheckedRead };
+}
+
+/** `joined` is false for a grid whose sort by a joined column the portal accepts and sends without an order. */
+function applySort(fetch, sort, joined = true) {
   if (!sort.length) return;
   const entity = rootEntity(fetch);
   const strip = (node) => {
@@ -1155,7 +1169,7 @@ function applySort(fetch, sort) {
   const aliases = linkAliases(entity);
   for (const part of sort) {
     const [alias, attribute] = part.attribute.includes('.') ? part.attribute.split('.') : [null, part.attribute];
-    const target = alias ? aliases.get(alias)?.link : entity;
+    const target = alias ? joined && aliases.get(alias)?.link : entity;
     if (!target) continue;
     target.children.push({
       name: 'order',
@@ -1179,7 +1193,7 @@ export function gridMasked(context) {
 }
 
 /** Native quick search: begins-with on the view's text columns ("*" is a wildcard), masked columns excluded (gridMasked). */
-function applySearch(fetch, search, columns, metadata, entity, masked = null) {
+function applySearch(fetch, search, columns, metadata, entity, { masked = null, joined = true } = {}) {
   const query = String(search ?? '')
     .trim()
     .slice(0, 3999);
@@ -1187,7 +1201,7 @@ function applySearch(fetch, search, columns, metadata, entity, masked = null) {
   const pattern = `${query.replaceAll('*', '%')}%`;
   const conditions = [];
   for (const column of columns) {
-    if (column.Type !== 0) continue;
+    if (column.Type !== 0 || (!joined && column.LogicalName.includes('.'))) continue;
     const condition = searchCondition(fetch, column, metadata, entity, masked, pattern);
     if (condition) conditions.push(condition);
   }
@@ -2001,6 +2015,7 @@ export async function executeGridQuery(model, request, context) {
   );
   // The service also reads the record state (statecode, statuscode) for the state actions.
   const root = rootEntity(fetch);
+  const joined = !isViewGrid(model, context);
   const tableFields = entityFields(context.metadata, model.entity);
   if (context.calendarWindow) applyCalendarWindow(root, model.calendar, tableFields, context.calendarWindow);
   includeGridStateColumns(root, tableFields);
@@ -2014,7 +2029,7 @@ export async function executeGridQuery(model, request, context) {
       ]),
     );
   if (model.search?.enabled !== false)
-    applySearch(fetch, request.search, layout.Columns, context.metadata, model.entity, masked);
+    applySearch(fetch, request.search, layout.Columns, context.metadata, model.entity, { masked, joined });
   if (model.kind === 'list' && model.filter?.enabled)
     applyMetaFilter(fetch, request.metaFilter, model.filter.definition, tableFields);
   // A dataset code component's grid (signed `pcf`) adds its filter, `pcfFilter` (pcf-grid-query.mjs).
@@ -2039,7 +2054,7 @@ export async function executeGridQuery(model, request, context) {
   const allowedSort = new Set(
     layout.Columns.filter((column) => column.Type === 0 && !column.SortDisabled).map((column) => column.LogicalName),
   );
-  applySort(fetch, parseGridSortExpression(request.sortExpression, allowedSort));
+  applySort(fetch, parseGridSortExpression(request.sortExpression, allowedSort), joined);
   const pageSize = Math.min(Math.max(Number(model.pageSize) || 10, 1), 250);
   // Whole numbers only: a fractional size is floored, and the page stays a safe positive integer (at most 1,000,000).
   const requestedSize = Math.floor(Number(request.pageSize));
@@ -2058,7 +2073,11 @@ export async function executeGridQuery(model, request, context) {
   // The server-issued layout binds the label language to this grid. Leave query language and grants unchanged.
   const lcid = context.secure?.choiceLabelLcid;
   const languageOption = lcid == null ? {} : { language: { lcid } };
-  const options = lcid == null && !parentOptions ? undefined : { ...languageOption, ...parentOptions };
+  const viewOptions = portalViewOptions(model, request, context);
+  const options =
+    lcid == null && !parentOptions && !viewOptions
+      ? undefined
+      : { ...languageOption, ...parentOptions, ...viewOptions };
   const result = await readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
   const rows = result.entities ?? result.value ?? [];
   const total = Number(result.total_record_count);
@@ -4223,6 +4242,7 @@ export function antiForgeryCookie(csrf) {
           secure,
           timezoneOffset: Number(body.timezoneOffset) || 0,
           timeZone: requestTimeZone(req, body.timezoneOffset),
+          reportUncheckedRead: (entry) => context.recordDiagnostic?.({ ...entry, path: url.pathname }),
         });
       let data;
       try {

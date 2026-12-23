@@ -148,6 +148,7 @@ export function compilePermissionFetchXml(
     holdsUnusableGrant = () => false,
     principalExists = () => true,
     checksAnyLinks = true,
+    portalView = null,
   } = {},
 ) {
   const tree = parseXmlDocument(xml, { root: 'fetch' });
@@ -175,6 +176,7 @@ export function compilePermissionFetchXml(
     holdsUnusableGrant,
     principalExists,
     checksAnyLinks,
+    portalView,
     authoredLinkCount: [...walk(tree)].filter((element) => element.name === 'link-entity').length,
     authoredLinks: [...walk(tree)].filter((element) => element.name === 'link-entity'),
     generatedNodes: new Set(),
@@ -224,6 +226,7 @@ export function compilePermissionFetchXml(
     compileLinkedPermission(context, ordinal, (entity, selected) => orderPermissionGrants(context, entity, selected));
   if (writeLinkedPermissions && grants.length) writeLinkFilters(context);
   reportAnyLinks(context, grants);
+  reportViewJoins(context, grants);
   if (grants.some((grant) => (grant.scope ?? 'global') === 'global'))
     return finishPermissionQuery(context, true, grants);
   return compileScopedPermissionPaths(context, grants, rank);
@@ -260,6 +263,33 @@ function reportAnyLinks(context, grants) {
         severity: 'warning',
         table,
         message: `The query tests rows of ${table} with link-type="any" in a filter. The portal applies no table permission there, so the result can depend on rows that the visitor may not read.`,
+      });
+}
+/**
+ * The joins of a list, subgrid or entityview whose rows the portal reads without a table permission: the links of the
+ * listed table itself to another table (recorded 2026-12-23). Links inside links, many-to-many joins, links in a filter and
+ * a join back to the listed table are not recorded.
+ */
+export const openViewJoins = (root, tableOf) =>
+  root.children.filter(
+    (child) =>
+      child.name === 'link-entity' &&
+      !/^(?:true|1)$/i.test(child.attrs.intersect ?? '') &&
+      tableOf(child.attrs.name) !== tableOf(root.attrs.name),
+  );
+/** Tells the developer which joined tables of a view every visitor of the list can read. */
+function reportViewJoins(context, grants) {
+  const { portalView, root, tableOf } = context;
+  if (!portalView || !grants.length) return;
+  const joins = openViewJoins(root, tableOf).filter((link) => link.attrs.alias !== portalView.parentAlias);
+  for (const table of new Set(joins.map((link) => tableOf(link.attrs.name))))
+    if (!selectPermissionGrants(context, table, 'read').some((grant) => (grant.scope ?? 'global') === 'global'))
+      context.diagnostics.push({
+        code: 'PERMISSION_VIEW_JOIN_UNCHECKED',
+        severity: 'warning',
+        table,
+        view: portalView.name,
+        message: `The view "${portalView.name}" joins ${table}. The portal applies no table permission to a joined table of a list, subgrid or entityview, so every visitor of the list can see or test the rows of ${table} that it joins.`,
       });
 }
 /** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */

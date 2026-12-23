@@ -237,8 +237,28 @@ warns with one finding for each query, because a visitor then sees or can test r
 | `any` or `all` in the `$filter` of a portal Web API list, alone or joined with `and`, for a table that is scoped | The permission and the condition are tested on separate rows: `x_cases/any(o:o/x_name eq 'X3')` finds an item with the foreign X3 when the visitor may read any other case of the item. Without a permission the answer is 403 `90040120` | `PERMISSION_LAMBDA_UNCHECKED`   |
 
 Do not put a secret into a table that a page joins this way, and give the joined table a permission. With enhanced
-authorization, Mirage keeps every check, because these reads were not recorded there. It also keeps checking a lambda inside
-`or`, `not` or another lambda and a lambda in the `$filter` of an `$expand`.
+authorization, the default pipeline keeps every check, because these reads were not recorded there. It also keeps checking a
+lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an `$expand`.
+
+##### Joined tables of lists, subgrids and entityview
+
+The view of a list, a subgrid or an `entityview` gets no permission filter for a table that it joins. A permission on the
+joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
+rows that the visitor may not read, also when the visitor has no permission on that table. A view that only filters on the
+joined table, or joins it with an inner join, lists rows by such values. The finding `PERMISSION_VIEW_JOIN_UNCHECKED` names
+the view and the table, unless the visitor holds a Global permission on it. To hide the values, remove the join and its
+column from the view.
+
+- The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
+  the list changes neither the rows nor the query.
+- The search looks at columns of the listed table only. A sort by a joined column is accepted, but the query has no order.
+- A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
+  view form of such a lookup is checked.
+
+The default pipeline keeps the permissions of the joined table where nothing was recorded: lookup and associate dialogs, the
+portal search, calendar feeds, CSV and Excel downloads, dataset code components, a join inside a join, a many-to-many join,
+a join back to the listed table, a link in a `<filter>`, and enhanced authorization. The `native-classic` pipeline does not
+check joined tables in these grids.
 
 The other link types do not work as in Dataverse. `exists`, `in` and `matchfirstrowusingcrossapply` lose their link type and
 become inner joins: a row comes once for each joined row, and a count counts each. Add `distinct="true"` where a page needs
@@ -330,6 +350,10 @@ joined row.
 | A join to a table with a Custom Access permission                                   | Inferred: the same filter     |
 | A join to a table without a permission, or without Read on it                       | Recorded 2026-12-23, two runs |
 | A join by a visitor whose permission of the joined table reaches no row             | Inferred: no rows             |
+| A joined column of a list, for a table with a Contact permission                    | Recorded 2026-12-23, two runs |
+| The other joins of lists, all joins of subgrids and `entityview`                    | Seen once, 2026-12-23         |
+| Search, sort by a joined column and pages of a list with a join                     | Seen once, 2026-12-23         |
+| The names in the lookup controls of a form, and its quick view form                 | Seen once, 2026-12-23         |
 | Link types and lambdas, as described above                                          | Recorded 2026-12-23, two runs |
 | Column names of joins without an alias                                              | Recorded 2026-12-23, two runs |
 | An aggregate ordered by a column, over a table that the visitor may not read        | Recorded 2026-12-23, two runs |

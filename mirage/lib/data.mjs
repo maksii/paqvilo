@@ -134,6 +134,7 @@ import {
   compilePermissionFetchXml,
   withNestedLinks,
   grantsRight,
+  openViewJoins,
   PARENT_OF_READ,
   parentRight,
   permissionPathTables,
@@ -10047,6 +10048,9 @@ export class DataStore {
         options.liquidTag === true ||
         (options.authoredPortalFetchXml === true && this.observed?.tablePermissionQueryPipeline !== 'native-classic'),
       checksAnyLinks: !this.opensUncheckedReads(options),
+      portalView: this.opensViewJoins(options)
+        ? { ...options.portalView, parentAlias: options.gridParent?.link.alias }
+        : null,
       rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
       tableOf: (name) => this.resolveMapping(name).logicalName,
       holdsUnusableGrant: (table) => this.rules(table, 'read', identity, { unusable: true }).length > 0,
@@ -10071,6 +10075,13 @@ export class DataStore {
       !this.portalAuthorization?.customAccessEnabled?.()
     );
   }
+  /**
+   * Whether a query is the view of a list, subgrid or entityview, whose joined tables the portal reads without a table
+   * permission (recorded 2026-12-23). Enhanced authorization was not recorded.
+   */
+  opensViewJoins(options) {
+    return Boolean(options.portalView) && !this.portalAuthorization?.customAccessEnabled?.();
+  }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';
     const authored = options.liquidTag === true || options.authoredPortalFetchXml === true;
@@ -10086,7 +10097,12 @@ export class DataStore {
   }
   /** The author's links whose rows the portal reads without a table permission. */
   uncheckedLinks(plan, permissionLinkNodes, identity, options) {
-    if (!options.permissionQuery?.permissionGranted || !this.opensUncheckedReads(options)) return [];
+    if (!options.permissionQuery?.permissionGranted) return [];
+    if (this.opensViewJoins(options))
+      return openViewJoins(plan.root, (name) => this.resolveMapping(name).logicalName).filter(
+        (link) => !permissionLinkNodes.has(link),
+      );
+    if (!this.opensUncheckedReads(options)) return [];
     const any = new Set(withNestedLinks(anyFilterLinks(plan.fetch)));
     const heldRules = (link) =>
       this.rules(this.resolveMapping(link.attrs.name).logicalName, 'read', identity, { unusable: true });
@@ -10339,7 +10355,8 @@ export class DataStore {
     if (forced) options.diagnostic?.({ ...forced, severity: 'info', table: entity });
     // Liquid reports the diagnostics of its result itself.
     for (const entry of permissionQuery.diagnostics)
-      if (entry.code === 'PERMISSION_ANY_LINK_UNCHECKED') options.reportUncheckedRead?.(entry);
+      if (['PERMISSION_ANY_LINK_UNCHECKED', 'PERMISSION_VIEW_JOIN_UNCHECKED'].includes(entry.code))
+        options.reportUncheckedRead?.(entry);
     let result;
     try {
       result = yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));

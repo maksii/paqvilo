@@ -2759,7 +2759,7 @@ async function renderEntityView(name, context, options) {
     if (!view) return missingLiquidComponent('entityview', options) ? null : { context: { entityview: null } };
     const mapping = options.store.resolveMapping(view.entity);
     model = {
-      kind: 'view',
+      kind: 'entityview',
       entity: view.entity,
       idColumn: mapping.idColumn,
       primaryName: mapping.nameColumn,
@@ -2800,6 +2800,7 @@ async function renderEntityView(name, context, options) {
       metadata: options.metadata,
       config: options.config,
       secure: null,
+      reportUncheckedRead: options.diagnostic,
     },
   );
   const total = query.accessDenied ? 0 : Math.max(query.itemCount, 0);

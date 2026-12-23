@@ -410,10 +410,14 @@ takes its marks from the locale data (uncaptured).
   The suffix appears in the layout column's `Name` and the rendered header. The target attribute's metadata keeps
   its own label. A column override's `DisplayName` replaces the entire heading, followed in precedence by an explicit
   cell label. Joins without a known lookup label keep the target label alone.
+- A list, a subgrid and an `entityview` show the joined columns of a view for rows that the visitor may not read, and the
+  finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
+  a sort by a joined column sends no order. See
+  [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).
 - A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
   order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
   basic-form subgrids did) sets `observed.gridDisableSorting: ignored` with evidence; those headers then sort through
-  the grid service like any other column.
+  the grid service like any other column of the listed table.
 - Native subgrid quick-find visibility follows the exported FormXml flag. Native PCF fields need explicit portal
   attribute enablement and a desktop binding. Standard dataset controls can use qualified list and subgrid view
   bindings. See [code components](code-components.md) for supported bindings and fallback.
