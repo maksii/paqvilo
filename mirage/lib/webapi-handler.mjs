@@ -1350,7 +1350,7 @@ function assertOwnTableRead(t, kind, params) {
   const read = pick(params, kind === 'entity' ? ['$select', '$expand'] : ['$filter']);
   if (kind === 'entity') assertKeyedQuery(t, params);
   else {
-    assertListedQuery(t, t.mapping, () => t.policy.assertQuery(read));
+    assertListedQuery(t, t.mapping, t.policy, read);
     assertTableReadable(t, t.mapping);
     t.policy.assertWildcard();
     t.policy.assertSelectLess();
@@ -2312,11 +2312,15 @@ function assertPlatformTop(top) {
  * name, and after a column that the table does not have (recorded live 2026-12-23, two sites: $select, $filter, $orderby and
  * /$count with an unlisted column answered 403 90040120).
  */
-function assertListedQuery(t, mapping, check) {
+function assertListedQuery(t, mapping, policy, params) {
   try {
-    check();
+    policy.assertQuery(params);
   } catch (error) {
-    if (error?.code === 'WebApiFieldNotEnabled') assertTableReadable(t, mapping);
+    if (error?.code !== 'WebApiFieldNotEnabled') throw error;
+    assertTableReadable(t, mapping);
+    // Without $select the listed columns are checked before those of $filter and $orderby (recorded live 2026-12-23).
+    if (error.details?.table === mapping.logicalName && !params.has('$select') && !params.has('$apply'))
+      policy.assertSelectLess();
     throw error;
   }
 }
@@ -2325,7 +2329,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   // A table with no listed column checks its read permission before the $select columns (dec17-portal
   // enabled-false-and-denied after.a and after.b: enabled, no fields setting, no permission answered 403 90040120).
   if (!policy.fields.length) assertTableReadable(t, mapping);
-  assertListedQuery(t, mapping, () => policy.assertQuery(params));
+  assertListedQuery(t, mapping, policy, params);
   const apply = params.has('$apply');
   const top = params.get('$top');
   // A $top that is no whole number is refused before the permissions, one the platform refuses after them (live 2026-12-17).

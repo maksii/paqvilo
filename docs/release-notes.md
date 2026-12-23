@@ -266,6 +266,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   missing table permission. Such a table can be read through `$expand`.
 - A portal read answers 404 for a missing row, and then 403 `90040120` without a table permission, also when it names a
   column that the list does not enable. Correct tests that expect `90040101`.
+- A FetchXML `<attribute>` for a lookup needs the lookup's own name in `Webapi/<table>/fields`. `_x_board_value` alone
+  enables it for `$select` only; add `x_board` for FetchXML.
 - To set `ownerid@odata.bind` on the portal, give the web role a table permission with Append on the user or team table,
   and Append To on the written table.
 - The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests

@@ -64,6 +64,9 @@ test('all-attributes reads a table with a column list as All Columns when the si
   const refused = await observed(allAttributes);
   assert.deepEqual(code(refused), [403, '90040101']);
   assert.equal(refused.json.error.message, 'Attribute All Columns in table x_part is not enabled for Web Api.');
+  // A query without any attribute reads All Columns as well (recorded live 2026-12-23, two runs).
+  const unnamed = await observed(fetch('', ''));
+  assert.deepEqual([unnamed.status, unnamed.json.error.message], [403, refused.json.error.message]);
   const projected = await startPortalSite(t, { settings: SETTINGS, initial: state(), name: 'fetch-all-default' });
   const answer = await projected(allAttributes);
   assert.equal(answer.status, 200);

@@ -254,6 +254,21 @@ test('a star beside a column is ignored and a star alone refuses reads after the
   assert.deepEqual([property.status, error(property)?.code], [400, '9004010A']);
 });
 
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: with a list naming a lookup by its logical name alone, a read without $select names _<lookup>_value also when $filter, $orderby or the $filter of /$count reads another unlisted column; a FetchXML attribute naming a lookup is refused while the list names its _<lookup>_value alone; invented schema and data, not a replay case
+test('a read without $select checks the listed columns first, and FetchXML needs the logical name of a lookup', async (t) => {
+  const fetched = (attributes) =>
+    `/_api/x_cards?fetchXml=${encodeURIComponent(`<fetch><entity name="x_card">${attributes}</entity></fetch>`)}`;
+  const named = (answer) => [answer.status, /Attribute (.+) in table/.exec(error(answer)?.message ?? '')?.[1]];
+  const logical = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': 'x_name,x_board' });
+  for (const read of ['?$filter=x_rank eq 1', '?$orderby=x_rank', '/$count?$filter=x_rank eq 1'])
+    assert.deepEqual(named(await logical(`/_api/x_cards${read}`)), [403, '_x_board_value'], read);
+  assert.deepEqual(named(await logical('/_api/x_cards?$select=x_name&$filter=x_rank eq 1')), [403, 'x_rank']);
+  assert.equal((await logical(fetched('<attribute name="x_board"/>'))).status, 200);
+  const wire = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': 'x_name,_x_board_value' });
+  assert.deepEqual(named(await wire(fetched('<attribute name="x_board"/>'))), [403, 'x_board']);
+  assert.equal((await wire(fetched('<attribute name="x_name"/>'))).status, 200);
+});
+
 // @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: in "*," and "*,*" the star names no column, so reads answer 403 90040101 (without $select "Attribute All Columns") and writes are refused with the same code, while "*" with spaces around it is the wildcard; a table read through $expand keeps the wildcard of its own list; invented schema and data, not a replay case
 test('a star is a wildcard as the whole value only, and in a table read through $expand', async (t) => {
   const row = `/_api/x_cards(${G(1)})`;

@@ -688,6 +688,18 @@ export function webApiPolicy(
     if (!generated) return assert(name);
     if (!allowedFetch(name, generated)) notEnabled(name, deniedTable(name));
   };
+  // A lookup that FetchXML returns needs its own name in the list: _x_board_value alone does not enable x_board (recorded
+  // live 2026-12-23, two runs).
+  const assertFetchAttribute = (name) => {
+    assertFetch(name);
+    if (
+      !everyColumn &&
+      !inheritedColumn(name) &&
+      !writeFields.has(name) &&
+      isLookupProperty(mapping, name, definitionOf(name))
+    )
+      notEnabled(name, mapping.logicalName);
+  };
   const relation = (name) => mapping.relationships?.[name];
   // A path segment before "/" must be a navigation property; the platform answers
   // a path through a lookup column (for example x_listid/x_listextid) with 400 9004010A.
@@ -1173,6 +1185,7 @@ export function webApiPolicy(
     readable,
     assert,
     assertFetch,
+    assertFetchAttribute,
     assertAggregated,
     assertSelectLess,
     selectLessColumns,
@@ -1347,12 +1360,26 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   }
   const refusesAllColumns = (policy) =>
     policy.disabled || (allAttributesRefused && policy.fields && !policy.fields.includes('*'));
+  // A query that names no attribute at all reads All Columns too (recorded live 2026-12-23, two runs).
+  const namesAttribute = (node) =>
+    (node.children ?? []).some((child) =>
+      child.name === 'link-entity' ? namesAttribute(child) : ['attribute', 'all-attributes'].includes(child.name),
+    );
   function walkEntityChildren(node, policy) {
+    if (
+      node.name === 'entity' &&
+      allAttributesRefused &&
+      !plan.aggregate &&
+      refusesAllColumns(policy) &&
+      !namesAttribute(node)
+    )
+      allColumnsDenied(policy.mapping);
     assertAggregatedChildren(node, policy);
     for (const child of node.children) {
       if (child.name === 'all-attributes' && refusesAllColumns(policy)) allColumnsDenied(policy.mapping);
       if (child.name === 'attribute') {
-        if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) policy.assertFetch(child.attrs.name);
+        if (!(ignoredNames && policy.virtualName?.(child.attrs.name)))
+          (policy.assertFetchAttribute ?? policy.assertFetch)(child.attrs.name);
         else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
       }
       if (['condition', 'order'].includes(child.name) && child.attrs.attribute) assertCondition(child, policy);
