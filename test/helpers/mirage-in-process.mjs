@@ -399,9 +399,10 @@ function neutralDirectory() {
  * Runs `paqvilo <argv>` (a Mirage lifecycle command: `['mirage', action, ...options]`) in this process from `cwd`,
  * with the toolkit's settings removed from the environment as a clean shell has none, and returns what the command
  * line would: its exit status, standard output and standard error. `host` is the process table (runtimeHost). `onOutput`
- * sees each printed line as the command prints it; what it throws ends the command there.
+ * sees each printed line as the command prints it; what it throws ends the command there. `startup` receives the
+ * start-up progress that the command line creates for start and dev.
  */
-export function runMirage(argv, { cwd = neutralDirectory(), host, onOutput = () => {} } = {}) {
+export function runMirage(argv, { cwd = neutralDirectory(), host, onOutput = () => {}, startup } = {}) {
   return inTurn(async () => {
     assert.equal(argv[0], 'mirage', 'the in-process runner runs Mirage lifecycle commands');
     const stdout = [],
@@ -436,6 +437,7 @@ export function runMirage(argv, { cwd = neutralDirectory(), host, onOutput = () 
       });
       positionals = parsed.positionals;
       json = parsed.values.json === true;
+      if (startup) parsed.values.startup = startup;
       phase = 'configuration';
       const cfg = await mirageCommandConfiguration(parsed.values, positionals[0] ?? 'status', {
         env: { ...process.env },

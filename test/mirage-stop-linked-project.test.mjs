@@ -5,10 +5,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
-import { processIdentity, miragePaths } from '../lense/commands/mirage.mjs';
+import { processIdentity, miragePaths, devTargetNames, portalSelection } from '../lense/commands/mirage.mjs';
+import { loadConfig } from '../lense/config.mjs';
 import { previewSessions } from '../lense/setup/preview.mjs';
 import { stopSelectedPreview } from '../lense/setup/preview-command.mjs';
-import { workspace, alive, stopped, portalProject } from './helpers/mirage-in-process.mjs';
+import { workspace, alive, stopped, portalProject, runMirage } from './helpers/mirage-in-process.mjs';
+import { startupProgress } from '../lense/startup-progress.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 
 /**
@@ -354,4 +356,58 @@ test('the setup workspace shows and stops the runtime as the preview of the site
   // No site owns it once two other sites map its project: it is no site's preview, whatever folder it serves.
   await link(['contoso', 'northwind']);
   assert.deepEqual(await shown(), [null]);
+});
+
+// @test-kind contract: a --project start without --site names the site that maps the project in its progress and its report, not the default site.
+test('a start of a linked project names the site that maps it, not the default site', async (t) => {
+  const { work, file } = await linkedProject(t);
+  const startup = startupProgress({ write: () => {} });
+  const argv = ['mirage', 'start', '--project', file, '--port', '0', '--json'];
+  const result = await runMirage(argv, { cwd: work.cwd, host: work.host, startup });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const { scope } = JSON.parse(result.stdout).launch;
+  assert.deepEqual([scope.siteName, scope.catalogueSite], ['contoso', 'contoso']);
+  const named = startup.events.map((event) => event.detail?.split(';')[0]);
+  assert.ok(named.includes('contoso'), named.join());
+  assert.ok(!named.includes('fabrikam'), named.join());
+  // The runtime takes this site, and its setup page names it.
+  assert.equal(work.host.launches[0].values.site, 'contoso');
+});
+
+// @test-kind contract: a start that names a site, and one of a project no site maps, keep the site they named before.
+test('a named site and an unmapped project keep their names', async (t) => {
+  const { work, config, file, link, bySite } = await linkedProject(t);
+  const named = async (...selectors) => {
+    const result = await work.run(['mirage', 'start', ...selectors, '--project', file, '--port', '0', '--json']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    await work.run(['mirage', 'stop', '--project', file]);
+    return JSON.parse(result.stdout).launch.scope.catalogueSite;
+  };
+  assert.equal(await named(...bySite('northwind')), 'northwind');
+  await link([]);
+  assert.equal(await named('--config', config), 'fabrikam');
+});
+
+// @test-kind contract: mirage dev names its browser targets by the site that maps the project, not the default site.
+test('dev names the browser targets of a linked project by the mapping site', async (t) => {
+  const { file, config } = await linkedProject(t);
+  const cfg = await loadConfig({ config });
+  assert.equal(cfg.siteName, 'fabrikam');
+  const names = devTargetNames(cfg, { project: file }, {});
+  assert.deepEqual(
+    [names.siteName, names.mirageSite, names.chosen.site],
+    ['contoso Mirage', 'contoso', 'mirage.project'],
+  );
+  const chosen = devTargetNames(cfg, { project: file, site: 'fabrikam' }, {});
+  assert.deepEqual([chosen.siteName, chosen.chosen], ['fabrikam Mirage', undefined]);
+  // A portal of a project with several portals: its setup page takes the site of the target.
+  const running = [
+    {
+      cfg: { ...cfg, catalogueSite: 'fabrikam', siteName: 'first' },
+      args: { project: file },
+      session: { id: 'first', url: 'http://127.0.0.1:1' },
+    },
+  ];
+  const { selection } = await portalSelection(cfg, { config }, running);
+  assert.deepEqual([selection.initial.siteName, selection.initial.catalogueSite], ['first Mirage', 'contoso']);
 });

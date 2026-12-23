@@ -168,7 +168,8 @@ without it.
 
 `status`, `stop` and the list of runtimes outside a selection name such a runtime by the site that maps its project, not
 by the default site its record holds (`site` in `--json`, `[site]` in text). When several sites map the file, the project
-file names it (`site: null`). The record itself is not rewritten.
+file names it (`site: null`). The record itself is not rewritten. The progress lines of such a start, its `launch.scope` in
+`--json` and `mirage dev` name the mapping site too.
 
 A `--runtime model-driven` or `--runtime dataverse-api` start for a catalogue site (`--config`/`--site`, no
 `--project`) uses that site's Mirage settings (Solution roots, data packs, port) and belongs to that site, so

@@ -2308,6 +2308,31 @@ function projectCatalogueSite(cfg, args, project) {
   return mapped.length ? { site: mapped[0], env: args.env } : null;
 }
 
+/**
+ * The catalogue site a start is about, for what names it: a --project start without --site takes its settings from the
+ * site that maps the project (projectCatalogueSite), which need not be the default site.
+ */
+function startedSite(cfg, args) {
+  const selected = cfg.catalogueSite ?? cfg.siteName;
+  if (!args.project) return selected;
+  try {
+    return projectCatalogueSite(cfg, args, { configFile: path.resolve(args.project) })?.site ?? selected;
+  } catch {
+    // Several sites map the project: the start refuses that itself, further on.
+    return selected;
+  }
+}
+
+/** How `mirage dev` names its browser target of one Mirage: the portal it serves, else the site of the start. */
+export function devTargetNames(cfg, args, session) {
+  const site = startedSite(cfg, args);
+  return {
+    siteName: `${session.id ?? site} Mirage`,
+    mirageSite: site,
+    ...(cfg.chosen && site !== cfg.siteName ? { chosen: { ...cfg.chosen, site: 'mirage.project' } } : {}),
+  };
+}
+
 /** The catalogue sites whose mirage.project is the given project file. */
 function sitesMappingProject(catalogue, projectFile) {
   return Object.entries(catalogue.sites)
@@ -3022,7 +3047,9 @@ export async function start(
 /* NOSONAR */ async function startRuntime(cfg, args, paths, startup) {
   // The preStart commands are not part of the start-up that the time limits bound.
   const started = startup.now() - (args.startup?.elapsedMs ?? 0) + (args.preStartMs ?? 0);
-  args.startup?.phase('source discovery', cfg.siteName);
+  // A portal of a project with several portals is named by its own id (catalogueSite then holds the site).
+  const label = cfg.catalogueSite ? cfg.siteName : startedSite(cfg, args);
+  args.startup?.phase('source discovery', label);
   const port = String(runtimePort(args.port, DEFAULT_PORT));
   const timeout = args['startup-timeout'] === undefined ? DEFAULT_STARTUP_TIMEOUT : Number(args['startup-timeout']);
   if (!Number.isInteger(timeout) || timeout < 1000 || timeout > 600_000)
@@ -3055,7 +3082,7 @@ export async function start(
   const { identity, solutionRoots } = await launchIdentity(cfg, { ...args, port }, projectInfo);
   const launch = { ...identity, solutionRoots };
   startup.check();
-  args.startup?.phase('existing runtime and ownership', cfg.siteName);
+  args.startup?.phase('existing runtime and ownership', label);
   // A killed runtime or dev command leaves its services running, on ports and files this start may need.
   await endLeftoverServices(paths, args.startup);
   startup.check();
@@ -3222,7 +3249,7 @@ export async function start(
         signal: AbortSignal.timeout(1000),
       }).catch(() => {});
   });
-  args.startup?.phase('process ownership', cfg.siteName);
+  args.startup?.phase('process ownership', label);
   const childIdentity =
     startup.startIdentity ?? (await startup.identityOf(child.pid, { signal: startup.signal, recorded: null }));
   startup.check();
@@ -3412,7 +3439,7 @@ export async function start(
         const session = await readySession(Math.max(1, Math.ceil(silenceEnd() - lastProgress)));
         if (session) return session;
       } else if (event.phase !== RUNTIME_ALIVE)
-        args.startup?.phase(event.phase.replaceAll('-', ' '), `${cfg.siteName}; ${event.elapsedMs}ms runtime elapsed`);
+        args.startup?.phase(event.phase.replaceAll('-', ' '), `${label}; ${event.elapsedMs}ms runtime elapsed`);
     }
     await abandon();
     startup.check();
@@ -4601,7 +4628,15 @@ export function mirageTarget(siteCfg, session) {
  * first) plus the catalogue's live targets, all switchable without a restart.
  */
 export async function portalSelection(cfg, args, running) {
-  const targets = running.map((portal) => mirageTarget(portal.cfg, portal.session));
+  const targets = running.map((portal) =>
+    // A project's portal carries the catalogue site of the start: the one that maps the project.
+    mirageTarget(
+      portal.cfg.catalogueSite
+        ? { ...portal.cfg, catalogueSite: startedSite(portal.cfg, portal.args ?? args) }
+        : portal.cfg,
+      portal.session,
+    ),
+  );
   let live = [],
     note = null;
   try {
@@ -5747,7 +5782,12 @@ function startReport(session, details) {
     action: 'start',
     ...session,
     ...(portals ? { portals: portals.map((portal) => ({ ...portal, ...stateReport(portal.stateFile, level) })) } : {}),
-    launch: { ...launch, ...stateReport(launch.stateFile, level) },
+    launch: {
+      ...launch,
+      // The owner, not the recorded default site, as status and stop name the runtime.
+      scope: ownerScope({ project: launch.project, identity: launch }, launch.scope?.configFile),
+      ...stateReport(launch.stateFile, level),
+    },
     ...sessionState(session),
     ...details,
   };
@@ -6049,10 +6089,9 @@ async function inspectSources(cfg, args) {
       catalogueEnv: cfg.envName,
       origin: session.url,
       envName: 'local',
-      siteName: `${session.id ?? cfg.siteName} Mirage`,
       caution: false,
       mirage: true,
-      mirageSite: cfg.siteName,
+      ...devTargetNames(cfg, effective, session),
       mirageSourceRoots,
       mirageSession,
     };
