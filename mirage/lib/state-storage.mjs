@@ -21,6 +21,7 @@ import { waitOutSharingHold } from './record-file-lease.mjs';
 import { applyMember, FileSections } from './state-members.mjs';
 import { textLines } from './text-lines.mjs';
 import { keepLength, keepOriginal } from './start-writes.mjs';
+import { assertSectionShapes } from './state-import.mjs';
 
 const magicOf = (format) => `{"$paqvilo":"mirage-state-journal-v${format}"}\n`;
 // v1 holds plain operations and v2 adds record references. v3 has both and the member operations of a large section
@@ -88,12 +89,28 @@ function unreadableState(file, cause) {
   return Object.assign(failure, { cause });
 }
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/** The first section of another shape than a runtime starts on, or null. A newer release may have other shapes. */
+function sectionReason(value) {
+  if (value.version > STATE_VERSION) return null;
+  if (value.personaCatalog !== undefined && !isObject(value.personaCatalog)) return 'personaCatalog must be an object';
+  try {
+    assertSectionShapes(value);
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    return error.message;
+  }
+  return null;
+}
 /** Why `value`, the parsed content of a JSON file, is no state, or null. A state may lack any section, even all of them. */
 function noStateReason(value) {
   if (Array.isArray(value)) return 'it holds a JSON list';
   if (!isObject(value)) return 'it holds no JSON object';
-  if (DATA_SECTIONS.some((section) => isObject(value[section]))) return null;
-  return Object.keys(value).every((key) => STATE_KEYS.has(key)) ? null : 'it holds JSON without a section of a state';
+  if (
+    !DATA_SECTIONS.some((section) => isObject(value[section])) &&
+    !Object.keys(value).every((key) => STATE_KEYS.has(key))
+  )
+    return 'it holds JSON without a section of a state';
+  return sectionReason(value);
 }
 /** Refuses JSON that is no state: a runtime would start on it and write its own state over the file. */
 function assertStateContent(state, file) {

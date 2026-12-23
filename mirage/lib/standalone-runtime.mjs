@@ -1229,7 +1229,6 @@ function profileDefaultLocation({ setup, project }) {
     const packStateRoutes = createPackStateRoutes({
       csrf: () => adminToken,
       json,
-      readBody: readAdminBody,
       packState,
       edit: (run) => change(() => store.transact(() => run(store.state))),
     });
@@ -1361,7 +1360,7 @@ function profileDefaultLocation({ setup, project }) {
         if (answeredByListener(req, res, url, onAdminListener)) return;
         normalizeTokenHeaders(req, url.pathname, { adminToken, pageToken: csrf, appsToken: csrf });
         if (await setup(req, res)) return;
-        if (adminApi.admit(req, res, url)) return;
+        if (await adminApi.admit(req, res, url)) return;
         // GET /_sim/events?channels=trace: the trace channel, with the frames the Power Pages host streams.
         if (standaloneEventRoute(req, res, url, store, traceChannel)) return;
         if (

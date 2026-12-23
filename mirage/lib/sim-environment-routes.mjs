@@ -209,14 +209,20 @@ export function createEnvironmentRoutes({
       return true;
     }
     if (relative === '/environment/profiles' && method === 'PUT') {
+      // A JSON object, or null, which removes the pin. Any other body is refused before the host says what it can do.
+      const read = async () => {
+        const body = await jsonBody(req);
+        if (body !== null && (typeof body !== 'object' || Array.isArray(body)))
+          throw fail('Request body must be a JSON object.');
+        return body;
+      };
       if (!environment.selectProfile) {
+        await read();
         // Why this host cannot switch: its own reason, never the profile summary.
         throw profilesUnavailable(environment.selectProfileUnsupported?.());
       }
-      await changeWithBody(
-        change,
-        () => jsonBody(req),
-        async (readBody) => json(res, 200, await environment.selectProfile(readBody())),
+      await changeWithBody(change, read, async (readBody) =>
+        json(res, 200, await environment.selectProfile(readBody())),
       );
       return true;
     }

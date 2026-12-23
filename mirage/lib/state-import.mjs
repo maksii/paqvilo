@@ -5,12 +5,21 @@ export const STATE_IMPORT_LIMIT = 256 * 1024 * 1024;
 export const STATE_COPY_ADVICE =
   'Copy a larger state with its files instead: stop this Mirage and use copyState (Mirage guide, Local state storage).';
 
-// The sections of a state as POST /_sim/api/state/import takes them. Compiling a state reads them before the store
-// validates it (data.mjs normalizeState), so a section of another shape is refused here. Every release exported `tables`,
-// so a file without them is no state and must not replace one. Any other section may be absent, or null: an earlier
-// release did not have it, and the store and the organization start it empty.
+// The sections of a state, as POST /_sim/api/state/import takes them and as a state file is read (state-storage.mjs).
+// Compiling a state reads them before the store validates it (data.mjs normalizeState), so a section of another shape is
+// refused here. Any section may be absent, or null: an earlier release did not have it, and the store and the
+// organization start it empty.
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-const OBJECT_SECTIONS = ['tables', 'mappings', 'presets', 'settings', 'simulator', 'dataverse'];
+const OBJECT_SECTIONS = [
+  'tables',
+  'mappings',
+  'presets',
+  'settings',
+  'simulator',
+  'dataverse',
+  'datasetPermissions',
+  'provenance',
+];
 const LIST_SECTIONS = ['permissions', 'plugins'];
 // What the administration and the organization read of the Dataverse section.
 const DATAVERSE_OBJECTS = [
@@ -50,13 +59,9 @@ function assertSections(owner, objects, lists, prefix = '') {
   }
 }
 
-/** Refuses (400) an imported state with a section of the wrong shape. */
-export function assertStateSections(state) {
+/** Refuses (400) a state with a section of the wrong shape. */
+export function assertSectionShapes(state) {
   assertSections(state, OBJECT_SECTIONS, LIST_SECTIONS);
-  if (state.tables == null)
-    throw new DataError(
-      'The file is no simulator state: it has no tables. Import a file that GET /_sim/api/state/export answered.',
-    );
   assertSections(state.simulator ?? {}, [], ['importDiagnostics'], 'simulator.');
   assertSections(state.dataverse ?? {}, DATAVERSE_OBJECTS, DATAVERSE_LISTS, 'dataverse.');
   for (const key of DATAVERSE_NAMES)
@@ -70,4 +75,13 @@ export function assertStateSections(state) {
   );
   for (const [name, rows] of Object.entries(state.tables ?? {})) assertTableRows(name, rows);
   for (const [name, mapping] of Object.entries(state.mappings ?? {})) assertStateMapping(name, mapping);
+}
+
+/** The shapes, and `tables`: every release exported them, so a file without them is no state and must not replace one. */
+export function assertStateSections(state) {
+  assertSectionShapes(state);
+  if (state.tables == null)
+    throw new DataError(
+      'The file is no simulator state: it has no tables. Import a file that GET /_sim/api/state/export answered.',
+    );
 }

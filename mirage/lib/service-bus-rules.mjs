@@ -164,10 +164,10 @@ export function withoutRule(rules, name) {
 function filterValue({ type, expression, fields, properties }) {
   if (type === 'sql') return described(LIST.sql, [expression, int(COMPATIBILITY_LEVEL)]);
   if (type !== 'correlation') return described(LIST[type], []);
-  const named = Object.entries(properties);
   return described(LIST.correlation, [
     ...CORRELATION.map(([, name]) => fields[name] ?? null),
-    named.length ? new Map(named.map(([name, value]) => [name, encoded(Buffer.from(value, 'base64'))])) : null,
+    // The official clients read the properties as a map and fail on null, so a filter without any has an empty one.
+    new Map(Object.entries(properties).map(([name, value]) => [name, encoded(Buffer.from(value, 'base64'))])),
   ]);
 }
 /** A rule as the described list that a list request answers. */

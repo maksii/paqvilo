@@ -279,6 +279,27 @@ test('rules of a subscription are listed, removed and added, and select and chan
   assert.equal(dead(broker, 'events/subscriptions/all').length, 1, 'a filter that cannot be evaluated dead-letters');
 });
 
+test('a correlation filter without custom properties is listed with an empty map of them', async (t) => {
+  const { management } = await nodeClient(t);
+  const call = await management('events/Subscriptions/billing');
+  const listed = async () =>
+    (await call('enumerate-rules', { skip: int(0), top: int(100) })).body.rules.map((rule) => {
+      const [filter, action, name] = rule['rule-description'].value;
+      return [name, action.descriptor, filter.value[2], filter.value[8]];
+    });
+  // The official Node.js and .NET clients fail on null in that place.
+  assert.deepEqual(await listed(), [['filter-1', 0x0000013700000005, 'billing', {}]]);
+  const added = await call('add-rule', {
+    'rule-name': 'urgent',
+    'rule-description': new Map([
+      ['correlation-filter', new Map([['to', 'urgent']])],
+      ['sql-rule-action', new Map([['expression', "SET priority = 'high'"]])],
+    ]),
+  });
+  assert.equal(added.status, 200);
+  assert.deepEqual((await listed())[1], ['urgent', 0x0000013700000006, 'urgent', {}]);
+});
+
 test('the outcomes of a receiver come before the end of its link, and never after the end of its session', async (t) => {
   const { amqp, allow, broker } = await nodeClient(t);
   await allow('orders');

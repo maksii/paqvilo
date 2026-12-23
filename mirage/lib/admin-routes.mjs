@@ -57,7 +57,9 @@ const FULL = [
 ];
 const PREFLIGHT = [flag('strict', 'Treat warnings as failures.'), 'scenario', 'requires'];
 
-/** An operation; writes need the administration token unless `token: false`, and take a JSON object when `body` is set. */
+// An operation; writes need the administration token unless `token: false`, and take a JSON object when `body` is set.
+// The gate reads the body of any other write to refuse one that is no JSON object, except with `readsBody`: its handler
+// reads it itself (an optional `returnUrl`).
 const op = (summary, options = {}) => ({ summary, ...options });
 const body = (summary, options = {}) => op(summary, { body: true, ...options });
 const created = (summary, options = {}) => body(summary, { status: 201, ...options });
@@ -205,7 +207,7 @@ const ROUTES = [
     BOTH,
     { PATCH: body('Change an application'), DELETE: removed('Remove an application') },
   ],
-  ['/dataverse/applications/{appId}/secrets', BOTH, { POST: created('Create a client secret') }],
+  ['/dataverse/applications/{appId}/secrets', BOTH, { POST: op('Create a client secret', { status: 201 }) }],
   ['/dataverse/applications/{appId}/secrets/{id}', BOTH, { DELETE: removed('Remove a client secret') }],
   ['/dataverse/applications/{appId}/certificates', BOTH, { POST: created('Register a certificate') }],
   ['/dataverse/applications/{appId}/certificates/{thumbprint}', BOTH, { DELETE: removed('Remove a certificate') }],
@@ -285,7 +287,7 @@ const ROUTES = [
   ['/session', PORTAL, { GET: op('Session of this browser', { query: ['returnUrl', 'ReturnUrl'] }) }],
   ['/session/identities', PORTAL, { GET: op('Recorded external identities') }],
   ['/session/sign-in', PORTAL, { POST: body('Sign this browser in as a contact') }],
-  ['/session/sign-out', PORTAL, { POST: op('Sign this browser out') }],
+  ['/session/sign-out', PORTAL, { POST: op('Sign this browser out', { readsBody: true }) }],
   ['/session/roles', PORTAL, { POST: body('Override the web roles of this session') }],
   ['/session/portal-ticket', PORTAL, { POST: body('Create a sign-in link for the portal address') }],
   ['/session/preview', PORTAL, { GET: op('Publishing preview state'), POST: body('Switch the publishing preview') }],

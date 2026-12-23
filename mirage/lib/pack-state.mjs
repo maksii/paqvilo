@@ -179,7 +179,7 @@ const sliceId = (value) => {
  * `edit(run)` calls `run(snapshot)` in the host's change queue, saves the snapshot and resolves to the answer of `run`.
  * `readBody(req)` is the host's reader of a JSON object: a refresh takes no member, but refuses a body that is none.
  */
-export function createPackStateRoutes({ csrf, json, edit, packState, readBody }) {
+export function createPackStateRoutes({ csrf, json, edit, packState }) {
   const refreshed = async (res, id, run) => {
     let result;
     try {
@@ -208,11 +208,9 @@ export function createPackStateRoutes({ csrf, json, edit, packState, readBody })
     const dataset = /^\/datasets\/([^/]+)\/refresh$/.exec(relative);
     if (dataset) {
       const id = sliceId(dataset[1]);
-      await readBody(req);
       return refreshed(res, id, (snapshot) => packState.refreshApplied(snapshot, id));
     }
     if (relative !== '/pack-rules/refresh') return false;
-    await readBody(req);
     return refreshed(res, undefined, (snapshot) => packState.refreshRulesOn(snapshot));
   };
 }

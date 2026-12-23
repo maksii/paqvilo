@@ -6210,7 +6210,6 @@ async function startSimulator(options) {
   const packStateRoutes = createPackStateRoutes({
     csrf: () => adminToken,
     json,
-    readBody: jsonObjectBody,
     packState,
     edit: (run) =>
       change(async () => {
@@ -8755,7 +8754,7 @@ async function startSimulator(options) {
       // The workflow runner and a record action's Dataverse messages own their host changes and store transactions.
       return workflowAction || messageAction ? submit() : change(submit);
     }
-    if (adminApi.admit(req, res, url)) return;
+    if (await adminApi.admit(req, res, url)) return;
     // This browser's classic publishing preview cookie (lib/publishing-preview.mjs).
     if (/^\/__sim\/api\/session\/preview\/?$/.test(url.pathname))
       return handlePublishingPreview(req, res, {

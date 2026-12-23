@@ -1,6 +1,7 @@
 // @test-kind contract: mirage/docs/sim-administration.md (Routes): each registered operation of both hosts refuses a wrong method, token, query name and body in one error form.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +88,76 @@ test('every operation with a body refuses one that is not a JSON object', async 
     ]) {
       const { status, body } = await call(method, route, { body: '{bad' });
       assert.deepEqual([status, body.error.code], [400, 'InvalidRequest'], `${name} ${method} ${route}`);
+    }
+});
+
+test('a write that takes no body refuses one that is not a JSON object before it acts', async (t) => {
+  for (const body of ['{bad', ' \n', '[]', '"text"', 'null', '7'])
+    await walk(
+      t,
+      ({ method, operation }) => method !== 'GET' && !operation.body && { body },
+      ({ status, body: { error } }) =>
+        status === 400 && error.code === 'InvalidRequest' ? null : `${status} ${JSON.stringify(error)}`,
+    );
+});
+
+/** A request whose body arrives in chunks, without a length. */
+const chunked = (sim, method, route, parts) =>
+  new Promise((resolve, reject) => {
+    const headers = { 'x-sim-csrf': sim.csrf, 'content-type': 'application/json', 'transfer-encoding': 'chunked' };
+    const request = http.request(`${sim.url}/_sim${route}`, { method, headers }, (response) => {
+      response.resume();
+      response.once('end', () => resolve(response.statusCode));
+    });
+    request.once('error', reject);
+    for (const part of parts) request.write(part);
+    request.end();
+  });
+
+test('a refused body leaves what a bodyless write would change, and an empty or empty-object body changes it', async (t) => {
+  for (const { name, sim, call } of await startAdminHosts(t)) {
+    const application = { appId: '77777777-7777-4777-8777-0000000000d9', displayName: 'Contoso client' };
+    assert.equal((await call('POST', '/api/dataverse/applications', { body: application })).status, 201);
+    const secrets = () =>
+      sim.store.state.dataverse.applications.find(({ appId }) => appId === application.appId).secrets.length;
+    const secretRoute = `/api/dataverse/applications/${application.appId}/secrets`;
+    const before = secrets();
+    assert.equal((await call('POST', secretRoute, { body: '[]' })).status, 400, name);
+    assert.equal(secrets(), before, name);
+    assert.equal((await call('POST', secretRoute)).status, 201, name);
+
+    const routes = ['/api/trace/clear', '/api/trace/flush'];
+    if (name === 'power-pages') routes.push('/api/audit/clear', '/api/live/disconnect', '/api/reset', '/api/reload');
+    routes.push('/api/shutdown');
+    const tooLarge = `{"a":"${'x'.repeat(8 * 1024 * 1024)}"}`;
+    for (const route of routes) {
+      assert.equal(await chunked(sim, 'POST', route, ['{not', '-json']), 400, `${name} ${route}`);
+      const large = await call('POST', route, { body: tooLarge });
+      assert.deepEqual([large.status, large.body.error.code], [413, 'PayloadTooLarge'], `${name} ${route}`);
+    }
+    // Still running, with the application: neither the shutdown nor the reset happened.
+    assert.equal((await call('GET', '/api/status')).status, 200, name);
+    assert.equal(secrets(), before + 1, name);
+    for (const route of routes) {
+      const status = route === '/api/shutdown' ? 202 : 200;
+      if (status === 200) {
+        assert.equal(await chunked(sim, 'POST', route, ['{', '}']), status, `${name} ${route}`);
+        assert.equal((await call('POST', route, { body: {} })).status, status, `${name} ${route}`);
+      }
+      const empty = await call('POST', route, { headers: { 'content-type': 'application/json' }, body: '' });
+      assert.equal(empty.status, status, `${name} ${route}`);
+    }
+  }
+});
+
+test('a sign-out keeps the body it takes, and a deployment profile body is a JSON object or null', async (t) => {
+  const [portal, standalone] = await startAdminHosts(t);
+  const out = await portal.call('POST', '/api/session/sign-out', { body: { returnUrl: '/contoso' } });
+  assert.equal(out.body.returnUrl, '/contoso', JSON.stringify(out.body));
+  for (const { name, call } of [portal, standalone])
+    for (const body of ['[]', '"text"', '7']) {
+      const { status, body: answer } = await call('PUT', '/api/environment/profiles', { body });
+      assert.deepEqual([status, answer.error.code], [400, 'InvalidRequest'], `${name} ${body}`);
     }
 });
 

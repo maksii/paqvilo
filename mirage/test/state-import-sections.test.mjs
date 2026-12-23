@@ -45,6 +45,8 @@ test('an import that is no state, or has a section of another shape, is refused 
     { settings: { permissionMode: 'permissive' }, dataverse: { applications: [] } },
     { ...state, tables: null },
     { ...state, dataverse: [] },
+    { ...state, datasetPermissions: 'oops' },
+    { ...state, provenance: 'oops' },
     { ...state, dataverse: { ...state.dataverse, applications: { client: APPLICATION } } },
     { ...state, dataverse: { ...state.dataverse, applications: [null] } },
     { ...state, dataverse: { ...state.dataverse, managedIdentities: 'client' } },

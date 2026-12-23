@@ -78,9 +78,11 @@ function checkQuery(method, operation, params) {
 }
 
 const hasBody = (req) => Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding'] != null;
+/** Whether a write brings a body that its handler never reads, so the gate reads it. */
+const unreadBody = (req, operation) => req.method !== 'GET' && !operation.body && !operation.readsBody && hasBody(req);
 
 const MAX_BODY = 8 * 1024 * 1024;
-/** The JSON object of an administration request on the standalone host, read as the Power Pages host reads it: no body is {}. */
+/** The JSON object of an administration request, read on both hosts as their handlers read one: no body is {}. */
 export async function readAdminBody(req) {
   const chunks = [];
   let size = 0;
@@ -105,12 +107,14 @@ export async function readAdminBody(req) {
  * The gate of one host: `admit(req, res, url)` reads a HEAD as its GET, answers the OpenAPI document at both of its
  * addresses (true), lets a known route with an accepted method, query and body type through (false), and throws the 404,
  * 405 (with `Allow`), 415 or 400 refusal of any other administration request. A query parameter that the registry does
- * not list for the operation is refused before the handler runs. `tokens()` lists the administration tokens a write may carry: one without them is left to the
- * handler, which refuses it (403) before anything is said about its body. Paths outside /_sim/api are not its concern.
+ * not list for the operation is refused before the handler runs. A body sent to an operation that takes none must still
+ * be a JSON object (400, or 413 over 8 MiB): the gate reads it, since its handler does not. `tokens()` lists the
+ * administration tokens a write may carry: one without them is left to the handler, which refuses it (403) before
+ * anything is said about its body. Paths outside /_sim/api are not its concern.
  */
 export function createAdminApi({ host, version, json, tokens, localAccounts = false }) {
   const routes = hostRoutes(host, { localAccounts });
-  const admit = (req, res, url) => {
+  const admit = async (req, res, url) => {
     const document = OPENAPI.test(url.pathname);
     const prefix = API.exec(url.pathname);
     if (!prefix && !document) return false;
@@ -132,6 +136,7 @@ export function createAdminApi({ host, version, json, tokens, localAccounts = fa
     if (hasBody(req) && !JSON_CONTENT.test(req.headers['content-type'] ?? ''))
       throw refuse(415, 'Send the request body as application/json.');
     checkQuery(req.method, operation, url.searchParams);
+    if (unreadBody(req, operation)) await readAdminBody(req);
     if (document) json(res, 200, openApiDocument(routes, { version, host }));
     return document;
   };

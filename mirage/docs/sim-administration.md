@@ -409,7 +409,9 @@ every GET route like the GET, without a body and without side effects: a HEAD ne
 managed identity header of `GET /_sim/api/dataverse`.
 
 Request bodies are JSON: a body whose content type is not `application/json` answers 415 `UnsupportedMediaType`, text that
-is not a JSON object answers 400 `InvalidRequest`, and a missing body reads as `{}`.
+is not a JSON object answers 400 `InvalidRequest`, and a missing body reads as `{}`. A route that takes no body, such as
+`POST /reset` or a `DELETE`, ignores a JSON object and refuses any other body in the same way, before it acts; the limit
+of such a body is 8 MiB (413 `PayloadTooLarge`).
 
 Errors are `{ "error": { "code", "message", "parameter"? } }`. Codes are PascalCase on both hosts. A refusal without a
 more specific code has the code of its status: `InvalidRequest` (400), `Forbidden` (403), `NotFound` (404),
@@ -1260,7 +1262,8 @@ preset `rules` and every open `drift` finding. `GET /_sim/api/pack-rules` return
 remove the local value) and `DELETE /_sim/api/environment/variables/<schemaName>` are served by both hosts. Writes need
 the administration token in `x-sim-csrf` (`csrf` of `/_sim/api/status`, or `simulator.csrf`). A local value is kept as
 an override, so a Solution reload keeps it. A Secret definition accepts a Key Vault secret reference only and never
-shows a value. `PUT /_sim/api/environment/profiles` selects a deployment profile on the Power Pages host. The standalone
+shows a value. `PUT /_sim/api/environment/profiles` selects a deployment profile on the Power Pages host; a body of `null`
+removes the pinned profile. The standalone
 host loads `deploymentProfiles` too (see [standalone organization](standalone-organization.md#shared-composition)): its
 `profileSelection` summarizes the active profile, or answers `{ "supported": false, "reason": "…" }` when none is
 configured. Its `PUT /environment/profiles` answers 501 `NotImplemented` with the reason as the `message`: with profiles

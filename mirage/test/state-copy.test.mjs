@@ -301,6 +301,40 @@ test('a file that is no state is neither copied, read nor started on, and nothin
   await assert.rejects(fs.stat(path.join(dir, 'copy')), { code: 'ENOENT' });
 });
 
+test('a section of another shape than a runtime starts on is refused by a copy, a read and a start alike', async (t) => {
+  const dir = await folder(t);
+  const shapes = [
+    { tables: 'oops' },
+    { tables: [] },
+    { tables: {}, mappings: 'oops' },
+    { tables: {}, simulator: 'oops' },
+    { tables: {}, dataverse: 5 },
+    { tables: {}, settings: 'oops' },
+    { tables: {}, presets: [] },
+    { tables: {}, permissions: {} },
+    { tables: {}, plugins: 'oops' },
+    { tables: {}, datasetPermissions: 'oops' },
+    { tables: {}, provenance: 5 },
+    { tables: {}, personaCatalog: null },
+    { tables: { x_item: 'oops' } },
+    { tables: {}, mappings: { x_item: 'oops' } },
+    { tables: {}, dataverse: { applications: {} } },
+  ];
+  for (const [index, state] of shapes.entries()) {
+    const text = JSON.stringify(state);
+    const file = path.join(dir, `shape-${index}.json`);
+    const target = path.join(dir, `copy-${index}`, 'state.json');
+    await fs.writeFile(file, text);
+    const refused = { code: 'StateFileInvalid', status: 400 };
+    await assert.rejects(copyState(file, target), refused, text);
+    await assert.rejects(copyLiveState(file, target), refused, text);
+    await assert.rejects(readStateFile(file), refused, text);
+    await assert.rejects(start(t, dir, file), refused, text);
+    await assert.rejects(fs.stat(target), { code: 'ENOENT' }, text);
+    assert.equal(await fs.readFile(file, 'utf8'), text);
+  }
+});
+
 test('a state that lacks sections is still one: it is copied and started on', async (t) => {
   const dir = await folder(t);
   for (const [index, state] of [{}, { version: 1 }, { simulator: {} }, { settings: {} }].entries()) {
@@ -311,6 +345,30 @@ test('a state that lacks sections is still one: it is copied and started on', as
     assert.deepEqual(await readStateFile(target), state);
   }
   await start(t, dir, path.join(dir, 'copy-0', 'state.json'));
+});
+
+test('a state whose sections are null is still one: they are absent', async (t) => {
+  const dir = await folder(t);
+  const state = Object.fromEntries(
+    [
+      'mappings',
+      'presets',
+      'settings',
+      'simulator',
+      'dataverse',
+      'datasetPermissions',
+      'provenance',
+      'permissions',
+      'plugins',
+    ].map((key) => [key, null]),
+  );
+  state.tables = {};
+  const file = path.join(dir, 'state.json'),
+    target = path.join(dir, 'copy', 'state.json');
+  await fs.writeFile(file, JSON.stringify(state));
+  await copyState(file, target);
+  assert.deepEqual(await readStateFile(target), state);
+  await start(t, dir, target);
 });
 
 test(

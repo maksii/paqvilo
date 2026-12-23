@@ -110,6 +110,9 @@ const simulator = await createSimulator({
 - **A file that is no state** is refused with `StateFileInvalid` by a start, `mirage preflight`, the `mirage data`
   commands, `readStateFile` and `copyState`, also when it is valid JSON such as a list or a `package.json`. The file
   stays unchanged. `{}` is an empty state.
+- **A section of another shape** in a JSON state file, such as `tables` as text or table rows that are not objects, is
+  refused in the same way, with the shapes that `POST /_sim/api/state/import` checks. A section may be absent or `null`
+  (`personaCatalog` only absent).
 - **Writers** are serialized by an exclusive sibling lock. Before writing, the store compares the file identity, byte
   length and nanosecond modification time with what it loaded (plus the change time on POSIX; Windows excludes it
   because NTFS can update it on a plain read). Any difference is a `StateConflict`, even for an equal-size edit. Two
