@@ -622,8 +622,14 @@ text column in Liquid `fetchxml`, the portal Web API, the Dataverse Web API and 
 In a `$filter` of the Dataverse and the portal Web API, what `startswith`, `endswith` or `contains` is compared with is
 ignored, as recorded: `startswith(name,'A') eq false` answers the rows that do start with `A`. Write
 `not startswith(name,'A')` for the others; it includes the rows without a value. Mirage reads the `$filter` of List rows
-in a cloud flow, of server logic and of the `activitypointer` view in the same way, and so the filter rows of a flow
-trigger, which are not recorded.
+in a cloud flow, of server logic and of the `activitypointer` view in the same way.
+
+The filter rows of a Dataverse flow trigger follow other rules, recorded on 2026-12-23 for new rows and text columns:
+
+- `eq false` and `ne true` count: `startswith(x_name,'A') eq false` starts the flow for the rows that do not start with `A`,
+  as `not startswith(x_name,'A')` does.
+- Letter case matters, also for `eq`: `x_name eq 'ALPHA'` does not take `Alpha`.
+- A row without the value meets neither a text function nor its negation. `x_name eq null` and `x_name ne 'Alpha'` take it.
 
 A FetchXML query that is not well-formed XML fails in every lane. Examples are a `<` in an attribute value (write `&lt;`), a
 quote that ends the value early, and an `&` that starts no entity:

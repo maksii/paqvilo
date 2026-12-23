@@ -11,6 +11,7 @@ import {
 import { flowRunsOf } from './flow-runs.mjs';
 import { dataverseConnectorRow } from './connector-runtime.mjs';
 import { compileODataPredicate, parseODataExpression } from './odata-query.mjs';
+import { CASE_SENSITIVE } from './dataverse-values.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { committedJobs, detached, jobOrigin, jobParent, liveJob, stageCommittedJobs } from './committed-work.mjs';
 import { systemIds, storeScheduler } from './runtime-clock.mjs';
@@ -308,13 +309,24 @@ function triggerSelectColumnsMatch(trigger, event, store) {
   });
   return scalar.some((name) => event.submittedAttributes.includes(name));
 }
+// Filter rows are no $filter (recorded 2026-12-23): `startswith(...) eq false` counts, letter case matters, and a row without the
+// value meets neither a text function nor its negation, while `ne` a text takes it.
 function triggerFilterMatches(trigger, event, store, profile, mapping) {
   if (event.operation === 'delete')
     throw new Error(
       'Delete trigger filters require native payload/filter evidence; this combination is not yet implemented.',
     );
-  const ctx = store.queryContext({ admin: true, id: profile.userId }, { dialect: 'dataverse' });
-  return compileODataPredicate(parseODataExpression(trigger.filter, { dialect: 'dataverse' }), mapping, ctx)(event.row);
+  const query = store.queryContext(
+      { admin: true, id: profile.userId },
+      { dialect: 'dataverse', odataNullEquality: true },
+    ),
+    ctx = {
+      ...query,
+      negatedTextMatchesNull: false,
+      settings: { ...query.settings, collation: CASE_SENSITIVE },
+    },
+    filter = parseODataExpression(trigger.filter, { dialect: 'dataverse', textFunctionsCompare: true });
+  return compileODataPredicate(filter, mapping, ctx)(event.row);
 }
 function registeredFlowItem(items, key) {
   const item = flowItems(items).find((candidate) => candidate.key === key);

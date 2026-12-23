@@ -85,9 +85,11 @@ export function conditionGuid(value) {
 }
 
 const DIACRITICS = /[̀-ͯ]/g;
-/** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation. */
+/** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation; CASE_SENSITIVE folds nothing. */
+export const CASE_SENSITIVE = 'CS_AS';
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
+  if (collation === CASE_SENSITIVE) return text;
   if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
   // The collation expands the sharp s, so 'straße' equals 'strasse' (live cov2-cross collation-sharp-s).
   return text.toLowerCase().replaceAll('ß', 'ss');

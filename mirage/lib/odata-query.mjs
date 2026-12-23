@@ -163,12 +163,22 @@ export function checkOperandTypes(node, columnDefinition) {
   visit(node);
 }
 
+// A text function compared with true or false, or null for any other comparison. The service ignores what the function is
+// compared with, `eq false` and `ne true` included (recorded for the Dataverse and the portal Web API). In the filter rows of a
+// flow trigger (counts) the comparison holds, on either side.
+function textFunctionCondition(op, left, right, counts) {
+  if (!counts) return left.type === 'string' && right.kind === 'boolean' ? left : null;
+  const [call, literal] = left.type === 'string' ? [left, right] : [right, left];
+  if (call.type !== 'string' || literal.kind !== 'boolean' || !['eq', 'ne'].includes(op)) return null;
+  return literal.value === (op === 'eq') ? call : { type: 'not', operand: call };
+}
 /**
  * Parse an OData expression into an AST.
  * strictEdm (Dataverse Web API records only; default off, so portal and flow readers are unchanged): the
  * simulator's extended functions answer 501 "isn't supported", and comparisons between operand types that can
  * never match fail statically (0x80060888) before any row is read. columnDefinition(name) gives column metadata.
  * extendedFunctionsNotImplemented: the extended functions answer that 501 without strictEdm's operand typing (portal).
+ * textFunctionsCompare: a text function compared with true or false is that comparison (the filter rows of a flow trigger).
  */
 export function parseODataExpression(
   source,
@@ -181,6 +191,7 @@ export function parseODataExpression(
     columnDefinition = () => null,
     nativeSyntax = false,
     boundTree = false,
+    textFunctionsCompare = false,
   } = {},
 ) {
   if (nativeSyntax) {
@@ -425,10 +436,8 @@ export function parseODataExpression(
       take();
       conditions++;
       const right = unary();
-      // The service ignores what a text function is compared with, `eq false` and `ne true` included (recorded for the
-      // Dataverse and the portal Web API).
-      if (dialect === 'dataverse' && left.type === 'string' && right.kind === 'boolean') return left;
-      return { type: 'compare', op, left, right };
+      const asked = dialect === 'dataverse' ? textFunctionCondition(op, left, right, textFunctionsCompare) : null;
+      return asked ?? { type: 'compare', op, left, right };
     }
     if (op === 'in') {
       if (dialect !== 'extended')

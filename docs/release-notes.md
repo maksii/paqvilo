@@ -378,8 +378,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the portal Web API; a `distinct` query and an order inside a `link-entity` add none. Correct tests that compare whole
   rows.
 - `startswith`, `endswith` and `contains` in a portal Web API `$filter` ignore `eq false` and `ne true`. Write
-  `not startswith(...)`, and add `<column> ne null` where empty rows must stay out. Check `$filter` in cloud flows,
-  trigger filter rows and server logic too.
+  `not startswith(...)`, and add `<column> ne null` where empty rows must stay out. Check `$filter` in cloud flows and
+  server logic too.
+- The filter rows of a Dataverse flow trigger compare text with letter case, and a row without a value meets neither
+  `startswith(...)` nor `not startswith(...)`. Correct the case of the texts, and add `or <column> eq null` where empty
+  rows must start the flow.
 - A lookup or owner given as a bare ID is refused and nothing is written. Write `<navigation>@odata.bind` and list that
   name in `Webapi/<table>/fields`, exactly as the page sends it, for example `x_Region`. The portal compares these names
   case-sensitively. A listed lookup name answers 400 `9004010D`, an unlisted one 403 `90040101`, and `ownerid` 400
