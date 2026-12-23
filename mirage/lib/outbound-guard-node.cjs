@@ -244,20 +244,45 @@ threads.Worker = class Worker extends threads.Worker {
 
 const GUARDED = /^(?:node|nodejs|npm|npx|pnpm|yarn|dotnet)(?:\.(?:exe|cmd))?$/i;
 const programName = (file) => String(file).split(/[\\/]/).at(-1);
-/** The first word of a shell command: the rest can hold secrets. */
-const shellProgram = (command) => /^\s*"?([\w./\\:@+-]+)"?(?=\s|$)/.exec(command)?.[1] ?? 'a shell command';
-function reportProgram(file, command) {
-  const program = programName(command === undefined ? file : shellProgram(command));
-  // A shell can start further programs in the same command.
-  if (GUARDED.test(program) && !/[|&;<>`$()\n]/.test(command ?? '')) return;
-  report(`it started ${program}. Only Node.js and .NET programs are guarded`);
+/**
+ * The program a shell command starts first, and the rest of the command: one word, or a quoted path from a root, whose
+ * folders can have spaces. Null for any other text, which can hold a secret.
+ */
+function shellProgram(command) {
+  const [text, quoted, word] = /^\s*(?:"([^"]*)"|([^\s"]\S*))(?=\s|$)/.exec(command) ?? [];
+  const file = quoted ?? word ?? '';
+  const name = programName(file);
+  if (!name || name.includes(' ') || !/^[\p{L}\p{N}\w ./\\:@+()~-]+$/u.test(file)) return null;
+  const isRooted = quoted && /^(?:[a-z]:|\.{0,2})[\\/]/i.test(quoted);
+  return isRooted || !/[ ()]/.test(file) ? { name, rest: command.slice(text.length) } : null;
 }
-/** The command of `sh -c command` or `cmd /d /s /c "command"`, as Node builds it for the option `shell`. */
-const shellCommand = (args) => {
-  const at = (args ?? []).findIndex((value) => /^(?:-c|\/c)$/i.test(value));
-  return at < 0 ? undefined : String(args[at + 1] ?? '').replace(/^"/, '');
-};
 const isShell = (file) => /^(?:(?:ba|da|z|k)?sh|cmd|powershell|pwsh)(?:\.exe)?$/i.test(programName(file));
+const isPowerShell = (file) => /^(?:powershell|pwsh)(?:\.exe)?$/i.test(programName(file));
+function reportProgram(file, command, shell = file) {
+  let program = programName(file);
+  if (command !== undefined) {
+    // In PowerShell a quoted first word is a value, not a program.
+    const found = isPowerShell(shell) && /^\s*"/.test(command) ? null : shellProgram(command);
+    // A shell can start further programs in the same command.
+    const alone = found && !/[|&;<>`$()\n]/.test(found.rest);
+    program = found?.name;
+    if (!found || (GUARDED.test(program) && !alone)) program = 'a shell command';
+  }
+  if (!GUARDED.test(program)) report(`it started ${program}. Only Node.js and .NET programs are guarded`);
+}
+/** The command of `sh -c command` or `cmd /d /s /c "command"`; with /s, cmd takes the outer quotes away as a pair. */
+function shellCommand(given) {
+  const args = (given ?? []).map(String);
+  const at = args.findIndex((value) => /^(?:-c|\/c)$/i.test(value));
+  if (at < 0) return undefined;
+  const before = args.slice(0, at);
+  if (args[at].startsWith('/')) {
+    const command = args.slice(at + 1).join(' ');
+    return before.some((value) => /^\/s$/i.test(value)) ? command.replace(/^"([\s\S]*)"$/, '$1') : command;
+  }
+  // After the name of a script, -c is an argument of the script.
+  return before.every((value) => value.startsWith('-')) ? (args[at + 1] ?? '') : undefined;
+}
 
 // spawn, exec, execFile and fork start their process here.
 replaceFunction(
@@ -288,7 +313,8 @@ for (const name of ['spawnSync', 'execFileSync', 'execSync'])
         const args = rest.find(Array.isArray);
         const command = isShell(file) ? shellCommand(args) : undefined;
         const hasShell = name === 'execSync' || given?.shell;
-        if (typeof file === 'string') reportProgram(file, hasShell ? [file, ...(args ?? [])].join(' ') : command);
+        if (typeof file === 'string')
+          reportProgram(file, hasShell ? [file, ...(args ?? [])].join(' ') : command, hasShell ? given?.shell : file);
         const options = { ...given, env: guardedEnvironment(given?.env ?? process.env) };
         return name === 'execSync' ? original(file, options) : original(file, args ?? [], options);
       },

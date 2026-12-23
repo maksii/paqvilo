@@ -96,7 +96,7 @@ export function watchOpenedWindows(context, observerOptions) {
     async close() {
       const closed = new Set(present);
       for (;;) {
-        const open = context.pages().filter((page) => !closed.has(page));
+        const open = context.pages().filter((page) => !closed.has(page) && !watched.ofBrowser(page));
         if (!open.length) break;
         await Promise.all(open.map((page) => page.close().catch(() => {})));
         for (const page of open) closed.add(page);

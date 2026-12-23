@@ -576,7 +576,8 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
   in `openedPages` (and `openedPageErrors`). A window sent to another host is listed with its refused documents and
   does not fail the flow.
 - A link that the browser saves as a file is no failed request, in the page or in a new window: the page lists it in
-  `downloads`. `observeContext` does the same.
+  `downloads`. `observeContext` does the same. The list of downloads that Microsoft Edge then opens by itself is
+  not reported.
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
 - `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each
@@ -703,9 +704,11 @@ without it the output goes to the terminal. The program gets no standard input. 
 ends the stage early: the call then rejects with the reason of the signal, after the processes have ended.
 Ctrl+C on the runner ends the stage too. On macOS and Linux the processes first get `SIGTERM` and, after
 `graceMs` (default 5000 ms), `SIGKILL`; Windows ends them at once. A runner that is killed takes the program
-and its process group with it, within about three seconds. The call rejects when the program cannot
-start or a process cannot be ended. A process that a program leaves running after it ended by itself within
-the limit is not touched.
+and its process group with it, within about three seconds. The exception is a runner whose output goes to a
+Windows terminal and that another program kills, for example the Task Manager: Windows then ends the program,
+but processes that the program started can stay. The call rejects when the program cannot start or a process
+cannot be ended. A process that a program leaves running after it ended by itself within the limit is not
+touched.
 
 ### Sweeping every page from a program
 

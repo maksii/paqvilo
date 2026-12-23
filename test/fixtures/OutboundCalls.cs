@@ -51,6 +51,8 @@ static class Program {
  // Calls below HttpClient, to the host and port of an address.
  static readonly Dictionary<string, Action<Uri>> Sockets = new Dictionary<string, Action<Uri>> {
   ["lookup"] = uri => Dns.GetHostAddresses(uri.Host),
+  // Not awaited: the refusal must come before the lookup starts.
+  ["lookupasync"] = uri => { Dns.GetHostAddressesAsync(uri.Host); },
   ["tcp"] = uri => { using (new TcpClient(uri.Host, uri.Port)) { } },
   ["tcpasync"] = uri => { using (var client = new TcpClient()) client.ConnectAsync(uri.Host, uri.Port).GetAwaiter().GetResult(); },
   ["address"] = uri => { using (var client = new TcpClient()) client.Connect(IPAddress.Parse(uri.Host), uri.Port); },

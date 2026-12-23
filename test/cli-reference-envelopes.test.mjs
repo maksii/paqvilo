@@ -45,6 +45,8 @@ test('reference-parity prints a passed and a failed comparison with the envelope
     sourceDir: portal.file('portal'),
     port: 0,
     stateFile: portal.file('state.json'),
+    // A reload during the comparison is a changed state.
+    watch: false,
   });
   ownedClose(t, app);
   for (const [expectedStatus, status] of [

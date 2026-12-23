@@ -59,7 +59,7 @@ function watchWindowsSources(roots, options, watchFolder) {
         pending.delete(file);
         let eventName;
         if (!info) eventName = 'unlink';
-        else if (notification.event === 'rename') eventName = 'add';
+        else if (notification.event === 'rename') eventName = info.isDirectory() ? 'addDir' : 'add';
         else eventName = 'change';
         events.emit('all', eventName, file);
       } catch (error) {
@@ -81,8 +81,11 @@ function watchWindowsSources(roots, options, watchFolder) {
     // its rename/add/remove notification is a source change; the child event
     // carries the actual file and its output/DATA exclusion rules.
     if (event === 'change' && info?.isDirectory()) return;
-    clearTimeout(pending.get(file)?.timer);
-    const notification = { info, event };
+    const earlier = pending.get(file);
+    clearTimeout(earlier?.timer);
+    // Windows reports a new file twice, as renamed and as changed by its first write, in any order after the look above.
+    // It stays a new file: a reader that looks at changed files only has to look for it.
+    const notification = { info, event: earlier?.event === 'rename' ? earlier.event : event };
     pending.set(file, notification);
     settle(file, notification);
   };
@@ -112,6 +115,18 @@ function watchWindowsSources(roots, options, watchFolder) {
         if (!closed) events.emit(event, ...args);
       });
   };
+  // One look that has not begun covers every notice before it.
+  let lookAhead = false;
+  const findReplaced = () => {
+    if (lookAhead) return;
+    lookAhead = true;
+    recovery = recovery
+      .then(() => {
+        lookAhead = false;
+        return reconcile();
+      })
+      .catch(() => useFallback());
+  };
   const reconcile = async (initial = false) => {
     const replaced = [];
     for (const monitor of monitors.values()) {
@@ -126,9 +141,11 @@ function watchWindowsSources(roots, options, watchFolder) {
       if (info) {
         const handle = watchFolder(monitor.path, { recursive: monitor.recursive }, (event, name) => {
           if (closed || fallback) return;
-          // Without a name the buffer of the notifications overflowed: which files changed is unknown.
+          // Without a name the buffer of the notifications overflowed: which files changed is unknown. In a folder above
+          // the sources (a busy temp folder) that says nothing about them, only that they can have been replaced.
           if (!name) {
-            events.emit('lost');
+            if (monitor.recursive) events.emit('lost');
+            else findReplaced();
             return;
           }
           const file = path.resolve(monitor.path, String(name));
@@ -136,9 +153,7 @@ function watchWindowsSources(roots, options, watchFolder) {
             void changed(event, file).catch((error) => {
               if (!closed) events.emit('error', error);
             });
-          if (event === 'rename' && monitor.children.has(file.toLowerCase())) {
-            recovery = recovery.then(() => reconcile()).catch(() => useFallback());
-          }
+          if (event === 'rename' && monitor.children.has(file.toLowerCase())) findReplaced();
         });
         handle.on('error', () => useFallback());
         monitor.handle = handle;

@@ -271,6 +271,7 @@ test('Lense refreshes for a saved source whose event was lost', async (t) => {
   const fixture = createFixture();
   ownedFixture(t).remove(() => fixture.cleanup());
   fixture.write('web-files/late.js', 'one');
+  passFileTimes(fixture.dir);
   const session = Object.assign(new EventEmitter(), {
     cfg: { sourceDir: fixture.dir, site: {} },
     rewriter: { unsupported: [] },

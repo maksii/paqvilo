@@ -86,7 +86,11 @@ function treeOf(root, table) {
   const tree = table.filter(({ pid }) => pid === root);
   for (const parent of tree)
     tree.push(...table.filter(({ ppid, started }) => ppid === parent.pid && started >= parent.started));
-  return tree.filter(({ name }) => name !== 'conhost.exe');
+  const running = tree.filter(({ name }) => name !== 'conhost.exe');
+  const related = table.filter((row) => tree.some(({ pid }) => pid === row.pid || pid === row.ppid));
+  const listed = related.map(({ name, pid, ppid, started }) => `${name} ${pid}, started by ${ppid} at ${started}`);
+  assert.ok(running.length >= 4, `cmd.exe, npm, the shell of the script and the server: ${listed.join('; ')}`);
+  return running;
 }
 
 /** The processes of a tree that still run; a PID that names a later process does not count. */
@@ -117,7 +121,6 @@ async function released(port) {
 }
 
 async function assertEnded({ tree, server, port }) {
-  assert.ok(tree.length >= 4, 'cmd.exe, npm, the shell of the script and the server');
   assert.ok(
     tree.some(({ pid }) => pid === server),
     'the process that answers on the port is part of the tree',

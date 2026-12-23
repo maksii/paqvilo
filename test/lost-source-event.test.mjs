@@ -74,9 +74,8 @@ for (const [host, options] of Object.entries(HOSTS)) {
     );
 }
 
-test('the Windows watcher compares the sources after an event without a name and after an error', async (t) => {
-  const { root, write } = await workspace(t, { 'portal/a.yml': 'one', 'portal/b.yml': 'one' });
-  const portal = path.join(root, 'portal');
+/** The Windows watcher of `portal` with native watches that report only what a test tells their listener. */
+function windowsWatcher(t, portal) {
   silentWatchers(t);
   const handles = [];
   const watchFolder = (folder, _options, listener) => {
@@ -86,18 +85,84 @@ test('the Windows watcher compares the sources after an event without a name and
   };
   const watcher = watchSources([portal], { ignoreInitial: true }, { platform: 'win32', watchFolder });
   t.after(() => watcher.close());
+  // The last one: a replaced folder is watched again.
+  return { watcher, handle: (folder = portal) => handles.findLast((item) => item.folder === folder) };
+}
+
+test('the Windows watcher compares the sources after an event without a name and after an error', async (t) => {
+  const { root, write } = await workspace(t, { 'portal/a.yml': 'one', 'portal/b.yml': 'one' });
+  const portal = path.join(root, 'portal');
+  const { watcher, handle } = windowsWatcher(t, portal);
   await once(watcher, 'ready');
   await watcher.check();
   const next = async (notice) => {
     const announced = once(watcher, 'all');
-    notice(handles.find((handle) => handle.folder === portal));
+    notice(handle());
     return (await announced).slice(0, 2);
   };
   await write('portal/a.yml', 'changed');
-  assert.deepEqual(await next((handle) => handle.listener('change', null)), ['change', path.join(portal, 'a.yml')]);
+  assert.deepEqual(await next(({ listener }) => listener('change', null)), ['change', path.join(portal, 'a.yml')]);
   await write('portal/b.yml', 'changed');
   const failure = Object.assign(new Error('Invented failure.'), { code: 'EPERM' });
-  assert.deepEqual(await next((handle) => handle.emit('error', failure)), ['change', path.join(portal, 'b.yml')]);
+  assert.deepEqual(await next((watch) => watch.emit('error', failure)), ['change', path.join(portal, 'b.yml')]);
+});
+
+test('an event without a name in a folder above the sources only tells the Windows watcher to look whether they were replaced', async (t) => {
+  const { root } = await workspace(t, { 'portal/a.yml': 'one' });
+  const portal = path.join(root, 'portal');
+  const { watcher, handle } = windowsWatcher(t, portal);
+  await once(watcher, 'ready');
+  await watcher.check();
+  let losses = 0;
+  watcher.on('lost', () => losses++);
+  const first = handle();
+  // The buffer of a busy folder, such as the temp folder, overflows again and again.
+  for (let notice = 0; notice < 3; notice++) handle(root).listener('rename', null);
+  assert.equal(losses, 0, 'the sources have lost nothing');
+  await fs.rename(portal, path.join(root, 'earlier'));
+  await fs.mkdir(portal);
+  const announced = once(watcher, 'all');
+  handle(root).listener('rename', null);
+  assert.deepEqual((await announced).slice(0, 2), ['addDir', portal]);
+  assert.notEqual(handle(), first, 'the new folder is watched');
+  handle().listener('change', null);
+  assert.equal(losses, 1, 'in the sources themselves it is a loss');
+});
+
+test('the Windows watcher announces a new file or folder as added, whichever of its notices comes last', async (t) => {
+  const { root, write } = await workspace(t, { 'portal/a.yml': 'one' });
+  const portal = path.join(root, 'portal');
+  const { watcher, handle } = windowsWatcher(t, portal);
+  await once(watcher, 'ready');
+  await watcher.check();
+  const announced = async (name, ...notices) => {
+    const all = once(watcher, 'all');
+    await write(`portal/${name}`, 'new content');
+    for (const notice of notices) handle().listener(notice, name);
+    return (await all).slice(0, 2);
+  };
+  // As Windows does it: the name of the new file, then its first write.
+  assert.deepEqual(await announced('b.yml', 'rename', 'change'), ['add', path.join(portal, 'b.yml')]);
+  assert.deepEqual(await announced('c.yml', 'change', 'rename'), ['add', path.join(portal, 'c.yml')]);
+  assert.deepEqual(await announced('a.yml', 'change', 'change'), ['change', path.join(portal, 'a.yml')]);
+  // Still being written when its notices have been taken: the look after the first delay finds a longer file.
+  const growing = path.join(portal, 'd.yml');
+  const { stat } = fs;
+  let looks = 0;
+  t.mock.method(fs, 'stat', async (file, ...rest) => {
+    if (file === growing && ++looks === 3) await fs.appendFile(growing, ' and more');
+    return stat(file, ...rest);
+  });
+  const events = [];
+  watcher.on('all', (event, file) => events.push([event, file]));
+  assert.deepEqual(await announced('d.yml', 'rename', 'change'), ['add', growing]);
+  assert.equal(looks, 4, 'one look for each notice, one that finds the longer file and one that finds it unchanged');
+  assert.deepEqual(events, [['add', growing]]);
+  // A new folder is told apart: one that Mirage makes for its own output changes no source.
+  const folder = once(watcher, 'all');
+  await fs.mkdir(path.join(portal, 'mirage'));
+  handle().listener('rename', 'mirage');
+  assert.deepEqual((await folder).slice(0, 2), ['addDir', path.join(portal, 'mirage')]);
 });
 
 test('a saved pack file whose event was lost is reported', guarded, async (t) => {

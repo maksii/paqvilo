@@ -461,7 +461,8 @@ What happens to each kind of call:
   of the service. It appears once per process or service. It names the code or program, not the address, which the guard
   cannot see. .NET reports the start of any program once, also of one that is guarded.
 - .NET wraps the refusal of a socket or a lookup in an `EventSourceException`. The inner exception and the standard error
-  name the host. On Windows, .NET can send an asynchronous lookup before it is refused; the connection is not made.
+  name the host. An asynchronous connection that is refused by its IP address can end in a `SocketException` without a
+  reason; then only the standard error names the address.
 - A .NET program that switches off `System.Diagnostics.Tracing.EventSource.IsSupported` has only its HTTP clients guarded.
   Then a handler with `ActivityHeadersPropagator = null` gets a refused connection to `127.0.0.1:1`, or is not guarded with
   `UseProxy = false`. The guard reports such a program.

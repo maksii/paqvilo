@@ -48,6 +48,14 @@ export function pageAddress(page, { resources }) {
 }
 
 /**
+ * Whether the browser opened the page for itself, as Microsoft Edge does with its list of downloads when a file is saved.
+ * Such a page asks for no document of a host. It has no address at first.
+ */
+const isBrowserPage = ({ page, observer }) =>
+  /^(?:(?:chrome|edge):\/\/.*)?$/.test(page.url()) &&
+  !observer.observation.resources.some(({ type }) => type === 'document');
+
+/**
  * Watches `context` until stop(). `observe(page)` creates the page observer (page-observer.mjs) of a page; the pages in
  * `ignored` get none, and none opens while `admits()` is false. `text` redacts the message of a page that could not be
  * observed. The URL of every download of the context is added to `downloads`: the browser reports the download of a new
@@ -65,6 +73,7 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
   let stopped = false;
   const expected = () => early.filter(({ request }) => !empty.has(request));
 
+  const ofBrowser = (page) => entries.has(page) && isBrowserPage(entries.get(page));
   const attach = (page) => {
     if (stopped || !admits() || skipped.has(page) || entries.has(page)) return;
     const observer = observe(page);
@@ -76,7 +85,7 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
       .attach()
       // A window that closed at once is still judged by the events it sent; without its browser evidence nothing is excused.
       .catch((error) => {
-        if (!page.isClosed()) errors.push(text(error.message));
+        if (!page.isClosed() && !ofBrowser(page)) errors.push(text(error.message));
       })
       .finally(() => attaching.delete(attached));
     attaching.add(attached);
@@ -99,7 +108,7 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
   on('page', attach);
   for (const page of context.pages()) attach(page);
 
-  const all = () => [...entries.values()];
+  const all = () => [...entries.values()].filter((entry) => !isBrowserPage(entry));
   const attached = async () => {
     while (attaching.size) await Promise.all(attaching);
   };
@@ -109,8 +118,8 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
   /** Removes what the observers added to their pages, and names in `left` the pages that did not answer in time. */
   const detachAll = (left) =>
     Promise.allSettled(
-      all().map(async ({ page, observer }) => {
-        if ((await observer.detach(DETACH_MS)) === false && !page.isClosed())
+      [...entries.values()].map(async ({ page, observer }) => {
+        if ((await observer.detach(DETACH_MS)) === false && !page.isClosed() && !ofBrowser(page))
           report(
             left,
             `The page ${pageAddress(page, observer.observation)} did not answer when its observation ended.`,
@@ -118,7 +127,10 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
       }),
     );
   return {
+    /** The observed pages without those of the browser itself. */
     all,
+    /** Whether `page` belongs to the browser itself. Closing one that is still loading may never end. */
+    ofBrowser,
     /** The pages that can still answer: neither closed nor crashed. */
     open: () => all().filter(({ page, observer }) => !page.isClosed() && !observer.crashed()),
     /** Resolves once every page reported so far is fully observed. */

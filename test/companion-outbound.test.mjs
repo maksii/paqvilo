@@ -278,6 +278,25 @@ if (local) {
   tool('contoso-tool', ['--key', 'invented-secret']);
   await viaEvent(child.spawn('contoso-other', { env: {} }));
   await promisify(child.exec)('contoso-shell --key invented-secret', { env: {} }).catch(() => {});
+  const quoted = (file) => '"' + file + '" --key invented-secret';
+  try { child.execSync(quoted('/contoso folder/contoso-quoted'), { stdio: 'ignore' }); } catch {}
+  const inShell = (command, options) => {
+    const running = promisify(child.exec)(command, { env: {}, ...options });
+    running.child.stdin.end();
+    return running.catch(() => {});
+  };
+  // Node itself is guarded, whatever its folder and however it is quoted.
+  for (const command of [process.execPath, process.execPath + '" "--version', '/contoso (old)/node'])
+    await inShell('"' + command + '"');
+  await inShell('node');
+  await inShell(quoted('/contoso folder/contoso-async'));
+  // No other text of a command is a name.
+  for (const text of ['contoso-tool --key invented-secret', '--key invented-secret', 'invented-secret phrase'])
+    await inShell('"' + text + '"');
+  await inShell('"invented-secret" | contoso-tool', { shell: 'powershell.exe' });
+  await inShell('node --version & contoso-tool');
+  tool('cmd', ['/c', 'node', '--version', '&', 'contoso-tool']);
+  tool('bash', ['contoso.sh', '-c', 'node']);
   try { process.dlopen({ exports: {} }, local + 'contoso.node'); } catch {}
   process.binding('tcp_wrap');
 }
@@ -317,6 +336,10 @@ test('lookups, datagrams and children of Node services are guarded, and what can
     started('contoso-tool'),
     started('contoso-other'),
     started('contoso-shell'),
+    started('contoso-quoted'),
+    started('contoso-async'),
+    started('a shell command'),
+    started('bash'),
     'it loaded the native code contoso.node, whose connections are not checked',
     'it uses the internal binding tcp_wrap of Node.js, which is not checked',
   ]);
@@ -541,6 +564,7 @@ test('.NET sockets are refused by name and other ways out are reported', { skip:
     ['ownproxy', 'http://example.invalid/plain'],
     ['ownproxy', RELAY + 'a'],
     ['lookup', EXTERNAL],
+    ['lookupasync', EXTERNAL],
     ['tcp', EXTERNAL],
     ['tcpasync', EXTERNAL],
     ['address', 'http://192.0.2.1:81'],
@@ -562,7 +586,7 @@ test('.NET sockets are refused by name and other ways out are reported', { skip:
       network(dotnetRefusal('ownproxy', 'https://example.invalid/private')),
       network(dotnetRefusal('ownproxy', 'http://example.invalid/plain')),
       network(dotnetRefusal('ownproxy', 'https://relay.contoso.invalid/a')),
-      ...['lookup', 'tcp', 'tcpasync'].map((kind) => connectionRefusal(kind, 'example.invalid')),
+      ...['lookup', 'lookupasync', 'tcp', 'tcpasync'].map((kind) => connectionRefusal(kind, 'example.invalid')),
       connectionRefusal('address', '192.0.2.1:81'),
       connectionRefusal('udpname', 'example.invalid'),
       connectionRefusal('udpconnect', '192.0.2.1:53'),
@@ -592,7 +616,10 @@ test('.NET sockets are refused by name and other ways out are reported', { skip:
     ['datagram', 'http://127.0.0.1:9'],
     ['wait', 'http://datagrams'],
   ]);
-  assert.deepEqual(fs.readFileSync(counted.file, 'utf8').trim().split('\n'), [native, 'a library ' + datagrams]);
+  // On Unix the gathered write has already used the function that sends datagrams, so only the counter shows them. Windows
+  // has a function of its own for datagrams, whose first call names the program.
+  const sender = process.platform === 'win32' ? 'Calls ' : 'a library ';
+  assert.deepEqual(fs.readFileSync(counted.file, 'utf8').trim().split('\n'), [native, sender + datagrams]);
 
   const silent = await run([['client', EXTERNAL]], { 'System.Diagnostics.Tracing.EventSource.IsSupported': false });
   assert.deepEqual(silent.lines, [dotnetRefusal('client', 'https://example.invalid/private')]);

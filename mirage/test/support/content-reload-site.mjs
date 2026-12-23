@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, assertTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
+import { passFileTimes } from './file-times.mjs';
 
 const id = (kind, number) => `${kind}000${number}-1111-4111-8111-111111111111`;
 export const ID = {
@@ -75,6 +76,7 @@ export async function writeSite(t, extra = {}) {
   for (const [name, text] of Object.entries({ ...SITE, ...extra })) await write(name, text);
   // `tasks` are added to the state the start composed: an `initial` state would replace the exported permissions.
   const start = async (name, { tasks = [], ...options } = {}) => {
+    passFileTimes(dir);
     const app = await createSimulator({
       sourceDir: path.join(dir, 'portal'),
       solutionRoots: [path.join(dir, 'solution')],
