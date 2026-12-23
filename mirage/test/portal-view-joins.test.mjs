@@ -170,6 +170,24 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     assert.deepEqual([count, page], ['1', '2']);
   });
 
+  test(`a list answers its first page under the number of a page past the end (${pipeline})`, async (t) => {
+    const { list } = await joinedViewSite(t, { views: { x_case: joinedViews.x_case }, observed });
+    const { rows, body, sent } = await list('x_case', { page: 4, pageSize: 1, search: 'F2' });
+    assert.deepEqual([rows, body.ItemCount, body.PageCount, body.PageNumber], [['F2/X3'], 1, 1, 4]);
+    assert.equal(body.MoreRecords, false);
+    assert.equal(rootOf(sent).attrs.page, '1');
+    // A search without a hit has no first page either.
+    const none = await list('x_case', { page: 4, search: 'nothing' });
+    assert.deepEqual([none.rows, none.body.ItemCount, none.body.PageNumber], [[], 0, 4]);
+  });
+
+  test(`a record names the columns of the listed table first and those of the join last (${pipeline})`, async (t) => {
+    const { list } = await joinedViewSite(t, { views: { x_case: joinedViews.x_case }, observed });
+    const names = (await list('x_case')).body.Records[0].Attributes.map(({ Name: name }) => name);
+    assert.deepEqual([names[0], names.at(-1)], ['x_name', 'j.x_name']);
+    assert.ok(names.indexOf('x_refid') > 0 && names.indexOf('x_refid') < names.length - 1, names.join());
+  });
+
   test(`a list with table permissions switched off sends the same query (${pipeline})`, async (t) => {
     const on = await joinedViewSite(t, { views: joinedViews, observed });
     const off = await joinedViewSite(t, { views: joinedViews, observed, list: 'adx_entitypermissionsenabled: false' });

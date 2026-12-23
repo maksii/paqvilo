@@ -305,6 +305,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   which names the view and the table, and remove the join and its column where the values must stay hidden.
 - The search of a list, a subgrid or an `entityview` looks only at columns of the listed table, and a sort by a joined
   column is accepted but does not order the rows. Correct tests that search or sort by a joined column.
+- A list that is asked for a page past its last one answers the rows of its first page under the requested page number, as
+  on a hosted site; Mirage answered no rows. In a grid record, the columns of joined tables follow all columns of the
+  listed table. Read the columns by name, not by position.
 - `webApiFetchXmlLinkTypes` and `liquidFetchXmlLinkTypes` default to `portal-classic`. In portal FetchXML, `exists`, `in`
   and `matchfirstrowusingcrossapply` then work as inner joins that repeat rows, and `not any`, `all` and `not all` fail.
   Add `distinct="true"` or rewrite the query. For a site that shows the documented link types, set both to `dataverse`.

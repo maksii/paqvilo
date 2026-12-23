@@ -252,6 +252,9 @@ column from the view.
 - The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
   the list changes neither the rows nor the query.
 - The search looks at columns of the listed table only. A sort by a joined column is accepted, but the query has no order.
+- A list asked for a page past its last one answers the rows of its first page, with the requested page number. A subgrid was
+  not recorded and answers no rows.
+- A record names the columns of the listed table first, its ID and state included, then those of the joined tables.
 - A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
   view form of such a lookup is checked.
 

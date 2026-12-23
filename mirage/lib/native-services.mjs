@@ -1895,7 +1895,10 @@ function gridAttributes(row, model, layout, context, fetch, id) {
     pushGridAttribute(attributes, seen, { name: key, value, row, model, context, fetch, id });
   }
   pushGridAttribute(attributes, seen, { name: model.idColumn, value: id, row, model, context, fetch, id });
-  return attributes;
+  // The columns of the listed table come first, its id and state included, then those of joined tables (recorded
+  // 2026-12-23, two runs).
+  const joined = ({ Name: name }) => name.includes('.');
+  return [...attributes.filter((entry) => !joined(entry)), ...attributes.filter(joined)];
 }
 
 function gridChoiceField(field, context) {
@@ -2078,8 +2081,16 @@ export async function executeGridQuery(model, request, context) {
     lcid == null && !parentOptions && !viewOptions
       ? undefined
       : { ...languageOption, ...parentOptions, ...viewOptions };
-  const result = await readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
-  const rows = result.entities ?? result.value ?? [];
+  const readPage = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
+  const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
+  let result = await readPage();
+  // A list asks for its first page when a later one has no rows, and answers those rows under the number of the requested
+  // page (recorded 2026-12-23, two runs). A subgrid, a calendar feed and a download were not recorded.
+  if (model.kind === 'list' && viewOptions && page > 1 && !rowsOf(result).length) {
+    fetch.attrs.page = '1';
+    result = await readPage();
+  }
+  const rows = rowsOf(result);
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
   return {
