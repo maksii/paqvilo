@@ -24,6 +24,12 @@ export const inspectionErrors = (findings) =>
 export const helpText = (usage, json) =>
   json ? JSON.stringify({ schemaVersion: SCHEMA_VERSION, command: 'help', ok: true, usage }) : usage;
 
+/** The refusal of --json without --help by a command whose --json formats its help alone. */
+export const jsonHelpOnly = (command) =>
+  Object.assign(new Error(`--json applies only with --help, where ${command} prints its help as JSON.`), {
+    code: 'unsupported_option',
+  });
+
 /** The error of a failed command, with the name that was probably meant when the failure knows one. */
 export const errorDetails = (error, code = error.code, message = error.message ?? String(error)) => ({
   code,

@@ -10,7 +10,8 @@ import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
 import { followLauncher, ownedChildOptions } from '../launcher-link.mjs';
 import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
 import { installedSchemaComment } from '../config-schema-comment.mjs';
-import { helpText } from '../cli-contract.mjs';
+import { helpText, jsonHelpOnly, jsonRequested, optionArguments } from '../cli-contract.mjs';
+import { reportCliError } from '../../mirage/cli-output.mjs';
 import { DEMO_OPTIONS, parseOptions } from '../cli-options.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -257,10 +258,7 @@ Close the browser or press Ctrl+C to stop.
 /** The demo's options. It prints no JSON result, so `--json` belongs to its help only. */
 export function parseDemoOptions(args) {
   const parsed = parseOptions({ args, options: { ...DEMO_OPTIONS, json: { type: 'boolean' } } });
-  if (parsed.values.json && !parsed.values.help)
-    throw Object.assign(new Error('--json is not supported by mirage demo; it prints the help as JSON with --help.'), {
-      code: 'unsupported_option',
-    });
+  if (parsed.values.json && !parsed.values.help) throw jsonHelpOnly('mirage demo');
   return parsed;
 }
 
@@ -331,7 +329,11 @@ if (isEntryPoint(import.meta.url)) {
   followLauncher();
   endOnLostReader();
   /* NOSONAR: module-level promise chain must not block evaluation */ runDemo().catch((error) => {
-    console.error(printableText(`Mirage demo: ${error.message}`));
+    const args = process.argv.slice(2);
+    // Only the help has a JSON form, so only a refusal beside --help is a JSON document.
+    const help = optionArguments(args).some((arg) => arg === '--help' || arg === '-h');
+    if (help && jsonRequested(args)) reportCliError(error, { args });
+    else console.error(printableText(`Mirage demo: ${error.message}`));
     process.exitCode = 1;
   });
 }

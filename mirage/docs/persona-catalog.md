@@ -139,6 +139,16 @@ when the source site disables native local login.
 An unknown persona is refused with the closest keys and up to 20 of the available ones. This applies to
 `defaultPersona` of a startup profile, the sign-in link, the administration API and `createPersonaSession`.
 
+`paqvilo mirage inspect` checks the `defaultPersona` of every startup profile of a Power Pages site against the personas
+that the data packs, the saved state and the profile's preset and datasets declare. An unknown one fails with the same
+message and the code `configuration_error`. When one of those cannot be read offline, such as a preset that only a start
+can build, the report has the warning `STARTUP_PERSONA_UNCHECKED` instead. A persona also needs its contact row, which
+only a start checks.
+
+In a project with several portals, inspect refuses a persona only when none of the selected portals (`--portal`, else
+all of them) declares it. When only some of them lack it, the report names each one in the warning
+`STARTUP_PERSONA_UNKNOWN_IN_PORTAL`, because a start of the profile that runs that portal is refused.
+
 ## Isolated contexts and scenarios
 
 A context, or a scenario with a preset, starts a local runtime from a consistent snapshot of the parent and applies

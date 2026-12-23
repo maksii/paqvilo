@@ -47,9 +47,10 @@ import { DATASET_ERRORS } from './lib/dataset-error.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
 import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
+import { unknownPersona } from './lib/startup-persona.mjs';
 import { operationLayers, profileField } from './lib/operation-defaults.mjs';
 import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
-import { nameChoices, personaChoices } from './lib/close-matches.mjs';
+import { nameChoices } from './lib/close-matches.mjs';
 import { blobAccountsOf } from './lib/azure-blob-store.mjs';
 import { companionOptions } from './lib/companion-options.mjs';
 import { assertKnownNames } from './lib/known-names.mjs';
@@ -5016,8 +5017,7 @@ async function startSimulator(options) {
   const findPersona = (key) => {
     const report = fullPersonaReport(),
       persona = report.personas.find((entry) => entry.key === key);
-    if (!report.enabled || !persona)
-      throw error(`Unknown persona "${key}". ${personaChoices(key, report.personas)}`, 404, 'PersonaNotFound');
+    if (!report.enabled || !persona) throw error(unknownPersona(key, report.personas), 404, 'PersonaNotFound');
     return persona;
   };
   const personaRuntimes = createPersonaContexts({

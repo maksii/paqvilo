@@ -105,6 +105,8 @@ const sharedOptionHelp = {
   },
   source: {
     analyze: null,
+    'mirage inspect':
+      '  --source <dir>    use this extract folder instead of the configured one; no catalogue is read unless\n                    a site is named (--site, --config, --env, --source-profile, PAQVILO_SITE or PAQVILO_ENV)',
     '*': '  --source <dir>    use this extract folder instead of the configured one',
   },
   portals: {

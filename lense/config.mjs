@@ -785,27 +785,40 @@ function selectedConfigSource(siteName, site, opts, settings, configDir, { valid
   const sourceDir = portalSourceDir(configuredSourceDir);
   if (!sourceDir)
     throw configurationError(`Site "${siteName}" has no "source" folder configured`, 'source_not_configured');
-  if (checkSource && !validSources.has(sourceDir) && !fs.existsSync(sourceDir))
-    throw configurationError(
-      `"${sourceDir}" (source of site "${siteName}") does not exist: create or clone the portal export there, or point the site's source (sites.${siteName}.source, sourceRoot or --source) at an existing export`,
-      'source_not_portal_extract',
-    );
-  if (checkSource && !validSources.has(sourceDir) && !isExtract(sourceDir)) {
-    assertListable(sourceDir);
-    // A layout the toolkit cannot read is named, so it is never treated as an empty portal.
-    const layout = unsupportedSourceLayout(sourceDir);
-    if (layout)
-      throw configurationError(
-        `"${sourceDir}" (source of site "${siteName}") is ${layout.label}, which the toolkit does not treat as a portal: use a PAC YAML export, a .powerpages-site export or the site's unpacked Solution (powerpagecomponents/)`,
-        'source_unsupported_layout',
-      );
-    throw configurationError(
-      `"${sourceDir}" (source of site "${siteName}") does not look like a portal extract: it has no web-files/, web-pages/ or powerpagecomponents/ folder`,
-      'source_not_portal_extract',
-    );
-  }
+  if (checkSource && !validSources.has(sourceDir))
+    assertPortalExtract(sourceDir, `source of site "${siteName}"`, siteName);
   if (checkSource) validSources.add(sourceDir);
   return sourceDir;
+}
+
+/** Refuses a source folder that is no portal export. `owner` says what the folder is; `siteName` names its settings. */
+function assertPortalExtract(sourceDir, owner, siteName) {
+  if (!fs.existsSync(sourceDir))
+    throw configurationError(
+      `"${sourceDir}" (${owner}) does not exist: create or clone the portal export there, or point the site's source (sites.${siteName}.source, sourceRoot or --source) at an existing export`,
+      'source_not_portal_extract',
+    );
+  if (isExtract(sourceDir)) return;
+  assertListable(sourceDir);
+  // A layout the toolkit cannot read is named, so it is never treated as an empty portal.
+  const layout = unsupportedSourceLayout(sourceDir);
+  if (layout)
+    throw configurationError(
+      `"${sourceDir}" (${owner}) is ${layout.label}, which the toolkit does not treat as a portal: use a PAC YAML export, a .powerpages-site export or the site's unpacked Solution (powerpagecomponents/)`,
+      'source_unsupported_layout',
+    );
+  throw configurationError(
+    `"${sourceDir}" (${owner}) does not look like a portal extract: it has no web-files/, web-pages/ or powerpagecomponents/ folder`,
+    'source_not_portal_extract',
+  );
+}
+
+/**
+ * Refuses an existing --source folder that no catalogue belongs to and that is no portal export, as a configured source
+ * is refused. A code-site project folder is checked by its .powerpages-site/ folder.
+ */
+export function assertGivenPortalSource(source) {
+  assertPortalExtract(portalSourceDir(path.resolve(source)), '--source');
 }
 
 function resolvedConfigSite(site, opts, settings, env, initial) {

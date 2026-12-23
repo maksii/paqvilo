@@ -492,10 +492,14 @@ async function savedPresets(stateFile) {
   return new StateStorage(stateFile).load({ sections: ['presets'] });
 }
 
-/** Refuses the settings that preflight and a start with the same options refuse. */
+/**
+ * Refuses the settings that preflight and a start with the same options refuse. Answers what it loaded for that: the
+ * `portal`, the Solution `sources`, the data `packs` and `presets()`, their preset library.
+ */
 export async function checkConfiguration(options) {
-  const { description } = await describeConfiguration(options);
+  const { description, ...loaded } = await describeConfiguration(options);
   await description.close();
+  return loaded;
 }
 
 /**

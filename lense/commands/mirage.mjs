@@ -19,6 +19,7 @@ import {
   catalogueNotFound,
   catalogueOptions,
   loadCatalogue,
+  assertGivenPortalSource,
   loadConfig,
   loadDevTargets,
   mirageOnlySite,
@@ -1660,7 +1661,8 @@ function assertProjectFile(file) {
  * configuration without checking the source folder; without selectors, an unreadable working-directory catalogue
  * gives none (status then lists every recorded runtime). `pick` may complete the site and environment selection in
  * `values` before the catalogue site is loaded. A --project file that no longer exists is left to stop and status,
- * which still find the runtimes recorded for it. Inspect of given sources gets null when the catalogue cannot be used.
+ * which still find the runtimes recorded for it. Inspect of a --source folder gets null when nothing selects a site
+ * (inspectsSourceAlone), and inspect of given sources also when the catalogue cannot be used.
  */
 export async function mirageCommandConfiguration(
   values,
@@ -1674,10 +1676,10 @@ export async function mirageCommandConfiguration(
   if (action === 'stop' && (await removedSite(values, env))) return null;
   if (values.project && action !== 'stop') assertProjectFile(values.project);
   if (values.pick && !values.project) await pick?.(values);
-  const standalone = await standaloneConfiguration(values, action, env);
-  if (standalone) return standalone;
-  const bare = await bareFolderConfiguration(values, action, env);
-  if (bare) return bare;
+  const own =
+    (await standaloneConfiguration(values, action, env)) ?? (await bareFolderConfiguration(values, action, env));
+  if (own) return own;
+  if (checkedSourceAlone(values, action, env)) return null;
   // stop selects the runtimes recorded for the selection, so the selected sources need not exist (as for status).
   const cfg = await withProjectBrowser(values, action, (browser) =>
     loadConfig(catalogueOptions(values), env, {
@@ -1699,6 +1701,25 @@ export async function mirageCommandConfiguration(
   }
   return cfg;
 }
+
+/**
+ * True when inspect reports the --source folder alone, after checking that folder; the runtime then gets the given
+ * options only. A missing path and a file are its to refuse.
+ */
+const checkedSourceAlone = (values, action, env) => {
+  if (action !== 'inspect' || !inspectsSourceAlone(values, env)) return false;
+  if (isDirectory(values.source)) assertGivenPortalSource(values.source);
+  return true;
+};
+
+/**
+ * Whether inspect reports the --source folder alone: without an option or a variable that names a catalogue, one of its
+ * sites or environments, the working directory's catalogue is not read.
+ */
+const inspectsSourceAlone = (values, env) =>
+  values.source !== undefined &&
+  !['site', 'config', 'env', 'source-profile'].some((option) => values[option] !== undefined) &&
+  !['PAQVILO_SITE', 'PAQVILO_ENV'].some((name) => env[name]?.trim());
 
 /**
  * Whether inspect can report the sources that its options name although the catalogue cannot be used: a file in this

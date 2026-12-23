@@ -1,6 +1,6 @@
 /** Public CLI tools, their programs and their argument contracts. */
-import { helpText, unknownNameError } from '../lense/cli-contract.mjs';
-import { assertToolPaths } from './tool-options.mjs';
+import { helpText, jsonHelpOnly, jsonRequested, unknownNameError } from '../lense/cli-contract.mjs';
+import { assertToolPaths, parseToolHelp, TOOL_SCHEMAS } from './tool-options.mjs';
 import { TOOL_HELP, toolHelp } from './tool-help.mjs';
 /** The arguments after each tool's name, as its usage line shows them. */
 export const MIRAGE_TOOLS = Object.freeze(
@@ -29,14 +29,29 @@ export const mirageToolOverview = () =>
     .concat(Object.entries(TOOL_HELP).map(([name, { purpose }]) => `  ${name}  ${purpose}`))
     .join('\n');
 /**
+ * A tool without a --json option of its own takes it beside --help alone, and says so as it says every error: one line on
+ * stderr. A wrong argument beside it is left to the tool's own parser, which names it.
+ */
+function withoutJson(name, args) {
+  const others = args.filter((arg) => arg !== '--json');
+  try {
+    parseToolHelp(name, others);
+  } catch {
+    return others;
+  }
+  console.error(jsonHelpOnly(`mirage ${name}`).message);
+  return process.exit(1);
+}
+/**
  * The arguments of a tool started as its own script (node mirage/<name>.mjs); --help prints its usage and ends it, except
- * after a `--`, which ends the options.
+ * after a `--`, which ends the options. --json without --help ends a tool that has no --json option.
  */
 export function toolArguments(name) {
   const args = process.argv.slice(2);
   const end = args.indexOf('--');
   const options = end < 0 ? args : args.slice(0, end);
-  if (!options.includes('--help') && !options.includes('-h')) return args;
+  if (!options.includes('--help') && !options.includes('-h'))
+    return TOOL_SCHEMAS[name].json || !jsonRequested(args) ? args : withoutJson(name, args);
   process.stdout.write(options.includes('--json') ? helpText(mirageToolHelp(name), true) + '\n' : mirageToolHelp(name));
   return process.exit(0);
 }

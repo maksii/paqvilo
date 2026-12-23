@@ -626,14 +626,17 @@ async function configurationCheckFor(command, args, cwd, site) {
 
 /** The options of the configuration that preflight and inspect check, resolved as serve resolves them. */
 async function checkedOptions(args, context) {
+  const { options } = await checkedScope(args, context);
+  return options;
+}
+
+/** checkedOptions with the catalogue settings of the site they are of, and that site's configuration. */
+async function checkedScope(args, context) {
   const { cwd, project, profileMirage, runtime, simulation } = context;
-  const {
-    options,
-    presetCatalogue,
-    site: siteSettings = context.siteSettings,
-  } = await preflightScope(args, { cwd, project, profileMirage, runtime });
+  const { options, presetCatalogue, site } = await preflightScope(args, { cwd, project, profileMirage, runtime });
+  const siteSettings = site === undefined ? context.siteSettings : site;
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
-  return {
+  const checked = {
     ...options,
     runtime,
     simulation,
@@ -644,16 +647,122 @@ async function checkedOptions(args, context) {
     presetMode: startup.presetMode,
     stateFile: preflightStateFile(args, { ...context, siteSettings, roots: options.solutionRoots }),
   };
+  return { options: checked, catalogue: presetCatalogue, site };
 }
 
-/** Refuses, before inspect prints, the settings and startup preset that preflight and serve refuse. */
+/**
+ * Refuses, before inspect prints, the settings and startup preset that preflight and serve refuse, and a default persona
+ * of a startup profile that no selected portal declares. Answers the warnings about the other default personas.
+ */
 async function checkInspected(args, context) {
   const { checkConfiguration } = await import('./lib/capability-report.mjs');
-  if (!context.project || context.runtime.kind !== 'power-pages')
-    return checkConfiguration(await checkedOptions(args, context));
-  for (const { id } of context.project.portals)
-    if (!args.portal || id === args.portal)
-      await checkConfiguration(await checkedOptions({ ...args, portal: id }, context));
+  const { project, runtime } = context;
+  const portals =
+    project && runtime.kind === 'power-pages'
+      ? project.portals.map(({ id }) => id).filter((id) => !args.portal || id === args.portal)
+      : [null];
+  const found = [];
+  for (const portal of portals) {
+    const selection = portal ? { ...args, portal } : args;
+    const scope = await checkedScope(selection, context);
+    const loaded = await checkConfiguration(scope.options);
+    if (runtime.kind === 'power-pages')
+      found.push(...(await missingStartupPersonas(selection, context, scope, loaded)));
+  }
+  return startupPersonaFindings(found, portals.length, project?.defaultPortal);
+}
+
+/** The packs and preset library a start of the checked portal loads: a project's packs and the catalogue site's. */
+async function startPacks(args, { project }, { options, catalogue }, loaded) {
+  if (!project) return loaded;
+  const { discoverPacks, presetLibrary } = await import('./lib/preset-registry.mjs');
+  const { portal, sources } = loaded;
+  const packs = await discoverPacks({
+    project: projectSummary(project, args.portal),
+    portal,
+    explicit: [...(catalogue?.dataPacks ?? []), ...options.dataPacks],
+  });
+  let library;
+  const presets = () => (library ??= presetLibrary({ portal, metadata: sources.solutionData, packs }));
+  return { ...loaded, packs, presets };
+}
+
+/**
+ * The startup profiles of the site whose defaultPersona no persona catalogue of the checked portal's start declares, as
+ * far as the sources tell offline (lib/startup-persona.mjs).
+ */
+async function missingStartupPersonas(args, context, scope, loaded) {
+  const { options, catalogue, site } = scope;
+  const profiles = Object.entries(catalogue?.profiles ?? {}).filter(([, profile]) => profile.defaultPersona);
+  if (!profiles.length) return [];
+  const { missingPersona } = await import('./lib/startup-persona.mjs');
+  const { packs, portal, sources, presets } = await startPacks(args, context, scope, loaded);
+  const found = [];
+  for (const [profile, { defaultPersona: key, datasets }] of profiles) {
+    const { preset, presetMode } = startupPresetChoice({ ...args, profile }, { ...context, catalogue });
+    const missing = await missingPersona(key, {
+      packs,
+      portal,
+      metadata: sources.solutionData,
+      presets,
+      preset,
+      presetMode,
+      datasets,
+      stateFile: options.stateFile,
+      simulation: context.simulation,
+    });
+    if (!missing) continue;
+    const shared = await sharedPersonaSources(site, { ...args, profile }, context.cwd);
+    const unread = [...missing.unread, ...shared];
+    found.push({ profile, key, portal: args.portal, personas: missing.personas, unread });
+  }
+  return found;
+}
+
+/**
+ * Refuses, in the words of a start, the first profile whose persona every checked portal lacks. A persona that only some
+ * portals lack, or that cannot be told offline, is a warning that names its portal.
+ */
+async function startupPersonaFindings(found, portals, defaultPortal) {
+  if (!found.length) return [];
+  const [{ unknownPersona }, { profileField }] = await Promise.all([
+    import('./lib/startup-persona.mjs'),
+    import('./lib/operation-defaults.mjs'),
+  ]);
+  return [...new Set(found.map(({ profile }) => profile))].flatMap((profile) => {
+    const own = found.filter((item) => item.profile === profile);
+    const refused = own.filter((item) => !item.unread.length);
+    const field = profileField(profile, 'defaultPersona');
+    if (refused.length === portals) {
+      const { key, personas } = refused.find((item) => item.portal === defaultPortal) ?? refused[0];
+      throw Object.assign(new Error(`${field}: ${unknownPersona(key, personas)}`), { code: 'configuration_error' });
+    }
+    return own.map(({ key, portal, personas, unread }) => {
+      const where = portal ? `${field}: portal ${portal}` : field;
+      return {
+        ...(unread.length
+          ? {
+              code: 'STARTUP_PERSONA_UNCHECKED',
+              message: `${where}: persona "${key}" cannot be checked offline: ${unread.join('; ')}. A start of the profile checks it.`,
+            }
+          : {
+              code: 'STARTUP_PERSONA_UNKNOWN_IN_PORTAL',
+              message: `${where}: ${unknownPersona(key, personas)} A start of the profile that runs this portal is refused.`,
+            }),
+        severity: 'warning',
+        profile,
+        ...(portal ? { portal } : {}),
+      };
+    });
+  });
+}
+
+/** What other sites of a shared organization add to the personas of its state under the same profile. */
+async function sharedPersonaSources(site, args, cwd) {
+  const members = await additionalPortalOptions(site, args, cwd);
+  return members.some((member) => member.startupProfile?.datasets?.length)
+    ? ['other sites of its shared organization add datasets']
+    : [];
 }
 
 /** One portal and its Solutions as a project portal is loaded: what inspect reports for --source and a catalogue site. */
@@ -1147,7 +1256,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         }
       } else if (project && command === 'inspect') {
         parses = await shareStoredParses(args, context);
-        await checkInspected(args, context);
+        const personaWarnings = await checkInspected(args, context);
         const selected = args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals;
         const bootstrapped = await bootstrapProject({ ...project, portals: selected });
         // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
@@ -1221,7 +1330,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             defaultReference: project.defaultReference?.id ?? null,
             dataPacks: project.dataPacks,
             // Findings of the project file itself (an unknown key of a version-1 project is ignored and reported).
-            diagnostics: project.diagnostics ?? [],
+            diagnostics: [...(project.diagnostics ?? []), ...personaWarnings],
             solutionDiagnostics: bootstrapped.solutionData.diagnostics,
           },
           findings,
@@ -1410,7 +1519,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           args['data-model'] ?? (project ? configuredPortal?.dataModel : siteMirage?.dataModel) ?? undefined;
         if (command === 'inspect') {
           parses = await shareStoredParses(args, context);
-          await checkInspected(args, context);
+          const personaWarnings = await checkInspected(args, context);
           const profileConfig = resolveDeploymentProfiles(siteMirage?.deploymentProfiles);
           const loaded = await loadInspectedPortal(sourceDir, {
             config: selectedConfig,
@@ -1428,7 +1537,12 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             catalogue: siteMirage,
             projectRoot: sourceConfigFile ? path.dirname(path.resolve(sourceConfigFile)) : cwd,
           });
-          const diagnostics = [...portal.diagnostics, ...metadataFindings, ...solutionData.diagnostics];
+          const diagnostics = [
+            ...portal.diagnostics,
+            ...metadataFindings,
+            ...solutionData.diagnostics,
+            ...personaWarnings,
+          ];
           const choice = startupPresetChoice(args, { project, catalogue: siteMirage });
           printInspection(
             {

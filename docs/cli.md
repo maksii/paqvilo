@@ -227,6 +227,11 @@ workspace that creates that file, and `mirage status` and `mirage stop` work on 
 | A public Mirage tool's `--help` with an invalid argument beside it              | `INVALID_ARGUMENT`                                                    |
 | `mirage trace`                                                                  | `InvalidArguments` ([request tracing](../mirage/docs/tracing.md#cli)) |
 
+`mirage demo`, `acceptance`, `parity-suite`, `baseline-suite`, `enrich-reference`, `reference-parity`, `verify` and
+`functions-host` take `--json` only with `--help`, where their argument errors are JSON on stdout too. Without it each
+answers one line on stderr, such as `--json applies only with --help, where mirage verify prints its help as JSON.`
+(`mirage demo` puts `Mirage demo:` before it).
+
 A rejected duplicate option is `invalid_argument`.
 
 `paqvilo mirage inspect` and `paqvilo lense mirage inspect` are one command: the same help, report, exit status and
@@ -234,6 +239,8 @@ error document, with the code `invalid_argument` for a wrong option or value, `c
 project that cannot be used and `command_failed` for a failure of the inspection itself, beside the codes that name their
 cause. For a site with `mirage.project` it reports that project, as `mirage start` runs it; `--source`,
 `--solution-root`, `--solution-order`, `--data-model` or `--deployment-profile` inspects the portal source instead.
+`--source` without `--site`, `--config`, `--env` or `--source-profile`, and without `PAQVILO_SITE` or `PAQVILO_ENV`,
+reports that folder with the Solution roots given beside it: the catalogue in the working directory is not read.
 `--source` and `--project` without `--site` and `--env` work beside a catalogue that cannot be used.
 
 ### Errors about names, files and ports
