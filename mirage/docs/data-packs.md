@@ -320,16 +320,21 @@ profiles:
           'plugin-step:11111111-1111-4111-8111-111111111111': { mode: disabled }
 ```
 
-- In a service's `env`, `environmentVariables`, operation responses and rewrite destinations, `${origin}` names its origin.
-  `${relay.origin}` names the service called `relay`. Each `rewriteFrom` prefix routes CLR HTTP to the service's
+- In a service's `command`, `readinessPath`, `readinessUrl`, `env`, `environmentVariables`, operation responses and
+  rewrite destinations, `${origin}` names its origin. `${relay.origin}` names the service called `relay`. A readiness
+  address must stay on the service's own origin. Each `rewriteFrom` prefix routes CLR HTTP to the service's
   loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
 - `${dataverseOrigin}` names the origin of the running Dataverse API in the same settings, such as
   `env: { API_URL: '${dataverseOrigin}/api/data/v9.2/' }`. Startup fails and names the service when the API is disabled.
+- `cwd`, `logFile` and the prefixes in `rewriteFrom` and `pluginOutbound.rewrites[].from` are used as they are written.
+  A placeholder there stops the start.
 - An unknown placeholder, such as `${dataverseorigin}` or `${relay.url}`, fails startup. The error names the service, the
   setting, close matches and the known placeholders. Write `$${name}` for the text `${name}` itself, for example
   `LAYOUT: '$${longdate} $${message}'`. A name in capitals, such as `${HOME}`, reaches the service as it is written, for a
   shell or program that expands it. Mirage does not replace it and reports `COMPANION_VARIABLE_NOT_REPLACED`, unless you
-  write `$${HOME}`. Other forms, such as `${HOME:-x}`, always stay as they are.
+  write `$${HOME}`. Other forms, such as `${HOME:-x}`, always stay as they are. A `command` can hold the code of a
+  shell or of another language, so it keeps every `${...}` that is no placeholder of Mirage and reports it with the same
+  code.
 - The child gets its declared string `env` and a limited system environment: command paths, the home, temporary and
   program folders, `DOTNET_ROOT`, `NUGET_PACKAGES`, the names of the system and processor, language and time zone.
   `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf` header, `MIRAGE_PORTAL_ORIGIN`
@@ -363,9 +368,9 @@ profiles:
   variables. Mirage masks the identity header in logs, traces and captured stderr.
 
 - `${tenantId}`, `${authorityUrl}` and `${dataverseOrigin}` use the running Dataverse API. `${clientId}` and
-  `${clientSecret}` use the service's own local application. The IDs and addresses also work in operation responses and
-  rewrite destinations; `${clientSecret}` and the two connection strings work only in `env` and
-  `environmentVariables`. A value that is not available fails the start. The error names the placeholder, the setting
+  `${clientSecret}` use the service's own local application. The IDs and addresses work in every setting that takes
+  `${origin}`. `${clientSecret}` and the two connection strings work only in `env` and `environmentVariables`, so no
+  secret reaches a command line or an address. A value that is not available fails the start. The error names the placeholder, the setting
   and what to switch on: `dataverse.enabled`, the service's `clientId` with `entraAuthority: local`, or
   `providers.azureEndpoints`. Services can share origins but cannot reference a sibling's credentials, so only
   `origin` takes the name of a service.

@@ -417,3 +417,125 @@ test('the other settings of a service take the identity values that are no secre
   assert.equal(Object.values(plan.operations)[0].response.tenant, 'contoso-tenant');
   assert.match(plan.rewrites[0].to, /^http:\/\/127\.0\.0\.1:\d+\/contoso-tenant\/$/);
 });
+
+// Writes its arguments and the address of the first readiness request, then answers that it is ready.
+const ARGUMENTS_WORKER = `import fs from 'node:fs';
+import http from 'node:http';
+fs.writeFileSync('arguments.json', JSON.stringify(process.argv.slice(2)));
+let asked;
+http
+  .createServer((request, response) => {
+    if (asked === undefined) fs.writeFileSync('ready.txt', (asked = request.url));
+    response.end('worker');
+  })
+  .listen(Number(process.env.PORT), '127.0.0.1');`;
+
+async function argumentsWorkspace(t) {
+  const root = await workspace(t);
+  await fs.writeFile(path.join(root, 'arguments.mjs'), ARGUMENTS_WORKER);
+  return root;
+}
+const argumentsService = (...rest) => ({ ...worker, command: [process.execPath, './arguments.mjs', ...rest] });
+const api = {
+  dataverse: { origin: 'http://127.0.0.1:43210', authority: 'http://127.0.0.1:43211', tenantId: 'contoso-tenant' },
+};
+
+// @test-kind contract: command, readinessPath and readinessUrl take the placeholders of a service (mirage/docs/data-packs.md)
+test('command and readinessPath get the values of their placeholders, and report every other text they keep', async (t) => {
+  const root = await argumentsWorkspace(t);
+  const diagnostics = [];
+  const given = ['${dataverseOrigin}/api', '${worker.origin}', '${tenantId}', '$${origin}', '${HOME}', '${port}'];
+  const service = { ...argumentsService(...given, '${link.origin}'), readinessPath: '/ready?tenant=${tenantId}' };
+  const companions = await startCompanions([readers.companionServices(service, root)], {
+    ...attaching(diagnostics),
+    ...api,
+  });
+  try {
+    const [first, origin, ...rest] = JSON.parse(await fs.readFile(path.join(root, 'arguments.json'), 'utf8'));
+    assert.equal(first, 'http://127.0.0.1:43210/api');
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:[1-9]\d*$/);
+    assert.deepEqual(rest, ['contoso-tenant', '${origin}', '${HOME}', '${port}', '${link.origin}']);
+  } finally {
+    await companions.close();
+  }
+  assert.equal(await fs.readFile(path.join(root, 'ready.txt'), 'utf8'), '/ready?tenant=contoso-tenant');
+  assert.deepEqual(
+    diagnostics.map(({ code }) => code),
+    Array(3).fill('COMPANION_VARIABLE_NOT_REPLACED'),
+  );
+  const [home, port, link] = diagnostics.map(({ message }) => message);
+  assert.match(home, /gets \$\{HOME\} in command\[6\] as it is written: Mirage does not replace environment/);
+  assert.match(port, /gets \$\{port\} in command\[7\] as it is written: it is no placeholder of Mirage\./);
+  assert.match(link, /gets \$\{link\.origin\} in command\[8\] .*Available placeholders: origin, /);
+});
+
+test('a readinessUrl takes ${origin}, and no readiness address leaves the service', async (t) => {
+  const root = await argumentsWorkspace(t);
+  const { readinessPath, ...base } = argumentsService();
+  assert.equal(readinessPath, '/ready');
+  const started = (settings) =>
+    startCompanions([readers.companionServices({ ...base, ...settings }, root)], { ...attaching([]), ...api });
+  await (await started({ readinessUrl: '${origin}/ready?api=${dataverseOrigin}' })).close();
+  assert.equal(await fs.readFile(path.join(root, 'ready.txt'), 'utf8'), '/ready?api=http://127.0.0.1:43210');
+  await assert.rejects(started({ readinessUrl: '${dataverseOrigin}/ready' }), {
+    message: /^Companion service worker: readinessUrl must stay on http:\/\/127\.0\.0\.1:\d+\.$/,
+  });
+  await assert.rejects(started({ readinessPath: '/ready/${tenant}' }), {
+    message: /^Unknown placeholder \$\{tenant\} in readinessPath of companion service worker\./,
+  });
+});
+
+// @test-kind security: a secret reaches a service only in a variable, never on its command line or in an address
+test('a command and a readiness address take no secret', async (t) => {
+  const root = await argumentsWorkspace(t);
+  const azure = {
+    MIRAGE_AZURE_STORAGE_CONNECTION_STRING: 'AccountKey=invented-storage',
+    MIRAGE_SERVICEBUS_CONNECTION_STRING: 'SharedAccessKey=invented-bus',
+  };
+  const refused = async (settings, secret, place) => {
+    const started = startCompanions([readers.companionServices(settings, root)], { ...attaching([]), azure });
+    await assert.rejects(
+      started.then((companions) => companions.close()),
+      {
+        message: `${secret} in ${place} of companion service worker is a secret. Only env and environmentVariables of a service take it.`,
+      },
+    );
+  };
+  for (const secret of ['${clientSecret}', '${storageConnectionString}', '${serviceBusConnectionString}']) {
+    await refused(argumentsService(secret), secret, 'command[2]');
+    await refused({ ...argumentsService(), readinessPath: '/ready/' + secret }, secret, 'readinessPath');
+  }
+  await assert.rejects(fs.stat(path.join(root, 'arguments.json')), { code: 'ENOENT' });
+});
+
+// @test-kind contract: a setting that is used as it is written refuses a placeholder (mirage/docs/data-packs.md)
+test('cwd, logFile and the prefix of a rewrite refuse a placeholder, wherever services are read', () => {
+  const to = '${origin}/';
+  const cases = [
+    [{ cwd: 'jobs/${tenantId}' }, 'cwd', '${tenantId}'],
+    [{ logFile: '${worker.origin}.log' }, 'logFile', '${worker.origin}'],
+    [{ rewriteFrom: ['${dataverseOrigin}/'] }, 'rewriteFrom[0]', '${dataverseOrigin}'],
+    [
+      {
+        rewriteFrom: ['https://jobs.example.test/'],
+        pluginOutbound: { rewrites: [{ from: 'https://contoso.example.test/${clientId}/', to }] },
+      },
+      'pluginOutbound.rewrites[0].from',
+      '${clientId}',
+    ],
+  ];
+  for (const [settings, setting, text] of cases)
+    for (const [reader, read] of Object.entries(readers))
+      assert.throws(
+        () => read({ ...worker, ...settings }, '/invented'),
+        (error) =>
+          error.message.endsWith(
+            `companionServices[0].${setting} takes no placeholder: ${text} would be used as it is written. Write the value itself.`,
+          ),
+        `${reader} ${setting}`,
+      );
+  const fixed = { name: 'worker', command: ['node'], readinessUrl: '${origin}/ready' };
+  assert.throws(() => readers.companionServices(fixed, '/invented'), {
+    message: /companionServices\[0\]\.readinessUrl takes \$\{origin\} only with port: 0\.$/,
+  });
+});

@@ -10,6 +10,34 @@ import { personaStartPath } from './persona-path.mjs';
 import { GUID_PATTERN } from './dataverse-settings.mjs';
 import { operationKey, operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
 
+const DATAVERSE = 'Switch on dataverse.enabled for the site or the profile.';
+const APPLICATION = 'Set clientId (a local confidential application) and entraAuthority: local on this service.';
+const azureEndpoints = (part) =>
+  `Switch on providers.azureEndpoints, with its ${part} endpoints, for the site or the profile.`;
+// The identity values a setting can name, each with what to do when the runtime has none.
+export const IDENTITY = new Map([
+  ['clientId', APPLICATION],
+  ['clientSecret', APPLICATION],
+  ['tenantId', DATAVERSE],
+  ['authorityUrl', DATAVERSE],
+  ['dataverseOrigin', DATAVERSE],
+  ['storageConnectionString', azureEndpoints('storage')],
+  ['serviceBusConnectionString', azureEndpoints('Service Bus')],
+]);
+// ${name} or ${service.name}. A second $ before it, as in $${name}, writes the text ${name} itself.
+export const PLACEHOLDER = /\$?\$\{(?:([\w-]+)\.)?([a-z_]\w*)\}/gi;
+export const ESCAPE = '$${';
+
+/** Refuses a placeholder of Mirage in a setting that is used as it is written. */
+function refusePlaceholders(value, setting) {
+  if (typeof value !== 'string') return;
+  for (const [text, , field] of value.matchAll(PLACEHOLDER))
+    if (!text.startsWith(ESCAPE) && (field === 'origin' || IDENTITY.has(field)))
+      throw new Error(
+        `${setting} takes no placeholder: ${text} would be used as it is written. Write the value itself.`,
+      );
+}
+
 /** The members of the `providers` setting. */
 export const PROVIDER_SETTINGS = Object.freeze(['storage', 'routes', 'messaging', 'outbox', 'azureEndpoints']);
 
@@ -53,6 +81,8 @@ export function profileDatasets(items = [], label = 'startupProfile.datasets') {
 function readiness(entry, field) {
   const { port, readinessPath, readinessUrl } = entry;
   if (port === undefined) {
+    if (typeof readinessUrl === 'string' && readinessUrl.includes('${origin}'))
+      throw new Error(field + '.readinessUrl takes ${origin} only with port: 0.');
     if (readinessPath !== undefined || typeof readinessUrl !== 'string' || !URL.canParse(readinessUrl))
       throw new Error(field + '.readinessUrl must be a loopback URL, or set port: 0 with readinessPath.');
     return readinessUrl;
@@ -117,6 +147,17 @@ function assertManagedIdentity({ managedIdentity = false, env = {}, passEnv = []
   if (declared) throw new Error(field + '.managedIdentity sets ' + declared + ': remove it from env and passEnv.');
 }
 
+// cwd, logFile and the prefix a rewrite takes are used as they are written.
+function refuseWrittenPlaceholders({ cwd, logFile, rewriteFrom = [] }, field, rewrites) {
+  refusePlaceholders(cwd, field + '.cwd');
+  refusePlaceholders(logFile, field + '.logFile');
+  for (const [index, rule] of rewrites.entries()) {
+    const own = index - rewriteFrom.length;
+    const setting = own < 0 ? `rewriteFrom[${index}]` : `pluginOutbound.rewrites[${own}].from`;
+    refusePlaceholders(rule?.from, `${field}.${setting}`);
+  }
+}
+
 function serviceOverrides(entry, field, outbound) {
   const {
     pluginRules = {},
@@ -141,6 +182,9 @@ function serviceOverrides(entry, field, outbound) {
     ...list(rewriteFrom, field + '.rewriteFrom').map((from) => ({ from, to: '${origin}/' })),
     ...list(pluginOutbound.rewrites ?? [], field + '.pluginOutbound.rewrites'),
   ];
+  refuseWrittenPlaceholders(entry, field, rewrites);
+  // readinessPath or readinessUrl with a placeholder is replaced at launch, when the values are known.
+  const readinessSetting = ['readinessPath', 'readinessUrl'].find((key) => entry[key]?.includes('${'));
   // Validate prefixes before launching any command. The concrete targets are checked again after binding.
   outbound(
     {
@@ -165,6 +209,7 @@ function serviceOverrides(entry, field, outbound) {
     pluginRules,
     ...(entry.operationGroups && { operationGroups: groupNames(entry.operationGroups, field + '.operationGroups') }),
     rewrites,
+    ...(readinessSetting && { readinessTemplate: { setting: readinessSetting, text: entry[readinessSetting] } }),
     environmentVariables: launchEnvironment(environmentVariables, field + '.environmentVariables'),
   };
 }

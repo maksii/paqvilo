@@ -534,6 +534,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   service, the setting and the known placeholders. Write `$${name}` where the text `${name}` itself is meant, for
   example `$${longdate}`; a `$${...}` that you already use now loses its first `$`. A name in capitals, such as
   `${HOME}`, still reaches the service unchanged and is reported as `COMPANION_VARIABLE_NOT_REPLACED`.
+- `command`, `readinessPath` and `readinessUrl` of a companion service now get the values of placeholders such as
+  `${origin}` and `${dataverseOrigin}`. Write `$${origin}` in a command where the text itself is meant. Every other
+  `${...}` in a command stays as written and is reported. `cwd`, `logFile` and rewrite prefixes refuse a placeholder.
 - Plug-in steps and custom activities below a classic workflow now report the workflow's `Depth`: a step below a
   workflow that a request started sees Depth 2 instead of 1, and 3 below a child workflow. A step that ends with
   `if (context.Depth > 1) return` no longer runs below a workflow; check local data and tests that relied on it.
