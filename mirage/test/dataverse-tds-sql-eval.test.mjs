@@ -268,7 +268,15 @@ const cases = [
     "SELECT ISNULL(w.contoso_owneridname, 'none') AS o FROM contoso_widget w",
     [['Ann'], ['Bob'], ['none'], ['Ann']],
   ],
-  ['@@VERSION', 'SELECT @@VERSION AS v', [['Microsoft SQL Azure (RTM) - 12.0.2000.8']]],
+  [
+    '@@VERSION',
+    'SELECT @@VERSION AS v',
+    [
+      [
+        'Microsoft SQL Azure (RTM) - 12.0.2000.8 \n\tNov  6 2026 19:14:33 \n\tCopyright (C) 2026 Microsoft Corporation\n',
+      ],
+    ],
+  ],
   ['@@ROWCOUNT before any rows', 'SELECT @@ROWCOUNT AS rc', [[0]]],
   ['FROM-less arithmetic', "SELECT 1 + 2 AS total, 'x' + 'y' AS s", [[3, 'xy']]],
   ['integer division and modulo', 'SELECT 7 / 2 AS q, -7 % 3 AS m', [[3, -1]]],
@@ -591,9 +599,9 @@ const semanticCases = [
   ],
   // 7. Duplicate column names from a star
   [
-    'star over a JOIN with a shared column name is 40000',
-    'SELECT * FROM contoso_widget w JOIN contoso_part p ON p.contoso_widgetid = w.contoso_widgetid',
-    { error: 40000 },
+    'a star over a JOIN repeats a shared column name, but not inside a derived table (8156)',
+    'SELECT * FROM (SELECT * FROM contoso_widget w JOIN contoso_part p ON p.contoso_widgetid = w.contoso_widgetid) q',
+    { error: 8156 },
   ],
   [
     'a star inside EXISTS may repeat names',
@@ -1010,11 +1018,11 @@ const aggregateCases = [
   ],
   ['aggregate in GROUP BY is 144', 'SELECT COUNT(*) AS c FROM contoso_widget GROUP BY COUNT(*)', { error: 144 }],
   ['wrong argument count is 174', 'SELECT SUM(w.contoso_quantity, 1) AS s FROM contoso_widget w', { error: 174 }],
-  ['CHECKSUM_AGG is unsupported', 'SELECT CHECKSUM_AGG(w.contoso_quantity) AS c FROM contoso_widget w', { error: 195 }],
+  ['CHECKSUM_AGG combines the values', 'SELECT CHECKSUM_AGG(q.a) AS c FROM (VALUES (5), (3), (NULL)) AS q(a)', [[6]]],
   [
-    'GROUPING is unsupported',
-    'SELECT GROUPING(w.contoso_status) AS g FROM contoso_widget w GROUP BY w.contoso_status',
-    { error: 195 },
+    'GROUPING needs an expression of GROUP BY (8161)',
+    'SELECT GROUPING(w.contoso_name) AS g FROM contoso_widget w GROUP BY w.contoso_status',
+    { error: 8161 },
   ],
 ];
 
@@ -1541,3 +1549,125 @@ test('pushdown: joins and derived tables keep the outer scan whole', async () =>
     [1],
   );
 });
+
+// Statements and clauses the endpoint accepts, over rows: the values follow SQL Server and are not recorded.
+const Q = "(VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 20), (4, NULL, NULL)) AS q(id, g, v)";
+const endpointCases = [
+  [
+    'ROW_NUMBER, RANK and DENSE_RANK',
+    `SELECT q.id, ROW_NUMBER() OVER (ORDER BY q.v DESC, q.id), RANK() OVER (ORDER BY q.v DESC), DENSE_RANK() OVER (ORDER BY q.v DESC) FROM ${Q} ORDER BY q.id`,
+    [
+      [1, '3n', '3n', '2n'],
+      [2, '1n', '1n', '1n'],
+      [3, '2n', '1n', '1n'],
+      [4, '4n', '4n', '3n'],
+    ],
+  ],
+  [
+    'PARTITION BY restarts the count, and NULL is a partition',
+    `SELECT q.id, ROW_NUMBER() OVER (PARTITION BY q.g ORDER BY q.id DESC) FROM ${Q} ORDER BY 1`,
+    [
+      [1, '2n'],
+      [2, '1n'],
+      [3, '1n'],
+      [4, '1n'],
+    ],
+  ],
+  [
+    'LAG and LEAD with an offset and a default',
+    `SELECT LAG(q.id) OVER (ORDER BY q.id), LEAD(q.id, 2, 0) OVER (ORDER BY q.id) FROM ${Q} ORDER BY q.id`,
+    [
+      [null, 3],
+      [1, 4],
+      [2, 0],
+      [3, 0],
+    ],
+  ],
+  [
+    'a window function reads the groups after HAVING, before TOP',
+    `SELECT TOP 1 q.g, COUNT(*), ROW_NUMBER() OVER (ORDER BY COUNT(*)) FROM ${Q} GROUP BY q.g HAVING q.g IS NOT NULL ORDER BY COUNT(*) DESC`,
+    [['a', 2, '2n']],
+  ],
+  [
+    'a window function in WHERE is 4108',
+    `SELECT 1 FROM ${Q} WHERE ROW_NUMBER() OVER (ORDER BY q.id) = 1`,
+    { error: 4108 },
+  ],
+  ['ROW_NUMBER without ORDER BY is 4112', `SELECT ROW_NUMBER() OVER (PARTITION BY q.g) FROM ${Q}`, { error: 4112 }],
+  ['ROW_NUMBER without OVER is 10753', `SELECT ROW_NUMBER() FROM ${Q}`, { error: 10753 }],
+  ['an aggregate with OVER is refused', `SELECT SUM(q.v) OVER (PARTITION BY q.g) FROM ${Q}`, { error: 40000 }],
+  ['INTERSECT keeps distinct common rows', `SELECT q.v FROM ${Q} INTERSECT SELECT 20`, [[20]]],
+  [
+    'EXCEPT keeps distinct other rows, NULL included',
+    `SELECT q.v FROM ${Q} EXCEPT SELECT 20 ORDER BY 1`,
+    [[null], [10]],
+  ],
+  ['INTERSECT binds tighter than UNION', 'SELECT 1 AS a UNION SELECT 2 INTERSECT SELECT 3', [[1]]],
+  [
+    'OFFSET and FETCH page the ordered rows',
+    `SELECT q.id FROM ${Q} ORDER BY q.id DESC OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY`,
+    [[3], [2]],
+  ],
+  ['OFFSET pages a set operation', 'SELECT 1 AS a UNION SELECT 2 ORDER BY a OFFSET 1 ROW', [[2]]],
+  ['a negative OFFSET is 10742', `SELECT q.id FROM ${Q} ORDER BY q.id OFFSET -1 ROWS`, { error: 10742 }],
+  ['FETCH 0 is 10744', `SELECT q.id FROM ${Q} ORDER BY q.id OFFSET 0 ROWS FETCH NEXT 0 ROWS ONLY`, { error: 10744 }],
+  [
+    'WITH ROLLUP adds a row per level',
+    `SELECT q.g, q.v, COUNT(*), GROUPING(q.g), GROUPING(q.v) FROM ${Q} WHERE q.g IS NOT NULL GROUP BY q.g, q.v WITH ROLLUP ORDER BY 4, 1, 5, 2`,
+    [
+      ['a', 10, 1, 0, 0],
+      ['a', 20, 1, 0, 0],
+      ['a', null, 2, 0, 1],
+      ['b', 20, 1, 0, 0],
+      ['b', null, 1, 0, 1],
+      [null, null, 3, 1, 1],
+    ],
+  ],
+  [
+    'a subquery reads the rolled-up column as NULL',
+    `SELECT COUNT(*), (SELECT ISNULL(q.g, 'all')) FROM ${Q} WHERE q.g IS NOT NULL GROUP BY q.g WITH ROLLUP ORDER BY 1`,
+    [
+      [1, 'b'],
+      [2, 'a'],
+      [3, 'all'],
+    ],
+  ],
+  ['APPROX_COUNT_DISTINCT ignores NULL', `SELECT APPROX_COUNT_DISTINCT(q.v) FROM ${Q}`, [['2n']]],
+  [
+    'PIVOT groups by the other columns',
+    `SELECT p.g, p.[10], p.[20] FROM (SELECT q.g, q.v, q.id FROM ${Q}) s PIVOT (COUNT(id) FOR v IN ([10], [20])) AS p ORDER BY p.g`,
+    [
+      [null, 0, 0],
+      ['a', 1, 1],
+      ['b', 0, 1],
+    ],
+  ],
+  ['IF runs one branch', "IF 1 = 2 SELECT 'x' AS a ELSE SELECT 'y' AS a", [['y']]],
+  ['IF UNKNOWN takes ELSE', "IF NULL = 1 SELECT 'x' AS a; ELSE SELECT 'y' AS a", [['y']]],
+  [
+    'CATCH answers an error of the running query',
+    "BEGIN TRY SELECT 1 / 0 AS a END TRY BEGIN CATCH SELECT 'caught' AS a END CATCH",
+    [['caught']],
+  ],
+  [
+    'CATCH does not answer a refusal',
+    'BEGIN TRY SELECT x FROM nowhere END TRY BEGIN CATCH SELECT 1 AS a END CATCH',
+    { error: 208 },
+  ],
+  ['an unknown table in a branch that does not run is refused', 'IF 1 = 2 SELECT a FROM nowhere', { error: 208 }],
+  ['an unknown function over no rows is refused', 'SELECT NOPE(1) AS a WHERE 1 = 0', { error: 195 }],
+  ['an undeclared table variable is 1087', 'SELECT a FROM @t', { error: 1087 }],
+  ['ORDER BY a repeated output name is ambiguous', 'SELECT 1 AS a, 2 AS a ORDER BY a', { error: 209 }],
+  [
+    'OPENJSON of an object',
+    `SELECT * FROM OPENJSON('{"a":null,"b":[1,2],"c":true}')`,
+    [
+      ['a', null, 0],
+      ['b', '[1,2]', 4],
+      ['c', 'true', 3],
+    ],
+  ],
+  ['OPENJSON of other text is 13609', "SELECT * FROM OPENJSON('x')", { error: 13609 }],
+  ['VALUES rows of different lengths are 10709', 'SELECT * FROM (VALUES (1), (2, 3)) AS q(a)', { error: 10709 }],
+];
+for (const [label, sql, expected] of endpointCases) test(`endpoint form: ${label}`, () => check(sql, expected));

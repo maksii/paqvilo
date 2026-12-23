@@ -178,10 +178,10 @@ describe('Dataverse TDS endpoint through tedious', () => {
   });
 
   // @test-kind security: the read-only TDS endpoint must refuse writes.
-  it('INSERT is refused by the read-only endpoint with error 102', T, async () => {
+  it('INSERT is refused by the read-only endpoint with error 40000', T, async () => {
     await assert.rejects(query(admin, "INSERT INTO widget (name) VALUES ('Refused')"), (err) => {
-      assert.equal(err.number, 102);
-      assert.match(err.message, /read-only/);
+      assert.equal(err.number, 40000);
+      assert.match(err.message, /'INSERT' statement\u200B is not supported\./);
       return true;
     });
   });

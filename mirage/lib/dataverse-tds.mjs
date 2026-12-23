@@ -3,11 +3,13 @@
 // handlers as the caller, so table permissions, field security, business units, sharing and service protection apply.
 //
 // startDataverseTds({ store, authority, principals, records, limits, metadataFields, clock, origin, tlsOrigin, tenantId,
-//                     version, tls, host, port, enabled, traces, fieldSecurity }) -> { port, close() }
+//                     version, tls, host, port, enabled, traces, fieldSecurity, organizationName }) -> { port, close() }
+//   organizationName  what DB_NAME() and sys.databases answer: the organization's unique name.
 //   fieldSecurity () -> api.fieldSecurity (the FLS extension) or null: masked columns are refused as operands (maskedColumnsOf).
 //   traces the trace store (default store.traces): one root span per statement (host tds).
 //   tls   { key, cert } shared with the HTTPS listener, or null: an in-memory certificate is then generated.
-//   enabled false (tds.enabled): the listener still runs, as Dataverse keeps the endpoint reachable, and every login is refused.
+//   enabled false, or a function that answers it: the listener still runs and signs in, and every query is refused, also on
+//   a connection that is already open; it works again once the endpoint is back on (recorded, two runs).
 //   The caller starts this after the HTTP listeners, so origin and tlsOrigin are known.
 import { randomUUID } from 'node:crypto';
 import { createSecureContext } from 'node:tls';
@@ -15,6 +17,7 @@ import { DataError } from './data-error.mjs';
 import { createSelfSignedCertificate } from './dataverse-tls.mjs';
 import { createTdsServer } from './dataverse-tds-protocol.mjs';
 import { buildCatalog, projectRow, sqlRow } from './dataverse-tds-catalog.mjs';
+import { endpointError } from './dataverse-tds-refusals.mjs';
 import { executeBatch } from './dataverse-tds-sql-eval.mjs';
 import { parseBatch } from './dataverse-tds-sql-parser.mjs';
 import { dataverseIdentity } from './dataverse-security.mjs';
@@ -25,9 +28,13 @@ const FIVE_MINUTES_MS = 5 * 60_000;
 const TWO_MINUTES_MS = 2 * 60_000;
 // AST node types that make a batch long-running: a Join or Apply source, or a Derived source (a nested FROM).
 const LONG_RUN_NODES = new Set(['Join', 'Apply', 'Derived']);
-// The error numbers and texts of the refusals below are guesses.
-const SIGN_IN_FAILED = 'Sign-in failed: Request is not authenticated.';
-const DISABLED = 'TDS protocol endpoint is disabled for this organization.';
+// A login without a token and one with text that is no token answer as recorded (two agreeing runs). The other refused
+// logins and the timeout are not recorded.
+const SIGN_IN_FAILED = 'Login failed: Request is not authenticated.';
+const UNDECODABLE_TOKEN =
+  "Login failed: IDX12729: Unable to decode the header '[PII of type 'System.String' is hidden. For more details, see https://aka.ms/IdentityModel/PII.]' as Base64Url encoded string.";
+const DISABLED =
+  'TDS protocol endpoint is disabled for this organization. For more information, please visit http://aka.ms/EnableSQLForCDS';
 const TIMEOUT = {
   number: -2,
   state: 1,
@@ -36,8 +43,21 @@ const TIMEOUT = {
     'Timeout expired. The timeout period elapsed prior to completion of the operation or the server is not responding.',
 };
 const sqlError = (number, message, cls = 16) => ({ number, message, state: 1, class: cls });
-// A failed statement's error on its span: the SQL error number as the code, or the record handlers' own error.
-const sqlFailure = (error) => (error?.number != null ? { code: String(error.number), message: error.message } : error);
+// A failed statement's error on its span: the answered SQL error number as the code and its plain text, or the record
+// handlers' own error.
+function sqlFailure(error) {
+  if (error?.number == null) return error;
+  const { number, text, message } = endpointError(error, {});
+  return { code: String(number), message: text ?? message };
+}
+// Whether the header of a token, the text before its first point, is JSON in Base64Url.
+function hasReadableHeader(token) {
+  try {
+    return typeof JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8')) === 'object';
+  } catch {
+    return false;
+  }
+}
 const refOf = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 // The Web API attribute behind a catalog column: lookup columns read `_name_value`, so the select names the lookup.
 const attributeOf = (column) => column.source.attribute.replace(/^_(.+)_value$/, '$1');
@@ -189,14 +209,14 @@ function createTdsStatementRunner(tracing, state, root, traces, params, timedOut
   };
 }
 
-function rethrowTdsQueryError(error, tracing, state, root, timedOut) {
+function rethrowTdsQueryError(error, { tracing, state, root, timedOut, request }) {
   if (tracing && state.statements === 0)
     root('SQL batch', { statementType: null }, () => ({ sql: state.sql, params: state.params })).fail(
       sqlFailure(error),
     );
   if (timedOut()) throw TIMEOUT;
   if (error instanceof DataError) throw sqlError(50000, error.message);
-  throw error;
+  throw endpointError(error, request());
 }
 
 // The refusal of a user that is gone or disabled; null for one that may query.
@@ -223,6 +243,7 @@ export async function startDataverseTds({
   enabled = true,
   traces = store.traces,
   fieldSecurity = null,
+  organizationName = null,
 }) {
   // Wrapped (TDS 7.x) TLS is capped at 1.2; strict (TDS 8) TLS takes the defaults.
   const contextsOf = (certificate) => ({
@@ -245,7 +266,7 @@ export async function startDataverseTds({
 
   // FEDAUTH library 0x02 (workflow) gets FEDAUTHINFO first; the token then arrives in a second login. SQL and Windows
   // logins (no FEDAUTH) are refused: the endpoint is Entra ID only.
-  // enabled may be a function: the admin Environment settings switch the endpoint off while it runs.
+  // Read per query: the setting and the organization row change while the endpoint runs.
   const isEnabled = () => (typeof enabled === 'function' ? enabled() : enabled);
   // A token is accepted for the HTTP origin, and with TLS on also for the HTTPS origin the STS names.
   function verifyToken(token) {
@@ -254,15 +275,19 @@ export async function startDataverseTds({
     return authority.verifyBearer(`Bearer ${token}`, { origin: tlsOrigin, tenantId });
   }
   function login({ fedAuth }) {
-    if (!isEnabled()) return { ok: false, error: sqlError(18456, DISABLED, 14) };
     if (!fedAuth) return { ok: false, error: sqlError(18456, SIGN_IN_FAILED, 14) };
     if (!fedAuth.token) return { fedAuthInfo: { stsUrl, spn } };
     const verdict = verifyToken(fedAuth.token);
-    if (!verdict.ok) return { ok: false, error: sqlError(18456, SIGN_IN_FAILED, 14) };
+    if (!verdict.ok) {
+      const text = hasReadableHeader(fedAuth.token) ? SIGN_IN_FAILED : UNDECODABLE_TOKEN;
+      return { ok: false, error: sqlError(18456, text, 14) };
+    }
     const resolved = principals.resolve(verdict.claims);
     const refused = signInRefusal(resolved.user);
     if (refused) return { ok: false, error: refused };
-    return { ok: true, principal: { user: resolved.user, appId: verdict.claims.appid ?? null } };
+    // A refusal names its connection and the request on it. What the live number counts is not recorded.
+    const connection = { id: randomUUID(), requests: 0 };
+    return { ok: true, principal: { user: resolved.user, appId: verdict.claims.appid ?? null, connection } };
   }
 
   // The caller's identity as authenticated() builds it for the HTTP path (no impersonation on this endpoint).
@@ -284,9 +309,13 @@ export async function startDataverseTds({
   async function onQuery({ sql, params, paramTypes, principal, signal }) {
     // The user as the organization holds it now: a connection outlives a move to another business unit and a disabling.
     const user = principals.byId(principal.user.systemuserid),
-      { appId } = principal;
+      { appId, connection } = principal;
+    connection.requests += 1;
+    const sequence = connection.requests;
     const refused = signInRefusal(user);
     if (refused) throw refused;
+    const request = () => ({ id: connection.id, sequence, time: new Date(clock()).toISOString() });
+    if (!isEnabled()) throw endpointError(sqlError(40000, DISABLED), request());
     // Service protection admits the query as one request for the caller (the HTTP path admits each request).
     const admission = limits.admit(user.systemuserid);
     if (!admission.ok) throw sqlError(40501, admission.error.message, 17);
@@ -341,10 +370,18 @@ export async function startDataverseTds({
         now: () => new Date(clock()),
         collation: store.querySettings().collation,
         statement,
+        userId: user.systemuserid,
+        organizationName,
       });
     } catch (error) {
       // A batch that failed before any statement ran (a syntax error) is one root with the batch text at full only.
-      rethrowTdsQueryError(error, tracing, statementState, root, () => timedOut);
+      rethrowTdsQueryError(error, {
+        tracing,
+        state: statementState,
+        root,
+        timedOut: () => timedOut,
+        request,
+      });
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);

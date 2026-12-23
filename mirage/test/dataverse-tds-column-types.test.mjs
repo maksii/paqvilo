@@ -154,7 +154,7 @@ test('order, groups and aggregates use the typed values', async () => {
     'SELECT SUM(x_total) AS s, AVG(x_total) AS a, MIN(x_total) AS n, MAX(x_total) AS m, SUM(x_price) AS p, AVG(x_price) AS q, MAX(x_on) AS o FROM x_order',
   );
   assert.deepEqual(totals, [
-    ['119.5000', '39.8333', '9.0000', '100.0000', '6.35', '2.116666', '2024-02-29 12:00:00.000'],
+    ['119.5000', '39.8333', '9.0000', '100.0000', '6.35', '2.116666', '2024-02-29 12:00:00.0000000'],
   ]);
   assert.deepEqual(await rows('SELECT MONTH(x_on) AS m, COUNT(*) AS n FROM x_order GROUP BY MONTH(x_on) ORDER BY m'), [
     [null, 1],
@@ -174,10 +174,10 @@ test('an expression that takes one of several operands has their common type', a
   ]);
   assert.deepEqual(await list('CASE WHEN x_qty > 4 THEN x_total ELSE CAST(x_qty AS float) END'), [10.5, 3, null, 100]);
   assert.deepEqual(await list("ISNULL(x_on, '')"), [
-    '2024-01-31 23:30:00.000',
-    '2024-02-01 00:30:00.000',
-    '1900-01-01 00:00:00.000',
-    '2024-02-29 12:00:00.000',
+    '2024-01-31 23:30:00.0000000',
+    '2024-02-01 00:30:00.0000000',
+    '1900-01-01 00:00:00.0000000',
+    '2024-02-29 12:00:00.0000000',
   ]);
   assert.deepEqual(await list('ISNULL(x_total, 0) + 1'), ['11.5000', '10.0000', '1.0000', '101.0000']);
 });
@@ -200,7 +200,7 @@ test('a set operation gives each column one type that holds both sides', async (
     [`SELECT x_orderid AS v FROM x_order WHERE x_qty = 5 UNION ALL SELECT NULL`, [id(1), null]],
   ])
     assert.deepEqual((await rows(sql)).flat(), expected, sql);
-  await assert.rejects(rows("SELECT 1 AS v UNION ALL SELECT 'abc'"), { number: 245 });
+  await assert.rejects(rows("SELECT 1 AS v UNION ALL SELECT 'abc'"), { number: 40001 });
 });
 
 test('a text column of any character type reaches the client as nvarchar', async () => {

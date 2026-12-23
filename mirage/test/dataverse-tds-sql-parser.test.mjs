@@ -10,8 +10,9 @@ const one = (sql) => {
   return statements[0];
 };
 
-// Every rejected construct is an unsupported 102 error (or 2715 for types) carrying its absolute line.
-function assertRejected(sql, { number = 102, line }) {
+// Every refused construct is an unsupported 40000 error (or 2715 for types) carrying its absolute line and the text of the
+// endpoint: '<name>' statement, a zero-width space, "is not supported.", then the line and the position.
+function assertRejected(sql, { number = 40000, line, name, message }) {
   assert.throws(
     () => parseBatch(sql),
     (err) => {
@@ -19,6 +20,12 @@ function assertRejected(sql, { number = 102, line }) {
       assert.equal(err.number, number, sql);
       assert.equal(err.unsupported, true, sql);
       assert.equal(err.line, line, sql);
+      if (name)
+        assert.ok(
+          err.message.startsWith(`'${name}' statement\u200B is not supported. Line:${line}, Position:`),
+          err.message,
+        );
+      if (message) assert.match(err.message, message, sql);
       return true;
     },
   );
@@ -501,75 +508,99 @@ test('GO batches and statement separators', () => {
 
 test('rejected constructs raise unsupported errors at their own line', () => {
   const rejected = [
-    ['INSERT', "INSERT INTO account (name) VALUES ('x')", 1],
-    ['UPDATE after GO', "SELECT 1 AS a\nGO\nUPDATE account SET name = 'x'", 3],
-    ['DELETE', 'DELETE FROM account', 1],
-    ['MERGE', 'MERGE account AS t USING contact AS s ON 1 = 1 WHEN MATCHED THEN DELETE', 1],
-    ['CREATE', 'CREATE TABLE t (a int)', 1],
-    ['DROP', 'DROP TABLE account', 1],
-    ['ALTER', 'ALTER TABLE account ADD x int', 1],
-    ['TRUNCATE', 'TRUNCATE TABLE account', 1],
-    ['BEGIN TRAN', 'BEGIN TRAN', 1],
-    ['COMMIT', 'SELECT 1 AS a;\nCOMMIT', 2],
-    ['ROLLBACK', 'ROLLBACK', 1],
-    ['GRANT', 'GRANT SELECT ON account TO u', 1],
-    ['REVOKE', 'REVOKE SELECT ON account FROM u', 1],
-    ['DENY', 'DENY SELECT ON account TO u', 1],
-    ['EXEC', 'EXEC sp_who', 1],
-    ['EXECUTE', 'EXECUTE sp_who', 1],
-    ['PRINT', "PRINT 'x'", 1],
-    ['RAISERROR', "RAISERROR('x', 16, 1)", 1],
-    ['USE', 'USE master', 1],
-    ['IF', 'IF 1 = 1\n  SELECT 1 AS a', 1],
-    ['ELSE', 'SELECT 1 AS a\nELSE SELECT 2 AS b', 2],
-    ['WHILE', 'WHILE 1 = 0 SELECT 1 AS a', 1],
-    ['CTE', 'WITH c AS (SELECT 1 AS a)\nSELECT c.a AS a FROM c', 1],
-    ['SELECT INTO', 'SELECT a.x AS x INTO t FROM account a', 1],
-    ['SELECT INTO inside a derived table', 'SELECT d.x AS x\nFROM (SELECT a.x AS x INTO t FROM account a) AS d', 2],
-    ['FOR XML', 'SELECT a.x AS x FROM account a\nFOR XML PATH', 2],
-    ['FOR JSON', 'SELECT a.x AS x FROM account a FOR JSON AUTO', 1],
-    ['window function OVER', 'SELECT ROW_NUMBER() OVER (ORDER BY a.x) AS r FROM account a', 1],
-    ['GROUP BY ROLLUP', 'SELECT a.x AS x FROM account a GROUP BY ROLLUP (a.x)', 1],
-    ['GROUP BY CUBE', 'SELECT a.x AS x FROM account a GROUP BY CUBE (a.x)', 1],
-    ['GROUP BY GROUPING SETS', 'SELECT a.x AS x FROM account a GROUP BY GROUPING SETS ((a.x))', 1],
-    ['GROUP BY ALL', 'SELECT a.x AS x FROM account a GROUP BY ALL a.x', 1],
-    ['GROUP BY ()', 'SELECT a.x AS x FROM account a GROUP BY ()', 1],
-    ['OPTION', 'SELECT a.x AS x FROM account a OPTION (MAXDOP 1)', 1],
-    ['table hint WITH (NOLOCK)', 'SELECT a.x AS x FROM account a WITH (NOLOCK)', 1],
-    ['PIVOT', 'SELECT p.x AS x FROM account PIVOT (COUNT(x) FOR y IN (z)) p', 1],
-    ['UNPIVOT', 'SELECT p.x AS x FROM account UNPIVOT (v FOR y IN (z)) p', 1],
-    ['FREETEXT', "SELECT a.x AS x FROM account a WHERE FREETEXT(a.name, 'x')", 1],
-    ['AT TIME ZONE', "SELECT a.x AT TIME ZONE 'UTC' AS x FROM account a", 1],
-    ['OUTPUT', 'SELECT a.x AS x FROM account a OUTPUT a.x', 1],
-    ['VALUES as a statement', 'VALUES (1)', 1],
-    ['VALUES as a derived table', 'SELECT d.x AS x FROM (VALUES (1)) AS d(x)', 1],
-    ['OFFSET and FETCH', 'SELECT a.x AS x FROM account a ORDER BY a.x OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY', 1],
-    ['EXCEPT after select', 'SELECT 1 AS a EXCEPT SELECT 2 AS a', 1],
-    ['INTERSECT after select', 'SELECT 1 AS a INTERSECT SELECT 1 AS a', 1],
-    ['EXCEPT after table', 'SELECT a.x AS x FROM account a EXCEPT SELECT a.x AS x FROM contact a', 1],
-    ['non-dbo schema', 'SELECT a.x AS x FROM sales.account a', 1],
-    ['three-part name', 'SELECT a.x AS x FROM master.dbo.account a', 1],
-    ['APPLY over a table', 'SELECT a.x AS x FROM account a CROSS APPLY contact c', 1],
-    ['duplicate output names', 'SELECT a.id AS id, b.id AS id FROM account a, contact b', 1],
-    ['duplicate column references', 'SELECT a.x AS x,\n  b.x AS x FROM account a, contact b', 2],
-    ['expression column without alias', 'SELECT a.x + 1 FROM account a', 1],
-    ['aggregate without alias', 'SELECT COUNT(*) FROM account a', 1],
-    ['SET option', 'SET NOCOUNT ON', 1],
-    ['SET option after a statement', 'SELECT 1 AS a\nSET NOCOUNT ON', 2],
+    ["INSERT INTO account (name) VALUES ('x')", 1, 'INSERT'],
+    ["SELECT 1 AS a\nGO\nUPDATE account SET name = 'x'", 3, 'UPDATE'],
+    ['DELETE FROM account', 1, 'DELETE'],
+    ['CREATE TABLE t (a int)', 1, 'CREATE TABLE'],
+    ['CREATE VIEW v AS SELECT 1 AS a', 1, 'CREATE VIEW'],
+    ['DROP TABLE account', 1, 'DROP TABLE'],
+    ['ALTER TABLE account ADD x int', 1, 'ALTER TABLE'],
+    ['TRUNCATE TABLE account', 1, 'TRUNCATE'],
+    ['BEGIN TRAN', 1, 'BEGIN TRANSACTION'],
+    ['SELECT 1 AS a;\nCOMMIT', 2, 'COMMIT'],
+    ['ROLLBACK', 1, 'ROLLBACK'],
+    ['REVOKE SELECT ON account FROM u', 1, 'REVOKE'],
+    ['DENY SELECT ON account TO u', 1, 'DENY'],
+    ['EXEC sp_who', 1, 'EXECUTE'],
+    ['EXECUTE sp_who', 1, 'EXECUTE'],
+    ['FOO bar', 1, 'EXECUTE'], // a first word that is no keyword calls a procedure
+    ["PRINT 'x'", 1, 'PRINT'],
+    ["RAISERROR('x', 16, 1)", 1, 'RAISEERROR'], // the endpoint's own spelling
+    ["THROW 50001, 'x', 1", 1, 'THROW'],
+    ["WAITFOR DELAY '00:00:01'", 1, 'WAITFOR'],
+    ['USE master', 1, 'USE'],
+    ['WHILE 1 = 0 SELECT 1 AS a', 1, 'WHILE'],
+    ['IF 1 = 1\n  DELETE FROM account', 2, 'DELETE'],
+    ['WITH c AS (SELECT 1 AS a)\nSELECT c.a AS a FROM c', 1, 'WITH'],
+    ['SELECT a.x AS x INTO t FROM account a', 1, 'SELECT INTO'],
+    ['SELECT d.x AS x\nFROM (SELECT a.x AS x INTO t FROM account a) AS d', 2, 'SELECT INTO'],
+    ['SELECT a.x AS x FROM account a\nFOR XML PATH', 2, 'SELECT FOR'],
+    ['SELECT a.x AS x FROM account a FOR JSON AUTO', 1, 'SELECT FOR'],
+    ['SELECT a.x AS x FROM account a GROUP BY ROLLUP (a.x)', 1, 'GROUP BY ROLLUP'],
+    ['SELECT a.x AS x FROM account a GROUP BY CUBE (a.x)', 1, 'GROUP BY CUBE'],
+    ['SELECT a.x AS x FROM account a GROUP BY GROUPING SETS ((a.x))', 1, 'GROUP BY GROUPING SETS'],
+    ['SELECT a.x AS x FROM account a GROUP BY ALL a.x', 1, 'GROUP BY ALL'],
+    ['SELECT a.x AS x FROM account a GROUP BY ()', 1, 'GROUP BY ()'],
   ];
-  for (const [label, sql, line] of rejected) {
-    try {
-      assertRejected(sql, { line });
-    } catch (err) {
-      err.message = `${label}: ${err.message}`;
-      throw err;
-    }
-  }
+  for (const [sql, line, name] of rejected) assertRejected(sql, { line, name });
+
+  const worded = [
+    [
+      'MERGE account AS t USING contact AS s ON 1 = 1 WHEN MATCHED THEN DELETE',
+      /^Incorrect syntax near '\('\.(\r\nIncorrect syntax near the keyword 'AS'\.){2}$/,
+    ],
+    ['GRANT SELECT ON account TO u', /^Cannot find the object 'account', because it does not exist or you do not/],
+    ['SELECT a.x AS x FROM account a TABLESAMPLE (10 PERCENT)', /^Incorrect syntax near the keyword 'TABLESAMPLE'\.$/],
+    ['SELECT a.x AS x FROM sales.account a', /^Invalid schema sales\. Line:1, Position:22$/],
+    ['SELECT a.x AS x FROM master.dbo.account a', /^Invalid database name “master”\. Line:1, Position:22$/],
+    ['SELECT a.x AS x FROM account a OPTION (RECOMPILE)', /query hint RECOMPILE/],
+    ['SELECT a.x AS x FROM account a WITH (TABLOCK)', /table hint TABLOCK/],
+    ['SELECT p.x AS x FROM account UNPIVOT (v FOR y IN (z)) p', /^UNPIVOT is not supported/],
+    ["SELECT a.x AS x FROM account a WHERE FREETEXT(a.name, 'x')", /^FREETEXT is not supported/],
+    ["SELECT a.x AT TIME ZONE 'UTC' AS x FROM account a", /^AT TIME ZONE is not supported/],
+    ['SELECT a.x AS x FROM account a OUTPUT a.x', /^OUTPUT is not supported/],
+    ['SELECT a.x AS x FROM account a CROSS APPLY contact c', /^APPLY over anything but a derived table/],
+    ['SET ANSI_NULLS ON', /SET option ANSI_NULLS/],
+  ];
+  for (const [sql, message] of worded) assertRejected(sql, { line: 1, message });
+});
+
+test('constructs the endpoint accepts parse to their AST nodes', () => {
+  const accepted = [
+    ['IF 1 = 1\n  SELECT 1 AS a\nELSE SELECT 2 AS b', (s) => s.type === 'If' && s.alternate.type === 'Select'],
+    ['BEGIN SELECT 1 AS a; SELECT 2 AS b END', (s) => s.type === 'Block' && s.statements.length === 2],
+    [
+      'BEGIN TRY SELECT 1 AS a END TRY BEGIN CATCH SELECT 2 AS a END CATCH',
+      (s) => s.type === 'Try' && s.handler.length === 1,
+    ],
+    ['SET NOCOUNT ON', (s) => s.type === 'Option'],
+    ['DECLARE @t TABLE (a int NOT NULL, b nvarchar(5))', (s) => s.type === 'DeclareTable' && s.columns.length === 2],
+    ['DECLARE c CURSOR FOR SELECT 1', (s) => s.type === 'DeclareCursor'],
+    [
+      'SELECT ROW_NUMBER() OVER (PARTITION BY a.y ORDER BY a.x) AS r FROM account a',
+      (s) => s.columns[0].expr.over.orderBy.length === 1,
+    ],
+    ['SELECT a.x FROM account a OPTION (MAXDOP 1)', (s) => s.type === 'Select'],
+    ['SELECT a.x FROM account a WITH (NOLOCK)', (s) => s.from[0].source.alias === 'a'],
+    ['SELECT p.z FROM account PIVOT (COUNT(x) FOR y IN (z)) p', (s) => s.from[0].source.type === 'Pivot'],
+    ['SELECT d.x AS x FROM (VALUES (1)) AS d(x)', (s) => s.from[0].source.type === 'Values'],
+    ["SELECT value FROM STRING_SPLIT('a,b', ',')", (s) => s.from[0].source.type === 'TableFunction'],
+    ['SELECT a.x FROM account a ORDER BY a.x OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY', (s) => s.page.fetch.text === '1'],
+    ['SELECT a.x FROM account a GROUP BY a.x WITH ROLLUP', (s) => s.withRollup === true],
+    ['SELECT a.id AS id, b.id AS id FROM account a, contact b', (s) => s.columns.length === 2],
+    ['SELECT COUNT(*) FROM account a', (s) => s.columns[0].alias === null],
+    ['SELECT a.x + 1 FROM account a', (s) => s.columns[0].alias === null],
+    ['SELECT name FROM sys.tables', (s) => s.from[0].source.schema === 'sys'],
+  ];
+  for (const [sql, check] of accepted) assert.ok(check(one(sql)), sql);
+
+  const sets = one('SELECT 1 AS a UNION SELECT 2 AS a INTERSECT SELECT 3 AS a EXCEPT SELECT 4 AS a');
+  assert.deepEqual([sets.operator, sets.left.operator, sets.left.right.operator], ['EXCEPT', 'UNION', 'INTERSECT']);
 });
 
 test('unsupported data types are reported as 2715', () => {
   assertRejected('DECLARE @d date', { number: 2715, line: 1 });
-  assertRejected('DECLARE @t TABLE (a int)', { number: 2715, line: 1 });
+  assertRejected('DECLARE @t TABLE (a date)', { number: 2715, line: 1 });
   assertRejected('SELECT 1 AS a\nDECLARE @d date', { number: 2715, line: 2 });
 });
 
@@ -579,7 +610,8 @@ test('syntax errors are non-unsupported 102 errors at their line', () => {
     ['two statements on one line', 'SELECT 1 AS a SELECT 2 AS b', 1],
     ['missing table', 'SELECT a FROM', 1],
     ['JOIN without ON', 'SELECT a.x AS x FROM account a JOIN contact c', 1],
-    ['unknown leading word', 'FOO bar', 1],
+    ['VALUES as a statement', 'VALUES (1)', 1],
+    ['ELSE without IF', 'SELECT 1 AS a\nELSE SELECT 2 AS b', 2],
     ['DECLARE without a variable', 'DECLARE int', 1],
     ['quantified comparison without a subquery', 'SELECT a.x AS x FROM account a WHERE a.x = ANY (1, 2)', 1],
     ['syntax error after GO', 'SELECT 1 AS a\nGO\nSELECT 2 AS b FROM', 3],
@@ -623,11 +655,9 @@ test('errors carry absolute line numbers across GO batches', () => {
   );
 });
 
-test('read-only message names the rejected statement', () => {
-  assert.throws(() => parseBatch('UPDATE account SET a = 1'), {
-    message: 'UPDATE is not supported: the Dataverse SQL endpoint is read-only.',
-  });
-  assert.throws(() => parseBatch('DELETE FROM account'), { message: /^DELETE is not supported/ });
+test('a refused write names the rejected statement', () => {
+  assertRejected('UPDATE account SET a = 1', { line: 1, name: 'UPDATE' });
+  assertRejected('DELETE FROM account', { line: 1, name: 'DELETE' });
 });
 
 // COUNT_BIG(*), STRING_AGG WITHIN GROUP and binary DECLAREs parse as statements.

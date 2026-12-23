@@ -307,11 +307,10 @@ test('function calls: COUNT(*), DISTINCT on aggregates, zero-argument and keywor
   assertSyntaxError(() => expr('SUM(*)'), 102, /Incorrect syntax near '\*'/);
 });
 
-test('OVER clauses are rejected as unsupported', () => {
-  assert.throws(
-    () => expr('ROW_NUMBER() OVER (ORDER BY a)'),
-    (err) => err.number === 102 && err.unsupported === true && /OVER/.test(err.message),
-  );
+test('OVER takes PARTITION BY and ORDER BY; a frame is a syntax error', () => {
+  const { over } = expr('LAG(a) OVER (PARTITION BY b, c ORDER BY d DESC)');
+  assert.deepEqual([over.partitionBy.length, over.orderBy.length, over.orderBy[0].direction], [2, 1, 'DESC']);
+  assertSyntaxError(() => expr('SUM(a) OVER (ORDER BY b ROWS UNBOUNDED PRECEDING)'), 102, /near 'ROWS'/);
 });
 
 test('subqueries go through the injected parseSubquery hook', () => {

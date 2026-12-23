@@ -1267,16 +1267,17 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     computed on stored values and masked as text, without a formatted value.
   - Every other use of a masked column that the read does not unmask is refused with the same error: another aggregate
     (`count` excepted), a filter, order or group through a navigation, an `$expand` option, a FetchXML condition, order,
-    group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows), `ExportRetainedData` and
-    `ExecuteCosmosSqlQuery` on `c.props.<column>`. How Dataverse answers these is not recorded. For
-    `ExportRetainedData` it cannot be: the recorded organization has no store for retained data, and Dataverse answers
-    400 "Insights store database is not provisioned for this organization.".
+    group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows),
+    `ExportRetainedData` and `ExecuteCosmosSqlQuery` on `c.props.<column>`. How Dataverse answers these is not recorded.
+    For `ExportRetainedData` it cannot be: the recorded organization has no store for retained data, and Dataverse
+    answers 400 "Insights store database is not provisioned for this organization.".
   - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
     columns anywhere. How Dataverse answers other callers is not recorded. Mirage shows them the masked value, as text
     (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,
-    `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`, `UNION` without `ALL`, or
-    as an aggregate argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not). A scalar
-    subquery that returns a masked column compares the masked text, so a guess of the clear value matches no row.
+    `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`, `UNION` without `ALL`,
+    `INTERSECT`, `EXCEPT`, `OVER (...)`, `PIVOT` (which groups by every column it does not name), or as an aggregate
+    argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not). A scalar subquery that returns a masked
+    column compares the masked text, so a guess of the clear value matches no row.
   - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
     columns as null and masked columns masked.
 
@@ -1351,42 +1352,83 @@ federation or token issuance.
 ### SQL (TDS) endpoint
 
 The read-only SQL endpoint ("Enable TDS endpoint") listens on loopback, on an ephemeral port unless `tds.port` is set,
-reported as `tdsPort` in the API status and `/_sim/`. With `tds.enabled: false` (or `tdsEnabled: false` at runtime) the
-listener stays up and refuses every login with "TDS protocol endpoint is disabled for this organization.". The error
-numbers and texts of TDS refusals are local choices, not captured answers.
+reported as `tdsPort` in the API status and `/_sim/`. Its refusals and accepted forms follow a live organization,
+recorded as an administrator over an empty table (two agreeing runs). What is not recorded is marked below.
 
-- Login takes an Entra access token (FEDAUTH); SQL and Windows logins are refused ("Sign-in failed: Request is not
-  authenticated."). Each table read runs as the caller through the record handlers, so table, field and row security
-  apply. A write answers error 102 with a "read-only" message, every refused construct answers error 102 naming it, and
-  an unsupported aggregate such as `CHECKSUM_AGG` answers error 195. Each query reads the user anew: on an open
-  connection a move to another business unit takes effect, and a user who is disabled meanwhile gets error 18456.
-  Service-protection rejections answer 40501.
+- **Switched off.** `tds.enabled: false`, `tdsEnabled: false` at runtime, or
+  `<EnableTDSEndpoint>false</EnableTDSEndpoint>` in `orgdborgsettings` of the organization row each switch the endpoint
+  off. A login still succeeds. Every query answers 40000 "TDS protocol endpoint is disabled for this organization. For
+  more information, please visit http://aka.ms/EnableSQLForCDS", also on a connection that is already open. That
+  connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out (seen
+  once).
+- **Login** takes an Entra access token (FEDAUTH). A SQL login answers 18456 "Login failed: Request is not
+  authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". The answers to
+  other bad tokens, a user outside the organization and a disabled user are not recorded: they are 18456 with a local
+  text.
+- **Permissions.** Each table read runs as the caller through the record handlers, so table, field and row security
+  apply to every statement form. How Dataverse answers a limited user over SQL is not recorded. Each query reads the
+  user anew: on an open connection a move to another business unit takes effect, and a user who is disabled meanwhile
+  gets error 18456 (not recorded). Service-protection rejections answer 40501 (not recorded).
+- **A refused statement** answers error 40000, class 16, state 1. The message is a JSON object and two lines; the
+  connection stays usable. A zero-width space (U+200B) follows the word "statement", so compare the number or a part of
+  the text:
+
+  ```text
+  {"Message":"'INSERT' statement<U+200B> is not supported. Line:1, Position:1"}
+  RequestId: TDS;<guid>;<n>
+  Time: <iso time>
+  ```
+
+  An unknown function answers "Unsupported sql function x_none.", an unknown table "Invalid table name x_none.", both
+  with the line and position. The whole batch is checked first, so an unknown name is refused also in a branch that does
+  not run. What `<n>` counts is not recorded; here it is the number of the query on the connection.
+
+- **An error of a running query**, such as a division by zero, a failed conversion or an overflow, answers 40001 with
+  plain text. Whether live adds the two lines there is not recorded.
 - Query time limit: 2 minutes when the batch has a JOIN or APPLY, a nested FROM or a `*` column, else 5 minutes; it also
   applies between `GO <count>` repeats (at most 1,000).
-- Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE`
-  and `SET`, separated by `;` or a line break; `GO` ends a batch. Output column names must be unique and every
-  expression column needs an alias (`SELECT COUNT(*) AS n`). Parameterized client queries arrive as `sp_executesql` RPC
-  calls, the only procedure accepted; `EXEC` in batch text is refused. A parameter keeps the type it was sent as, so a
-  decimal compares as a number and a date as a point in time.
+- Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE` and
+  `SET`, separated by `;` or a line break; `GO` on its own line ends a batch. `IF ... ELSE`, `BEGIN ... END`,
+  `BEGIN TRY ... BEGIN CATCH` (an error 40001 runs the `CATCH` block, not recorded), `SET NOCOUNT`,
+  `DECLARE @t TABLE (...)` (always empty, because `INSERT` is refused) and `DECLARE c CURSOR FOR ...` (no effect).
+  Output columns may repeat a name or have none, except in a derived table (40000). Parameterized client queries arrive
+  as `sp_executesql` RPC calls, the only procedure accepted; `EXEC` in batch text is refused. A parameter keeps the type
+  it was sent as, so a decimal compares as a number and a date as a point in time.
 - `SELECT @v = expr` follows `ORDER BY` and `TOP`: the last of the ordered and limited rows decides the value, and each
   row reads what the row before it assigned.
 - Types: column values, literals and parameters convert by T-SQL data type precedence, so text beside a number, date or
-  bit converts to that type (error 241 or 245 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type
-  for all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`.
-  `char`, `varchar` and `nchar` columns reach the client as `nvarchar`.
-- Sources: `dbo` tables and derived tables (alias required). Joins: `INNER`, `LEFT`, `RIGHT`, `FULL` (optional
-  `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived table. One statement may build 1,000,000
-  intermediate rows (error 40000 past that, a local limit): a join whose `ON` clause compares columns for equality counts
-  only the pairs that are equal, any other join every pair. A subquery that reads nothing of the outer row runs once.
-- Clauses: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (expressions or ordinals), `UNION`, `UNION ALL`. Predicates:
-  comparisons, `LIKE` (see [Dataverse queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`,
-  scalar and derived subqueries, `ANY`, `SOME`, `ALL`.
-- Aggregates: `AVG`, `COUNT`, `COUNT_BIG`, `MAX`, `MIN`, `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`.
-  `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the datepart as a bare name or an abbreviation (`day`, `dd`).
-  Scalar functions model T-SQL semantics (string, date, math, null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the
-  `tds-sql` parity cases compare their results with Microsoft SQL Server.
-- Refused: `CHECKSUM_AGG`, `GROUPING`, window functions (`OVER`), CTEs (`WITH`), `OFFSET`/`FETCH`, `EXCEPT`,
-  `INTERSECT`, `INTO`, `PIVOT`, `UNPIVOT`, `ROLLUP`, `CUBE`, `GROUPING SETS`, non-`dbo` schemas, DML, DDL and `EXEC`.
+  bit converts to that type (error 40001 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type for
+  all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`. `char`,
+  `varchar` and `nchar` columns reach the client as `nvarchar`, date and time columns and `GETDATE()` as `datetime2`.
+- Sources: `dbo` tables, derived tables (alias required), `(VALUES ...) AS q(a)`, `OPENJSON(text)`,
+  `STRING_SPLIT(text, separator)`, `PIVOT`, and the names in `sys.databases` (`name`), `sys.tables` (`name`) and
+  `INFORMATION_SCHEMA.TABLES` (`TABLE_NAME`). `WITH (NOLOCK)` and `OPTION (MAXDOP n)` are read and ignored. Joins:
+  `INNER`, `LEFT`, `RIGHT`, `FULL` (optional `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived
+  table. One statement may build 1,000,000 intermediate rows (error 40000 past that, a local limit): a join whose `ON`
+  clause compares columns for equality counts only the pairs that are equal, any other join every pair. A subquery that
+  reads nothing of the outer row runs once.
+- Clauses: `WHERE`, `GROUP BY`, `HAVING`, `GROUP BY ... WITH ROLLUP`, `ORDER BY` (expressions or ordinals),
+  `OFFSET ... FETCH`, `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`. Predicates: comparisons, `LIKE` (see [Dataverse
+  queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`, scalar and derived subqueries, `ANY`,
+  `SOME`, `ALL`.
+- Window functions: `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG` and `LEAD` with `OVER ([PARTITION BY ...] ORDER BY ...)`.
+  `ROW_NUMBER` and `LAG` are recorded.
+- Aggregates: `APPROX_COUNT_DISTINCT`, `AVG`, `CHECKSUM_AGG`, `COUNT`, `COUNT_BIG`, `GROUPING`, `MAX`, `MIN`,
+  `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`. `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the
+  datepart as a bare name or an abbreviation (`day`, `dd`). Scalar functions model T-SQL semantics (string, date, math,
+  null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the `tds-sql` parity cases compare their results with Microsoft SQL
+  Server.
+- `CHECKSUM` of a text is a local value. `CURRENT_USER` is the user ID in braces, `DB_NAME()` the organization's unique
+  name and `OBJECT_ID(...)` NULL.
+- Refused, as recorded: DML, `MERGE`, DDL, `TRUNCATE`, `GRANT`, `EXEC` (also a misspelt first word), `WITH`,
+  `SELECT INTO`, `FOR XML` and `FOR JSON`, `GROUP BY ROLLUP(...)`, `CUBE(...)` and `GROUPING SETS`, `BEGIN TRANSACTION`,
+  `USE`, `PRINT`, `RAISERROR`, `THROW`, `WAITFOR`, `WHILE`, `TABLESAMPLE`, other databases and schemas. `COMMIT` and the
+  other statement words follow the same pattern (not recorded).
+- Refused here with a local text, because how live answers is not recorded: an aggregate with `OVER`, window frames, the
+  other window functions, `UNPIVOT`, `FREETEXT`, `AT TIME ZONE`, `OUTPUT`, `APPLY` over anything but a derived table,
+  and other `SET` options, table hints and query hints.
+- `SELECT *` returns the columns Mirage knows in their own order. Live returns all columns by name, with
+  `<lookup>yominame` columns.
 
 ## Administration
 

@@ -1,5 +1,5 @@
 import { groupDigitRuns } from './group-digit-runs.mjs';
-import { likeTokens, likeTokensMatch, likeTokensSuffixStart } from './dataverse-values.mjs';
+import { foldText, likeTokens, likeTokensMatch, likeTokensSuffixStart } from './dataverse-values.mjs';
 // Dataverse SQL scalar function library with T-SQL semantics for the TDS endpoint.
 // Independent of the parser: callers pass evaluated argument values. The parser maps
 // CAST(x AS t) to castValue(x, t); CONVERT and TRY_CONVERT are registered as functions.
@@ -133,7 +133,6 @@ const UNSUPPORTED = new Set([
   'KEY_GUID',
   'KEY_ID',
   'KEY_NAME',
-  'CHECKSUM',
   'BINARY_CHECKSUM',
   'DECOMPRESS',
   'OPENQUERY',
@@ -206,6 +205,8 @@ const INT = () => ({ type: 'int' });
 const BIGINT = () => ({ type: 'bigint' });
 const FLOAT = () => ({ type: 'float' });
 const DATETIME = () => ({ type: 'datetime' });
+// The clock of the endpoint is a datetime2 (recorded); `precise` says so where the column is written.
+const CLOCK = () => ({ type: 'datetime', precise: true });
 const GUID = () => ({ type: 'uniqueidentifier' });
 const FIRST = ([a]) => ({ ...a });
 const NUMERIC = ([a]) => {
@@ -641,11 +642,9 @@ function fromText(text, style) {
   const { m, year, month, day, h = 0, mi = 0, sec = 0, ms = 0 } = parseStyledDate(text, style);
   if (!m) fail(241, 'Conversion failed when converting date and/or time from character string.');
   const [y, mo, d] = [Number(year), Number(month), Number(day)];
-  if (y < 1753 || y > 9999)
+  const outside = mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59 || sec > 59;
+  if (y < 1753 || y > 9999 || outside)
     fail(242, 'The conversion of a varchar data type to a datetime data type resulted in an out-of-range value.');
-  if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59 || sec > 59) {
-    fail(241, 'Conversion failed when converting date and/or time from character string.');
-  }
   return new Date(Date.UTC(y, mo - 1, d, h, mi, sec, ms));
 }
 function toDatetime(value, style, _fromType) {
@@ -1168,10 +1167,10 @@ const nowOf = (ctx) => {
   const d = typeof src === 'function' ? src() : (src ?? new Date());
   return new Date(d.getTime()); // NOSONAR: Date subclass may override getTime
 };
-def('GETDATE', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('GETUTCDATE', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('SYSDATETIME', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('SYSUTCDATETIME', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
+def('GETDATE', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def('GETUTCDATE', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def('SYSDATETIME', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def('SYSUTCDATETIME', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
 def('DATEADD', 3, 3, DATETIME, ([part, n, d]) => {
   if (anyNull(part, n, d)) return null;
   return addPart(datepart(part), Math.trunc(Number(n)), dateOf(d));
@@ -1361,6 +1360,25 @@ def('ISNUMERIC', 1, 1, INT, ([v]) => {
   return 1;
 });
 
+// CHECKSUM: an int, 0x7fffffff for NULL. An int is its own checksum; the value of a text is local.
+const NULL_CHECKSUM = 2147483647;
+function checksumOf(value, ctx) {
+  if (value === null) return NULL_CHECKSUM;
+  if (Number.isInteger(value) && Math.abs(value) <= NULL_CHECKSUM) return value;
+  const text =
+    typeof value === 'string' ? foldText(trimSqlTrailingSpaces(value), ctx.collation ?? 'CI_AI') : textOf(value);
+  return Array.from(text).reduce((sum, char) => rotate(sum) ^ char.codePointAt(0), 0);
+}
+const rotate = (sum) => (sum << 4) | (sum >>> 28);
+def('CHECKSUM', 1, 254, INT, (values, ctx) =>
+  values.slice(1).reduce((sum, value) => rotate(sum) ^ checksumOf(value, ctx), checksumOf(values[0], ctx)),
+);
+// The caller and the organization, as the endpoint names them. No object has an ID here (recorded for a table's name).
+const NAME = () => ({ type: 'nvarchar', length: 128 });
+def('CURRENT_USER', 0, 0, NAME, (_, ctx) => (ctx.userId ? `{${ctx.userId}}` : null));
+def('DB_NAME', 0, 0, NAME, (_, ctx) => ctx.organizationName ?? null);
+def('OBJECT_ID', 1, 2, INT, () => null);
+
 // CONVERT(type, value, style) and TRY_CONVERT. The first argument is the type text.
 def(
   'CONVERT',
@@ -1387,26 +1405,32 @@ def(
 // Keys are uppercase names; each entry is { minArgs, maxArgs, returns(argTypes, extra), fn(args, ctx) }.
 export { FUNCTIONS };
 
-// Calls a scalar function by name with evaluated arguments. Names are case-insensitive.
-export function callFunction(name, args = [], ctx = {}) {
+// The scalar function a call names, or error 195 for an unknown one and 174 for a wrong number of arguments.
+export function scalarFunction(name, count) {
   const key = String(name).toUpperCase();
   const fn = FUNCTIONS.get(key);
   if (!fn) {
     if (UNSUPPORTED.has(key) || UNSUPPORTED_FAMILY.test(key)) fail(195, `'${key}' is not supported in Dataverse SQL.`);
     fail(195, `'${name}' is not a recognized built-in function name.`);
   }
-  if (args.length < fn.minArgs || args.length > fn.maxArgs) {
+  if (count < fn.minArgs || count > fn.maxArgs) {
     const expected = fn.minArgs === fn.maxArgs ? fn.minArgs : `between ${fn.minArgs} and ${fn.maxArgs}`;
     fail(174, `The ${key.toLowerCase()} function requires ${expected} argument(s).`);
   }
-  return fn.fn(args, ctx);
+  return fn;
 }
 
+// Calls a scalar function by name with evaluated arguments. Names are case-insensitive.
+export const callFunction = (name, args = [], ctx = {}) => scalarFunction(name, args.length).fn(args, ctx);
+
+// The text of a live organization (recorded 2026-12).
+const VERSION =
+  'Microsoft SQL Azure (RTM) - 12.0.2000.8 \n\tNov  6 2026 19:14:33 \n\tCopyright (C) 2026 Microsoft Corporation\n';
 // @@-variables. Unknown variables and the unsupported ones raise 195.
 const UNSUPPORTED_VARIABLES = new Set(['@@ERROR', '@@IDENTITY', '@@PACK_RECEIVED', '@@TRANCOUNT']);
 export function systemVariable(name, ctx = {}) {
   const key = String(name).toUpperCase();
-  if (key === '@@VERSION') return ctx.version ?? 'Microsoft SQL Azure (RTM) - 12.0.2000.8';
+  if (key === '@@VERSION') return ctx.version ?? VERSION;
   if (key === '@@ROWCOUNT') return ctx.rowCount ?? 0;
   if (UNSUPPORTED_VARIABLES.has(key)) fail(195, `'${key}' is not supported in Dataverse SQL.`);
   return fail(195, `'${name}' is not a recognized system variable.`);

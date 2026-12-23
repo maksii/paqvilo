@@ -233,7 +233,8 @@ routes open no root.
   and `requestIndex`. A fault records its code, message, `errorCode` and `faultedRequestIndex` on the root.
 - **TDS.** Each statement is an `http` root (operation `query`) named by its text with literals as `?`, with `sql`,
   `statementType`, `line`, `rowCount` and `resultSets`; entity reads are children. At `full` it keeps the raw text,
-  parameters and result shapes. An unparsable batch is one `SQL batch` root with the SQL error number.
+  parameters and result shapes. An unparsable batch is one `SQL batch` root. A failed statement or batch has the answered error
+  number (40000 or 40001) and its plain text.
 
 ### Plug-ins
 

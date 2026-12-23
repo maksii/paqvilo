@@ -523,6 +523,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A System Administrator gets the stored values of masked columns over SQL. Test masking in SQL with another caller.
 - Money, decimal, bigint and date columns compare, sort, group and add up as numbers and times, not as text. Check queries
   and tests that relied on the text order.
+- Refusals have the numbers of Dataverse. Tests that expect 102, 156, 174, 195, 207 or 208 now get 40000, with the reason
+  in a JSON message; tests that expect 241, 242, 245, 8114, 8115 or 8134 get 40001. A zero-width space follows the word
+  "statement" in the text, so compare the number or a part of the text.
+- `CHECKSUM_AGG`, `GROUPING`, repeated column names, columns without an alias, `ROW_NUMBER`, `INTERSECT`, `EXCEPT`,
+  `OFFSET ... FETCH` and `IF` are accepted now. Remove tests that expect them to be refused.
+- With the endpoint switched off a login succeeds and the query is refused with 40000. Check the first query, not the
+  login (18456).
+- Date and time columns reach the client as `datetime2`, not `datetime`. Check code that reads the column type.
+- A refused login says "Login failed: ...", not "Sign-in failed: ...".
 
 #### Plug-ins, flows and companions
 
@@ -847,6 +856,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   large joins behave as expected.
 - An open SQL connection follows a user's move to another business unit and is refused (18456) once the user is
   disabled.
+- Refused statements, errors of running queries and refused logins answer as Dataverse does: 40000 with a JSON message,
+  40001 and 18456. The connection stays usable.
+- New: `IF`, `BEGIN ... END`, `TRY ... CATCH`, `INTERSECT`, `EXCEPT`, `OFFSET ... FETCH`, `ROW_NUMBER`, `RANK`,
+  `DENSE_RANK`, `LAG`, `LEAD`, `CHECKSUM_AGG`, `GROUPING`, `APPROX_COUNT_DISTINCT`, `WITH ROLLUP`, `PIVOT`, `VALUES`,
+  `OPENJSON`, `STRING_SPLIT`, `sys.tables` and `INFORMATION_SCHEMA.TABLES`. Row and column security apply to each.
+- `EnableTDSEndpoint` in `orgdborgsettings` of the organization row switches the endpoint off and on. A `PATCH` of
+  `orgdborgsettings` keeps the elements it leaves out.
 
 #### Plug-ins
 

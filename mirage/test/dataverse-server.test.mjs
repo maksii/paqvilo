@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
 import { simulatorAdmin } from './support/simulator-admin.mjs';
-import { tdsLogin } from './support/tds-client.mjs';
+import { tdsLogin, tdsQuery } from './support/tds-client.mjs';
 import { GRANT_TYPES } from '../lib/dataverse-settings.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -1047,13 +1047,7 @@ test('switching auditing off in the environment stops audit rows for writes', as
   assert.equal(auditRows(), 1, 'a write with auditing off adds no audit row');
 });
 
-async function tdsLoginReply(port, ca) {
-  const { client, reply } = await tdsLogin(port, 'not-a-token', ca, 'tds-server-test');
-  client.close();
-  return reply;
-}
-
-test('the TDS endpoint refuses logins while the environment turns it off, and accepts the sign-in check again when it is on', async (t) => {
+test('the TDS endpoint signs in and refuses queries while the environment turns it off, and answers them when it is on again', async (t) => {
   const certificateFile = await certificatePath(t);
   const { app, admin } = await start(t, {
     dataverse: { enabled: true, tls: true },
@@ -1063,14 +1057,18 @@ test('the TDS endpoint refuses logins while the environment turns it off, and ac
   const port = app.dataverse.tdsPort;
   assert.ok(Number.isInteger(port) && port > 0);
   assert.equal((await admin('/dataverse/environment', { method: 'PATCH', body: { tdsEnabled: false } })).status, 200);
-  const refused = await tdsLoginReply(port, ca);
+  const { secret } = await createApplication(admin);
+  const token = (await clientCredentials(app.dataverse, secret)).body.access_token;
+  const { client, reply } = await tdsLogin(port, token, ca, 'tds-server-test');
+  t.after(() => client.close());
+  assert.notEqual(reply[0], ERROR_TOKEN, 'the login succeeds');
+  const refused = await tdsQuery(client, 'SELECT 1 AS a');
   assert.equal(refused[0], ERROR_TOKEN);
   assert.ok(refused.indexOf(TDS_DISABLED) > 0, 'the refusal names the disabled endpoint');
 
   assert.equal((await admin('/dataverse/environment', { method: 'PATCH', body: { tdsEnabled: true } })).status, 200);
-  const answered = await tdsLoginReply(port, ca);
-  assert.equal(answered[0], ERROR_TOKEN);
-  assert.equal(answered.indexOf(TDS_DISABLED), -1, 'an enabled endpoint no longer refuses for being disabled');
+  const answered = await tdsQuery(client, 'SELECT 1 AS a');
+  assert.notEqual(answered[0], ERROR_TOKEN, 'the open connection answers again');
 });
 
 test('a requests-per-300-seconds limit set in the environment answers the next Web API request with 429, and null lifts it', async (t) => {

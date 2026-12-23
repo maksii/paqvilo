@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { buildCatalog, informationSchema, projectRow } from '../lib/dataverse-tds-catalog.mjs';
+import { buildCatalog, projectRow, systemView } from '../lib/dataverse-tds-catalog.mjs';
 import { decodeRow, row } from '../lib/dataverse-tds-types.mjs';
 import { FORMATTED, LOOKUP_LOGICAL } from '../lib/webapi-format.mjs';
 
@@ -95,9 +95,13 @@ test('projectRow maps formatted lookup, choice and money values to SQL column na
   assert.equal(projectRow(widget, { name: 'Gear' }, {}).name, 'Gear');
 });
 
-test('INFORMATION_SCHEMA is refused with a DataError', () => {
+test('the metadata views name the tables and the organization; no other view exists', () => {
   const catalog = buildCatalog({ store: store() });
-  assert.throws(() => informationSchema(catalog), { name: 'DataError', code: 'NotSupported' });
+  const tables = [...catalog.tables.keys()].map((name) => [name]);
+  assert.deepEqual(systemView(catalog, 'information_schema', 'TABLES').rows, tables);
+  assert.deepEqual(systemView(catalog, 'sys', 'tables').rows, tables);
+  assert.deepEqual(systemView(catalog, 'sys', 'databases', 'orgsim').rows, [['orgsim']]);
+  assert.equal(systemView(catalog, 'information_schema', 'COLUMNS'), null);
 });
 
 test('text columns without maxLength are nvarchar(4000) and a 150-character value round-trips', () => {

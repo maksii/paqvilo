@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { organizationAllowsTds } from './organization-context.mjs';
 
 /** Read admin environment values live; own null/false values intentionally override defaults. */
 export function dataverseEnvironmentValue(store, key, fallback) {
@@ -12,7 +13,11 @@ export function liveDataverseSettings(settings, projectRoot, store) {
   return {
     ...settings,
     gitRemoteDirectory: settings.gitRemoteDirectory && path.resolve(projectRoot, settings.gitRemoteDirectory),
-    tds: { ...settings.tds, enabled: () => value('tdsEnabled', settings.tds?.enabled) },
+    // Off when either the local setting or the organization row says so.
+    tds: {
+      ...settings.tds,
+      enabled: () => value('tdsEnabled', settings.tds?.enabled) !== false && organizationAllowsTds(store()),
+    },
     serviceProtection: {
       ...settings.serviceProtection,
       requestsPer300s: () => value('requestsPer300s', settings.serviceProtection?.requestsPer300s ?? null),

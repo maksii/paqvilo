@@ -1,7 +1,6 @@
 // Dataverse TDS (SQL) catalog: the columns the read-only SQL endpoint exposes for each store table,
 // and how a Web API formatted row projects onto those SQL column names.
 import { FORMATTED, LOOKUP_LOGICAL } from './webapi-format.mjs';
-import { DataError } from './data-error.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
 import { decimalParts, decimalText, isExactNumeric, roundNumeric } from './exact-numeric.mjs';
 
@@ -178,11 +177,21 @@ export function sqlRow(table, row) {
   return row;
 }
 
-// The docs list no INFORMATION_SCHEMA views and no metadata functions among the supported SQL surface, so none are emitted.
-export function informationSchema() {
-  throw new DataError(
-    'INFORMATION_SCHEMA is not supported by the Dataverse SQL endpoint: metadata views and functions are not available.',
-    400,
-    'NotSupported',
-  );
+// The metadata views the endpoint answers, with the one column of each that is recorded.
+const SYSTEM_VIEWS = {
+  'sys.databases': { column: 'name', values: (catalog, organizationName) => [organizationName] },
+  'sys.tables': { column: 'name', values: (catalog) => [...catalog.tables.keys()] },
+  'information_schema.tables': { column: 'TABLE_NAME', values: (catalog) => [...catalog.tables.keys()] },
+};
+const VIEW_NAME_LENGTH = 128;
+
+/** A metadata view as a table that carries its rows, or null when the endpoint has none of that name. */
+export function systemView(catalog, schema, name, organizationName = null) {
+  const view = SYSTEM_VIEWS[`${schema}.${name}`.toLowerCase()];
+  if (!view) return null;
+  return {
+    logicalName: name.toLowerCase(),
+    columns: [{ name: view.column, sqlType: 'nvarchar', length: VIEW_NAME_LENGTH, nullable: true }],
+    rows: view.values(catalog, organizationName).map((value) => [value]),
+  };
 }

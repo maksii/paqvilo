@@ -109,7 +109,7 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
-import { organizationRecord } from './organization-context.mjs';
+import { organizationAllowsTds, organizationRecord } from './organization-context.mjs';
 import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
 import {
   acceptedType,
@@ -3737,8 +3737,10 @@ export async function startDataverseApi({
       tlsOrigin = listenerOrigin('https', host, httpsServer.address().port);
     }
     // On by default (Enable TDS endpoint); port 0 is ephemeral. Started last: the STS URL needs the HTTPS origin.
-    // Listens even when disabled: the endpoint then refuses every login (tds.enabled false).
+    // Listens and signs in even when disabled: the endpoint then refuses every query. The local setting and the
+    // organization row can each switch it off.
     const tdsSettings = settings.tds ?? { enabled: true, port: 0 };
+    const tdsSetting = () => (typeof tdsSettings.enabled === 'function' ? tdsSettings.enabled() : tdsSettings.enabled);
     tds = await startDataverseTds({
       store,
       authority,
@@ -3754,9 +3756,10 @@ export async function startDataverseApi({
       tls,
       host,
       port: tdsSettings.port,
-      enabled: tdsSettings.enabled,
+      enabled: () => tdsSetting() !== false && organizationAllowsTds(store),
       traces: traces ?? store.traces,
       fieldSecurity: () => api.fieldSecurity ?? null,
+      organizationName: settings.organizationUniqueName ?? settings.uniqueName,
     });
     api.tdsPort = tds?.port ?? null;
     // The address an access refusal names for the record (dataverse-security.mjs accessDenied).

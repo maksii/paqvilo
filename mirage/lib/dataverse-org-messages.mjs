@@ -1161,7 +1161,22 @@ function operations(api) {
   ];
 }
 
+// A write of orgdborgsettings merges: an element it leaves out keeps its value (recorded once).
+const SETTING = /<([\w.-]+)(?:\s[^<>]*)?(?:\/>|>([^<]*)<\/\1>)/g;
+function mergedSettings(before, after) {
+  const settings = new Map();
+  for (const text of [before, after])
+    for (const [element, name] of text.matchAll(SETTING)) if (name !== 'OrgSettings') settings.set(name, element);
+  return `<OrgSettings>${[...settings.values()].join('')}</OrgSettings>`;
+}
+function mergeOrganizationSettings(c, mapping, { operation, data, existing }) {
+  if (mapping.logicalName !== 'organization' || operation !== 'update') return;
+  if (data.orgdborgsettings && existing?.orgdborgsettings)
+    data.orgdborgsettings = mergedSettings(existing.orgdborgsettings, data.orgdborgsettings);
+}
+
 export function install(api) {
+  api.recordHooks?.add('beforeWrite', mergeOrganizationSettings);
   for (const op of operations(api)) api.registry.register(op);
   // Internal-only message: https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/setfeaturestatus
   registerInternalMessage(api, {

@@ -240,12 +240,13 @@ describe('TDS endpoint wired into the Dataverse API', () => {
     }
   });
 
-  it('SELECT on an unknown table answers 208', async () => {
+  it('SELECT on an unknown table answers 40000', async () => {
     const { client } = await login(api.tdsPort, appToken);
     try {
       const payload = await query(client, 'SELECT name FROM no_such_table');
       assert.equal(payload[0], ERROR);
-      assert.equal(payload.readUInt32LE(3), 208, 'invalid object name');
+      assert.equal(payload.readUInt32LE(3), 40000, 'a refusal');
+      assert.ok(payload.indexOf(utf16('Invalid table name no_such_table. Line:1, Position:18')) > 0);
     } finally {
       client.close();
     }
@@ -258,7 +259,9 @@ describe('TDS endpoint wired into the Dataverse API', () => {
       for (const logical of [QUEUE_MESSAGE_TABLE, OUTBOX_TABLE]) {
         const payload = await query(client, `SELECT * FROM ${logical}`);
         assert.equal(payload[0], ERROR);
-        assert.equal(payload.readUInt32LE(3), 208, `${logical} is absent from the SQL catalogue`);
+        assert.equal(payload.readUInt32LE(3), 40000, logical);
+        const text = utf16(`Invalid table name ${logical}.`);
+        assert.ok(payload.indexOf(text) > 0, `${logical} is absent from the SQL catalogue`);
       }
       const normal = await query(client, 'SELECT name FROM widget');
       assert.ok(
@@ -270,19 +273,34 @@ describe('TDS endpoint wired into the Dataverse API', () => {
     }
   });
 
-  it('settings tds.enabled false keeps the listener and refuses every login', async () => {
+  it('settings tds.enabled false keeps the listener and refuses every query', async () => {
     const state = emptyState();
     const store = await new DataStore({ state }).init();
-    const settings = dataverseSettings({ enabled: true, organizationId: ORG_ID, tds: { enabled: false } });
+    const settings = dataverseSettings({
+      enabled: true,
+      organizationId: ORG_ID,
+      tds: { enabled: false },
+      applications: [
+        { appId: APP_ID, displayName: 'TDS test app', secretEnvironmentVariable: SECRET_VAR, roles: ['Basic User'] },
+      ],
+    });
     const off = await startDataverseApi({ store, settings, tls: testCertificate, log: () => {} });
     try {
       assert.ok(Number.isInteger(off.tdsPort) && off.tdsPort > 0, 'the endpoint stays reachable');
-      const { client, reply } = await login(off.tdsPort, 'not-a-token');
+      const { access_token: token } = await httpsPost(`${off.tlsOrigin}/${off.tenantId}/oauth2/v2.0/token`, {
+        grant_type: 'client_credentials',
+        client_id: APP_ID,
+        client_secret: process.env[SECRET_VAR],
+        scope: `${off.tlsOrigin}/.default`,
+      });
+      const { client, reply } = await login(off.tdsPort, token);
       try {
-        assert.equal(reply[0], ERROR);
-        assert.equal(reply.readUInt32LE(3), 18456, 'login failure number');
+        assert.notEqual(reply[0], ERROR, 'the login succeeds');
+        const refused = await query(client, 'SELECT 1 AS a');
+        assert.equal(refused[0], ERROR);
+        assert.equal(refused.readUInt32LE(3), 40000);
         assert.ok(
-          reply.indexOf(utf16('TDS protocol endpoint is disabled for this organization.')) > 0,
+          refused.indexOf(utf16('TDS protocol endpoint is disabled for this organization.')) > 0,
           'the refusal names the disabled endpoint',
         );
       } finally {
