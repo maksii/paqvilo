@@ -156,9 +156,14 @@ test('${dataverseOrigin} is accepted where a service sets variables, rewrites an
     ...parseSetting('companionServices', [worker], { base: root })[0],
     [field]: service[field],
   });
-  for (const field of ['environmentVariables', 'rewrites', 'operations'])
+  const places = {
+    environmentVariables: 'environmentVariables.x_Api',
+    rewrites: 'the rewrite of https://contoso.example.test/api/',
+    operations: 'operations.cloud-flow:x_orders.response.url',
+  };
+  for (const [field, place] of Object.entries(places))
     await assert.rejects(start([only(field)], undefined), {
-      message: 'Unavailable companion identity in service worker: dataverseOrigin',
+      message: `Unavailable companion identity \${dataverseOrigin} in ${place} of companion service worker. Switch on dataverse.enabled for the site or the profile.`,
     });
   await assert.rejects(
     createSimulator({
@@ -167,7 +172,7 @@ test('${dataverseOrigin} is accepted where a service sets variables, rewrites an
       watch: false,
       startupProfile: { companionServices: [calling] },
     }),
-    { message: /Unavailable companion identity in service worker: dataverseOrigin/ },
+    { message: /Unavailable companion identity \$\{dataverseOrigin\} in env\.API_URL of companion service worker\./ },
   );
 });
 
@@ -345,4 +350,70 @@ test('parsed services pass unchanged, and stateDir wins over the folder of the s
   assert.equal(companionOptions({ ...options, stateDir: 'logs' }).stateDir, 'logs');
   assert.equal(companionOptions({ ...options, simulation: { level: 'dry-run' } }).stateDir, undefined);
   assert.equal(companionOptions(standalone).stateDir, undefined);
+});
+
+// @test-kind contract: a placeholder without a value names its setting and what to switch on (mirage/docs/data-packs.md)
+test('an identity value that a setting cannot have is refused with the setting and the next step', async (t) => {
+  const root = await workspace(t);
+  const api = { origin: 'http://127.0.0.1:43210', tenantId: 'contoso-tenant', authority: 'http://127.0.0.1:43211' };
+  const refusal = async (settings, context = {}) => {
+    const started = startCompanions([readers.companionServices({ ...worker, ...settings }, root)], {
+      ...attaching([]),
+      ...context,
+    });
+    return started.then(
+      (companions) => companions.close(),
+      (error) => error.message,
+    );
+  };
+  const of = 'of companion service worker';
+  const application = 'Set clientId (a local confidential application) and entraAuthority: local on this service.';
+  const endpoints = (part) =>
+    `Switch on providers.azureEndpoints, with its ${part} endpoints, for the site or the profile.`;
+  const dataverse = 'Switch on dataverse.enabled for the site or the profile.';
+  const missing = {
+    clientId: application,
+    clientSecret: application,
+    tenantId: dataverse,
+    authorityUrl: dataverse,
+    dataverseOrigin: dataverse,
+    storageConnectionString: endpoints('storage'),
+    serviceBusConnectionString: endpoints('Service Bus'),
+  };
+  for (const [field, next] of Object.entries(missing))
+    assert.equal(
+      await refusal({ env: { JOB_STORAGE: `\${${field}}` } }),
+      `Unavailable companion identity \${${field}} in env.JOB_STORAGE ${of}. ${next}`,
+    );
+  assert.equal(
+    await refusal({ env: { JOB_STORAGE: '${worker.tenantId}' } }, { dataverse: api }),
+    `Unknown placeholder \${worker.tenantId} in env.JOB_STORAGE ${of}. Write \${tenantId}: only origin takes the name of a service.`,
+  );
+  // A secret has no place in a mock response or a rewrite, whether or not the runtime has it.
+  const mock = { 'cloud-flow:x_Orders': { mode: 'mock', response: { url: '${clientSecret}' } } };
+  assert.equal(
+    await refusal({ operations: mock }, { dataverse: api }),
+    `\${clientSecret} in operations.cloud-flow:x_orders.response.url ${of} is a secret. Only env and environmentVariables of a service take it.`,
+  );
+});
+
+test('the other settings of a service take the identity values that are no secrets', async (t) => {
+  const root = await workspace(t);
+  const service = readers.companionServices(
+    {
+      ...worker,
+      operations: { 'cloud-flow:x_Orders': { mode: 'mock', response: { tenant: '${tenantId}' } } },
+      pluginOutbound: { rewrites: [{ from: 'https://contoso.example.test/', to: '${origin}/${tenantId}/' }] },
+    },
+    root,
+  );
+  let plan;
+  const companions = await startCompanions([service], {
+    ...attaching([]),
+    dataverse: { tenantId: 'contoso-tenant' },
+    attach: async (value) => void (plan = value),
+  });
+  await companions.close();
+  assert.equal(Object.values(plan.operations)[0].response.tenant, 'contoso-tenant');
+  assert.match(plan.rewrites[0].to, /^http:\/\/127\.0\.0\.1:\d+\/contoso-tenant\/$/);
 });

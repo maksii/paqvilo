@@ -69,15 +69,21 @@ async function reserve(signal) {
   }
 }
 
-const IDENTITY = new Set([
-  'clientId',
-  'clientSecret',
-  'tenantId',
-  'authorityUrl',
-  'dataverseOrigin',
-  'storageConnectionString',
-  'serviceBusConnectionString',
+const DATAVERSE = 'Switch on dataverse.enabled for the site or the profile.';
+const APPLICATION = 'Set clientId (a local confidential application) and entraAuthority: local on this service.';
+const azureEndpoints = (part) =>
+  `Switch on providers.azureEndpoints, with its ${part} endpoints, for the site or the profile.`;
+// The identity values a setting can name, each with what to do when the runtime has none.
+const IDENTITY = new Map([
+  ['clientId', APPLICATION],
+  ['clientSecret', APPLICATION],
+  ['tenantId', DATAVERSE],
+  ['authorityUrl', DATAVERSE],
+  ['dataverseOrigin', DATAVERSE],
+  ['storageConnectionString', azureEndpoints('storage')],
+  ['serviceBusConnectionString', azureEndpoints('Service Bus')],
 ]);
+const SECRETS = new Set(['clientSecret', 'storageConnectionString', 'serviceBusConnectionString']);
 // ${name} or ${service.name}. A second $ before it, as in $${name}, writes the text ${name} itself.
 const PLACEHOLDER = /\$?\$\{(?:([\w-]+)\.)?([a-z_]\w*)\}/gi;
 const ESCAPE = '$${';
@@ -85,8 +91,9 @@ const ESCAPE = '$${';
 const SHELL_NAME = /^[A-Z_][A-Z\d_]*$/;
 
 /** The refusal of a placeholder that Mirage does not know; `scope` is described at resolveTemplate. */
-function unknownPlaceholder(text, setting, { name, urls, identity }) {
-  const known = ['origin', ...Object.keys(identity), ...Array.from(urls.keys(), (service) => service + '.origin')];
+function unknownPlaceholder(text, setting, { name, urls, secrets }) {
+  const identity = Array.from(IDENTITY.keys()).filter((field) => secrets || !SECRETS.has(field));
+  const known = ['origin', ...identity, ...Array.from(urls.keys(), (service) => service + '.origin')];
   const choices = nameChoices(text.slice(2, -1), known, 'placeholders');
   return new Error(
     `Unknown placeholder ${text} in ${setting} of companion service ${name}. ${choices} ` +
@@ -94,8 +101,21 @@ function unknownPlaceholder(text, setting, { name, urls, identity }) {
   );
 }
 
+/** The value of the identity placeholder `text`, or the refusal that says what to do about it. */
+function identityValue(text, { key, field }, setting, { name, identity, secrets }) {
+  const at = `${setting} of companion service ${name}`;
+  if (key)
+    throw new Error(
+      `Unknown placeholder ${text} in ${at}. Write \${${field}}: only origin takes the name of a service.`,
+    );
+  if (SECRETS.has(field) && !secrets)
+    throw new Error(`${text} in ${at} is a secret. Only env and environmentVariables of a service take it.`);
+  if (!identity[field]) throw new Error(`Unavailable companion identity ${text} in ${at}. ${IDENTITY.get(field)}`);
+  return identity[field];
+}
+
 function interpolate(value, setting, scope) {
-  const { name, urls, identity, onKept } = scope;
+  const { name, urls, onKept } = scope;
   // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
   return value.replace(PLACEHOLDER, (text, key, field) => {
     if (text.startsWith(ESCAPE)) return text.slice(1);
@@ -104,10 +124,7 @@ function interpolate(value, setting, scope) {
       if (!url) throw unknownPlaceholder(text, setting, scope);
       return url.origin;
     }
-    if (IDENTITY.has(field)) {
-      if (key || !identity[field]) throw new Error('Unavailable companion identity in service ' + name + ': ' + field);
-      return identity[field];
-    }
+    if (IDENTITY.has(field)) return identityValue(text, { key, field }, setting, scope);
     if (key || !SHELL_NAME.test(field)) throw unknownPlaceholder(text, setting, scope);
     onKept(text, setting);
     return text;
@@ -123,8 +140,8 @@ function merge(target, entries) {
 
 /**
  * `value` with the placeholders of every text in it replaced. `setting` is its place in the service. `scope` has the
- * `name` of the service, the `urls` of the services by name, the `identity` values and `onKept(text, setting)`, which
- * hears of each ${VARIABLE} that stays as it is.
+ * `name` of the service, the `urls` of the services by name, the `identity` values, `secrets` where the setting takes
+ * those that are secret, and `onKept(text, setting)`, which hears of each ${VARIABLE} that stays as it is.
  */
 function resolveTemplate(value, setting, scope) {
   if (typeof value === 'string') return interpolate(value, setting, scope);
@@ -170,29 +187,23 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
   const { devServer, name } = service;
   const url = urls.get(name);
   const credentials = companionCredentials(service, context, revocations);
-  const dataverseOrigin = context.dataverse?.origin;
-  const scope = { name, urls, identity: { dataverseOrigin }, onKept: shellVariableKept(context, name) };
-  const resolve = (value, setting) => resolveTemplate(value, setting, scope);
-  const environment = (value, setting) => {
-    const identity = {
-      clientId: credentials.MIRAGE_CLIENT_ID,
-      clientSecret: credentials.MIRAGE_CLIENT_SECRET,
-      tenantId: context.dataverse?.tenantId,
-      authorityUrl: context.dataverse?.authority,
-      dataverseOrigin,
-      storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
-      serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
-    };
-    return resolveTemplate(value, setting, { ...scope, identity });
+  const identity = {
+    clientId: credentials.MIRAGE_CLIENT_ID,
+    clientSecret: credentials.MIRAGE_CLIENT_SECRET,
+    tenantId: context.dataverse?.tenantId,
+    authorityUrl: context.dataverse?.authority,
+    dataverseOrigin: context.dataverse?.origin,
+    storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
+    serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
   };
+  const scope = { name, urls, identity, onKept: shellVariableKept(context, name) };
+  const resolve = (value, setting) => resolveTemplate(value, setting, scope);
+  // Secrets go only into variables: those of the process and those of the organization.
+  const environment = (value, setting) => resolveTemplate(value, setting, { ...scope, secrets: true });
   merge(plan.values, environment(service.environmentVariables, 'environmentVariables'));
   for (const [schema, template] of Object.entries(service.environmentVariables)) {
-    const secret = Object.entries({
-      clientSecret: credentials.MIRAGE_CLIENT_SECRET,
-      storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
-      serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
-    }).find(([field]) => template && usesPlaceholder(template, field))?.[1];
-    if (secret) plan.secretBindings.set(schema, { secret, value: plan.values[schema] });
+    const field = [...SECRETS].find((secret) => template && usesPlaceholder(template, secret));
+    if (field) plan.secretBindings.set(schema, { secret: identity[field], value: plan.values[schema] });
   }
   merge(plan.rules, service.pluginRules);
   merge(plan.operations, resolve(service.operations, 'operations'));

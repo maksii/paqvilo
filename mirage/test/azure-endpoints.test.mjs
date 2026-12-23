@@ -152,7 +152,7 @@ http.createServer((request, response) => response.end()).listen(Number(PORT), '1
   await sim.close();
   await assert.rejects(
     start({ companionServices: parse(), providers: { messaging } }),
-    /Unavailable companion identity in service worker: storageConnectionString/,
+    /Unavailable companion identity \$\{storageConnectionString\} in env\.OWN of companion service worker\. .*providers\.azureEndpoints/,
   );
 });
 

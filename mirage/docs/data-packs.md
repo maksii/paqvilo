@@ -362,9 +362,13 @@ profiles:
   Startup fails without the local Dataverse API or a matching identity, or if `env` or `passEnv` names one of these
   variables. Mirage masks the identity header in logs, traces and captured stderr.
 
-- In `env` and `environmentVariables`, `${tenantId}` and `${authorityUrl}` use the running Dataverse API.
-  `${clientId}` and `${clientSecret}` use the service's own local application. Startup fails if the requested
-  identity is unavailable. Services can share origins but cannot reference a sibling's credentials.
+- `${tenantId}`, `${authorityUrl}` and `${dataverseOrigin}` use the running Dataverse API. `${clientId}` and
+  `${clientSecret}` use the service's own local application. The IDs and addresses also work in operation responses and
+  rewrite destinations; `${clientSecret}` and the two connection strings work only in `env` and
+  `environmentVariables`. A value that is not available fails the start. The error names the placeholder, the setting
+  and what to switch on: `dataverse.enabled`, the service's `clientId` with `entraAuthority: local`, or
+  `providers.azureEndpoints`. Services can share origins but cannot reference a sibling's credentials, so only
+  `origin` takes the name of a service.
   A trusted CLR plug-in with permission to read the variable can retrieve its value through
   `RetrieveEnvironmentVariableValue` or the `value` column of `environmentvariablevalue` with `Retrieve` or
   `RetrieveMultiple`. Mirage expands the secret only when sending that SDK response to the plug-in.

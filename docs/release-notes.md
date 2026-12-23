@@ -992,8 +992,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Portal profiles and [standalone projects](../mirage/docs/standalone-organization.md#companion-services) can start
   trusted [companions](../mirage/docs/data-packs.md#companion-services) with a local managed identity, a masked log file,
   a standard input that closes with the runtime and an [outbound guard](../mirage/docs/data-packs.md#outbound-guard).
-  Their settings accept `${dataverseOrigin}`, the address of the running Dataverse API. Logs keep numbers and plain words
-  readable; name a secret so that its name says so.
+  Their settings accept `${dataverseOrigin}`, the address of the running Dataverse API. A placeholder without a value
+  fails the start and names the setting and what to switch on. Logs keep numbers and plain words readable; name a secret
+  so that its name says so.
 - Companion logs, captured error output, Code App dev server output and the Functions host mask values under password
   names with `pw`, `psw`, `pswd` or `passwd` in any case and joined form, such as `SMTP_PW`, `smtpPw` and `DBPSW`. `0`,
   `yes` and `no` are no longer masked in process output, like `true` and `false` before.
