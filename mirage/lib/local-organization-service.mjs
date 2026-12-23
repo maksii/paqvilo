@@ -399,11 +399,12 @@ export function authorizeGrant(store, profile, entity, operation, row) {
     const principals = store.recordPipeline?.organizationApi?.principals;
     if (!principals)
       fail('A Dataverse run-as user needs the organization security model.', 'LocalBackendIdentityRequired', 409);
+    // The owner of a new row is tested by the record pipeline (authorizeOwner), after the PreValidation steps.
     principals.authorize({
       user: security,
       entity: logical,
       operation: ROLE_OPERATION[operation] ?? operation,
-      row: operation === 'create' ? undefined : row,
+      ...(operation === 'create' ? { privilegeOnly: true } : { row }),
     });
     return logical;
   }
@@ -448,6 +449,12 @@ export function localOrganizationService(store, profile, records, { diagnostic =
   // Bypass portal grants only AFTER the separate backend grant check below.
   const localIdentity = { id: profile.userId, admin: true };
   const authorize = (entity, operation, row) => authorizeGrant(store, profile, entity, operation, row);
+  // A Dataverse user's roles are tested on the owner a row has and on the owner it gets by their own rules (dataverse-records.mjs).
+  const authorizeOwner = Boolean(profile.dataverseSecurity) && profile.dataverseSecurity !== 'system';
+  const ownedAsBefore = (row, previous) =>
+    authorizeOwner && previous
+      ? { ...row, ownerid: previous.ownerid, owningbusinessunit: previous.owningbusinessunit }
+      : row;
   // A grant contains the effective main write, including changes made by
   // PreOperation steps and declarative rules. This one-use capability belongs
   // to one service invocation, never a recursive child or a deferred effect.
@@ -465,7 +472,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     };
     const check = (row, previous) => {
       if (operation === 'update') authorize(logical, operation, previous);
-      authorize(logical, operation, row);
+      authorize(logical, operation, operation === 'update' ? ownedAsBefore(row, previous) : row);
     };
     const authorizeEffectiveWrite = (actualEntity, actualOperation, row, previous) => {
       assertScope(actualEntity, actualOperation);
@@ -515,7 +522,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
   });
   const internal = (operation, entity, run) => {
     const deferred = [];
-    const result = run({ sync: true, deferred, authorized: true });
+    const result = run({ sync: true, deferred, authorized: true, authorizeOwner });
     reportDeferredEffects(deferred, { entity: store.resolveMapping(entity).logicalName, operation, diagnostic });
     return result;
   };
@@ -587,7 +594,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     if (!previous) notFound(store, entity, id);
     beforeWrite(() => {
       authorize(entity, 'update', previous);
-      authorize(entity, 'update', { ...previous, ...values });
+      authorize(entity, 'update', ownedAsBefore({ ...previous, ...values }, previous));
     });
     writeGraph(values, entity);
     return key;
@@ -826,7 +833,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       if (requestOptions.awaitIo)
         return store.sdkMutationAsync(() =>
           records
-            ? records.updateInternal(context(), entity, key, values, { authorized: true, writeOptions })
+            ? records.updateInternal(context(), entity, key, values, { authorized: true, authorizeOwner, writeOptions })
             : store.updateRecordAsync(entity, key, values, localIdentity, {
                 ...requestOptions,
                 coerce: true,
@@ -881,6 +888,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           records
             ? records.createInternal(context(), entity, values, {
                 authorized: true,
+                authorizeOwner,
                 writeOptions: {
                   sdkResponseToken: responseToken,
                   sdkCreateId,
@@ -905,6 +913,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           records
             ? records.updateInternal(context(), entity, key, values, {
                 authorized: true,
+                authorizeOwner,
                 writeOptions: {
                   sdkResponseToken: responseToken,
                   sdkFromSandbox: requestOptions.sdkFromSandbox === true,
@@ -966,7 +975,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     bulk(operation, targets, { responseToken, awaitIo = false } = {}) {
       const entity = targets?.[0]?.logicalName;
       assertBulkAvailable(store, profile, entity, operation);
-      const entry = awaitIo ? (_operation, _entity, run) => run({ authorized: true }) : internal;
+      const entry = awaitIo ? (_operation, _entity, run) => run({ authorized: true, authorizeOwner }) : internal;
       const write = records
         ? (update, id, values, { postWriteEffects, ...writeOptions } = {}) =>
             entry(update ? 'update' : 'create', entity, (options) =>
@@ -982,7 +991,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         : undefined;
       const authorizeRow = (op, row, previous, written) => {
         if (previous) authorize(entity, op, previous);
-        authorize(entity, op, row);
+        authorize(entity, op, ownedAsBefore(row, previous));
         writeGraph(written, entity);
       };
       const execute = awaitIo ? executeBulkRecordsAsync : executeBulkRecords;

@@ -19,6 +19,7 @@ const orders = {
   idColumn: 'x_orderid',
   nameColumn: 'x_name',
   ownership: 'UserOwned',
+  dataverseMetadata: { schemaName: 'x_order', labels: { DisplayName: { 1033: 'x order' } } },
   fields: { x_name: field('nvarchar'), x_region: field('nvarchar'), ownerid: field('owner') },
 };
 

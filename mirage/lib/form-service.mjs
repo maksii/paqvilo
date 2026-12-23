@@ -1379,7 +1379,8 @@ export function portalRecordWrites(store, options = {}) {
     create: (entity, values, identity) => {
       if (!records) return store.createRecordAsync(entity, values, identity, options);
       const [c, opts] = internal(identity);
-      return records.createInternal(c, entity, { ...values }, opts);
+      // Enhanced authorization creates the row as the mapped user, whose roles must admit its owner.
+      return records.createInternal(c, entity, { ...values }, { ...opts, authorizeOwner: Boolean(c.user) });
     },
     update: (entity, id, values, identity) => {
       if (!records) return store.updateRecordAsync(entity, id, values, identity, options);

@@ -1798,12 +1798,14 @@ function rolesOf(idx, uid) {
   return idx.roleSets.get(uid);
 }
 
+// Whether a role gives team privileges only (isinherited 0): its privileges reach team-owned rows and are not the members' own.
+const servesTeamOnly = (idx, roleId) => Number(idx.roles.get(roleId)?.isinherited ?? 1) === 0;
+
 /** Adds the grants a team's own roles give (privilege name -> { id, bu, depth, teamOnly }) to `into`. Members and the team subject share it. */
 function teamGrants(idx, teamId, into) {
   const bu = key(refId(idx.teamRows.get(teamId)?.businessunitid));
   for (const role of idx.teamRoles.get(teamId) ?? []) {
-    // isinherited 0 (Team privileges only): the team's privileges reach team-owned rows only.
-    const teamOnly = Number(idx.roles.get(role)?.isinherited ?? 1) === 0;
+    const teamOnly = servesTeamOnly(idx, role);
     for (const g of idx.grants.get(role) ?? []) {
       const name = idx.privNames.get(g.privilegeId);
       if (!name) continue;
@@ -1972,6 +1974,20 @@ function teamAdmits(idx, team, row, logical, uid = null) {
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
 }
 
+// Whether a Create grant lets `user` create a row for this owner. The row has no columns yet, so a record filter is not tested;
+// the owner still has to be the team when the role gives team privileges only.
+function createAdmits(grant, row) {
+  if (grant.parties) return grant.parties.every((party) => partyCreates(party, row, grant.parties[0].user));
+  if (grant.teamOnly && key(refId(row.ownerid)) !== grant.teamOnly) return false;
+  return grant.recordFilter === true || grant.admits(row);
+}
+// Under impersonation a row for the impersonated user counts as each party's own; for another owner both need the row.
+function partyCreates({ user, grants }, row, impersonated) {
+  const own = key(refId(row.ownerid)) === key(impersonated.systemuserid);
+  const tested = own ? { ownerid: { id: user.systemuserid, logical_name: 'systemuser' } } : row;
+  return grants.some((grant) => createAdmits(grant, tested));
+}
+
 /**
  * Each grant the user holds for one privilege, with its row test. An effective principal (impersonation) holds one grant:
  * the lower depth, admitting only rows that both the impersonated user and the caller admit.
@@ -2034,6 +2050,7 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
       depth: grant.depth === RECORD_FILTER_DEPTH ? 0 : grant.depth,
       direct: false,
       recordFilter: grant.depth === RECORD_FILTER_DEPTH,
+      teamOnly: grant.teamOnly ? grant.id : null,
       admits: (row) => teamAdmits(idx, grant, row, logical, uid),
     });
   }
@@ -2242,10 +2259,45 @@ function privilegeDenied(idx, settings, user, logical, name, schema) {
   });
 }
 
-function accessDenied(user, operation, row, idColumn, logical) {
+const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
+const principalDetail = (id, type) => ({ PrincipalId: id, Type: type, IsUserPrincipal: type === 8 });
+
+// The details at the end of an access refusal, in the platform's order (recorded for a refused create). The members Mirage has
+// no value for are left out: messages, caller information, record filter rights, read-only state.
+function accessDetails(idx, settings, { user, right, row, id, logical }) {
+  const ownerId = refId(row.ownerid);
+  const ownerType = idx.users.has(key(ownerId)) ? 8 : 9;
+  // A row that does not exist yet is reached by nothing.
+  const reached = right === 'Create' ? 'None' : undefined;
+  return JSON.stringify({
+    CallerPrincipal: principalDetail(user.systemuserid, 8),
+    OwnerPrincipal: ownerId ? principalDetail(ownerId, ownerType) : undefined,
+    ObjectId: id,
+    ObjectTypeCode: settings.objectTypeCode?.(logical),
+    EntityName: logical,
+    ObjectBusinessUnitId: rowBusinessUnit(idx, admissionRow(logical, row)) || undefined,
+    RightsToCheck: `${right}Access`,
+    RoleAccessRights: reached,
+    PoaAccessRights: reached,
+    HsmAccessRights: reached,
+    GrantedAccessRights: reached,
+    EntityOwnershipTypeMask: ownerId ? 1 : undefined,
+    IsHsmEnabled: idx.hierarchy.enabled,
+  });
+}
+
+/** The AccessDenied (0x80048306) error for a user who holds the privilege but not the right on this row. A row to be created has no id yet. */
+function accessDenied(idx, settings, { user, operation, row, idColumn, logical }) {
   const right = OPERATION_RIGHT[operation] ?? operation;
+  const id = row[idColumn] ?? EMPTY_ID;
+  const organization = settings.store.recordPipeline?.organizationApi;
+  const name = organization?.metadata?.displayName?.(logical) ?? logical;
+  const page = `${organization?.webOrigin ?? 'http://localhost'}/main.aspx?forceUCI=1&pagetype=entityrecord&etn=${logical}&id=${id}`;
   return new DataError(
-    `Principal with ID ${user.systemuserid} does not have ${right}Access right(s) for record with ID ${row[idColumn]} of entity ${logical}.`,
+    `user with id ${user.systemuserid} does not have ${right}Access right(s) for record with id ${id} of entity ${name}. ` +
+      'Consider assigning a role with the level BusinessUnitLevel to the user or team. For further troubleshooting, please work ' +
+      `with a system administrator to use the Access Checker tool on this record: ${page}. ` +
+      `More details: ${accessDetails(idx, settings, { user, right, row, id, logical })}`,
     403,
     'AccessDenied',
     { innerCode: '0x80048306' },
@@ -2436,8 +2488,24 @@ export function createPrincipals(store, settings = {}) {
   const nounFor = (logical, schema) =>
     privilegeNounOf(logical, schemaTableOf(schema ?? settings.schema, logical), store.state.mappings[logical]);
 
+  function missingPrivilege(index, user, operation, logical, name, schema) {
+    // A privilege native checks before the table's own; it is named only when the request is refused anyway.
+    const [first, table] = CHECKED_FIRST[`${operation}:${logical}`] ?? [];
+    if (first && !grantsNamed(index, user, first).length) return privilegeDenied(index, denial, user, table, first);
+    return privilegeDenied(index, denial, user, logical, name, schema);
+  }
+  // The access check of a row to be created: a grant must reach a row of this owner, the user without one.
+  function assertCreates(index, user, grants, { owner, idColumn, logical }) {
+    const row = { ownerid: refId(owner) ? owner : { id: user.systemuserid, logical_name: 'systemuser' } };
+    if (!grants.some((grant) => createAdmits(grant, row)))
+      throw accessDenied(index, denial, { user, operation: 'create', row, idColumn, logical });
+  }
+
   // Grants that pass the privilege check. A user-owned row is tested against each grant; org-owned rows need no row test.
-  function gate(user, entity, operation, { row, mapping, schema, filter = false } = {}) {
+  // A create without a stored row is tested by the owner the row will have: `owner`, else the user. `privilegeOnly` leaves that
+  // test to the caller, who does not know the owner yet or asks for the privilege alone.
+  function gate(user, entity, operation, options = {}) {
+    const { row, mapping, schema, filter = false, owner = null, privilegeOnly = false } = options;
     const m = mapping ?? store.resolveMapping(entity),
       logical = m.logicalName,
       index = idx();
@@ -2450,24 +2518,22 @@ export function createPrincipals(store, settings = {}) {
       logical === 'customeraddress' ? ADDRESS_PARENTS.map((p) => privilegeNounOf(p)) : [nounFor(logical, schema)];
     const names = nouns.map((noun) => privilegeName(operation, noun)),
       name = names[0];
-    const owned = ownershipOf(logical, schema, m) === 'user';
+    const ownership = ownershipOf(logical, schema, m);
+    const owned = ownership === 'user';
     const grants = names.flatMap((n) =>
       grantsNamed(index, user, n, { hierarchy: (Boolean(row) || filter) && owned, logical }),
     );
-    if (!grants.length) {
-      // A privilege native checks before the table's own; it is named only when the request is refused anyway.
-      const [first, table] = CHECKED_FIRST[`${operation}:${logical}`] ?? [];
-      if (first && !grantsNamed(index, user, first).length) throw privilegeDenied(index, denial, user, table, first);
-      throw privilegeDenied(index, denial, user, logical, name, schema);
-    }
+    if (!grants.length) throw missingPrivilege(index, user, operation, logical, name, schema);
     const business = businessOwned(logical);
-    if (!row || (ownershipOf(logical, schema, m) === 'org' && !business && !filterOnly(grants)))
-      return { m, grants, depth: deepest(grants), privilege: name };
     const idColumn = m.idColumn ?? `${logical}id`;
+    if (operation === 'create' && !row && owned && !privilegeOnly)
+      assertCreates(index, user, grants, { owner, idColumn, logical });
+    if (!row || (ownership === 'org' && !business && !filterOnly(grants)))
+      return { m, grants, depth: deepest(grants), privilege: name };
     const admitting = grants.filter((g) => g.admits(admissionRow(logical, row)));
     if (admitting.length) return { m, grants: admitting, depth: deepest(admitting), privilege: name };
     if (!reachesRow(index, user, grants, { row, logical, idColumn, right: OPERATION_RIGHT[operation] ?? operation }))
-      throw accessDenied(user, operation, row, idColumn, logical);
+      throw accessDenied(index, denial, { user, operation, row, idColumn, logical });
     return { m, grants, depth: deepest(grants), privilege: name };
   }
 
@@ -2590,6 +2656,20 @@ export function createPrincipals(store, settings = {}) {
       return depth;
     },
 
+    /**
+     * An assignment of a row that a team of the user owns: the user must still read the row under its new owner, else 0x80048306
+     * naming ReadAccess (recorded). An owner who gives its own row away may lose it (Learn: Sharing and assigning).
+     */
+    assertReadsAssigned({ user, mapping, row, owner }) {
+      requireSubject(user);
+      const previous = key(refId(row.ownerid));
+      if (previous === key(refId(owner)) || !teamsOf(idx(), uidOf(user)).includes(previous)) return;
+      gate(user, mapping.logicalName, 'read', {
+        mapping,
+        row: { ...row, ownerid: owner, owningbusinessunit: null },
+      });
+    },
+
     /** The user acting as `user` under `caller`: privileges and rows are the intersection of both users' (see grantsNamed). */
     effectivePrincipal(caller, user) {
       requireSubject(caller);
@@ -2681,8 +2761,11 @@ export function createPrincipals(store, settings = {}) {
       return grantsOf(idx(), uidOf(user)).direct.has('prvActOnBehalfOfAnotherUser');
     },
 
-    /** One entry per role-privilege grant: direct roles at their depth, team roles at Basic; de-duplicated by privilege, business unit and depth. */
-    retrieveUserPrivileges(userId) {
+    /**
+     * One entry per role-privilege grant: direct roles at their depth, team roles at Basic; de-duplicated by privilege, business
+     * unit and depth. A team role of team privileges only is not the user's own: it is left out unless `teamOnly` (recorded).
+     */
+    retrieveUserPrivileges(userId, { teamOnly = false } = {}) {
       requireSubject(userId);
       const index = idx(),
         uid = uidOf(userId),
@@ -2713,13 +2796,14 @@ export function createPrincipals(store, settings = {}) {
       };
       for (const roleId of index.direct.get(uid) ?? []) emit(roleId, false);
       for (const teamId of teamsOf(index, uid))
-        for (const roleId of index.teamRoles.get(teamId) ?? []) emit(roleId, true);
+        for (const roleId of index.teamRoles.get(teamId) ?? [])
+          if (teamOnly || !servesTeamOnly(index, roleId)) emit(roleId, true);
       // Native lists them by privilege id (live gaps ops.retrieve-user-privileges).
       return out.sort(byPrivilegeId);
     },
 
-    /** Comma-separated AccessRights flags, or 'None'. Create is table-level and needs no row; shares count per right
-     * unless shares is false (the rights the roles alone give). */
+    /** Comma-separated AccessRights flags on this row, Create included, or 'None' (recorded). Shares count per right unless
+     * shares is false (the rights the roles alone give). */
     principalAccess({ user, entity, row, mapping, schema, shares = true } = {}) {
       requireSubject(user);
       const index = idx(),
@@ -2735,7 +2819,6 @@ export function createPrincipals(store, settings = {}) {
         });
         if (!grants.length) continue;
         if (
-          right === 'Create' ||
           !row ||
           (!scoped && !filterOnly(grants)) ||
           reachesRow(index, user, grants, { row, logical: m.logicalName, idColumn, right, shares })
@@ -2745,7 +2828,8 @@ export function createPrincipals(store, settings = {}) {
       return flags.length ? flags.join(', ') : 'None';
     },
 
-    /** Team subject: the team's own roles (teamroles, team depth) and shares to the team. No membership, no manager hierarchy. */
+    /** Team subject: the team's own roles (teamroles, team depth) and shares to the team. No membership, no manager hierarchy.
+     * Create is listed on every row: no recording asks about a row that is not the team's. */
     teamAccess({ team, entity, row, mapping, schema, shares = true } = {}) {
       requireSubject(team);
       const index = idx(),

@@ -120,6 +120,7 @@ function operations(api) {
       handle: async (c) => {
         authorizeQueue(c);
         need(c, 'workqueueitem', 'Create');
+        authorizeItem(c, 'create');
         const queue = c.target.row;
         // A queue that is inactive or paused (statuscode 2 Inactive, 3 Paused) takes no items.
         if ((queue.statecode ?? 0) !== 0 || queue.statuscode === 2 || queue.statuscode === 3)

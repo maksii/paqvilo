@@ -288,7 +288,21 @@ A row that the caller or one of its teams owns is accessible at every depth, wha
 A role that a team holds covers the rows of the team; Local, Deep and Global are evaluated against the team's business
 unit. With `isinherited` 1 (Direct User access level and Team privileges, the default) the member holds the privilege as
 if the role were its own, so its own rows and those of its other teams are covered too. With `isinherited` 0 (Team
-privileges only) only rows of that team are. `RetrieveUserPrivileges` reports team grants as Basic.
+privileges only) only rows of that team are, and the member's own rows are not. `RetrieveUserPrivileges` reports the
+grants of the first kind as Basic and leaves out those of the second at every depth. The four
+`RetrieveUserPrivilegeBy...` and `RetrieveUserSetOfPrivilegesBy...` functions list both, and only the first kind with
+`ExcludeTeamBasic=true`; `RetrieveUsersPrivilegesThroughTeams` and `RetrieveTeamPrivileges` list both.
+
+**Create and assign.** A create is tested against the owner of the new row: the named one, or the caller without one. A
+member of a team whose role gives team privileges only creates rows owned by that team and must name it in `ownerid`; a
+create without an owner is refused and stores nothing. The test follows the PreValidation steps and reads the owner they
+leave. It is the same for upsert, bulk and batch requests, nested rows, SOAP, the service of a plug-in and portal writes
+under enhanced authorization. An assignment needs Assign and Write on the row. A member who assigns a row of its team must
+also still read the row under the new owner; otherwise the row stays with the team and the refusal names ReadAccess.
+
+A refused row answers 403 `0x80048306` with the platform's text: the user, the missing right, the record id (an empty GUID
+for a create), the table's display name and a link to the record. Of the JSON after `More details:` only the members that
+Mirage has a value for are given.
 
 **Manager hierarchy.** Set `ishierarchicalsecuritymodelenabled` to true on the organization row to turn it on, and
 `maxdepthforhierarchicalsecuritymodel` for the number of levels (3 without a value). A manager
@@ -306,7 +320,8 @@ mask, but the table privilege is still required. `GrantAccess` and `ModifyAccess
 `{ "widgetid": "<guid>", "@odata.type": "Microsoft.Dynamics.CRM.widget" }`, and `AccessMask` is a list such as
 `ReadAccess, WriteAccess`. The caller needs Share on the target. Only `systemuser` and `team` principals are supported;
 an `organization` principal answers 400 `0x80040203` ("Invalid argument."). `RetrievePrincipalAccess` reports shared and
-role rights together and takes the target as a reference, not an entity:
+role rights on that row together (`CreateAccess` included, so `None` for a row out of reach), needs Read on the row from the
+caller, and takes the target as a reference, not an entity:
 `systemusers(<id>)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t={"@odata.id":"widgets(<guid>)"}`.
 An empty record id answers 400 `0x80040203` ("objectId=Guid.Empty for entity=widget"), an unknown one 404 `0x80040217`.
 Cascading shares are described under [cascade](dataverse-contract-modules.md#cascade).

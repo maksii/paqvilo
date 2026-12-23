@@ -3418,7 +3418,10 @@ const internalOptions = (t, extra) => ({
 function portalCreate(t, mapping, data, extra) {
   const records = t.store.recordPipeline;
   if (!records) return t.store.createRecordAsync(mapping.logicalName, data, t.deps.identity, writeOptions(t, extra));
-  return records.createInternal(portalContext(t), mapping.logicalName, data, internalOptions(t, extra));
+  const c = portalContext(t);
+  // Enhanced authorization creates the row as the mapped user, whose roles must admit its owner.
+  const options = { ...internalOptions(t, extra), authorizeOwner: Boolean(c.user) };
+  return records.createInternal(c, mapping.logicalName, data, options);
 }
 function portalUpdate(t, mapping, id, data, extra) {
   assertUnlinkedParentGrant(t, mapping, 'update');

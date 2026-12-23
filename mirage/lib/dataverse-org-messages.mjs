@@ -988,6 +988,12 @@ function operations(api) {
           authorizeRead(c, 'socialprofile', existing);
         } else {
           need(c, 'socialprofile', 'Create');
+          api.principals.authorize({
+            user: c.user,
+            entity: 'socialprofile',
+            operation: 'create',
+            mapping: store.resolveMapping('socialprofile'),
+          });
           await write(async () => {
             const owner = ownerColumns(store, { id: c.user.systemuserid, logical_name: 'systemuser' });
             id = (

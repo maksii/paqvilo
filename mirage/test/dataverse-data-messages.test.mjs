@@ -294,7 +294,7 @@ test('mapped lookup imports enforce AppendTo access instead of assigning inacces
   assert.equal(h.store.state.tables.importfile[0].failurecount, 1);
   assert.match(
     h.store.state.tables.importlog[0].errordescription,
-    /does not have AppendToAccess right\(s\) for record with ID aaaaaaaa-0000-0000-0000-0000000000b2 of entity account/,
+    /does not have AppendToAccess right\(s\) for record with id aaaaaaaa-0000-0000-0000-0000000000b2 of entity Account\./,
   );
 });
 

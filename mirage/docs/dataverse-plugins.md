@@ -434,7 +434,7 @@ null. A Power Pages `/_api` write that sends a text column as `''` shows `''` in
 empty after PreValidation fails with 400 `0x80040203` "Expected non-empty Guid.". A Create reusing an existing key runs
 PreValidation and PreOperation, then answers 412 `0x80040237`. A caller without the table privilege gets 403
 `0x80040220`: Create after its PreValidation steps, Retrieve and RetrieveMultiple after PreOperation, Update and Delete
-before any step.
+before any step. A Create whose owner the caller's roles do not reach gets 403 `0x80048306` after PreValidation too.
 
 **Images.** Registered aliases and selected columns; pre and post images from the row before and after the operation
 (Assign and SetStateDynamicEntity included). Context4 image collections fill per stage in execution order; PostOperation
@@ -503,7 +503,7 @@ token locally); any other service type is null.
 that system user (a missing user faults `0x80040217`, a disabled one `0x80040225`; the organization's own SYSTEM and
 integration users still run). That user is `UserId` and `InitiatingUserId` of the nested
 contexts and their jobs. Calls are authorized by the user's security roles like Web API calls (a missing privilege is
-`0x80040220`; SYSTEM is not checked). On a store without a Dataverse security model the descriptor's `serviceProfile`
+`0x80040220`, a row or a new row's owner out of reach `0x80048306`; SYSTEM is not checked). On a store without a Dataverse security model the descriptor's `serviceProfile`
 (and `sdkCallerProfiles` for other users) grants access instead.
 
 `IOrganizationService.Execute` takes the SDK's request classes and a generic `OrganizationRequest`; a typed request

@@ -63,6 +63,15 @@ export async function retrievePrincipalAccess(services, request) {
   // No Retrieve pipeline runs before RetrievePrincipalAccess (recorded native webApiNamed).
   const row = store.get(logical, rowId, context.identity, { skipPluginRead: true });
   if (!row) throw missingRow(logical, rowId);
+  // The caller reads the row it asks about (recorded: a member of a team whose role gives team privileges only, on its own row).
+  if (context.user)
+    services.principals.authorize({
+      user: context.user,
+      entity: logical,
+      operation: 'read',
+      row,
+      mapping: store.resolveMapping(logical),
+    });
   // RetrievePrincipalAccess runs its own pipeline (Target the row, Principal the subject; recorded native
   // webApiNamed), as the SDK path does (plugin-platform-messages.mjs).
   if (subjectTable === 'organization' || !entryMessageActive(store, 'RetrievePrincipalAccess', logical, context))

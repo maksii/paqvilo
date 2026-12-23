@@ -132,7 +132,7 @@ test('a bound action needs read access to its row, and a guarded one its execute
 
 test('a user who may read only own rows cannot perform an action on the row of another', async (t) => {
   const run = await host(t, { roles: ['Basic User'] });
-  assert.match((await run(BOUND)).message, /does not have ReadAccess right\(s\) for record with ID/);
+  assert.match((await run(BOUND)).message, /does not have ReadAccess right\(s\) for record with id/);
   assert.deepEqual(await run(UNBOUND), succeeded);
 });
 

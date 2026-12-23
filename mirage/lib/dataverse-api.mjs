@@ -3758,6 +3758,8 @@ export async function startDataverseApi({
       fieldSecurity: () => api.fieldSecurity ?? null,
     });
     api.tdsPort = tds?.port ?? null;
+    // The address an access refusal names for the record (dataverse-security.mjs accessDenied).
+    api.webOrigin = origin;
     // Who calls an HTTP Request trigger (sim-flow-routes.mjs): a token of this tenant for the flow service.
     api.flowCaller = (header) => {
       const verdicts = [origin, tlsOrigin]

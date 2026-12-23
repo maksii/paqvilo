@@ -96,6 +96,9 @@ function removeWhere(rows, predicate) {
   for (let i = rows.length - 1; i >= 0; i--) if (predicate(rows[i])) rows.splice(i, 1);
 }
 
+// A Boolean function parameter, as a value or as its text.
+const isTrue = (value) => value === true || value === 'true';
+
 // RolePrivilege entries for a set of lowercase role ids.
 // A privilege Mirage made for its own tables beside the organization's supplied ones (`localonly`) is no privilege the
 // organization lists (live operations-functions RetrieveAadUserPrivileges.success).
@@ -651,6 +654,8 @@ function operations(api) {
       { status: 204 },
     );
   };
+  // Unlike RetrieveUserPrivileges, these list the privileges of team roles that give team privileges only; ExcludeTeamBasic
+  // leaves those out (recorded for RetrieveUserPrivilegeByPrivilegeName).
   const userPrivileges = (c, name, keep, requested) => {
     need(c, 'prvReadUser', 'systemuser');
     if (requested) assertPrivilegesExist(store, ...requested);
@@ -658,7 +663,7 @@ function operations(api) {
     authorizeTarget(api, c, 'systemuser', c.target.id, 'read');
     return respond(c, name, {
       RolePrivileges: api.principals
-        .retrieveUserPrivileges(c.target.id)
+        .retrieveUserPrivileges(c.target.id, { teamOnly: !isTrue(c.params?.ExcludeTeamBasic) })
         .filter(keep)
         .map(asRolePrivilege)
         .sort(byPrivilegeId),
@@ -786,7 +791,10 @@ function operations(api) {
         ]),
       csdl: csdlOf('function', 'RetrieveUserPrivilegeByPrivilegeName', {
         bound: 'systemuser',
-        params: [['PrivilegeName', 'Edm.String']],
+        params: [
+          ['PrivilegeName', 'Edm.String'],
+          ['ExcludeTeamBasic', 'Edm.Boolean'],
+        ],
         response: ['RolePrivileges', 'Collection(mscrm.RolePrivilege)'],
       }),
     },
@@ -803,7 +811,10 @@ function operations(api) {
         ]),
       csdl: csdlOf('function', 'RetrieveUserPrivilegeByPrivilegeId', {
         bound: 'systemuser',
-        params: [['PrivilegeId', 'Edm.Guid']],
+        params: [
+          ['PrivilegeId', 'Edm.Guid'],
+          ['ExcludeTeamBasic', 'Edm.Boolean'],
+        ],
         response: ['RolePrivileges', 'Collection(mscrm.RolePrivilege)'],
       }),
     },
@@ -821,7 +832,10 @@ function operations(api) {
       },
       csdl: csdlOf('function', 'RetrieveUserSetOfPrivilegesByNames', {
         bound: 'systemuser',
-        params: [['PrivilegeNames', 'Collection(Edm.String)']],
+        params: [
+          ['PrivilegeNames', 'Collection(Edm.String)'],
+          ['ExcludeTeamBasic', 'Edm.Boolean'],
+        ],
         response: ['RolePrivileges', 'Collection(mscrm.RolePrivilege)'],
       }),
     },
@@ -840,7 +854,10 @@ function operations(api) {
       },
       csdl: csdlOf('function', 'RetrieveUserSetOfPrivilegesByIds', {
         bound: 'systemuser',
-        params: [['PrivilegeIds', 'Collection(Edm.Guid)']],
+        params: [
+          ['PrivilegeIds', 'Collection(Edm.Guid)'],
+          ['ExcludeTeamBasic', 'Edm.Boolean'],
+        ],
         response: ['RolePrivileges', 'Collection(mscrm.RolePrivilege)'],
       }),
     },

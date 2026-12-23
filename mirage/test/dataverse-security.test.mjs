@@ -442,7 +442,7 @@ test('retrieveUserPrivileges and principalAccess report depths and access flags'
     p.principalAccess({ user: basic, entity: 'widget', row: mine }),
     'ReadAccess, WriteAccess, AppendAccess, AppendToAccess, CreateAccess, DeleteAccess, ShareAccess, AssignAccess',
   );
-  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'CreateAccess');
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'None');
   assert.equal(p.principalAccess({ user: norole, entity: 'widget', row: mine }), 'None');
   assert.equal(p.canImpersonate(admin), true);
   assert.equal(p.canImpersonate(basic), false);
@@ -472,10 +472,7 @@ test('shares open a row for the rights in the mask, directly or through a team, 
   assert.equal(p.authorize({ user: basic, entity: 'widget', operation: 'update', row: theirs }), 1);
   assert.throws(() => p.authorize({ user: basic, entity: 'widget', operation: 'delete', row: theirs }), denied);
   assert.equal(p.readFilter({ user: basic, entity: 'widget' })(theirs), true);
-  assert.equal(
-    p.principalAccess({ user: basic, entity: 'widget', row: theirs }),
-    'ReadAccess, WriteAccess, CreateAccess',
-  );
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess, WriteAccess');
   // GrantAccess ORs into the existing share: still one row, Read stays with Write.
   await grantAccess(store, {
     target,
@@ -483,10 +480,7 @@ test('shares open a row for the rights in the mask, directly or through a team, 
     mask: ACCESS_RIGHTS.Read,
   });
   assert.equal(store.state.tables.principalobjectaccess.length, 1);
-  assert.equal(
-    p.principalAccess({ user: basic, entity: 'widget', row: theirs }),
-    'ReadAccess, WriteAccess, CreateAccess',
-  );
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess, WriteAccess');
   // ModifyAccess replaces the mask.
   await modifyAccess(store, {
     target,
@@ -494,7 +488,7 @@ test('shares open a row for the rights in the mask, directly or through a team, 
     mask: ACCESS_RIGHTS.Read,
   });
   assert.equal(store.state.tables.principalobjectaccess.length, 1);
-  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess, CreateAccess');
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess');
 
   assert.equal(
     await revokeAccess(store, { target, principal: { id: basic.systemuserid, logical_name: 'systemuser' } }),
@@ -1364,7 +1358,7 @@ test('a manager reads and writes a direct report, reads nondirect reports down t
       .map((r) => r.widgetid),
     ['w1', 'w2', 'w3'],
   );
-  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: rows.w2 }), 'ReadAccess, CreateAccess');
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: rows.w2 }), 'ReadAccess');
   assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: rows.w1 }).includes('WriteAccess'), true);
 
   await setHierarchySecurity(store, ORG, { enabled: true, depth: 2 });
