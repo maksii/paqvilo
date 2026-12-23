@@ -135,6 +135,7 @@ import {
   PARENT_OF_READ,
   parentRight,
   permissionPathTables,
+  repeatedPermissionJoins,
   serializePermissionFetchXml,
 } from './permission-query.mjs';
 import {
@@ -182,7 +183,14 @@ import {
   setStoreOperationValue,
   withStoreOperationContext,
 } from './store-operation-context.mjs';
-import { executeFetch, gridParentOf, parseXmlDocument, planFetch, structuralIntersects } from './fetchxml-engine.mjs';
+import {
+  executeFetch,
+  gridParentOf,
+  parseXmlDocument,
+  planFetch,
+  structuralIntersects,
+  xmlEscapeAttribute,
+} from './fetchxml-engine.mjs';
 import { fetchColumnReads, odataColumnReads } from './query-column-reads.mjs';
 import {
   columnValue,
@@ -9994,6 +10002,65 @@ export class DataStore {
       authoring: identity.admin ? null : this.observed?.portalFetchXmlAuthoring,
     });
   }
+  /** The finding for the developer when table permissions push a portal query over the join budget. */
+  permissionJoinFinding(table, permissionQuery, error, note = '') {
+    const limit = error.details.limit ?? this.querySettings().fetchLimits.links;
+    const repeatedJoins = repeatedPermissionJoins(
+      permissionQuery.grantPaths,
+      this.portalPermissions ?? this.state.permissions,
+    );
+    const repeated = repeatedJoins
+      .map((group) => ` These permissions each add the same join: ${group.permissions.join(', ')}.`)
+      .join('');
+    return {
+      code: 'PERMISSION_LINK_BUDGET_EXCEEDED',
+      severity: 'warning',
+      table,
+      authoredLinks: permissionQuery.authoredLinkCount,
+      generatedLinks: permissionQuery.permissionLinkCount,
+      totalLinks: permissionQuery.totalLinkCount,
+      limit,
+      setting: error.details.setting,
+      ordinaryLinks: error.details.ordinaryLinks,
+      filterLinks: error.details.filterLinks,
+      grantPaths: permissionQuery.grantPaths,
+      repeatedJoins,
+      message: `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the limit that was passed is ${error.details.setting} (${limit}).${repeated}${note}`,
+    };
+  }
+  /**
+   * The portal checks a read of one row with a query that has a join for each path of the table permissions. Over the join
+   * budget that query fails, whichever row is read (recorded 2026-12-23, two runs).
+   */
+  assertRecordCheckQuery(entity, id, identity = {}) {
+    if (identity.admin || this.state.settings.permissionMode === 'permissive') return;
+    const mapping = this.resolveMapping(entity);
+    const key = xmlEscapeAttribute(mapping.idColumn);
+    const query = compilePermissionFetchXml(
+      `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${key}"/><filter><condition attribute="${key}" operator="eq" value="${xmlEscapeAttribute(String(id))}"/></filter></entity></fetch>`,
+      {
+        permissions: this.portalPermissions ?? this.state.permissions,
+        identity,
+        mappings: this.state.mappings,
+        rules: this.rules.bind(this),
+      },
+    );
+    try {
+      planFetch(parseFetchXml(query.xml), { profile: 'webapi', limits: this.querySettings().fetchLimits });
+    } catch (error) {
+      if (error.details?.innerCode !== '0x8004430d') throw error;
+      const note = ' The portal checks each read of one row with this query, so no row of the table can be read by ID.';
+      throw new DataError(
+        'An unexpected error occurred while processing the request',
+        500,
+        'PortalQueryAdmissionFailure',
+        {
+          phase: 'native-api-admission',
+          permissionDiagnostic: this.permissionJoinFinding(mapping.logicalName, query, error, note),
+        },
+      );
+    }
+  }
   previewPermissionFetchXml(xml, identity = {}, options = {}) {
     const authoredXml = xml,
       native = !identity.admin && this.observed?.tablePermissionQueryPipeline === 'native-classic';
@@ -10151,20 +10218,7 @@ export class DataStore {
         permissionQuery.permissionLinkCount > 0 &&
         error.details?.innerCode === '0x8004430d'
       ) {
-        const limit = error.details.limit ?? this.querySettings().fetchLimits.links;
-        const diagnostic = {
-          code: 'PERMISSION_LINK_BUDGET_EXCEEDED',
-          severity: 'warning',
-          table: entity,
-          authoredLinks: permissionQuery.authoredLinkCount,
-          generatedLinks: permissionQuery.permissionLinkCount,
-          totalLinks: permissionQuery.totalLinkCount,
-          limit,
-          ordinaryLinks: error.details.ordinaryLinks,
-          filterLinks: error.details.filterLinks,
-          grantPaths: permissionQuery.grantPaths,
-          message: `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the applicable join/filter budget is ${limit}.`,
-        };
+        const diagnostic = this.permissionJoinFinding(entity, permissionQuery, error);
         error.details = { ...error.details, permissionDiagnostic: diagnostic };
         options.diagnostic?.(diagnostic);
       }

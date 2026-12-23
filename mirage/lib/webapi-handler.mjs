@@ -2835,7 +2835,7 @@ export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, co
   body['@Microsoft.Dynamics.CRM.totalrecordcount'] = fetched.total_record_count;
   body['@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded'] = fetched.total_record_count_limit_exceeded;
   body['@Microsoft.Dynamics.CRM.globalmetadataversion'] = globalMetadataVersion(store);
-  addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store);
+  addFetchResponseAnnotations(body, fetched, info, xml, store);
   body.value = fetched.entities.map((row) => {
     const value = project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info);
     return info.aggregate ? value : t.formatter.orderEntity(value, mapping);
@@ -2923,9 +2923,10 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
   }
 }
 
-function plannedRootLinks(fetched, nativePolicy, xml, store) {
-  const source = nativePolicy ? (fetched.executedXml ?? fetched.xml ?? xml) : xml;
-  const plan = planFetch(parseXmlDocument(source, { root: 'fetch' }), {
+/** The root links of a query, for an answer that the local engine did not make. */
+function plannedRootLinks(xml, store) {
+  if (!xml.includes('<link-entity')) return [];
+  const plan = planFetch(parseXmlDocument(xml, { root: 'fetch' }), {
     profile: 'webapi',
     limits: store.querySettings().fetchLimits,
     linkBudgetError: store.observed?.fetchLinkBudgetError,
@@ -2935,13 +2936,12 @@ function plannedRootLinks(fetched, nativePolicy, xml, store) {
     .map((link) => ({ alias: plan.aliasOf.get(link), to: link.attrs.to }));
 }
 
-function addFetchResponseAnnotations(body, fetched, info, nativePolicy, xml, store) {
-  // Outside the native permission profile, report only the caller's root links. The planner names an unaliased
-  // link even for an empty result (dec17-portal spare-more2 a/b fetchxml-link-type-in-filter:exists).
-  if (nativePolicy || xml.includes('<link-entity')) {
-    for (const { alias, to } of (nativePolicy && info.rootLinks) || plannedRootLinks(fetched, nativePolicy, xml, store))
-      if (alias) body[`@${alias}.OData.Community.Display.V1.CurrentEntityField`] = to;
-  }
+function addFetchResponseAnnotations(body, fetched, info, xml, store) {
+  // The answer names each root link of the executed query, also those that table permissions add (recorded 2026-12-23, two
+  // runs), and an unaliased link even for an empty result (dec17-portal spare-more2 a/b
+  // fetchxml-link-type-in-filter:exists).
+  for (const { alias, to } of info.rootLinks ?? plannedRootLinks(fetched.executedXml ?? fetched.xml ?? xml, store))
+    if (alias) body[`@${alias}.OData.Community.Display.V1.CurrentEntityField`] = to;
   // The final page carries neither morerecords nor the paging cookie (fetchxml/page-results).
   if (!fetched.more_records) return;
   // A page with more rows carries the paging cookie, then morerecords (dec17-portal spare-more fetchxml-paging-cookie page1
@@ -3063,6 +3063,8 @@ async function entityProjection(t) {
   if (unresolvedScopeGrant(t.store, mapping.logicalName, t.deps.identity)) assertTableReadable(t, mapping);
   assertUnlinkedParentGrant(t, mapping, 'read');
   assertNoEmptyOption(url.searchParams, ['$filter']);
+  assertRowExists(t);
+  t.store.assertRecordCheckQuery(mapping.logicalName, id, t.deps.identity);
   await readRecord(t, mapping, id, target.key);
   policy.assertWildcard();
   assertReadExpansion(t, mapping, params.get('$expand'), true);

@@ -196,6 +196,7 @@ const part = (attributes, body = name) =>
 const items = (body, attributes = '') => `<fetch${attributes}><entity name="x_item">${body}</entity></fetch>`;
 const joined = (result) => result.entities.map((row) => [row.x_name, row['p.x_name'] ?? null]);
 
+// @test-kind security+unproven: no row outside the scope appears; only the contact scope and the parent of a contact are recorded, the filter of account, self, custom and combined scopes is inferred
 for (const [scope, [permissions, visible]] of Object.entries(scopes))
   test(`a join from a Global table returns only rows in the scope of the joined table: ${scope}`, () => {
     const pairs = names.map((row) => [`Item ${row}`, visible.includes(row) ? row : null]);
@@ -226,6 +227,7 @@ for (const [scope, [permissions, visible]] of Object.entries(scopes))
     });
   });
 
+// @test-kind security+unproven: no row of another account appears; the filter of an account scope in a join is inferred
 test('each of several nested links keeps its own scope, also through a many-to-many table', () => {
   const nested = (type) =>
     part(
@@ -258,6 +260,7 @@ test('each of several nested links keeps its own scope, also through a many-to-m
   });
 });
 
+// @test-kind security+unproven: a visitor who meets no permission gets no row; what the hosted site answers is not recorded
 test('a visitor who meets no permission of the joined table gets none of its rows', () => {
   const inner = items(name + part('alias="p"'));
   const people = {
@@ -280,6 +283,7 @@ test('a visitor who meets no permission of the joined table gets none of its row
       });
 });
 
+// @test-kind security+unproven: the entity set name opens no table; the filter of an account scope in a join is inferred
 test('a joined table named by its entity set keeps its permissions', () => {
   for (const observed of Object.values(pipelines)) {
     const store = open([account], observed);
@@ -371,6 +375,7 @@ test('the query holds the permissions of every joined table inside its link', ()
   });
 });
 
+// @test-kind security+unproven: no row of another account appears; the filter of an account scope in a join is inferred
 test('a page and the portal Web API hide the rows of another account', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'joined-scopes-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -432,6 +437,15 @@ test('a page and the portal Web API hide the rows of another account', async (t)
       assert.deepEqual(
         fetched.map((row) => row['p.x_name']),
         ['Mine', 'Colleague'],
+        pipeline,
+      );
+      // The answer names the joins as the columns of its rows do.
+      const unnamed = JSON.parse(
+        await get(`/_api/x_items?fetchXml=${encodeURIComponent(items(name + part('') + part('')))}`),
+      );
+      assert.deepEqual(
+        Object.keys(unnamed).filter((key) => key.endsWith('.CurrentEntityField')),
+        ['x_part1', 'x_part2'].map((alias) => `@${alias}.OData.Community.Display.V1.CurrentEntityField`),
         pipeline,
       );
       const expanded = JSON.parse(await get('/_api/x_items?$select=x_name&$expand=x_part($select=x_name)')).value;

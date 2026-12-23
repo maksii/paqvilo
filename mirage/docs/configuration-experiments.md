@@ -38,6 +38,20 @@ the runtime state, after the first two.
 | `FetchConditionLimit` (500), `AggregateQueryRecordLimit` (50,000), `FetchLinkAndFilterLimit` (27)                 | **Simulator experiments** with no supported cloud administration path. The aggregate limit affects FetchXML only, not OData `$apply`; an authored `aggregatelimit` keeps its lower-limit semantics. `FetchLinkAndFilterLimit` bounds ordinary joins plus existential filter links.                                                                   |
 | `FetchLinkDepth` (32), `FetchJoinRowLimit` (250,000)                                                              | **Simulator safety bounds**, not organization settings. Exceeding one is an error, never truncated data.                                                                                                                                                                                                                                             |
 
+Joins of a query count toward two limits: `QueryLinkEntityLimit` for joins, and `FetchLinkAndFilterLimit` for joins and
+filter links together. For an organization with a raised join limit, set both, in the catalogue or project:
+
+```yaml
+platform:
+  QueryLinkEntityLimit: 50
+  FetchLinkAndFilterLimit: 50
+  evidence: Invented support ticket of the join limit
+```
+
+With the first alone, a query still fails at 28 joins and filter links together. Only the defaults, 15 and 27, are recorded. The
+combined limit of an organization with a raised join limit is not recorded, so take the number from that organization. When
+table permissions push a query over a limit, `setting` and `limit` of `PERMISSION_LINK_BUDGET_EXCEEDED` name which one.
+
 A read that passes `FetchJoinRowLimit` answers 400. The error says that this is a local safety limit and names the setting,
 the link that passed it and its row counts. The `FETCH_JOIN_LIMIT_EXCEEDED` diagnostic has the same values as fields; for a
 direct Dataverse request they are on its `DATAVERSE_API` diagnostic. Narrow the query, or raise the setting.

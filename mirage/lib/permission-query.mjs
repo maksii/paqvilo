@@ -658,6 +658,22 @@ export function permissionPathTables(grant) {
   return [grant.relationship?.intersect?.entity].filter(Boolean);
 }
 
+/**
+ * The permissions of the queried table that add the same join, by name or else by id. The portal sends a join for each of
+ * them (recorded 2026-12-23, two runs).
+ */
+export function repeatedPermissionJoins(grantPaths, permissions) {
+  const names = new Map(permissions.map((grant) => [key(grant.id), grant.name || grant.id])),
+    groups = new Map();
+  for (const { grantId, tables, links, authoredTable } of grantPaths) {
+    if (authoredTable || !links.length) continue;
+    const signature = JSON.stringify(links);
+    const group = groups.get(signature) ?? { tables, permissions: [] };
+    group.permissions.push(names.get(key(grantId)) ?? grantId);
+    groups.set(signature, group);
+  }
+  return [...groups.values()].filter((group) => group.permissions.length > 1);
+}
 function describeGrantPath(grant, descriptors) {
   return {
     grantId: grant.id,

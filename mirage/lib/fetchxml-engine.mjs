@@ -538,6 +538,37 @@ function validateRestrictedLink(node, type, label) {
     });
 }
 
+/** The joins and the filter links of a whole query; a link inside a filter is a filter link, the links below it are joins. */
+function countLinks(node, counts) {
+  for (const child of node.children) {
+    if (!FETCH_SCHEMA[child.name]) continue;
+    if (child.name === 'link-entity') counts[node.name === 'filter' ? 'filterLinks' : 'ordinaryLinks']++;
+    countLinks(child, counts);
+  }
+  return counts;
+}
+
+/**
+ * Refuses a query over a limit of links. Dataverse counts the joins first, wherever they stand in the query, so the limit
+ * of joins is the one that was passed when both are (recorded 2026-12-23, two runs).
+ */
+function refuseLinkBudget({ fetch, limits, linkBudgetError }) {
+  const counts = countLinks(fetch, { ordinaryLinks: 0, filterLinks: 0 });
+  const joins = counts.ordinaryLinks > limits.links;
+  const details = {
+    innerCode: '0x8004430d',
+    ...counts,
+    totalLinks: counts.ordinaryLinks + counts.filterLinks,
+    limit: joins ? limits.links : limits.linksAndFilters,
+    setting: joins ? 'QueryLinkEntityLimit' : 'FetchLinkAndFilterLimit',
+  };
+  const message =
+    linkBudgetError === 'reported-counts'
+      ? reportedLinkBudget(details)
+      : 'Number of link entities in query exceeded maximum limit.';
+  fail(message, 400, 'UnsupportedQuery', details);
+}
+
 function validateLinkNode(node, parent, linkDepth, state) {
   if (!node.attrs.name) fail('The FetchXML link-entity element requires a name.', 400, 'InvalidFetchXml');
   const type = node.attrs['link-type'] ?? 'inner';
@@ -556,18 +587,7 @@ function validateLinkNode(node, parent, linkDepth, state) {
   if (parent?.name !== 'filter') state.ordinaryLinks++;
   const nextLinkDepth = linkDepth + 1;
   if (state.ordinaryLinks > state.limits.links || state.links.length > state.limits.linksAndFilters)
-    fail(
-      linkBudgetMessage(state.linkBudgetError, state.ordinaryLinks, state.links.length, state.limits),
-      400,
-      'UnsupportedQuery',
-      {
-        innerCode: '0x8004430d',
-        ordinaryLinks: state.ordinaryLinks,
-        filterLinks: state.links.length - state.ordinaryLinks,
-        totalLinks: state.links.length,
-        limit: state.ordinaryLinks > state.limits.links ? state.limits.links : state.limits.linksAndFilters,
-      },
-    );
+    refuseLinkBudget(state);
   if (nextLinkDepth > state.limits.linkDepth)
     fail(`FetchXML link nesting exceeds ${state.limits.linkDepth} levels`, 400, 'UnsupportedQuery');
   return nextLinkDepth;
@@ -851,6 +871,7 @@ export function planFetch(
   const filterLevels = new Map();
   const filterLevel = (node) => (node?.name === 'filter' ? (filterLevels.get(node) ?? 1) : 0);
   const validationState = {
+    fetch,
     strict,
     diagnostics,
     qualifiedFilters,
@@ -2450,7 +2471,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       columns: columns.map(({ definition: _definition, read: _read, ...column }) => column),
       aliases: Object.fromEntries(plan.links.map((link) => [plan.aliasOf.get(link), mappingOf.get(link).logicalName])),
       allAttributeAliases,
-      ...(plan.dataverseWebApi && {
+      ...((plan.dataverseWebApi || plan.profile === 'webapi') && {
         rootLinks: children(root, 'link-entity').map((link) => ({ alias: plan.aliasOf.get(link), to: link.attrs.to })),
       }),
     },
@@ -2908,11 +2929,14 @@ function aggregatePagingCookie(page, orderSpecs, columns) {
   return `<cookie page="${page}">${parts.join('')}</cookie>`;
 }
 
-function linkBudgetMessage(mode, ordinaryLinks, filterCount, limits) {
-  if (mode !== 'reported-counts') return 'Number of link entities in query exceeded maximum limit.';
-  if (ordinaryLinks > limits.links)
-    return `Number of link entity: ${ordinaryLinks} exceed limit ${limits.links}. isReport=False.`;
-  return `Number of link entity: ${ordinaryLinks}, Number of link filter: ${filterCount - ordinaryLinks} exceed limit ${limits.linksAndFilters}. isReport=False.`;
+/**
+ * The text of the backend for a refused query, from the details of its error. The backend stops counting at the first link
+ * over the limit, so the text says the limit and one, not the size of the query.
+ */
+export function reportedLinkBudget({ ordinaryLinks, setting, limit }) {
+  if (setting === 'QueryLinkEntityLimit')
+    return `Number of link entity: ${limit + 1} exceed limit ${limit}. isReport=False.`;
+  return `Number of link entity: ${ordinaryLinks}, Number of link filter: ${limit + 1 - ordinaryLinks} exceed limit ${limit}. isReport=False.`;
 }
 // Equality key of a value under the collation: groupby, distinct and countcolumn distinct agree with filter equality.
 function canonical(value, collation = 'CI_AI') {

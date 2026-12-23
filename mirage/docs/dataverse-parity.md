@@ -232,6 +232,33 @@ When the child is the root table of the query, `q.xml` has a condition on `gener
 The permission joins follow the joins of the query. Their aliases are `generated_alias_<table>_0`, `_1` and so on; a join
 of the query that names an alias for the same table takes a number first, so the permission join is then `_1`.
 
+The portal does not merge equal joins. Two Parent permissions that use the same lookup, with parent permissions on two
+Contact columns, add two joins to a Liquid query and to a Web API `fetchXml` query. The Web API answer then has one
+`@generated_alias_<table>_<n>.OData.Community.Display.V1.CurrentEntityField` annotation for each join. An OData list has one
+`link-type="any"` filter for each permission and no joins. Each join and each filter counts toward the
+[join budget](#join-budgets).
+
+With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two runs, with 16 Parent permissions):
+
+| Read                                                 | Answer                                                                                                                                                       |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OData list, also with `$count`, `$filter`, `$expand` | 200 with every row that the visitor may read                                                                                                                 |
+| Web API read by ID                                   | 500 `9004010A` for every row, also a row that the visitor may read                                                                                           |
+| Web API `fetchXml`, rows and aggregates              | 400 `9004010D` with `cdscode` `0x8004430d`                                                                                                                   |
+| Liquid `fetchxml`                                    | The page is 200. Each use of `q.results` prints `Liquid error: Exception has been thrown by the target of an invocation.`; `q.xml` still has the whole query |
+| Liquid `entities['x_child'][id]`                     | Nothing, as for a record that does not exist                                                                                                                 |
+
+The data request of an entity list answers 500 with the text of Dataverse, `Number of link entity: 16 exceed limit 15.
+isReport=False.`, and the page still shows its grid (seen once, 2026-12-23).
+
+A Parent permission counts the same when its parent permission grants no Read, only Write (seen once, 2026-12-23).
+
+An authored join counts too: 15 Parent permissions and one authored join give the same `fetchXml` and Liquid errors, while
+an `$expand` of that lookup works. The answers do not tell the cause. Mirage reports it to the developer as the finding
+`PERMISSION_LINK_BUDGET_EXCEEDED` with the number of joins, the limit that was passed (`setting` and `limit`) and the
+permissions that add the same join (`repeatedJoins`). To need fewer joins, replace permissions through the same lookup by one permission that covers them, or
+read the table with an OData list.
+
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
 duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
@@ -242,21 +269,29 @@ counts it once. `$count=true` of a portal OData read counts each row once. A Web
 grant keeps the authored value, and omission there means false, so an authored join can return the root row once per
 joined row.
 
-| Case                                                                             | Basis                         |
-| -------------------------------------------------------------------------------- | ----------------------------- |
-| Parent scope through a many-to-many relationship, with a contact scope above it  | Recorded 2026-12-22, two runs |
-| Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API | Recorded 2026-10-16           |
-| `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate  | Recorded 2026-12-22, two runs |
-| `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query           | Recorded 2026-12-22, two runs |
-| A join under Global, Contact and Parent permissions, with and without `distinct` | Recorded 2026-12-22, two runs |
-| The Parent permission of a joined table or of the root table in `q.xml`          | Recorded 2026-12-22           |
-| The Contact permission of a table joined to its child table in `q.xml`           | Recorded 2026-12-22, two runs |
-| The same Contact permission in any other join                                    | Inferred                      |
-| A join from a Global table to a table with a Contact or Parent permission        | Recorded 2026-12-22, two runs |
-| A join to a table with Account, Self, Custom Access or several permissions       | Inferred: the same filter     |
-| A join by a visitor who meets no permission of the joined table                  | Inferred: no rows             |
-| An aggregate over rows that two many-to-many permission paths reach              | Recorded 2026-12-22, two runs |
-| Contact, account and self scopes without a parent                                | Inferred: no join adds a row  |
+| Case                                                                               | Basis                          |
+| ---------------------------------------------------------------------------------- | ------------------------------ |
+| Parent scope through a many-to-many relationship, with a contact scope above it    | Recorded 2026-12-22, two runs  |
+| Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API   | Recorded 2026-10-16            |
+| `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate    | Recorded 2026-12-22, two runs  |
+| `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query             | Recorded 2026-12-22, two runs  |
+| A join under Global, Contact and Parent permissions, with and without `distinct`   | Recorded 2026-12-22, two runs  |
+| The Parent permission of a joined table or of the root table in `q.xml`            | Recorded 2026-12-22            |
+| The Contact permission of a table joined to its child table in `q.xml`             | Recorded 2026-12-22, two runs  |
+| The same Contact permission in any other join                                      | Inferred                       |
+| A join from a Global table to a table with a Contact permission                    | Recorded 2026-12-22, two runs  |
+| A join from a Global table to a table with a Parent permission under a Contact one | Recorded 2026-12-22, two runs  |
+| A join to a table with an Account or Self permission, or a Parent one under them   | Inferred: the same filter      |
+| A join to a table with several permissions, one of them Global                     | Inferred: no filter            |
+| A join to a table with several permissions, none of them Global                    | Inferred: the filters, by `or` |
+| A join to a table with a Custom Access permission                                  | Inferred: the same filter      |
+| A join by a visitor who meets no permission of the joined table                    | Inferred: no rows              |
+| An aggregate over rows that two many-to-many permission paths reach                | Recorded 2026-12-22, two runs  |
+| Contact, account and self scopes without a parent                                  | Inferred: no join adds a row   |
+| Two Parent permissions that add the same join, in Liquid and the Web API           | Recorded 2026-12-23, two runs  |
+| Four Parent permissions, two of them with the same join, in Liquid                 | Seen once, 2026-12-23          |
+| 15 and 16 Parent permissions through one lookup, in every read above               | Recorded 2026-12-23, two runs  |
+| Two Parent permissions through a relationship with many parents, rows and counts   | Seen once, 2026-12-23          |
 
 The replay suites hold these recordings as case sets (`mirage/test/parity/cases/`):
 
@@ -354,15 +389,20 @@ joins plus existential filter links. A filter's `any`, `not any`, `all` or `not 
 join; its ordinary descendants do. Every node remains in the query and combined count. Thus some 17-node trees succeed
 while a sixteenth ordinary join or twenty-eighth combined node fails with CDS `0x8004430d`. The platform settings
 `QueryLinkEntityLimit` and the simulator experiment `FetchLinkAndFilterLimit` configure those separate limits
-([configuration experiments](configuration-experiments.md)). The default error text is the documented generic message
+([configuration experiments](configuration-experiments.md)). Raising the first does not raise the second: with
+`QueryLinkEntityLimit: 50` alone a query still stops at 27 joins and filter links together. Only the defaults, 15 and 27, are
+recorded; the combined number of an organization with a raised join limit is not. The default error text is the documented generic message
 "Number of link entities in query exceeded maximum limit."; `observed.fetchLinkBudgetError: "reported-counts"` selects
-the backend's count-specific text (`Number of link entity: 16 exceed limit 15. isReport=False.`) on every path that
+the backend's count-specific text (`Number of link entity: 16 exceed limit 15. isReport=False.`). Its counts stop at the first
+link over the limit, joins first, so 20 joins and 20 filter links give the same text (recorded 2026-12-23, two runs); the
+`details` of the error have the full counts. The setting applies on every path that
 checks the budget: portal Web API queries (including an authored query that exceeds the budget on its own, which is
 refused before permission expansion), Liquid `fetchxml` and plug-in query conversion. In the
 [native-classic profile](#native-classic-profile) the portal Web API refuses an authored query that exceeds the budget on
 its own with the generic 500 `9004010A` ("An unexpected error occurred while processing the request", no `innererror`)
 in either mode; a query that only the permission joins push over the budget keeps the 400 `9004010D` with the selected
-text in `innererror`.
+text in `innererror`. A Liquid page never shows this text when permission joins push the query over the budget
+([default query shape](#default-query-shape)).
 
 `paqvilo mirage query-inventory --portal <dir> [--json]` counts the literal `{% fetchxml %}` blocks in exported web
 templates (root tables, the most link-entities and the deepest nesting per block, and the unresolved or dynamic blocks

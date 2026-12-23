@@ -4119,10 +4119,11 @@ async function startSimulator(options) {
       }),
       entityMembers,
       entity: mutableRenderInput((entity, id, _user, readOptions) =>
-        observedLiquidEntityRead(
-          () => readProvider.get(entity, id, currentIdentity(), readOptions),
-          config().observed ?? source.observed,
-        ),
+        observedLiquidEntityRead(async () => {
+          const row = await readProvider.get(entity, id, currentIdentity(), readOptions);
+          if (row && config().mode !== 'live') store.assertRecordCheckQuery(entity, id, currentIdentity());
+          return row;
+        }, config().observed ?? source.observed),
       ),
       renderComponent: mutableRenderInput(async (kind, args, context) => {
         // Render provenance of the component's markup (lib/component-provenance.mjs): what the renderer reports it

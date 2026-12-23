@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { reportedLinkBudget } from './fetchxml-engine.mjs';
 import { DataError } from './data.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
@@ -2692,6 +2693,16 @@ function sendAccessDenied(res) {
 }
 // The error a handler answered itself, read by the request's http root (server.mjs, D-R3-4).
 const HTTP_ERROR = Symbol.for('paqvilo.mirage.httpError');
+/** The text of the platform's 500 body for a failed grid query, null when the failure keeps Mirage's own answer. */
+function gridQueryFailure(error, secure) {
+  // An entity list shows the text of Dataverse for too many joins (recorded 2026-12-23, seen once). Subgrids and lookup
+  // dialogs are not recorded.
+  if (secure.t === 'list' && error?.details?.innerCode === '0x8004430d') return reportedLinkBudget(error.details);
+  // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's 500 body;
+  // Mirage's own request refusals keep their answers.
+  if (!secure.pcf || ['Invalid_Request', 'MissingPortalRequestVerificationToken'].includes(error?.code)) return null;
+  return String(error?.message ?? 'Internal server error');
+}
 function sendError(res, error) {
   const status = error.status ?? error.statusCode ?? 500;
   const message = error.message || 'Error completing request.';
@@ -4214,17 +4225,16 @@ export function antiForgeryCookie(csrf) {
           timeZone: requestTimeZone(req, body.timezoneOffset),
         });
       let data;
-      if (secure.pcf)
-        try {
-          data = await query();
-        } catch (error) {
-          // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's
-          // 500 body; Mirage's own request refusals keep their answers.
-          if (error?.code === 'Invalid_Request' || error?.code === 'MissingPortalRequestVerificationToken') throw error;
-          sendJson(res, 500, { InternalServerError: 500, Message: String(error?.message ?? 'Internal server error') });
-          return true;
-        }
-      else data = await query();
+      try {
+        data = await query();
+      } catch (error) {
+        const message = gridQueryFailure(error, secure);
+        if (message == null) throw error;
+        if (error.details?.permissionDiagnostic)
+          context.recordDiagnostic?.({ ...error.details.permissionDiagnostic, path: url.pathname });
+        sendJson(res, 500, { InternalServerError: 500, Message: message });
+        return true;
+      }
       if (data.AccessDenied) {
         span?.event('permission', {
           message: `Table permission denies read on ${model.entity}`,

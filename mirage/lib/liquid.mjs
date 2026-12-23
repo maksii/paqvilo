@@ -766,6 +766,11 @@ class EntityTableDrop extends LiquidDrop {
           } catch (error) {
             // A record the table permissions do not grant is nil; infrastructure failures propagate.
             if (!isInfrastructureError(error) && Number(error?.status) === 403) return null;
+            // So is every record of a table whose permissions need too many joins (recorded 2026-12-23, two runs).
+            if (exceedsPermissionJoins(error) && context) {
+              fetchDiagnostics(context, error);
+              return null;
+            }
             throw error;
           }
         })(),
@@ -1117,9 +1122,16 @@ function fetchDiagnostics(context, value) {
       path: context.engine.portalHost.request(context)?.path,
     });
 }
+/** Whether table permissions pushed a read over the join budget of Dataverse. */
+const exceedsPermissionJoins = (error) =>
+  error?.details?.permissionDiagnostic?.code === 'PERMISSION_LINK_BUDGET_EXCEEDED';
+const invocationError = (cause) =>
+  new LiquidError('Exception has been thrown by the target of an invocation.', { cause });
 class LazyFetchXmlQueryDrop extends LiquidDrop {
-  constructor({ xml, preview, host, context, right }) {
+  constructor({ xml, preview, host, context, right, failure = null }) {
     super();
+    // The failure of a query that has run already: reading its results reports it.
+    this.failure = failure;
     this.xml = xml;
     this.preview = preview;
     this.host = host;
@@ -1145,6 +1157,7 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
     }
   }
   async load() {
+    if (this.failure) throw invocationError(this.failure);
     let result;
     try {
       const fetchXml = this.host.fetchXml,
@@ -1165,8 +1178,8 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
       if (isInfrastructureError(error)) throw error;
       if (Number(error?.status) === 403)
         result = { entities: [], permission_granted: false, global_permission_granted: false };
-      else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation')
-        throw new LiquidError('Exception has been thrown by the target of an invocation.', { cause: error });
+      else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation' || exceedsPermissionJoins(error))
+        throw invocationError(error);
       else throw error;
     }
     fetchDiagnostics(this.context, result);
@@ -1184,6 +1197,16 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
       ),
     };
   }
+}
+/**
+ * The result of a query over the join budget, null after any other failure: the query stays readable and its results print
+ * the error of the portal (recorded 2026-12-23, two runs).
+ */
+async function failedQueryDrop({ xml, host, context, right }, failure) {
+  if (!exceedsPermissionJoins(failure) || !host.previewFetchXml) return null;
+  const options = { right, liquidTag: true };
+  const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), options);
+  return new LazyFetchXmlQueryDrop({ xml, preview, host, context, right, failure });
 }
 class FetchXmlTag extends Block {
   parse(tokens) {
@@ -1232,6 +1255,11 @@ class FetchXmlTag extends Block {
     } catch (error) {
       fetchDiagnostics(context, error);
       // FetchXmlQueryDrop: without a table permission granting read, results is an empty collection rather than an error; simulator infrastructure failures still propagate.
+      const failed = await failedQueryDrop({ xml, host, context, right }, error);
+      if (failed) {
+        context.assignGlobal(this.variable, failed);
+        return;
+      }
       if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
       results = { entities: [], permission_granted: false, global_permission_granted: false };
     }

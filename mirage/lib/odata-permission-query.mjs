@@ -520,9 +520,10 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
         return expression;
       });
   const permissionFilter = alternatives.length ? binaryOr(alternatives) : null;
-  const rootFilter = permissionFilter
-    ? filter([...(authoredFilter ? [authoredFilter] : []), permissionFilter])
-    : authoredFilter;
+  // Without a filter of the request, the "or" of several permissions is the root filter (recorded 2026-12-23, two runs).
+  let rootFilter = authoredFilter;
+  if (permissionFilter && !authoredFilter && alternatives.length > 1) rootFilter = permissionFilter;
+  else if (permissionFilter) rootFilter = filter([...(authoredFilter ? [authoredFilter] : []), permissionFilter]);
   // The native OData writer emits each filter's scalar Conditions before its
   // nested Filters/AnyAllFilterLinkEntity, retaining nesting and stable peers.
   const filterChildRank = (child) => {
