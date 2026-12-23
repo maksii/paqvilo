@@ -161,6 +161,21 @@ test('a sign-out keeps the body it takes, and a deployment profile body is a JSO
     }
 });
 
+test('the reset of the persona catalogue reads the digest its page sends', async (t) => {
+  const [{ call }] = await startAdminHosts(t);
+  const { catalogDigest } = (await call('GET', '/api/personas')).body;
+  const catalog = { version: 1, groups: [{ id: 'contoso', label: 'Contoso' }], personas: [] };
+  const saved = { catalog, expectedDigest: catalogDigest };
+  const put = await call('PUT', '/api/persona-catalog', { body: saved });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const { catalogDigest: expectedDigest } = (await call('GET', '/api/personas')).body;
+  assert.notEqual(expectedDigest, catalogDigest);
+  const stale = await call('DELETE', '/api/persona-catalog', { body: { expectedDigest: catalogDigest } });
+  assert.deepEqual([stale.status, stale.body.error.code], [409, 'PersonaCatalogConflict']);
+  const reset = await call('DELETE', '/api/persona-catalog', { body: { expectedDigest } });
+  assert.deepEqual([reset.status, reset.body.catalogDigest], [200, catalogDigest]);
+});
+
 test('every operation with a body refuses a key it does not know', async (t) => {
   // A preset and a state are documents of their own: they keep every section they are given.
   const documents = new Set(['POST /presets', 'POST /presets/{id}', 'PATCH /presets/{id}', 'POST /state/import']);

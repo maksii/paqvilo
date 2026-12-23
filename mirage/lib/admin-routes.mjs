@@ -304,7 +304,10 @@ const ROUTES = [
   [
     '/persona-catalog',
     PORTAL,
-    { PUT: body('Replace the persona catalogue'), DELETE: op('Remove the local persona catalogue') },
+    {
+      PUT: body('Replace the persona catalogue'),
+      DELETE: op('Remove the local persona catalogue', { body: true }),
+    },
   ],
   ['/persona-runtimes', PORTAL, { GET: op('Running persona contexts') }],
   ['/persona-runtimes/{id+}', PORTAL, { DELETE: op('Stop a persona context') }],

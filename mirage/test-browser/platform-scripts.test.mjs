@@ -555,6 +555,6 @@ for (const transport of ['postback', 'json'])
     await page.getByRole('button', { name: 'Submit', exact: true }).click();
     await page.locator('#MessageLabel').waitFor();
     const [saved] = app.store.snapshot().tables.widget;
-    assert.equal(saved?.effectiveon, '2026-03-20T00:00:00.0000000');
-    assert.equal(saved?.expires, '2026-03-20T16:04:52.0000000');
+    assert.equal(saved?.effectiveon, '2026-03-20');
+    assert.equal(saved?.expires, '2026-03-20T16:04:52Z');
   });
