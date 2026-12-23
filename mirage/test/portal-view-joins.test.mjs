@@ -170,15 +170,37 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     assert.deepEqual([count, page], ['1', '2']);
   });
 
-  test(`a list answers its first page under the number of a page past the end (${pipeline})`, async (t) => {
-    const { list } = await joinedViewSite(t, { views: { x_case: joinedViews.x_case }, observed });
-    const { rows, body, sent } = await list('x_case', { page: 4, pageSize: 1, search: 'F2' });
-    assert.deepEqual([rows, body.ItemCount, body.PageCount, body.PageNumber], [['F2/X3'], 1, 1, 4]);
-    assert.equal(body.MoreRecords, false);
-    assert.equal(rootOf(sent).attrs.page, '1');
-    // A search without a hit has no first page either.
-    const none = await list('x_case', { page: 4, search: 'nothing' });
-    assert.deepEqual([none.rows, none.body.ItemCount, none.body.PageNumber], [[], 0, 4]);
+  test(`a list and a subgrid answer the page before an empty one under its number (${pipeline})`, async (t) => {
+    const { list, subgrid, sent } = await joinedViewSite(t, {
+      views: { x_case: joinedViews.x_case },
+      subgrids: { Refs: { view: joinedViews.x_case, relationship: 'x_item_refs' } },
+      observed,
+    });
+    const read = async (grid, key, request) => {
+      const { rows, body } = await grid(key, request);
+      const pages = sent.map((xml) => rootOf(xml).attrs.page);
+      return [rows, body.ItemCount, body.PageCount, body.PageNumber, body.MoreRecords, pages.join()];
+    };
+    for (const [grid, key] of [
+      [list, 'x_case'],
+      [subgrid, 'Refs'],
+    ]) {
+      assert.deepEqual(await read(grid, key, { page: 2, pageSize: 10 }), [all, 3, 1, 2, false, '2,1'], key);
+      assert.deepEqual(await read(grid, key, { page: 4, pageSize: 1 }), [['F3'], 3, 3, 4, false, '4,3'], key);
+      // One page back is empty as well: no rows, and no further query.
+      assert.deepEqual(await read(grid, key, { page: 9, pageSize: 1 }), [[], 3, 3, 9, false, '9,8'], key);
+    }
+    for (const pageSize of [1, 10])
+      assert.deepEqual(await read(list, 'x_case', { page: 2, pageSize, search: 'F2' }), [
+        ['F2/X3'],
+        1,
+        1,
+        2,
+        false,
+        '2,1',
+      ]);
+    // A search without a hit asks once.
+    assert.deepEqual(await read(list, 'x_case', { page: 2, search: 'nothing' }), [[], 0, 0, 2, false, '2']);
   });
 
   test(`a record names the columns of the listed table first and those of the join last (${pipeline})`, async (t) => {

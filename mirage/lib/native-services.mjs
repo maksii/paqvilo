@@ -2084,10 +2084,11 @@ export async function executeGridQuery(model, request, context) {
   const readPage = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
   const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
   let result = await readPage();
-  // A list asks for its first page when a later one has no rows, and answers those rows under the number of the requested
-  // page (recorded 2026-12-23, two runs). A subgrid, a calendar feed and a download were not recorded.
-  if (model.kind === 'list' && viewOptions && page > 1 && !rowsOf(result).length) {
-    fetch.attrs.page = '1';
+  // A list or a subgrid with rows asks once for the page before an empty one, and answers what that holds under the number
+  // of the requested page (recorded 2026-12-23, two runs). An entityview, a calendar feed and a download were not recorded.
+  const stepsBack = ['list', 'subgrid'].includes(model.kind) && viewOptions && page > 1;
+  if (stepsBack && !rowsOf(result).length && Number(result.total_record_count) > 0) {
+    fetch.attrs.page = String(page - 1);
     result = await readPage();
   }
   const rows = rowsOf(result);
