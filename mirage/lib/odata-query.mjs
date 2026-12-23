@@ -576,6 +576,14 @@ function pathNavigation(currentMapping, currentRow, head, ctx) {
   return navigation;
 }
 
+/** Whether an expression holds an any or all. */
+function holdsLambda(node) {
+  if (node.type === 'lambda') return true;
+  return [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])].some(
+    (part) => part?.type && holdsLambda(part),
+  );
+}
+
 /**
  * Compile an AST into a predicate over store rows.
  * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
@@ -981,22 +989,27 @@ export function compileODataPredicate(ast, mapping, ctx) {
       case 'lambda': {
         boundPath(node.path);
         const body = node.body ? truth(node.body) : null;
+        // A direct Dataverse read asks whether a related row meets the condition, and a row whose column is hidden from the
+        // caller does not: any is false then, and all is true, since no row fails (recorded 2026-12-23, two runs). A lambda
+        // in a lambda is not recorded and stays unknown, as is a stored null.
+        const settlesHidden = ctx.nativeQuery && ctx.hiddenColumn && node.body && !holdsLambda(node.body);
+        const hidden = settlesHidden ? readsHidden(node.body) : null;
         return (row, rowMapping, scope) => {
           const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
           if (!body) return rows.length > 0;
           // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
           // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none.
           if (node.kind === 'all' && (ctx.lambdaAllNeedsRows || ctx.nativeQuery) && rows.length === 0) return false;
-          const test = (item) =>
-            body(item, targetMapping, new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]));
+          const scopeOf = (item) => new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]);
           // any: true if one item is true; all: false if one item is false; else
           // unknown when an item is unknown.
           const decisive = node.kind === 'any';
           let unknown = false;
           for (const item of rows) {
-            const value = test(item);
+            const inner = scopeOf(item);
+            const value = body(item, targetMapping, inner);
             if (value === decisive) return decisive;
-            if (value == null) unknown = true;
+            if (value == null && !(scope.size === 0 && hidden?.(item, targetMapping, inner))) unknown = true;
           }
           return unknown ? null : !decisive;
         };

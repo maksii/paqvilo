@@ -357,6 +357,21 @@ function createFieldSecurity({
     return out;
   }
 
+  // Whether a field share lets the caller read the column in any row at all.
+  function sharesColumn(user, entity, name) {
+    const { principals: ids } = scopeOf('systemuser', user.systemuserid);
+    const attributeId = attributeIdOf(entity, name);
+    return rows('principalobjectattributeaccess').some(
+      (r) =>
+        r.readaccess === true && same(r.attributeid, attributeId) && ids.some((id) => same(refId(r.principalid), id)),
+    );
+  }
+
+  // An aggregate over a column the caller cannot read is refused, unless the reader answers it over nulls (assertAggregate).
+  function assertHiddenAggregate(user, entity, name, hiddenAsNull) {
+    if (!hiddenAsNull || sharesColumn(user, entity, name)) throw denied('read', user, name, entity);
+  }
+
   // A System Administrator passes every secured column (assumed); recordId is absent on create and on aggregates.
   // unmasked is the max-merged CanReadUnmasked (0 Not Allowed, 1 One Record, 3 All Records); a field share grants none.
   // A System Administrator may unmask every record, but still reads masked values until it asks.
@@ -604,7 +619,9 @@ function createFieldSecurity({
      * navigation paths. A secured column the caller cannot read is refused (403); a masked one is refused as an operand (400
      * 0x80041155) for every method but a presence count, unless the reader masks the result itself (masksResult: the sum,
      * maximum and groups of a direct $apply). The others are not recorded and stay refused, since over the clear value they
-     * leak the same order and equality a filter would.
+     * leak the same order and equality a filter would. hiddenAsNull: the reader answers this aggregate over a column the
+     * caller cannot read, whose rows it evaluates with rowMask, so every hidden value is null. A field share on any row is
+     * not recorded and keeps the refusal: the result has no row to decide the share or the masking rule by.
      */
     assertAggregate(c, mapping, columns = []) {
       const view = { unmask: c.unmasked === true, single: false };
@@ -614,6 +631,7 @@ function createFieldSecurity({
           column: named,
           method,
           masksResult = false,
+          hiddenAsNull = false,
         } = typeof item === 'string' ? { column: item } : item;
         const hidden = hiddenError(c.user, logical, named);
         if (hidden) throw hidden;
@@ -622,7 +640,10 @@ function createFieldSecurity({
         const field = mappingField(owner, column);
         if (!isSecuredField(field)) continue;
         const access = accessOf(c.user, logical, column);
-        if (!access.read) throw denied('read', c.user, column, logical);
+        if (!access.read) {
+          assertHiddenAggregate(c.user, logical, column, hiddenAsNull);
+          continue;
+        }
         // The maskedFor rule over the access just read.
         const answered = PRESENCE_AGGREGATES.has(method) || masksResult;
         if (!answered && readsMask(logical, column, access, view)) throw maskedOperand();

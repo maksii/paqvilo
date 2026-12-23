@@ -2120,7 +2120,8 @@ export function createRecordHandlers({
       ? { hidden: mapping.idColumn }
       : {};
   };
-  // Whether an answer also shows a column its rows are ordered by.
+  // Whether an answer also shows a column its rows are ordered by. secured: a secured one too, which the children of a
+  // collection read show to a caller who can read it (recorded 2026-12-23, two runs); no other read of it is recorded.
   const ORDER_COLUMNS = new Set([
     'string',
     'integer',
@@ -2133,12 +2134,13 @@ export function createRecordHandlers({
     'boolean',
     'file',
   ]);
-  function orderColumn(table, name) {
+  function orderColumn(table, name, secured = false) {
     // The owning user is kept as its own id, so an order by it reads as a column (live open5 by._owninguser_value).
     if (name === '_owninguser_value') return true;
     const field = readDefinition(table, name);
     const imageId = name.endsWith('id') && readDefinition(table, name.slice(0, -2))?.dataverseType === 'image';
-    return name !== 'versionnumber' && !isSecuredField(field) && (imageId || ORDER_COLUMNS.has(fieldKind(field)));
+    if (name === 'versionnumber' || (isSecuredField(field) && !secured)) return false;
+    return imageId || ORDER_COLUMNS.has(fieldKind(field));
   }
   const countAnswer = (c, count) => ({
     status: 200,
@@ -4405,7 +4407,9 @@ export function createRecordHandlers({
       ['integer', 'number'].includes(fieldKind(readDefinition(mapping, target?.column))));
   // $apply: a filter step on a masked path is refused; every groupby and aggregate path is resolved to its table and column
   // and checked by assertAggregate (hidden 403, masked 400). A direct read computes the sum, the maximum and the groups of the
-  // table's own masked column on its stored values and masks the result (recorded 2026-12-22, two runs; nativeApplyPage).
+  // table's own masked column on its stored values and masks the result (recorded 2026-12-22, two runs; nativeApplyPage). It
+  // reads the table's own hidden column as null in a group and a distinct count (recorded 2026-12-23, two runs); an $orderby
+  // beside them and every other aggregate are not recorded and stay refused.
   function assertApply(c, mapping, params, parsed) {
     if (!security()) return;
     const logical = mapping.logicalName;
@@ -4419,8 +4423,10 @@ export function createRecordHandlers({
       mapping,
       reads.flatMap(({ path, method }) => {
         const target = columnOf(logical, path);
-        const masksResult = readsNatively(c) && path.length === 1 && answersMasked(mapping, target, method);
-        return target ? [{ ...target, method, masksResult }] : [];
+        const own = readsNatively(c) && path.length === 1;
+        const masksResult = own && answersMasked(mapping, target, method);
+        const hiddenAsNull = own && !params.get('$orderby') && ['groupby', 'countdistinct'].includes(method);
+        return target ? [{ ...target, method, masksResult, hiddenAsNull }] : [];
       }),
     );
     for (const step of steps)
@@ -4481,17 +4487,24 @@ export function createRecordHandlers({
   // A FetchXML document's column-security operand rule, for the Web API and SDK reads alike. Aggregates read raw columns: a
   // hidden secured one is refused (403) and a masked one too (400 0x80041155), on the root or any link-entity, as $apply is.
   // A condition or order on a masked column is refused, as $filter and $orderby are, and so is distinct="true" over one (it
-  // groups on the clear value, the same equality oracle as groupby). Hidden columns in conditions and orders read null.
+  // groups on the clear value, the same equality oracle as groupby). Hidden columns in conditions and orders read null. A
+  // direct read answers groups and counts of the root's own hidden column, read as null too (recorded 2026-12-23, two runs).
   function assertFetchOperands(c, xml) {
     if (!security()) return;
     const { aggregate, distinct, frames } = fetchFrames(xml);
-    for (const frame of frames) {
+    for (const [index, frame] of frames.entries()) {
       const target = store.resolveMapping(frame.entity);
+      const readsHiddenAsNull = (method) =>
+        readsNatively(c) && index === 0 && ['groupby', 'count', 'countcolumn'].includes(method);
       if (aggregate)
         security().assertAggregate(
           c,
           target,
-          frame.attributes.map((item) => ({ logical: target.logicalName, ...item })),
+          frame.attributes.map((item) => ({
+            logical: target.logicalName,
+            ...item,
+            hiddenAsNull: readsHiddenAsNull(item.method),
+          })),
         );
       else if (distinct)
         assertUnmasked(
@@ -4847,6 +4860,7 @@ export function createRecordHandlers({
       // cov10-writes/1797692952815 and cov9-writes/1797673579065 email_activity_parties?$orderby=participationtypemask:
       // CC Recipient, Owner, Sender, To Recipient).
       ...(dataverseWebApi && c.navigation && !c.navigation.links ? { choiceLabels: true } : {}),
+      ordersHiddenChildren: dataverseWebApi && !c.navigation && !ids,
       includeOrderColumn:
         dataverseWebApi && url.searchParams.has('$orderby') ? (name) => orderColumn(mapping, name) : undefined,
       ...(ids ? { ids } : {}),

@@ -1158,7 +1158,10 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
   - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`
     with navigation paths and lambdas, `$expand` options, `$apply`, FetchXML conditions). Orders and joins read it as
-    null, so a right and a wrong guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
+    null, so a right and a wrong guess answer alike, with one exception that Dataverse has too: the children of an
+    `$expand` with `$orderby` in a collection read come in the true order of the hidden values. Groups and counts read
+    the column as null in the Web API; any other aggregate over one answers 403 `0x8004f508`
+    ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)). Lookups cannot be secured, so joins
     keep working.
   - **Masked columns in queries.** In the Web API, `$filter` on a masked column of the table needs `CanReadUnmasked` All
     Records, with or without `UnMaskedData`, also beside `fetchXml`. It compares stored values, and the rows still show

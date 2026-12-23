@@ -6287,6 +6287,13 @@ export class DataStore {
       if (!masks.has(name)) masks.set(name, options.backendRowsMask?.(name) ?? null);
       return masks.get(name);
     };
+    // The rows behind their masked copies, for the one order that reads hidden values (expandedRows).
+    const unmasked = options.ordersHiddenChildren === true ? new WeakMap() : null;
+    const masked = (mask, row) => {
+      const copy = mask(row);
+      if (copy !== row) unmasked?.set(copy, row);
+      return copy;
+    };
     const computedRead = new Map();
     const readsComputed = (name) => {
       if (!computedRead.has(name)) {
@@ -6307,7 +6314,7 @@ export class DataStore {
       const parts = options.rowParts?.(this.resolveMapping(name));
       if (parts) computed = computed.map(parts);
       const mask = maskOf(name);
-      return mask ? computed.map(mask) : computed;
+      return mask ? computed.map((row) => masked(mask, row)) : computed;
     };
     const readCopies = (rows) => {
       const paged = pagedRecordsOf(rows);
@@ -6500,6 +6507,7 @@ export class DataStore {
       hiddenColumn: options.backendRowsMask
         ? (mapping, column) => maskOf(mapping.logicalName)?.hiddenColumn?.(column) ?? null
         : undefined,
+      unmaskedRow: (row) => unmasked?.get(row) ?? row,
       readRows,
       related,
       navigate: (mapping, row, name) => {
@@ -6635,6 +6643,7 @@ export class DataStore {
           'MissingRelationship',
         );
       const target = this.resolveMapping(rel.entity);
+      const ordersHidden = query.ordersHiddenChildren === true && rel.many !== false && !rel.intersect;
       return {
         navigation: spec.navigation,
         sourceLogical: mapping.logicalName,
@@ -6651,8 +6660,13 @@ export class DataStore {
         select: spec.ref ? [target.idColumn] : parseSelect(spec.select),
         // The rows a page's separate query of ordered children starts from, when they are not the page's own.
         picked: query.pickedParents?.get(spec.navigation) ?? null,
-        orderColumn: query.childOrderColumn ? (name) => query.childOrderColumn(target, name) : null,
-        expand: this.prepareExpand(ctx, target, spec.expand ?? [], { ...query, pickedParents: undefined }),
+        orderColumn: query.childOrderColumn ? (name) => query.childOrderColumn(target, name, ordersHidden) : null,
+        ordersHidden,
+        expand: this.prepareExpand(ctx, target, spec.expand ?? [], {
+          ...query,
+          pickedParents: undefined,
+          ordersHiddenChildren: false,
+        }),
         providerRows: rel.many !== false && this.portalProviderExpansion(target),
       };
     });
@@ -6691,7 +6705,10 @@ export class DataStore {
     if (spec.order.length || spec.primaryOrder)
       linked = sortRows(linked, spec.order, {
         mapping: spec.target,
-        valueOf: (item, path) => this.pathValue(ctx, spec.target, item, path),
+        // The children of a direct Dataverse collection read take the stored order of a column hidden from the caller, whose
+        // values stay null (recorded 2026-12-23, two runs). Every other order reads the hidden column as null.
+        valueOf: (item, path) =>
+          this.pathValue(ctx, spec.target, spec.ordersHidden && path.length === 1 ? ctx.unmaskedRow(item) : item, path),
         definition: (path) => this.pathDefinition(ctx, spec.target, path),
         lookupName: ctx.lookupName,
         collation: ctx.settings.collation,
@@ -7241,6 +7258,7 @@ export class DataStore {
       dataverseExpand: options.dataverseExpand === true,
       childOrderColumn: options.childOrderColumn,
       pickedParents: options.pickedParents,
+      ordersHiddenChildren: options.ordersHiddenChildren,
       nativeSyntax: options.nativeQuery === true,
       relatedOrder: options.portalRequest === true,
     };

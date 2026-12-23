@@ -621,7 +621,27 @@ Web API does the same, also with `eq null`, `ne` and `not contains`, and `$order
 `or` filter can still match (recorded). A visitor under enhanced authorization follows the same rule, in Liquid `fetchxml` and in
 the portal Web API with `fetchXml`, `$filter`, `$apply` and the filter of an `$expand`. This case was not recorded; it
 follows the Dataverse recording, because it tells the visitor nothing about the column. A hidden column has no value in an
-order, a join or a `distinct` query either, and an aggregate or a group of it is refused.
+order, a join or a `distinct` query either, and an aggregate or a group of it is refused, except in the Dataverse Web API
+as follows.
+
+### Hidden columns in the Dataverse Web API
+
+These are the answers of the Dataverse Web API to a caller who cannot read the column (recorded 2026-12-23, two runs). The
+portal Web API and the local organization service keep the rules above.
+
+- `any` on a hidden column is false for every row, so `not children/any(...)` returns every row, also one without related
+  rows. `all` is true for every row that has related rows, whatever the condition.
+- `$apply=groupby((column))` answers one group without a value, and `countdistinct` answers 0. In `fetchXml`, `groupby`
+  answers one group, `count` the number of rows and `countcolumn` 0, also with `distinct="true"`.
+- **An expansion reveals an order.** In a collection read, `$expand=children($orderby=column)` returns the children in
+  the true order of the hidden values, also with `$top` and when `$select` leaves the column out. The values stay `null`,
+  but a caller learns which child has the lower value. Dataverse does this, so do not rely on column security to keep the
+  order of values secret. For a caller who can read the column, the children also carry it when `$select` leaves it out. A top-level `$orderby`, the expansion of a single row, a related collection and an `order` in
+  `fetchXml` ignore the column.
+
+Mirage refuses the other aggregates (`min`, `max`, `sum`, `average`), a group or aggregate through a navigation or a
+link, and `$apply` with `$orderby` on such a column with 403 `0x8004f508`. It ignores the order in a nested or many-to-many expansion.
+A caller who reads the column in some rows through a field share gets the refusal for every group or aggregate. These cases are not recorded.
 
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.

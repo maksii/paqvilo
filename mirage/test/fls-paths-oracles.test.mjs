@@ -1,3 +1,4 @@
+// @test-kind security: a caller learns nothing about a secured column it cannot read or reads masked, on any query path
 // Column security on every query path: a navigation, lambda, $expand option, $apply step or FetchXML link-entity/root
 // condition, order or aggregate over a secured column must not tell a right guess from a wrong one. Hidden columns (no read
 // permission) evaluate as null; masked columns (read with a masking rule, no unmask) are refused as operands with 400
@@ -417,7 +418,8 @@ test('an entity-encoded or respelled FetchXML operand on a masked column is refu
   }
 });
 
-test('an entity-encoded FetchXML aggregate on a hidden column answers the same 403 as the plain spelling', async (t) => {
+// @test-kind security: the Web API answers a group of a hidden column as one group without a value (recorded 2026-12-23, two runs); the maximum, and both over the SDK, have no recording and stay refused
+test('an entity-encoded FetchXML aggregate on a hidden column answers the same as the plain spelling', async (t) => {
   const f = await setup(t, 'hidden');
   const sdk = localOrganizationService(f.store, {
     userId: custUser(f).systemuserid,
@@ -426,7 +428,10 @@ test('an entity-encoded FetchXML aggregate on a hidden column answers the same 4
   });
   for (const xml of ENCODED_AGGREGATES) {
     const web = await f.answer(fx('x_items', xml));
-    assert.equal(web.status, 403, web.body);
+    if (xml.includes('groupby')) {
+      assert.equal(web.status, 200, web.body);
+      assert.deepEqual(JSON.parse(web.body).value, [{ n: 2 }]);
+    } else assert.equal(web.status, 403, web.body);
     assert.throws(
       () => sdk.fetch(xml),
       (e) => e.status === 403 && e.details?.innerCode === '0x8004f508',
