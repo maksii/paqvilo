@@ -342,20 +342,32 @@ export function isSwitchedOff(rule) {
   if (!rule.imported) return true;
   return !rule.disabledReason && (!['contact', 'account', 'parent'].includes(rule.scope) || isResolved(rule));
 }
-function forgetClosing(rule) {
+/** An open permission keeps no earlier reason: with one, a later `enabled: false` would look like a closing by Mirage. */
+export function forgetClosing(rule) {
   for (const name of ['switchedOff', 'disabledReason', 'disabledCode', 'disabledReasons']) delete rule[name];
 }
-/** Opens a permission that Mirage closed, so that every reason is checked again. The web roles it lost may be back. */
+/** Opens a permission that Mirage closed, so that every reason is checked again. */
 function reopen(rule) {
   forgetClosing(rule);
-  rule.enabled = true;
-  if (rule.imported && !rule.roleIds?.length && rule.unresolvedRoleIds?.length) rule.roleIds = rule.unresolvedRoleIds;
+  if (rule.enabled === false) rule.enabled = true;
 }
-/** A person switched the permission on or off: earlier reasons of Mirage no longer count. */
-export function switchPermission(rule) {
-  forgetClosing(rule);
-  if (rule.enabled === false) rule.switchedOff = true;
+/**
+ * Takes over the decision of an administration edit (`body`, a PATCH with `$remove`) about whether the permission is on.
+ * `previous`: the stored permission. The editor sends a permission that Mirage had closed back with its reason: that is no
+ * decision.
+ */
+export function applyPermissionEdit(value, previous, body) {
+  const names = (name) => Object.hasOwn(body, name);
+  // A new list of web roles replaces all that Mirage noted about the earlier one.
+  if (names('roleIds'))
+    for (const name of ['unresolvedRoleIds', 'ownRoleIds', 'inheritedRoles']) if (!names(name)) delete value[name];
+  if (!names('enabled') && !body.$remove?.includes('enabled')) return;
+  const own = value.enabled === false && names('disabledReason') ? body.disabledReason : undefined;
+  if (own && previous?.enabled === false && !isSwitchedOff(previous)) return;
+  forgetClosing(value);
+  if (value.enabled === false) Object.assign(value, { switchedOff: true }, own && { disabledReason: own });
 }
+const union = (...lists) => [...new Set(lists.flatMap((list) => list ?? []).map(id))];
 
 export function buildPermissionModel(
   portal = requiredArgument('buildPermissionModel(portal, state)', 'a portal (the importPortal result)'),
@@ -388,6 +400,8 @@ export function buildPermissionModel(
           // failure reason after metadata/role associations were repaired.
           forgetClosing(merged);
           delete merged.ownRoleIds;
+          delete merged.unresolvedRoleIds;
+          delete merged.inheritedRoles;
           // The scope comes from the export: a stored unlinked-parent replay marker would turn a permission the source
           // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
           // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
@@ -430,7 +444,7 @@ export function buildPermissionModel(
         message:
           'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
       });
-  permissions.filter((rule) => rule.enabled === false && !switchedOff.has(rule)).forEach(reopen);
+  permissions.filter((rule) => !switchedOff.has(rule)).forEach(reopen);
   // The first reason is the root cause; later checks add context without hiding it.
   const disable = (rule, code, message, details = {}) => {
     closed.add(rule);
@@ -450,9 +464,16 @@ export function buildPermissionModel(
   };
   const enhancedAuthorization =
     Number(scalar(portalField(portal.website ?? {}, 'enhancedauthorization'))) === CUSTOM_ACCESS_ENABLED_STATE;
+  // The web roles linked to a child itself. The roles of its parent, which it can hold too, are not among them.
+  const ownRoleLinks = (rule) => {
+    const exportedIds = sourceDefinitions.get(id(rule.id))?.roleIds ?? [];
+    // A state of an earlier release can hold a missing role of the parent here.
+    const missing = union(rule.unresolvedRoleIds).filter((roleId) => exportedIds.includes(roleId));
+    return union(rule.ownRoleIds ?? (rule.inheritedRoles ? [] : rule.roleIds), missing);
+  };
   // Only the web roles that the export gives the child itself count, not those a local copy inherited.
   const ownExportedRoles = (rule) => {
-    const local = new Set((rule.ownRoleIds ?? rule.roleIds ?? []).map(id));
+    const local = new Set(rule.ownRoleIds);
     return (sourceDefinitions.get(rule.id)?.roleIds ?? []).filter(
       (roleId) => identityModel.roles.has(roleId) && local.has(roleId),
     );
@@ -460,7 +481,9 @@ export function buildPermissionModel(
   // What the export's inactive permissions do to the permissions below them (inactive-parent.mjs), by permission.
   const belowInactive = new Map();
   const compileBelowInactive = (rule, parent) => {
-    const above = belowInactive.get(parent) ?? null;
+    const found = belowInactive.get(parent) ?? null;
+    // A later check can have closed the parent permission.
+    const above = found && { ...found, open: found.open && parent.enabled !== false };
     const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
     const ownRoleIds = ownExportedRoles(rule);
     const access = accessBelowInactive({
@@ -473,8 +496,8 @@ export function buildPermissionModel(
       enhancedAuthorization,
       setting: observed?.tablePermissionOrphans,
       switchedOff: switchedOff.has(rule),
+      closed: closed.has(rule),
     });
-    if (closed.has(rule)) access.open = false;
     belowInactive.set(rule, access);
     const { open, inactive, message } = access;
     const details = {
@@ -501,13 +524,13 @@ export function buildPermissionModel(
       rule.roles = ownRoleIds.map((roleId) => identityModel.roles.get(roleId).name);
       rule.observedOrphanParent = { parentPermissionId: parent.id, source: 'inactive-exported-parent', ...readsOnly };
     }
-    diagnostics.push({
+    access.finding = {
       code: 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',
       id: rule.id,
       entity: rule.entity,
       ...details,
       message,
-    });
+    };
     return { open: true };
   };
   // Child (parent-scope) grants inherit their parent's roles (Microsoft: "These roles are
@@ -539,11 +562,16 @@ export function buildPermissionModel(
       rule.scope = 'parent';
       delete rule.observedUnlinkedParent;
     }
-    if (rule.imported && !Array.isArray(rule.roleIds))
+    if (rule.imported && !Array.isArray(rule.roleIds)) {
       rule.roleIds = (rule.roles ?? []).flatMap((name) => {
         const matches = identityModel.webRoles.filter((role) => role.name === name);
         return matches.length === 1 ? [matches[0].id] : [];
       });
+      // A new copy names its web roles. One that is inactive at the first start is known from the export.
+      rule.unresolvedRoleIds = (sourceDefinitions.get(key)?.roleIds ?? []).filter(
+        (roleId) => !identityModel.roles.has(roleId),
+      );
+    }
     if (!rule.imported && rule.scope === 'parent') {
       const parent = byId.get(id(rule.parentPermissionId));
       if (!parent)
@@ -628,8 +656,12 @@ export function buildPermissionModel(
       // Web-role associations are alternative grants. An unavailable role
       // cannot authorize anyone, but must not revoke another exact source ID.
       const assignedRoles = rule.roles ?? [],
-        assignedIds = [...new Set((rule.roleIds ?? []).map(id))],
-        unresolvedIds = assignedIds.filter((roleId) => !identityModel.roles.has(roleId));
+        // The missing web roles stay known, so that they count again when they are back.
+        assignedIds = rule.scope === 'parent' ? union(rule.roleIds) : union(rule.roleIds, rule.unresolvedRoleIds),
+        linkedIds = rule.scope === 'parent' ? ownRoleLinks(rule) : assignedIds,
+        unresolvedIds = linkedIds.filter((roleId) => !identityModel.roles.has(roleId));
+      // Configured states keep the source links of a child in ownRoleIds across recompiles.
+      if (rule.scope === 'parent') rule.ownRoleIds = linkedIds.filter((roleId) => identityModel.roles.has(roleId));
       rule.roleIds = assignedIds.filter((roleId) => identityModel.roles.has(roleId));
       rule.unresolvedRoleIds = unresolvedIds;
       if (unresolvedIds.length)
@@ -672,17 +704,13 @@ export function buildPermissionModel(
               'A child permission rooted in Custom Access requires separate qualification.',
             );
           else {
-            // Configured states keep the source links in ownRoleIds across recompiles.
-            const own = [...new Set((rule.ownRoleIds ?? rule.roleIds ?? []).map(id))].filter((role) =>
-                identityModel.roles.has(role),
-              ),
+            const own = rule.ownRoleIds,
               inherited = parent.roleIds ?? [];
             const outside = own.filter((role) => !inherited.includes(role));
             const effective =
               childRoleMode === 'intersect' && own.length
                 ? own.filter((role) => inherited.includes(role))
                 : [...inherited];
-            if (own.length) rule.ownRoleIds = own;
             if (outside.length)
               diagnostics.push({
                 code: 'PERMISSION_CHILD_ROLE_NOT_ON_PARENT',
@@ -776,6 +804,9 @@ export function buildPermissionModel(
           'No web role is associated with this permission; Power Pages requires at least one web role for a table permission to take effect.',
         );
     }
+    // A check after the one of the inactive parent can still close the permission: only now is it known to be open.
+    const opened = belowInactive.get(rule)?.finding;
+    if (opened && rule.enabled !== false) diagnostics.push(opened);
     visiting.delete(key);
     visited.add(key);
   }

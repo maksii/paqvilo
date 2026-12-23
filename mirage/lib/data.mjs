@@ -1606,7 +1606,7 @@ export function reconcilePermissionDiagnostics(state) {
   const byId = new Map((state.permissions ?? []).map((p) => [p.id, p]));
   const codes = new Set(['PERMISSION_MAPPING_REQUIRED', 'PERMISSION_ENTITY_UNRESOLVED']);
   const existing = (state.simulator.importDiagnostics ?? [])
-    .filter((d) => !codes.has(d.code) || byId.get(d.id)?.enabled === false)
+    .filter((d) => !codes.has(d.code) || (byId.get(d.id)?.enabled === false && !byId.get(d.id).switchedOff))
     .map((d) =>
       codes.has(d.code) && byId.get(d.id)?.disabledReason
         ? {
@@ -1618,7 +1618,7 @@ export function reconcilePermissionDiagnostics(state) {
     );
   const seen = new Set(existing.filter((d) => codes.has(d.code)).map((d) => d.id));
   for (const p of state.permissions ?? [])
-    if (p.imported && p.enabled === false && p.disabledReason && !seen.has(p.id))
+    if (p.imported && p.enabled === false && !p.switchedOff && p.disabledReason && !seen.has(p.id))
       existing.push({
         code: 'PERMISSION_MAPPING_REQUIRED',
         id: p.id,
@@ -3397,7 +3397,8 @@ export class DataStore {
       const grants = this.rules(logical, operation, identity).filter(
         (rule) => !permissionId || equal(rule.id, permissionId),
       );
-      if (grants.some(({ scope }) => scope == null || scope === 'global')) continue;
+      const open = operation === 'read' ? readsEveryRow : ({ scope }) => scope == null || scope === 'global';
+      if (grants.some(open)) continue;
       for (const grant of grants) {
         const parent = this.portalParentPermissionSource(grant, identity, parentRight(operation));
         if (parent) pending.push(parent);
@@ -3441,6 +3442,8 @@ export class DataStore {
   /** The table, right and permission a Parent scope reads next; null when the visitor holds no such parent permission. */
   portalParentPermissionSource(grant, identity, right) {
     if (grant.scope !== 'parent' || grant.observedOrphanParent) return null;
+    // Such a read joins no parent row.
+    if (right === PARENT_OF_READ && grant.observedOrphanAncestor?.field) return null;
     const logical = grant.relationship?.entity;
     if (!logical) return null;
     const permissionId = grant.parentPermissionId ?? grant.parentId;

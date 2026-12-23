@@ -10,6 +10,8 @@ import { importedPermissions } from '../lib/bootstrap.mjs';
 import { importPortal } from '../lib/importer.mjs';
 import { compileODataPermissionQuery, estimatedLinks } from '../lib/odata-permission-query.mjs';
 import { compilePermissionFetchXml } from '../lib/permission-query.mjs';
+import { DataStore } from '../lib/data.mjs';
+import { exceedsPermissionLimit } from '../lib/permission-limit.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 
 const id = (tail) => `20000000-0000-4000-8000-0000000000${tail}`;
@@ -372,7 +374,7 @@ const RECORDED = [
   },
 ];
 for (const { name, change, query, ...expected } of RECORDED)
-  // @test-kind observation: recorded 2026-12-23 on a Power Pages site, one run: a chain of three permissions (Account, Parent, Parent) with each level inactive in turn, read as an OData list, fetchXml, by id and in Liquid
+  // @test-kind observation: recorded 2026-12-23 on a Power Pages site: a chain of three permissions (Account, Parent, Parent) with each level inactive in turn, read as an OData list, fetchXml, by id and in Liquid; two runs agree on the rows of a, b, c and d, and on the query of Liquid in c
   test(`a chain of permissions ends at its inactive level (${name})`, async (t) => {
     const records = permissions();
     change(records);
@@ -405,8 +407,8 @@ test('two levels below an inactive permission, the role of an active parent coun
   assert.match(findings()[1].message, /"Parts" has no active web role of its own, which is not recorded here/);
 });
 
-// @test-kind unproven: no recording has a chain of more than three permissions or the OData list query two levels below the inactive one; the rule recorded for three levels is applied, one filled lookup per level
-test('the recorded rule also holds for a fourth level and for the OData list query', async (t) => {
+// @test-kind unproven: no recording has a chain of more than three permissions; the rule recorded for three levels is applied, one filled lookup per level
+test('the recorded rule also holds for a fourth level', async (t) => {
   for (const observed of [undefined, { tablePermissionOrphans: 'unrestricted' }]) {
     const { api, liquid } = await start(t, await writeExport(t), { observed });
     assert.deepEqual(names(await api('x_pieces?$select=x_name')), FILLED);
@@ -419,6 +421,164 @@ test('the recorded rule also holds for a fourth level and for the OData list que
   });
   assert.deepEqual(names(await native.api('x_parts?$select=x_name')), FILLED);
   assert.equal((await native.liquid('parts')).rows, 'foreign;mine;topless;');
+});
+
+const PART = {
+  entity: 'x_part',
+  scope: 'parent',
+  operations: ['read'],
+  roles: ['Member'],
+  relationship: { entity: 'x_step', from: 'x_step', to: 'x_stepid', many: false },
+};
+const below = (name, mark) => ({
+  ...PART,
+  id: name,
+  parentPermissionId: 'steps',
+  [mark]: { field: 'x_step', readsOnly: true },
+});
+const LOOKUP_FILLED = below('two-levels', 'observedOrphanAncestor');
+const EVERY_ROW = below('one-level', 'observedOrphanParent');
+// @test-kind observation: recorded 2026-12-23 on a Power Pages site: the OData list query two levels below the inactive permission (two runs, same text) and one level below it in the same chain (query one run, rows two), and the fetchXml query two levels below (one run)
+test('the queries of the lowest table of a chain with an inactive level', () => {
+  const options = (grant) => ({
+    permissions: [grant],
+    identity: { contactId: ME, roles: ['Member'] },
+    forceScopedDistinct: true,
+  });
+  const authored = `<fetch><entity name="x_part">${NAME}<order attribute="x_name"/></entity></fetch>`;
+  const list = (filter) =>
+    `<fetch distinct="false" useraworderby="true" no-lock="false" mapping="logical" page="1" count="5000" returntotalrecordcount="true"><entity name="x_part"><attribute name="x_name" />${filter}<order attribute="x_name" descending="false" /></entity></fetch>`;
+  const sent = (compile, grant) => compile(authored, options(grant)).xml.replace(/>\s+</g, '><');
+  assert.equal(
+    sent(compileODataPermissionQuery, LOOKUP_FILLED),
+    list('<filter type="and"><condition attribute="x_step" operator="not-null" /></filter>'),
+  );
+  assert.equal(sent(compileODataPermissionQuery, EVERY_ROW), list(''));
+  const fetchXml = sent(compilePermissionFetchXml, LOOKUP_FILLED);
+  assert.match(fetchXml, /^<fetch [^>]*distinct="true"/);
+  assert.ok(fetchXml.includes(linked), fetchXml);
+  assert.doesNotMatch(fetchXml, /link-entity/);
+});
+
+/** `count` Parent permissions of x_part, each over a Contact permission of x_item through a lookup of its own. */
+const ordinary = (count) => [
+  { id: 'items', entity: 'x_item', scope: 'contact', field: 'x_owner', operations: ['read'], roles: ['Member'] },
+  ...Array.from({ length: count }, (_, index) => ({
+    ...PART,
+    id: `part-${index}`,
+    parentPermissionId: 'items',
+    relationship: { entity: 'x_item', from: `x_item${index}`, to: 'x_itemid', many: false },
+  })),
+];
+// @test-kind contract: the limit of joins and filter links counts what a permission adds to the query; one below an inactive permission adds nothing (mirage/docs/dataverse-parity.md#inactive-parents)
+test('a permission below an inactive one adds nothing to the limit of joins and filter links', (t) => {
+  const identity = { id: ME, contactId: ME, roles: ['Member'] };
+  const refused = (grants) => {
+    const store = new DataStore({ state: { ...state(), permissions: grants, plugins: [] } });
+    t.after(() => store.close());
+    const fails = (read) => {
+      try {
+        read();
+        return false;
+      } catch (error) {
+        assert.ok(exceedsPermissionLimit(error), error.stack);
+        return true;
+      }
+    };
+    const portal = { portalRequest: true };
+    return {
+      list: fails(() => store.assertListQuery('x_part', identity)),
+      fetchXml: fails(() => store.fetchXml(rowsOf('x_part'), identity, { ...portal, profile: 'webapi' })),
+      byId: fails(() => store.assertRecordCheckQuery('x_part', id('71'), identity)),
+    };
+  };
+  const copies = (grant, length) => Array.from({ length }, (_, index) => ({ ...grant, id: `${grant.id}-${index}` }));
+  const none = { list: false, fetchXml: false, byId: false };
+  for (const grant of [LOOKUP_FILLED, EVERY_ROW]) assert.deepEqual(refused(copies(grant, 30)), none, grant.id);
+  // Beside others, only the others count: 15 joins and 27 filter links fit.
+  for (const count of [15, 16, 27, 28]) {
+    const expected = { list: count > 27, fetchXml: count > 15, byId: count > 15 };
+    assert.deepEqual(refused(ordinary(count)), expected, `${count} alone`);
+    assert.deepEqual(refused([...copies(LOOKUP_FILLED, 5), ...ordinary(count)]), expected, `${count} beside others`);
+  }
+});
+
+const LANES = async ({ api, liquid }) => {
+  const fetchXml = encodeURIComponent(rowsOf('x_part'));
+  const own = await api(`x_parts(${id(PARTS.mine)})?$select=x_name`);
+  return {
+    list: names(await api('x_parts?$select=x_name')),
+    fetchXml: names(await api(`x_parts?fetchXml=${fetchXml}`)),
+    own: own.status === 200 ? own.body.x_name : [own.status, own.body.error.code],
+    liquid: (await liquid('parts')).rows,
+  };
+};
+const OWN_ROW = { list: ['mine'], fetchXml: ['mine'], own: 'mine', liquid: 'mine;' };
+const NO_ROW = { list: REFUSED, fetchXml: REFUSED, own: REFUSED, liquid: '' };
+async function middleWithoutRole(t, statecode, childPermissionRoles) {
+  const records = permissions();
+  records.accounts.statecode = statecode;
+  delete records.steps.adx_entitypermission_webrole;
+  const initial = state();
+  if (childPermissionRoles) initial.settings.childPermissionRoles = childPermissionRoles;
+  return LANES(await start(t, await writeExport(t, records), { initial }));
+}
+// @test-kind observation: recorded 2026-12-23 on a Power Pages site: the middle permission has no web role and the lowest one has it; the visitor's own row of the lowest table shows while the top permission is active, and is refused with 403 90040120 (no row in Liquid) when it is inactive
+test('a middle permission without a web role matters only when its own parent is inactive', async (t) => {
+  assert.deepEqual(await middleWithoutRole(t, 0), OWN_ROW);
+  assert.deepEqual(await middleWithoutRole(t, 1), NO_ROW);
+});
+
+test('childPermissionRoles intersect narrows only a permission that has web roles of its own', async (t) => {
+  assert.deepEqual(await middleWithoutRole(t, 0, 'intersect'), OWN_ROW);
+  assert.deepEqual(await middleWithoutRole(t, 1, 'intersect'), NO_ROW);
+});
+
+test('a finding calls a table open only when no later check closes it', async (t) => {
+  // Parts has only a web role that Steps does not have, so "intersect" leaves it no role.
+  const records = permissions();
+  records.parts.adx_entitypermission_webrole = [id('71')];
+  const directory = await writeExport(t, records);
+  await fs.appendFile(path.join(directory, 'portal/webrole.yml'), `- adx_webroleid: ${id('71')}\n  adx_name: Other\n`);
+  const initial = state();
+  initial.settings.childPermissionRoles = 'intersect';
+  const { api, findings } = await start(t, directory, { initial });
+  assert.deepEqual(names(await api('x_steps?$select=x_name')), ALL);
+  for (const table of ['x_parts', 'x_pieces']) assert.deepEqual(names(await api(`${table}?$select=x_name`)), REFUSED);
+  assert.deepEqual(
+    findings()
+      .filter(({ code }) => code === OPEN)
+      .map(({ entity }) => entity),
+    ['x_step'],
+  );
+  const pieces = findings().find(({ entity }) => entity === 'x_piece');
+  assert.match(
+    pieces.message,
+    /Mirage keeps the table closed, because its parent permission "Parts" is closed in Mirage/,
+  );
+});
+
+test('the page inspection says which rows a permission below an inactive one gives', async (t) => {
+  const { app } = await start(t, await writeExport(t));
+  const { cookieHeader: cookie } = app.signIn(ME, { roles: ['Member'] });
+  const read = async (page, table) => {
+    const response = await fetch(`${app.url}/_sim/api/page-resources?path=/${page}/`, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    const { tables } = await response.json();
+    const { allowed, scoped, reason } = tables.find(({ logicalName }) => logicalName === table).permissions.operations
+      .read;
+    return { allowed, scoped, reason };
+  };
+  assert.deepEqual(await read('steps', 'x_step'), {
+    allowed: true,
+    scoped: false,
+    reason: 'Granted for all records by Steps.',
+  });
+  assert.deepEqual(await read('parts', 'x_part'), {
+    allowed: true,
+    scoped: true,
+    reason: 'Granted only for records with a filled x_step lookup, whoever they belong to: Parts.',
+  });
 });
 
 test('each permission below an inactive parent permission gives one warning that names both and says what to do', async (t) => {

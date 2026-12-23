@@ -27,7 +27,7 @@ import {
   webApiPagingCookie,
   xmlEscapeAttribute,
 } from './fetchxml-engine.mjs';
-import { anyFilterLinks, compilePermissionFetchXml } from './permission-query.mjs';
+import { anyFilterLinks, compilePermissionFetchXml, readsEveryRow } from './permission-query.mjs';
 import { permissionGrantColumn } from './odata-permission-query.mjs';
 import { prepareODataPage } from './odata-paging.mjs';
 import {
@@ -2557,14 +2557,14 @@ async function getCollection(t, options) {
 
 /**
  * The wire columns of the caller's permission predicate on a table, or null when its read is not permission-filtered
- * (an administrator, permissive mode, or a Global grant). Only the Contact and Account scopes, whose predicate is a
+ * (an administrator, permissive mode, or a grant that reads every row). Only the Contact and Account scopes, whose predicate is a
  * column of the table itself, are modelled.
  */
 function permissionPredicateColumns(t, mapping) {
   const { store, deps } = t;
   if (deps.identity?.admin || store.state.settings?.permissionMode === 'permissive') return null;
   const grants = store.rules(mapping.logicalName, 'read', deps.identity);
-  if (!grants.length || grants.some((grant) => (grant.scope ?? 'global') === 'global')) return null;
+  if (!grants.length || grants.some(readsEveryRow)) return null;
   const columns = [];
   for (const grant of grants) {
     if (!['contact', 'account'].includes(grant.scope)) continue;

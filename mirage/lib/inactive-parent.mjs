@@ -3,10 +3,11 @@
  *
  * Recorded on a hosted site with the chain account permission <- step <- leaf (2026-12-23): the conditions of a chain end at
  * the inactive level.
- * - The level directly below it asks for nothing: every row is open to each visitor who holds that permission (two runs).
- * - Each level further down asks for a filled lookup to the level above it (one run, three levels).
+ * - The level directly below it asks for nothing: every row is open to each visitor who holds that permission.
+ * - Each level further down asks for a filled lookup to the level above it (recorded for three levels).
  * - A permission without a web role of its own lives from the role of its parent only while that parent is active. Directly
- *   below the inactive level it has no effect, and neither has a permission below it (one run).
+ *   below the inactive level it has no effect, and neither has a permission below it.
+ * Two runs agree on the rows of each case. How often each query was seen: mirage/docs/dataverse-parity.md#inactive-parents.
  *
  * observed.tablePermissionOrphans: by default Mirage does the same for reads. "unrestricted" also keeps what it did before
  * the recording in the cases below that say so. "closed" keeps the tables closed.
@@ -87,8 +88,9 @@ function liveSite(facts, effect, gap) {
 }
 
 /** Why Mirage keeps the permission closed although the live site opens it, or null. */
-function closedBecause({ rule, parent, above, setting, switchedOff }) {
+function closedBecause({ rule, parent, above, setting, switchedOff, closed }) {
   if (switchedOff) return `the local copy of ${quoted(rule)} is switched off`;
+  if (closed) return `another finding closes ${quoted(rule)}`;
   if (setting === 'closed') return 'observed.tablePermissionOrphans is "closed"';
   return above && !above.open ? `its parent permission ${quoted(parent)} is closed in Mirage` : null;
 }
@@ -111,8 +113,8 @@ function mirageAnswer(facts, effect, open) {
  * What the inactive permission `inactive` does to the permission `rule` below it: `{ open, effect, depth, inactive, message }`.
  * The other facts: `parent` (the direct parent permission), `above` (what this function gave for that parent, or null when it
  * is the inactive one), `ownRoleIds` (the active web roles that the export gives the permission itself), `relationship` (its
- * relationship metadata), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans) and `switchedOff` (the local
- * copy was switched off in the administration).
+ * relationship metadata), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff` (the local
+ * copy was switched off in the administration) and `closed` (Mirage has closed the permission for another reason).
  */
 export function accessBelowInactive(facts) {
   const { rule, inactive, above } = facts;

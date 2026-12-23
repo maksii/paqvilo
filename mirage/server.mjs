@@ -599,6 +599,7 @@ import {
   localServiceConnectOrigins,
   portalContentSecurityPolicy,
 } from './lib/content-policy.mjs';
+import { filledLookup, opensEveryRow } from './lib/permission-query.mjs';
 import {
   buildPermissionModel,
   resolvePortalIdentity,
@@ -606,7 +607,7 @@ import {
   membershipsForRoles,
   portalWebRoles,
   portalDocumentAccess,
-  switchPermission,
+  applyPermissionEdit,
 } from './lib/permissions.mjs';
 import {
   assertAntiForgeryToken,
@@ -921,9 +922,7 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   }
   const value = { ...changedDefinition(owner[kind][index], method, body), id: key };
   if (kind === 'endpoints') validateEndpoint(value);
-  // The editor sends the reason of Mirage back with a closed permission: that is no decision to switch it off.
-  const decides = Object.hasOwn(body, 'enabled') && (value.enabled !== false || !Object.hasOwn(body, 'disabledReason'));
-  if (kind === 'permissions' && decides) switchPermission(value);
+  if (kind === 'permissions') applyPermissionEdit(value, owner[kind][index], body);
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
   if (kind === 'plugins' && (Object.hasOwn(body, 'enabled') || body.$remove?.includes('enabled')))
@@ -5231,6 +5230,14 @@ async function startSimulator(options) {
     if (definition || preset) throw error('Open the administration on its own address.', 403, 'AdminOriginRequired');
   };
   const PERMISSION_OPERATIONS = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+  /** Which rows one scoped permission gives. Below an inactive permission only the lookup must be filled. */
+  const grantedRows = (rule, operation) => {
+    const name = rule.name ?? rule.id;
+    const lookup = filledLookup(rule, operation);
+    return lookup
+      ? `records with a filled ${lookup} lookup, whoever they belong to: ${name}`
+      : `related records: ${name} (${rule.scope} scope)`;
+  };
   /** Why the current persona may or may not use a table, from the applied grant ledger. */
   const tablePermissionSummary = (entity, identity, permissionMode) => {
     const applied = (appliedPermissionModel?.permissions ?? []).filter(
@@ -5263,17 +5270,17 @@ async function startSimulator(options) {
         provenance: rule.provenance?.type ?? (rule.imported ? 'portal-export' : 'local-configuration'),
         inheritedRoles: Boolean(rule.inheritedRoles),
       }));
-      const global = grants.filter((grant) => grant.scope === 'global');
+      const open = rules.filter((rule) => (rule.scope ?? 'global') === 'global' || opensEveryRow(rule, operation));
       const roles = (identity.roles ?? []).join(', ') || 'no web roles';
-      const relatedGrants = grants.map((grant) => `${grant.name} (${grant.scope} scope)`).join(', ');
       let reason = 'No enabled table permission exists for this table.';
-      if (global.length) reason = `Granted for all records by ${global.map((grant) => grant.name).join(', ')}.`;
-      else if (grants.length) reason = `Granted only for related records: ${relatedGrants}.`;
+      if (open.length) reason = `Granted for all records by ${open.map((rule) => rule.name ?? rule.id).join(', ')}.`;
+      else if (rules.length)
+        reason = `Granted only for ${rules.map((rule) => grantedRows(rule, operation)).join(', ')}.`;
       else if (applied.some((rule) => rule.enabled !== false))
         reason = `No enabled ${operation} grant on this table includes the current roles (${roles}).`;
       operations[operation] = {
         allowed: grants.length > 0,
-        scoped: grants.length > 0 && !global.length,
+        scoped: grants.length > 0 && !open.length,
         grants,
         reason,
       };

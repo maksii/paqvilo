@@ -387,7 +387,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     const visited = new Set([...visiting, key(grant.id)]);
     if (grant.enabled === false || grant.observedOrphanParent)
       fail('Inactive/orphan OData parent conversion requires native evidence.');
-    // Two levels below an inactive permission. The OData query is not recorded; the FetchXML one has this condition.
+    // Two levels below an inactive permission: one condition, no link (recorded 2026-12-23, two runs).
     if (grant.observedOrphanAncestor?.field) return condition(grant.observedOrphanAncestor.field, 'not-null');
     if (grant.scope === 'parent') {
       const parent = byId.get(key(grant.parentPermissionId ?? grant.parentId));

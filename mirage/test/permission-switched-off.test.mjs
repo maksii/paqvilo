@@ -244,6 +244,126 @@ test('an edit of a closed permission is no decision to switch it off', async (t)
 });
 const importedCopy = (app, scope) => app.store.state.permissions.find((rule) => rule.id === id(SCOPES[scope].tail));
 
+test('a permission can be switched off after its relationship was missing once, also in an imported state', async (t) => {
+  const { start, relationships } = await fixture(t);
+  const runtime = await start();
+  await relationships('');
+  await runtime.admin('POST', '/reload');
+  await relationships(RELATIONSHIPS);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), ALL);
+  const exported = await runtime.admin('GET', '/state/export');
+  for (const rule of (exported.state ?? exported).permissions)
+    if ([SCOPES.Contact.tail, SCOPES.Parent.tail].some((tail) => rule.id === id(tail))) rule.enabled = false;
+  await runtime.admin('POST', '/state/import', exported);
+  assert.deepEqual(await runtime.open(), ['Global', 'Account', 'Self']);
+});
+
+test('an edit that removes "enabled" switches a permission of each scope on again', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start();
+  for (const scope of ALL) {
+    await runtime.admin('PATCH', route(scope), { enabled: false });
+    assert.equal((await runtime.open()).includes(scope), false, scope);
+    await runtime.admin('PATCH', route(scope), { $remove: ['enabled'] });
+    assert.deepEqual(await runtime.open(), ALL, scope);
+  }
+});
+
+test('an open permission of each scope can be switched off with a reason of the person', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start();
+  for (const scope of ALL) {
+    await runtime.admin('PATCH', route(scope), { enabled: false, disabledReason: 'Not needed before the launch' });
+    await runtime.admin('POST', '/reload');
+    assert.equal((await runtime.open()).includes(scope), false, scope);
+    assert.equal(importedCopy(runtime.app, scope).disabledReason, 'Not needed before the launch', scope);
+    // The text of a person is no finding of Mirage.
+    assert.equal(
+      runtime.app.state().diagnostics.some(({ message }) => message === 'Not needed before the launch'),
+      false,
+      scope,
+    );
+    await runtime.admin('PATCH', route(scope), { enabled: true });
+    assert.deepEqual(await runtime.open(), ALL, scope);
+    assert.equal(importedCopy(runtime.app, scope).disabledReason, undefined, scope);
+  }
+});
+
+// @test-kind contract: a permission keeps the links to its web roles while they are inactive
+test('every web role that leaves and returns counts again', () => {
+  const [first, second, third] = ['r1', 'r2', 'r3'];
+  const top = { id: 'top', entity: 'x_order', scope: 'global', roleIds: [first, second, third] };
+  const child = {
+    id: 'child',
+    entity: 'x_line',
+    scope: 'parent',
+    roleIds: [first, second],
+    parentPermissionId: 'top',
+    relationshipName: 'x_order_line',
+    relationship: { entity: 'x_order', from: 'x_order', to: 'x_orderid' },
+  };
+  const compile = (state, active, childPermissionRoles) => {
+    const roles = [first, second, third].map((name) => ({
+      kind: 'webrole',
+      id: name,
+      name,
+      statecode: active.includes(name) ? 0 : 1,
+    }));
+    const exported = [top, child].map(({ id: name, entity, scope, roleIds }) => ({
+      kind: 'tablepermission',
+      id: name,
+      adx_entitylogicalname: entity,
+      adx_scope: scope === 'parent' ? 756150003 : 756150000,
+      adx_read: true,
+      adx_entitypermission_webrole: roleIds,
+    }));
+    const records = [...roles, ...exported];
+    state.settings = { childPermissionRoles };
+    state.permissions = buildPermissionModel({ website: {}, records }, state, {}).permissions;
+    return Object.fromEntries(state.permissions.map((rule) => [rule.id, rule.enabled === false ? [] : rule.roleIds]));
+  };
+  for (const mode of ['inherit', 'intersect']) {
+    const base = { operations: ['read'], enabled: true, imported: true };
+    const state = {
+      tables: {},
+      mappings: {},
+      simulator: {},
+      permissions: [
+        { ...base, ...top },
+        { ...base, ...child },
+      ],
+    };
+    const all = {
+      top: [first, second, third],
+      child: mode === 'intersect' ? [first, second] : [first, second, third],
+    };
+    const sorted = (roles) => Object.fromEntries(Object.entries(roles).map(([name, ids]) => [name, [...ids].sort()]));
+    assert.deepEqual(sorted(compile(state, [first, second, third], mode)), all, mode);
+    assert.deepEqual(sorted(compile(state, [first], mode)), { top: [first], child: [first] }, mode);
+    compile(state, [], mode);
+    assert.deepEqual(sorted(compile(state, [second], mode)), { top: [second], child: [second] }, mode);
+    assert.deepEqual(sorted(compile(state, [first, second, third], mode)), all, mode);
+  }
+});
+
+// @test-kind contract: a new list of web roles from the administration replaces the earlier one
+test('an edit of the web roles replaces the ones that are missing', async (t) => {
+  const { start, roles } = await fixture(t);
+  const runtime = await start();
+  await roles(false);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(importedCopy(runtime.app, 'Global').unresolvedRoleIds, [MEMBER]);
+  await runtime.admin('PATCH', route('Global'), { roleIds: [id('71')] });
+  await roles(true);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(importedCopy(runtime.app, 'Global').roleIds, [id('71')]);
+  assert.deepEqual(
+    await runtime.open(),
+    ALL.filter((scope) => scope !== 'Global'),
+  );
+});
+
 test('the model and the Solution import keep a permission that a state holds as switched off', () => {
   const relationship = {
     type: 'one-to-many',

@@ -701,20 +701,32 @@ Switching off only a parent permission does not switch off the permissions below
 chain end at the inactive permission. Recorded on 2026-12-23 for a chain of an Account permission and two Parent
 permissions below it, with Liquid, `fetchXml`, portal OData lists and reads by id:
 
-| Chain                                                                         | What the visitor reads                                                                                        |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Every permission is active                                                    | Only the rows of the visitor's own chain. A permission without a web role of its own works through its parent |
-| The direct parent is inactive, the child has its own web role                 | **All rows**, also those of other accounts and rows with an empty parent lookup                               |
-| The direct parent is inactive, the child has no web role of its own           | Nothing: 403 `90040120`, and no rows in Liquid. A permission below that child reads nothing either            |
-| The parent of the parent is inactive, the two permissions below it are active | All rows whose parent lookup is filled, also those of other accounts. A row with an empty lookup is refused   |
+| Chain                                                                         | What the visitor reads                                                                                                                                                |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every permission is active                                                    | Only the rows of the visitor's own chain. A permission without a web role of its own works through its parent                                                         |
+| The direct parent is inactive, the child has its own web role                 | **All rows**, also those of other accounts and rows with an empty parent lookup                                                                                       |
+| The direct parent is inactive, the child has no web role of its own           | Nothing: 403 `90040120`, and no rows in Liquid. A permission below that child, also with a web role of its own, reads nothing either, not even the visitor's own rows |
+| The parent of the parent is inactive, the two permissions below it are active | All rows whose parent lookup is filled, also those of other accounts. A row with an empty lookup is refused                                                           |
 
-Mirage does the same by default. The second line was recorded twice, also for `$count`, aggregates and joins; the third and
-the fourth once. It does not matter whether a permission above the inactive one is active.
+Mirage does the same by default. Two runs with different rows agree on the last three lines. `$count`, aggregates and joins
+were recorded for the second line only. It does not matter whether a permission above the inactive one is active.
+
+A permission in the middle of the chain without a web role of its own matters only when its own parent is inactive. With an
+active parent the visitor still reads the own rows of the lowest table. This also holds with `childPermissionRoles:
+intersect`, which only narrows a permission that has web roles of its own.
 
 - Directly below the inactive permission the query has no `distinct`, no join and no condition: `fetchXml` and Liquid send
   `<filter type="and"><filter type="or" hint="union" /></filter>`, and an OData list sends no filter.
-- One level further down, `fetchXml`, Liquid and reads by id send `distinct="true"` and a `not-null` condition on the parent
-  lookup, without a join.
+- One level further down, `fetchXml` and Liquid send `distinct="true"` and a `not-null` condition on the parent lookup in the
+  same filter, without a join. A read by id checks the row with the same filter. An OData list sends only
+  `<filter type="and"><condition attribute="x_step" operator="not-null" /></filter>` with `distinct="false"`.
+
+The rows are better proven than the queries. One level further down, two runs saw the query of Liquid and of the OData list,
+and one run that of `fetchXml`. Directly below the inactive permission, one run of this chain saw the OData list query.
+
+Such a permission adds nothing to the [limit of joins and filter links](#joins-that-permissions-add). Beside a permission one level
+further down, the other permissions of the table count as usual. A permission directly below the inactive one opens every row,
+so Mirage sends no join for the others, as beside a Global permission; that mix is not recorded.
 
 To close the tables, switch the permissions below off too, or switch the parent permission on. `mirage inspect` lists each
 such permission with its file, and the running portal shows the same finding:
@@ -746,7 +758,7 @@ In these cases Mirage applies the recorded rule, but no recording confirms it:
 
 - A chain of more than three permissions. Each level that is still linked asks for a filled lookup. The form of that query
   is not known: Mirage joins the tables in between.
-- The OData list query two or more levels below the inactive permission.
+- The OData list query three or more levels below the inactive permission.
 - A permission further down that has no web role of its own, below an active parent with a role.
 - A visitor who also holds another permission on the same table. Mirage shows all rows that one of them opens.
 

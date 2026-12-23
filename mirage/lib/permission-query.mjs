@@ -27,6 +27,9 @@ export const grantsRight = (grant, right) => {
 };
 /** Whether `right` through this permission meets every row of its table: a read below an inactive parent permission. */
 export const opensEveryRow = (grant, right) => right === 'read' && Boolean(grant.observedOrphanParent?.field);
+/** The lookup column that `right` through this permission only asks to be filled, below an inactive permission. */
+export const filledLookup = (grant, right) =>
+  right === 'read' ? grant.observedOrphanAncestor?.field : grant.observedOrphanParent?.field;
 /** Whether a permission lets the visitor read every row of its table. */
 export const readsEveryRow = (grant) => (grant.scope ?? 'global') === 'global' || opensEveryRow(grant, 'read');
 
@@ -760,7 +763,8 @@ function permissionGrantPath(context, state, grant) {
 
 function permissionPathStep(context, state, current, descriptors) {
   const scope = current.scope ?? 'global';
-  // Two levels below an inactive permission a read asks for a filled lookup and joins nothing (recorded 2026-12-23).
+  // Two levels below an inactive permission a read asks for a filled lookup and joins nothing (recorded 2026-12-23: the rows
+  // and the query of Liquid in two runs, the query of fetchXml in one).
   if (context.operation === 'read' && current.observedOrphanAncestor?.field)
     return { terminal: { attribute: current.observedOrphanAncestor.field, operator: 'not-null' } };
   if (current.observedOrphanParent?.field) {

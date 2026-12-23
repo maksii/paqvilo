@@ -311,8 +311,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   permission and the condition on separate rows. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
   `PERMISSION_LAMBDA_UNCHECKED` name the table. Do not rely on table permissions to keep such a condition secret.
 - A table permission of the Contact, Account or Parent scope that you switch off in `/_sim/` now stays off. Before, Mirage
-  switched it on again while it saved the change. A permission that Mirage closed because its web role was missing opens
-  again when the role is back. Check the permissions that you had switched off, and switch them off once more.
+  switched it on again while it saved the change. A permission that Mirage closed because its web roles were missing
+  opens again when they are back, and gets all of them back. Check the permissions that you had switched off, and switch them off once more.
 - An active child permission whose parent permission is switched off now shows all rows of its table to every visitor who
   holds it, as a hosted site does. A permission further below shows all rows with a filled parent lookup. Mirage kept these
   tables closed and said that the child had no effect. Run

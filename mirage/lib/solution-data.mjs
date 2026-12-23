@@ -11,7 +11,7 @@ import {
   assertReadableRoots,
 } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
-import { isSwitchedOff, resolveScopedRelationship } from './permissions.mjs';
+import { forgetClosing, isSwitchedOff, resolveScopedRelationship } from './permissions.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
@@ -701,6 +701,7 @@ function resolveImportedPermissions(permissions, metadata, result) {
 }
 
 function resetImportedPermissions(permissions) {
+  for (const permission of permissions) if (permission.enabled !== false) forgetClosing(permission);
   for (const permission of permissions)
     if (
       permission.imported &&
@@ -739,7 +740,7 @@ function resolveScopedPermission(permission, byId, metadata, result, resolved) {
     return false;
   }
   permission.enabled = true;
-  delete permission.disabledReason;
+  forgetClosing(permission);
   resolved.add(permission.id);
   permission.metadataSource = rel.source;
   return true;
