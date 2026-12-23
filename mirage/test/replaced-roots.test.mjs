@@ -1,10 +1,11 @@
 // @test-kind contract: Mirage's own source watcher follows a replaced source folder, documented in mirage/docs/bootstrap-and-sources.md
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import chokidar from 'chokidar';
 import { createSimulator } from '../server.mjs';
 import { watchReplacedRoots } from '../lib/replaced-roots.mjs';
@@ -36,6 +37,20 @@ async function reported(t, events, file, write) {
     await pause(20);
   }
 }
+
+test('a folder added after the close is neither watched nor polled', guarded, async (t) => {
+  const { dir, write } = await workspace(t);
+  await write('root/a.xml', '1');
+  await write('more/b.xml', '1');
+  const added = [];
+  const create = () =>
+    Object.assign(new EventEmitter(), { add: (paths) => added.push(...paths), close: async () => {} });
+  const watcher = watchReplacedRoots([path.join(dir, 'root')], create);
+  await watcher.close();
+  const polled = t.mock.method(fsSync, 'watchFile', () => {});
+  watcher.add([path.join(dir, 'more')]);
+  assert.deepEqual([added, polled.mock.callCount()], [[], 0]);
+});
 
 const REPLACEMENTS = {
   'renamed away': async ({ dir }) => {

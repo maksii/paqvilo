@@ -1110,6 +1110,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   change anything. Changes are reported with the paths you configured.
 - Lense notices within a second that a source folder was replaced, or that a linked one leads to another folder. Before,
   it kept showing the earlier folder until a restart.
+- Lense and Mirage keep running when a source folder is replaced by a file, when a link leads to itself, and when a
+  folder or the target of a link refuses to be read. Before, such a change could end the process. Files that only cannot
+  be read are no longer reported as removed.
 
 #### Windows
 

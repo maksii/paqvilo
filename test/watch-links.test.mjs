@@ -385,6 +385,62 @@ test('recorded: a link in a root is followed when its missing target appears', g
   assert.equal(recorder.opened(), 2);
 });
 
+/** From `refuse()` on, every look at a file below `folder` fails with `code`, as with a folder that denies the user. */
+function lockable(t, folder, code) {
+  let locked = false;
+  for (const name of ['statSync', 'lstatSync', 'readlinkSync']) {
+    const original = fs[name];
+    t.mock.method(fs, name, (file, ...rest) => {
+      if (locked && String(file).startsWith(folder + path.sep)) throw Object.assign(new Error('Refused.'), { code });
+      return original.call(fs, file, ...rest);
+    });
+  }
+  return { refuse: () => (locked = true), allow: () => (locked = false) };
+}
+
+test('recorded: a link whose folder became a file is reported as removed', guarded, async (t) => {
+  const space = workspace(t, ['one/a.yml', 'root/f/z.yml', 'root/y.yml'], { 'root/f/link': 'one' });
+  const { recorder, did } = await recorded(t, space, ['root']);
+  fs.unlinkSync(space.at('root/f/link'));
+  fs.rmSync(space.at('root/f'), { recursive: true });
+  space.write('root/f', 'a file now');
+  assert.deepEqual((await did('root/f')).slice(0, 2), ['unlink root/f/link/a.yml', 'unlinkDir root/f/link']);
+  assert.equal(recorder.opened() - recorder.closed(), 1, 'the target is not watched any more');
+  space.write('root/y.yml', 'longer');
+  assert.deepEqual(await did('root/y.yml'), ['change root/y.yml']);
+});
+
+for (const code of ['EACCES', 'EPERM'])
+  test(`recorded: a link that cannot be looked at (${code}) is not removed until it is`, guarded, async (t) => {
+    const space = workspace(t, ['one/a.yml', 'root/f/z.yml'], { 'root/f/link': 'one', 'root/f/empty': 'later' });
+    const { did } = await recorded(t, space, ['root']);
+    const folder = lockable(t, space.at('root/f'), code);
+    folder.refuse();
+    assert.deepEqual(await did('root/f'), ['change root/f']);
+    folder.allow();
+    space.write('one/a.yml', 'longer');
+    assert.deepEqual(await did('one/a.yml'), ['change root/f/link/a.yml']);
+    fs.unlinkSync(space.at('root/f/link'));
+    assert.deepEqual(await did('root/f/link'), ['unlink root/f/link/a.yml', 'unlinkDir root/f/link']);
+  });
+
+test('a root below a file does not stop the start', guarded, async (t) => {
+  const space = workspace(t, ['root/a.yml']);
+  const watcher = watchPaths([space.at('root/a.yml/none')], { ignoreInitial: true }, { platform: 'darwin' });
+  ownedFixture(t).add(() => watcher.close());
+  await once(watcher, 'ready');
+});
+
+test('a folder added to a closed watcher opens no watch', guarded, async (t) => {
+  const space = workspace(t, ['real/a.yml', 'root/z.yml'], { link: 'real' });
+  const { recorder, watcher } = await recorded(t, space, ['root']);
+  await watcher.close();
+  watcher.add([space.at('link'), space.at('real')]);
+  // The stand-in opens its watches after the call, as chokidar does.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(recorder.opened(), recorder.closed());
+});
+
 test('a runtime with a linked source folder reloads for an edit and closes its few watches', macOnly, async (t) => {
   const page = (copy) => `adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_copy: ${copy}\n`;
   const parts = Array.from({ length: 40 }, (_, index) => `real/web-files/part-${index}/note.txt`);

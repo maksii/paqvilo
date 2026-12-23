@@ -12,7 +12,44 @@ const MISSING_INTERVAL_MS = 1000;
 export const isOrAbove = (folder, file) =>
   file === folder || file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
 
-const isLink = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink());
+// The looks below run in the callbacks of the watches, where an error ends the process, so none of them may throw.
+// These codes say that there is nothing: also below a file, or below a link that leads to itself. Any other error (no
+// permission) says that nobody can tell.
+const ABSENT = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']);
+export const isAbsent = (error) => ABSENT.has(error.code);
+const statOf = (file) => {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return null;
+  }
+};
+export const isFolder = (file) => Boolean(statOf(file)?.isDirectory());
+/** Whether there is nothing at `file` any more; false for what only cannot be read. */
+export const isGone = (file) => {
+  try {
+    fs.statSync(file);
+    return false;
+  } catch (error) {
+    return isAbsent(error);
+  }
+};
+/** Whether `file` is a link; null when nobody can tell. */
+const linkState = (file) => {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch (error) {
+    return isAbsent(error) ? false : null;
+  }
+};
+const isLink = (file) => linkState(file) === true;
+const targetOf = (link) => {
+  try {
+    return fs.readlinkSync(link);
+  } catch {
+    return null;
+  }
+};
 
 /** The real path of `file`; for one that does not exist (yet), the path it will have. */
 function realPathOf(file, hops = 40) {
@@ -22,18 +59,11 @@ function realPathOf(file, hops = 40) {
     const parent = path.dirname(file);
     if (parent === file) return file;
     const folder = realPathOf(parent, hops);
-    if (hops && isLink(file)) return realPathOf(path.resolve(folder, fs.readlinkSync(file)), hops - 1);
+    const target = hops && targetOf(file);
+    if (target) return realPathOf(path.resolve(folder, target), hops - 1);
     return path.join(folder, path.basename(file));
   }
 }
-
-const statOf = (file) => {
-  try {
-    return fs.statSync(file);
-  } catch {
-    return null;
-  }
-};
 
 /** Whether a root is a link to a folder, or to one that does not exist yet. chokidar follows a link to a file itself. */
 const isLinkedRoot = (root) => isLink(root) && (statOf(root)?.isDirectory() ?? true);
@@ -135,11 +165,14 @@ export function watchLinkedFolders(roots, options, { watch }) {
     for (const [event, file] of contentOf(child.watcher, child.real)) report(child, event, file);
     end(child);
   };
+  // A link that only cannot be looked at stays: it leads there again as soon as its folder can be read.
   const forgetChanged = (node, changed) => {
-    for (const [at, { real }] of node.links)
-      if ((!changed || isOrAbove(changed, at)) && !(isLink(at) && realPathOf(at) === real)) forget(node, at);
-    for (const at of node.missing.keys())
-      if ((!changed || isOrAbove(changed, at)) && !isLink(at)) forgetMissing(node, at);
+    const isChanged = (at) => !changed || isOrAbove(changed, at);
+    for (const [at, { real }] of node.links) {
+      const link = isChanged(at) ? linkState(at) : null;
+      if (link === false || (link && realPathOf(at) !== real)) forget(node, at);
+    }
+    for (const at of node.missing.keys()) if (isChanged(at) && linkState(at) === false) forgetMissing(node, at);
   };
   /** Whether the entry `at` of a watched folder is a link to a folder, which then has its own watcher. */
   const follow = (node, at) => {
@@ -197,6 +230,7 @@ export function watchLinkedFolders(roots, options, { watch }) {
     return node;
   };
   events.add = (added) => {
+    if (closed) return events;
     const fresh = [added]
       .flat()
       .map((root) => path.resolve(root))

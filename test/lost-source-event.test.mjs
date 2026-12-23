@@ -107,6 +107,19 @@ test('the Windows watcher compares the sources after an event without a name and
   assert.deepEqual(await next((watch) => watch.emit('error', failure)), ['change', path.join(portal, 'b.yml')]);
 });
 
+test('the Windows watcher reports a file as removed when its folder became a file', async (t) => {
+  const { root, write } = await workspace(t, { 'portal/sub/a.yml': 'one' });
+  const portal = path.join(root, 'portal');
+  const { watcher, handle } = windowsWatcher(t, portal);
+  await once(watcher, 'ready');
+  await watcher.check();
+  await fs.rm(path.join(portal, 'sub'), { recursive: true });
+  await write('portal/sub', 'a file now');
+  const announced = once(watcher, 'all');
+  handle().listener('rename', path.join('sub', 'a.yml'));
+  assert.deepEqual((await announced).slice(0, 2), ['unlink', path.join(portal, 'sub/a.yml')]);
+});
+
 test('an event without a name in a folder above the sources only tells the Windows watcher to look whether they were replaced', async (t) => {
   const { root } = await workspace(t, { 'portal/a.yml': 'one' });
   const portal = path.join(root, 'portal');

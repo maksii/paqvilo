@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { watchRoots } from '../../mirage/lib/source-watcher.mjs';
 import { watchFiles } from '../watch-files.mjs';
+import { isAbsent } from '../watch-links.mjs';
 import { createSourceRetry, heldFileError, heldFiles } from '../source-retry.mjs';
 import { localStorageRoots } from '../../mirage/lib/storage-settings.mjs';
 import { loadProjectConfig, projectStateFile } from '../../mirage/lib/project-config.mjs';
@@ -85,7 +86,7 @@ export function savedContentGate() {
         .update(await handle.readFile())
         .digest('hex');
     } catch (error) {
-      return error.code === 'ENOENT' ? 'absent' : null;
+      return isAbsent(error) ? 'absent' : null;
     } finally {
       await handle?.close();
     }

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
-import { isOrAbove, watchLinkedFolders } from './watch-links.mjs';
+import { isFolder, isGone, isOrAbove, watchLinkedFolders } from './watch-links.mjs';
 import { polls, watchOptions } from './watch-options.mjs';
 
 // A write this long after the stream was replaced is reported again, also on a busy machine.
@@ -33,8 +33,6 @@ function statOf(file) {
     return null;
   }
 }
-
-const isFolder = (file) => Boolean(fs.statSync(file, { throwIfNoEntry: false })?.isDirectory());
 
 /** The folder a symbolic link leads to, unless it leads back to a folder above it. */
 async function followed(file, targets) {
@@ -178,7 +176,7 @@ export function watchFiles(
     const stat = statOf(file);
     const stamp = known.get(file);
     if (!stat) {
-      if (stamp !== undefined && !fs.existsSync(file)) announce('unlink', file);
+      if (stamp !== undefined && isGone(file)) announce('unlink', file);
       return true;
     }
     if (!isWatched) return known.delete(file);
@@ -231,12 +229,16 @@ export function watchFiles(
       const key = path.resolve(file);
       const stat = statOf(key);
       const stamp = stat ? stampOf(stat) : null;
+      // A folder that became a file: the files that were in it are not always reported.
+      if (event === 'change' && !known.has(key)) later();
       const repeated = announced.get(key) === stamp;
       announced.delete(key);
       if (repeated) return;
       if (stamp) known.set(key, stamp);
       else known.delete(key);
     }
+    // Nor is the file that took the place of a folder.
+    if (event === 'unlinkDir') later();
     events.emit('all', event, file, ...rest);
   });
   // A notice without a name (a full buffer), a changed folder (macOS: scan it again) and an error all mean: anything may
@@ -282,6 +284,7 @@ export function watchFiles(
     if (failed) lost();
   });
   events.add = (paths) => {
+    if (closed) return events;
     watched.push(...[paths].flat());
     inner.add(paths);
     later();

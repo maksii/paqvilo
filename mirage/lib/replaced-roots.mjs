@@ -106,6 +106,7 @@ export function watchReplacedRoots(initialRoots, create, { interval = CHECK_INTE
   const compareLater = (folder) => fs.watchFile(folder, { persistent: false, interval }, check);
   for (const folder of identities.keys()) compareLater(folder);
   events.add = (added) => {
+    if (closed) return events;
     const more = [added].flat();
     roots.push(...more);
     watched = resolved();

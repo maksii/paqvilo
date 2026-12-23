@@ -180,6 +180,82 @@ test('a reader is told that changes were lost, but not for ordinary folder work'
   assert.equal(told(raw('change', 'sub/a.yml')), 0);
 });
 
+for (const [notice, found] of [
+  [
+    ['change', 'sub'],
+    ['change sub', 'unlink sub/a.yml'],
+  ],
+  [
+    ['unlinkDir', 'sub/deep'],
+    ['add sub', 'unlink sub/a.yml', 'unlinkDir sub/deep'],
+  ],
+])
+  test(
+    `the files are compared when a folder became a file and only "${notice.join(' ')}" is reported`,
+    { timeout: 10_000 },
+    async (t) => {
+      const dir = folder(t, { 'sub/a.yml': 'one', 'z.yml': 'one' });
+      // `since`: a file written in the millisecond in which the watcher became ready counts as read.
+      const { inner, watcher, taken } = watching(t, dir, { checkDelay: 1, since: 0 });
+      inner.emit('ready');
+      await once(watcher, 'compared');
+      taken();
+      fs.rmSync(path.join(dir, 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'sub'), 'a file now');
+      const compared = once(watcher, 'compared');
+      inner.emit('all', notice[0], path.join(dir, notice[1]));
+      await compared;
+      assert.deepEqual(taken().sort(), found);
+    },
+  );
+
+test('a file that cannot be looked at is not announced as removed', async (t) => {
+  const dir = folder(t, { 'sub/a.yml': 'one', 'z.yml': 'one' });
+  const { inner, watcher, taken } = watching(t, dir);
+  inner.emit('ready');
+  await watcher.check();
+  let code = 'EPERM';
+  const { statSync, existsSync } = fs;
+  const isLocked = (file) => code && String(file).startsWith(path.join(dir, 'sub'));
+  t.mock.method(fs, 'statSync', (file, ...rest) => {
+    if (isLocked(file)) throw Object.assign(new Error('Refused.'), { code });
+    return statSync.call(fs, file, ...rest);
+  });
+  t.mock.method(fs, 'existsSync', (file) => !isLocked(file) && existsSync.call(fs, file));
+  t.mock.method(fs.promises, 'readdir', async () => {
+    throw Object.assign(new Error('Refused.'), { code });
+  });
+  await watcher.check();
+  assert.deepEqual(taken(), []);
+  // The folder of the file is a file now: there is nothing.
+  code = 'ENOTDIR';
+  await watcher.check();
+  assert.deepEqual(taken(), ['unlink sub/a.yml']);
+});
+
+for (const code of ['EPERM', 'EACCES', 'ELOOP', 'ENOTDIR', 'ENAMETOOLONG'])
+  test(`a notice of a file whose look fails with ${code} does not end the process`, async (t) => {
+    const dir = folder(t, { 'a.yml': 'one' });
+    const { inner, watcher, taken } = watching(t, dir);
+    inner.emit('ready');
+    await watcher.check();
+    t.mock.method(fs, 'statSync', () => {
+      throw Object.assign(new Error('Refused.'), { code });
+    });
+    inner.emit('raw', 'rename', 'link', { watchedPath: dir });
+    inner.emit('all', 'add', path.join(dir, 'b.yml'));
+    assert.deepEqual(taken(), ['add b.yml']);
+  });
+
+test('a closed watcher adds nothing', async (t) => {
+  const dir = folder(t, { 'a.yml': 'one' });
+  const { inner, watcher } = watching(t, dir);
+  const added = t.mock.method(inner, 'add');
+  await watcher.close();
+  assert.equal(watcher.add(dir), watcher);
+  assert.equal(added.mock.callCount(), 0);
+});
+
 test('a single save is not followed by a comparison, and asking for one covers the one still to come', async (t) => {
   const dir = folder(t, { 'a.yml': 'one' });
   t.mock.timers.enable({ apis: ['setTimeout'] });

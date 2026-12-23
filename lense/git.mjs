@@ -3,6 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { isFolder } from './watch-links.mjs';
 
 // Loaded by the first awaited read. Settings are resolved with synchronous reads only, and load few modules
 // (test/settings-contracts.test.mjs).
@@ -710,10 +711,7 @@ export class GitBaseline {
    */
   #untrackedPossible(scoped, tree) {
     if (!tree) return true;
-    return scoped.some(
-      (rel) =>
-        !tree.has(rel) || fs.statSync(path.resolve(this.sourceDir, rel), { throwIfNoEntry: false })?.isDirectory(),
-    );
+    return scoped.some((rel) => !tree.has(rel) || isFolder(path.resolve(this.sourceDir, rel)));
   }
 
   /** Runs the commands of a change plan; settled results in the order [diff, untracked]. */

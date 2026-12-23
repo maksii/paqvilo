@@ -4,6 +4,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
 import { watchFiles, watchPaths } from '../../lense/watch-files.mjs';
+import { isAbsent } from '../../lense/watch-links.mjs';
 import { watchReplacedRoots } from './replaced-roots.mjs';
 
 /** watchPaths() for source roots. Its watches stay with a folder that was replaced, or that a link does not lead to any
@@ -49,7 +50,7 @@ function watchWindowsSources(roots, options, watchFolder) {
     try {
       return await fs.stat(file);
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (!isAbsent(error)) throw error;
     }
   };
   const stamp = (info) => info && `${info.size}:${info.mtimeMs}`;
