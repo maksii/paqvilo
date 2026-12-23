@@ -107,6 +107,25 @@ test('a site named at the start keeps its runtime from the site that maps the pr
   assert.deepEqual(await run('stop', '--project', file), [session.pid]);
 });
 
+test('--project selects a runtime started for a site that is not the default, and --site narrows it', async (t) => {
+  const { work, config, file, run, bySite } = await linkedProject(t);
+  const session = await work.start([...bySite('contoso'), '--project', file, '--port', '0']);
+  assert.deepEqual(await run('stop', '--config', config, '--site', 'northwind', '--project', file), []);
+  await alive(session);
+  assert.deepEqual(await run('status', '--project', file), [session.pid]);
+  assert.deepEqual(await run('stop', '--project', file), [session.pid]);
+  await stopped(session);
+});
+
+test('--project with --config and --port finds such a runtime after its project file changed', async (t) => {
+  const { work, config, file, run, bySite } = await linkedProject(t);
+  const session = await work.start([...bySite('contoso'), '--project', file, '--port', '0']);
+  await fs.writeFile(file, JSON.stringify(standalone()));
+  const { port } = new URL(session.url);
+  assert.deepEqual(await run('stop', '--config', config, '--project', file, '--port', port), [session.pid]);
+  await stopped(session);
+});
+
 test('a start that named no site belongs to neither of two sites that map its project', async (t) => {
   const { work, file, link, run, bySite } = await linkedProject(t);
   const session = await work.start(['--project', file, '--port', '0']);

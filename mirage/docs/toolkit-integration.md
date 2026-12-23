@@ -150,7 +150,8 @@ its process ID.
 
 ## Which runtimes status and stop select
 
-With `--project F`, `status` and `stop` select the runtimes started for F. Otherwise they select the catalogue site
+With `--project F`, `status` and `stop` select the runtimes started for F, also one that a start recorded for a site
+other than the default; add `--site` to keep only that site's. Otherwise they select the catalogue site
 that `--config` and `--site` name (default `./paqvilo.config.yml` and its default site; every site when the catalogue
 sets `portals: all` or `PAQVILO_PORTALS=all`), plus the runtimes of the project that site maps with `mirage.project`. A
 runtime started with `--project` and no `--config`, for a project no site maps, belongs to its project file only.

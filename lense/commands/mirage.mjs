@@ -2564,6 +2564,7 @@ async function selectedSessionPids(paths, cfg, kind, selectedProject = null, sel
     siteName,
     exactLegacyTarget,
     cfg,
+    byProject: Boolean(selection.project) && !selection.site,
   };
   const owns = (entry) => {
     // A start that named no site: --project selects its runtime, a catalogue site only as its owner.
@@ -2613,7 +2614,10 @@ function matchesCatalogueScope(entry, context) {
   if (!scope && !selectedProject) return kind === 'power-pages' && Boolean(sourceDir);
   if (scope && !samePath(scope.configFile, selectedCatalogue.configFile)) return false;
   if (scope?.version === 1)
-    return scope.catalogueSite === siteName || entry.identity?.organization?.portals.includes(siteName);
+    // --project names the runtimes itself: the catalogue's site narrows them only when --site names one.
+    return (
+      context.byProject || scope.catalogueSite === siteName || entry.identity?.organization?.portals.includes(siteName)
+    );
   if (scope && (scope.version !== undefined || scope.catalogueSite !== undefined)) return false;
   if (scope && (!selectedProject || scope.siteName !== entry.portal)) return scope.siteName === siteName;
   if (exactLegacyTarget) return true;
@@ -4887,7 +4891,7 @@ async function configuredStopSelection(cfg, args, paths) {
  * runtime by site or project and port.
  */
 function recordedOnPort(recorded, cfg, args) {
-  const site = args.config || args.site ? catalogueIdentity(cfg) : null;
+  const site = args.site || (args.config && !args.project) ? catalogueIdentity(cfg) : null;
   if (args.port === undefined || String(args.port) === '0' || !(site || args.project)) return [];
   const named = (entry) => (site ? recordedForSite(entry, site) : samePath(entry.project, path.resolve(args.project)));
   const onPort = (entry) => selectedPortMatches(entry, args.port, listenerPort(entry.url));
