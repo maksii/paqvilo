@@ -18,7 +18,7 @@ import {
   waitOutside,
 } from './connector-runtime.mjs';
 import { FLOW_ACTIONS, CONTROL_ACTIONS, flowValueText } from './flow-actions.mjs';
-import { COLLECTION_FUNCTIONS } from './flow-collection-functions.mjs';
+import { COLLECTION_FUNCTIONS, compareTexts } from './flow-collection-functions.mjs';
 import { CONTENT_FUNCTIONS, flowText, formValue, formValues, multipartBody } from './flow-content-functions.mjs';
 import { headerValue, responseContentType } from './http-content.mjs';
 import { checkTriggerCaller } from './flow-trigger-callers.mjs';
@@ -1705,10 +1705,10 @@ function evaluateBooleanFunction(n, a) {
   if (typeof a[0] !== 'boolean') fail('if() requires a boolean.', 400, 'LocalFlowExpression');
   return a[0] ? a[1] : a[2];
 }
-// Two strings compare ordinally, by UTF-16 code unit as JavaScript's < and > do. Numbers compare numerically,
+// Two strings compare by language, without letter case (recorded 2026-12-23). Numbers compare numerically,
 // and any other operand mix is a 400.
 function compareComparisonOperands(a, name) {
-  if (typeof a[0] === 'string' && typeof a[1] === 'string') return Number(a[0] > a[1]) - Number(a[0] < a[1]);
+  if (typeof a[0] === 'string' && typeof a[1] === 'string') return compareTexts(a[0], a[1]);
   if (a.includes(null) && a.every((value) => value === null || isExactNumeric(value) || typeof value === 'number'))
     throw comparisonFailure(name);
   requireNumericArguments(a, name);

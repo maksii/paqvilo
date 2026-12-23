@@ -62,9 +62,14 @@ function reverse([collection]) {
   requireArray(collection, 'reverse');
   return collection.toReversed();
 }
-// Numbers sort by value, texts by their UTF-16 code units as greater() compares them, false before true and null first.
-function compareKeys(a, b) {
+const BY_LANGUAGE = new Intl.Collator('en', { sensitivity: 'accent' });
+/** Texts by language, without letter case: greater(), less() and sort() by a property (recorded 2026-12-23). */
+export const compareTexts = (a, b) => BY_LANGUAGE.compare(a, b);
+// Numbers sort by value, false before true and null first. The texts of a plain array sort by their UTF-16 code units
+// (recorded 2026-12-23).
+function compareKeys(a, b, byProperty) {
   if (isNumber(a) && isNumber(b)) return compareNumeric(a, b);
+  if (byProperty && typeof a === 'string') return compareTexts(a, b);
   if (a === b) return 0;
   if (a === null || b === null) return a === null ? -1 : 1;
   return a < b ? -1 : 1;
@@ -83,7 +88,7 @@ function sort([collection, name]) {
     entries.map(({ key }) => key),
     name,
   );
-  return entries.sort((a, b) => compareKeys(a.key, b.key)).map(({ item }) => item);
+  return entries.sort((a, b) => compareKeys(a.key, b.key, name != null)).map(({ item }) => item);
 }
 function commonItems([first, ...others], sameValue) {
   const kept = [],

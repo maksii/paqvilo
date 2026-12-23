@@ -626,6 +626,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   gives a text counts as not met; until now it was an error.
 - `convertToUtc` and `convertTimeZone` fail for a local time that occurs twice when the clocks go back; until now they took
   standard time. Handle the failed action, or convert a time outside that hour.
+- `greater`, `less` and their `OrEquals` forms compare two texts by language and without letter case: `less('a', 'B')` is now
+  true. `equals` still tells `a` from `A`. Check conditions that compare texts of mixed case.
+- `sort` by a property orders texts by language and without letter case: `_`, `1`, `A`, `b`, `B`, `é`, `z`. A plain array of texts
+  still sorts by code unit. Update tests that compare the order.
 - `sort` by a property fails when its values have different types, also for 1.5 beside 3. It finds the property in any letter
   case.
 - A `Switch` on null, a yes/no value, a number with decimals or an object fails instead of taking the default branch. Give it a

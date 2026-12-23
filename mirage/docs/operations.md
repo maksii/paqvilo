@@ -474,7 +474,8 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   types. `startsWith` and `endsWith` are case-insensitive and need two strings (null fails: use
   `coalesce(item()?['x_name'], '')`); `contains` is case-sensitive in a text and in an array. `indexOf`, `lastIndexOf`
   and `nthIndexOf` ignore case. `sort` takes numbers, texts or Booleans of one type, or objects with the name of such a
-  property, and orders texts by code unit (assumed). By property, null beside texts and 1.5 beside 3 are different types
+  property. A plain array orders texts by code unit (`A`, `B`, `a`), null first; a property orders them by language without
+  letter case (`A`, `a`, `B`), as `greater` and `less` compare two texts (recorded 2026-12-23). By property, null beside texts and 1.5 beside 3 are different types
   and fail (recorded 2026-12-23); a plain array takes null beside texts, and here also 1.5 beside 3 (not recorded).
 - **Numbers.** `float` and `isFloat` read a text as .NET does, in the invariant culture or the locale given: group
   separators anywhere before the decimal separator, and the sign before or after (`'12,345-'`). `decimal`

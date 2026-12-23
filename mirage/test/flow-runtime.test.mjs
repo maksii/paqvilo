@@ -218,8 +218,8 @@ test('comparison functions order two strings and reject a string mixed with a nu
   assert.equal(value("less('apple','banana')"), true);
   assert.equal(value("greaterOrEquals('b','b')"), true);
   assert.equal(value("lessOrEquals('b','a')"), false);
-  // Strings compare by UTF-16 code unit (ordinal), so 'B' (0x42) sorts before 'a' (0x61).
-  assert.equal(value("greater('B','a')"), false);
+  // By language, not by code unit: less('B','a') was false on hosted flows (recorded 2026-12-23, two runs).
+  assert.equal(value("greater('B','a')"), true);
   assert.equal(value('greater(2,1.5)'), true);
   assert.throws(() => value("greater('a',1)"), /Numeric arguments required for greater/);
 });

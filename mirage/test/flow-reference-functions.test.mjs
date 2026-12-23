@@ -135,6 +135,58 @@ test('sort finds its property in any letter case and names what it cannot sort b
     );
 });
 
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the order of texts, yes/no values and null in sort
+test('sort orders the texts of an array by code unit and the texts of a property by language', () => {
+  const sorted = (items) => value(`sort(json('${JSON.stringify(items).replaceAll("'", "''")}'))`),
+    byProperty = (items) => {
+      const rows = JSON.stringify(items.map((k, n) => ({ k, n }))).replaceAll("'", "''");
+      return value(`sort(json('${rows}'), 'k')`).map(({ k }) => k);
+    };
+  const mixed = ['b', 'A', 'a', 'B', 'é', 'z', '_', '1'];
+  assert.deepEqual(sorted(mixed), ['1', 'A', 'B', '_', 'a', 'b', 'z', 'é']);
+  assert.deepEqual(sorted(['b', null, 'a']), [null, 'a', 'b']);
+  for (const [items, expected] of [
+    [mixed, ['_', '1', 'A', 'a', 'b', 'B', 'é', 'z']],
+    [
+      ['a-b', 'ab', 'a b', 'aa', 'ac', '-ab', "a'b", 'a_b', 'a.b'],
+      ['-ab', 'a b', 'a_b', 'a-b', 'a.b', "a'b", 'aa', 'ab', 'ac'],
+    ],
+    [
+      ['a10', 'a2', 'a1', '10', '2', '1', '', ' ', '_', '-', '~', '!', '#', '@', '$'],
+      ['', ' ', '_', '-', '!', '@', '#', '~', '$', '1', '10', '2', 'a1', 'a10', 'a2'],
+    ],
+    [
+      ['co-op', 'coop', 'co op', 'CO-OP', 'con'],
+      ['co op', 'co-op', 'CO-OP', 'con', 'coop'],
+    ],
+    [
+      ['z', 'é', 'e', 'f', 'É', 'E', 'å', 'ö', 'æ', 'ae', 'ad', 'af', 'ß', 'ss', 'st', 'sr'],
+      ['å', 'ad', 'ae', 'æ', 'af', 'e', 'E', 'é', 'É', 'f', 'ö', 'sr', 'ss', 'ß', 'st', 'z'],
+    ],
+    [
+      ['resume', 'résumé', 'Resume', 'Résumé', 'resumes'],
+      ['resume', 'Resume', 'résumé', 'Résumé', 'resumes'],
+    ],
+    [
+      ['i', 'I', 'ı', 'İ', 'j', 'h'],
+      ['h', 'i', 'I', 'İ', 'ı', 'j'],
+    ],
+    [
+      [true, false, true],
+      [false, true, true],
+    ],
+  ])
+    assert.deepEqual(byProperty(items), expected);
+  assert.deepEqual(
+    ...table([
+      ["less('a', 'B')", true],
+      ["less('B', 'a')", false],
+      ["greater('é', 'z')", false],
+      ["equals('a', 'A')", false],
+    ]),
+  );
+});
+
 test('object functions add, set, remove and merge properties', () => {
   const person = `json('{"firstName":"Sophia","surName":"Owen"}')`,
     customer = `json('{"customerName":{"firstName":"Sophia","surName":"Owen"}}')`;
