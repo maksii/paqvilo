@@ -33,6 +33,7 @@ import { FxError, decimalArithmetic } from './power-fx.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { currentRequest } from './request-context.mjs';
 import { compileCalculatedXaml, isCalculatedXaml, isUnsupported, runCalculatedXaml } from './calculated-xaml.mjs';
 
 const CALCULATED = 1;
@@ -437,6 +438,17 @@ function chainDepth(api, state, table, column) {
 }
 
 // row is the read copy: a chained calculated column reads computed (a column reading itself reads null).
+// Now() is the time of the request in whole seconds, the same for every row of one answer (recorded 2026-12-23, two runs).
+// A job has one context for its whole run, so its reads take the time as it is.
+const answerTimes = new WeakMap();
+function answerTime(store) {
+  const request = currentRequest();
+  const now = () => Math.floor(store.clock.now() / 1000) * 1000;
+  if (request?.mode !== 'sync') return now();
+  if (!answerTimes.has(request)) answerTimes.set(request, now());
+  return answerTimes.get(request);
+}
+
 function computeColumn(api, state, c, mapping, row, column, formula) {
   const table = mapping.logicalName;
   // A copy of the parent row: a pack function cannot mutate the stored row outside the write journal.
@@ -478,7 +490,7 @@ function computeColumn(api, state, c, mapping, row, column, formula) {
   try {
     if (parsed.unsupported) unsupported(parsed.unsupported);
     const value = parsed.program
-      ? runCalculatedXaml(parsed.program, { ...ctx, row, now: () => api.store.clock.now() })
+      ? runCalculatedXaml(parsed.program, { ...ctx, row, now: () => answerTime(api.store) })
       : evaluate(parsed.ast, row, ctx);
     return typedValue(api, table, column, value ?? null);
   } catch (error) {

@@ -508,6 +508,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   of `0x80060914`.
 - Send `scheduledstart` and `scheduledend` with each appointment in `Validate`; it no longer reads the stored times.
 - `Reschedule` of an appointment to an end before its start answers `0x80040203` instead of `0x80060914`.
+- `Now` in a calculated column is cut to whole seconds and is the same for every row of an answer.
 - On a table with enforced status transitions, only an update that names `statecode` and `statuscode` is checked. A status
   that is not allowed, also the current one, answers `0x8004f00e` with the text of Dataverse. `statuscode` alone is stored,
   and `IsValidStateTransition` answers `null`. Correct tests that expect a refusal for `statuscode` alone.

@@ -46,8 +46,9 @@ property and `$value` reads, expanded rows, FetchXML, `$filter`, `$orderby`, `$a
 all use the computed value. The stored value is never returned. A calculated column that reads another calculated column
 reads it computed; a chain deeper than five calculated columns reads null with `CALCULATED_UNSUPPORTED`. An `$orderby`
 or FetchXML `<order>` on a calculated column whose definition references a parent column or another calculated column is
-ignored without an error, and so is one on a column that reads `Now`; Microsoft documents sorting as unavailable on
-such columns, and the native answer is not captured. The value comes from the column's `FormulaDefinition`, evaluated
+ignored without an error, and so is one on a column that reads `Now`; the next order column still sorts. A column that
+reads only its own row sorts, null first when ascending, and `$filter` works on all of them (recorded 2026-12-23, two
+runs). Add an order on an ordinary column when a list must have a fixed order. The value comes from the column's `FormulaDefinition`, evaluated
 against the stored row. A field reference can follow one N:1 lookup to the parent row. That parent row is read without
 the caller's read privilege, on the assumption that the platform computes the value itself. A decimal or money result
 is rounded to the column's precision (`Accuracy` in the export, 2 when absent) and a whole number result to an integer.
@@ -72,7 +73,9 @@ classic calculated-field designer itself add every `Add`/`Subtract` and `DiffIn`
 function, `TrimLeft`, `TrimRight`, `Concat` with a null, a Yes/No column (the designer writes its value as `"1"`/`"0"`),
 And/Or, column-to-column and text conditions and ELSE IF chains: a `DiffIn` function counts unit boundaries (23:30 to
 00:29 is one hour, one day and one year; weeks start on Sunday), and a text condition on a null column does not hold.
-`Now` was not observed.
+`Now` is the time of the request in UTC, cut to whole seconds and the same for every row of an answer; a comparison of a
+null date with it does not hold (recorded 2026-12-23, two runs, for users in the UTC time zone; a user in another zone is
+not recorded).
 
 **Definition.** Creating a calculated column through `EntityDefinitions(...)/Attributes` refuses designer XAML in which
 an arithmetic, date or text function reads a `CreateCrmType` literal directly, with 400 `0x80060424` "The \<column\>
