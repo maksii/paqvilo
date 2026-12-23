@@ -28,7 +28,8 @@ establish the initial schema at every level. Creating a table, adding a column o
 is a schema change, including one made by trusted extension code inside the transaction. The tables that the portal
 runtime adds itself on first use are not: multistep form sessions (`adx_webformsession`), external identities
 (`adx_externalidentity`), invitation redemptions (`adx_inviteredemption`) and stored web role memberships. The
-import of a state that has them is none either. A changed column or key of such a table is a schema change again.
+import of a state that has them is none either. A changed column or key of such a table is a schema change again. The
+order in which a state lists its tables and columns is no part of the schema.
 
 A configuration that omits `simulation` keeps the older private local-state persistence: every write goes to the ignored
 state file and schema changes are allowed. Administration labels it `local-state`; it is not pack writeback. New guided

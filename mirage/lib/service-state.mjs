@@ -35,6 +35,11 @@ function put(container, name, value) {
   if (value === undefined) delete container[name];
   else container[name] = value;
 }
+/** `container` with its members in the order of `source`; the ones that `source` does not have follow. */
+function inOrderOf(source, container) {
+  const kept = Object.keys(source ?? {}).filter((name) => Object.hasOwn(container, name));
+  return { ...Object.fromEntries(kept.map((name) => [name, container[name]])), ...container };
+}
 
 /** `state` without the part of the services. Its members are shared, so the result is only read. */
 export function withoutServices(state) {
@@ -168,5 +173,7 @@ export function withServices(rest, { base, pending, committed, replaced = false 
       merged(base.mappings?.[table], pending.mappings?.[table], committed.mappings?.[table], replaced),
     );
   }
+  // A merge is no change of the schema: the metadata version and the simulation levels read the mappings in their order.
+  result.mappings = inOrderOf(committed.mappings, result.mappings);
   return result;
 }

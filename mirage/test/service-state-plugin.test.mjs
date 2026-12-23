@@ -1,8 +1,11 @@
 // @test-kind compatibility: a synchronous C# plug-in step may wait for a service that writes to Azure Storage and Service Bus, which take no part in the Dataverse transaction (https://learn.microsoft.com/power-apps/developer/data-platform/scalable-customization-design/database-transactions). Invented service over the local endpoints.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import path from 'node:path';
 import { encodeMessage } from '../lib/amqp-client.mjs';
+import { globalMetadataVersion } from '../lib/metadata-version.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 import { amqpConnection, parts, restClients } from './support/azure-endpoints.mjs';
@@ -130,3 +133,103 @@ test('a service that a waiting step calls writes to the local Azure services', {
   assert.equal(reset.status, 200, await reset.text());
   assert.deepEqual(await held(restart), { blobs: 0, messages: 0, rows: 0, orders: 0 }, 'after a reset');
 });
+
+// Each table of the organization that two portals share is owned by a DATA file of its own.
+const dataFiles = (schema) => ({
+  'readers/website.yml': 'adx_websiteid: readers\nadx_name: Invented second site',
+  'readers/Home.webpage.yml': 'adx_webpageid: readershome\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
+  'readers/Home.webpage.copy.html': '<p>Invented second site</p>',
+  'accounts.json': '{"rows":[],"schema":{}}',
+  'contacts.json': '{"rows":[],"addresses":[]}',
+  'pack.mjs': `export default { id: 'contoso-pack', name: 'Contoso', description: 'Invented rows', matches: () => true, presets: () => ({}),
+    dataFiles: [{ file: 'accounts.json', tables: { account: { path: ['rows'], idColumn: 'accountid' } }${schema ? ", schemaPath: ['schema']" : ''} },
+      { file: 'contacts.json', tables: { contact: { path: ['rows'], idColumn: 'contactid' },
+        customeraddress: { path: ['addresses'], idColumn: 'customeraddressid' } } }] };`,
+});
+const levels = {
+  'dry run': { level: 'dry-run' },
+  'simulation with a DATA file for each table': { level: 'simulation', files: dataFiles(false), shared: true },
+  'deep simulation without a declared schema': { level: 'deep', files: dataFiles(false), shared: true },
+  'deep simulation with a declared schema': { level: 'deep', files: dataFiles(true), shared: true },
+};
+for (const [title, { level, files, shared }] of Object.entries(levels))
+  test(
+    `${title}: a service that a waiting step calls writes, and the step's own write is saved`,
+    { skip: CLR_SKIP },
+    async (t) => {
+      const { app, dir, call } = await clrSolution(t, {
+        source,
+        types: ['CallService'],
+        steps: [{ n: 20, type: 'CallService', message: 'Update', entity: 'account' }],
+        files,
+        options: (folder) => ({
+          providers,
+          simulation: { level },
+          ...(shared ? { additionalPortals: [{ sourceDir: path.join(folder, 'readers'), port: 0 }] } : {}),
+        }),
+      });
+      const services = await clients(t, app);
+      await services.blob('PUT', '/files?restype=container');
+      await services.queue('PUT', '/jobs');
+      await services.table('POST', '/Tables', { headers: JSON_ENTITY, body: '{"TableName":"Jobs"}' });
+      const column = {
+        '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
+        SchemaName: 'new_Note',
+        MaxLength: 50,
+        DisplayName: { LocalizedLabels: [{ Label: 'Note', LanguageCode: 1033 }] },
+      };
+      const work = {
+        api: async () => (await call('POST', 'contacts', { lastname: 'From the service' })).status,
+        blob: async () =>
+          (await services.blob('PUT', '/files/a.txt', { body: 'hi', headers: { 'x-ms-blob-type': 'BlockBlob' } }))
+            .status,
+        queue: async () => {
+          const body = '<QueueMessage><MessageText>hi</MessageText></QueueMessage>';
+          return (await services.queue('POST', '/jobs/messages', { body })).status;
+        },
+        table: async () => {
+          const body = JSON.stringify({ PartitionKey: 'p', RowKey: '1' });
+          return (await services.table('POST', '/Jobs', { headers: JSON_ENTITY, body })).status;
+        },
+        bus: async () => (await services.sender.send(encodeMessage({ body: { number: 1 } })), 200),
+        schema: async () => (await call('POST', "EntityDefinitions(LogicalName='account')/Attributes", column)).status,
+      };
+      let answered;
+      const origin = await listening(t, async (req, res) => {
+        answered = await work[req.url.slice(1)]();
+        res.end();
+      });
+      const id = clrId(70);
+      assert.equal((await call('POST', 'accounts', { accountid: id, name: 'Contoso' })).status, 204);
+      const { mappings } = app.store.state;
+      const before = [JSON.stringify(mappings), globalMetadataVersion(app.store)];
+      const update = async (name) => {
+        const response = await call('PATCH', `accounts(${id})`, { name, description: `${origin}/${name}` });
+        assert.equal(response.status, 204, await response.text());
+        const row = await (await call('GET', `accounts(${id})?$select=name`)).json();
+        assert.equal(row.name, name);
+        return answered;
+      };
+      for (const [name, status] of Object.entries({ api: 204, blob: 201, queue: 201, table: 201, bus: 200 }))
+        assert.equal(await update(name), status, name);
+      const contacts = await (await call('GET', 'contacts?$select=lastname')).json();
+      assert.deepEqual(
+        contacts.value.map((row) => row.lastname),
+        ['From the service'],
+      );
+      assert.deepEqual([JSON.stringify(app.store.state.mappings), globalMetadataVersion(app.store)], before);
+      if (files) {
+        const saved = async (name) => JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'));
+        const own = await saved('accounts.json');
+        assert.deepEqual([own.rows.map((row) => row.name), own.schema], [['bus'], {}]);
+        assert.deepEqual(
+          (await saved('contacts.json')).rows.map((row) => row.lastname),
+          ['From the service'],
+        );
+      }
+      // A schema change of the service keeps the rule of the level, and the waiting write is saved either way.
+      const allowed = title === 'deep simulation with a declared schema';
+      assert.equal(await update('schema'), allowed ? 204 : files && level === 'deep' ? 409 : 403);
+      assert.equal(Boolean(app.store.state.mappings.account.fields.new_note), allowed);
+    },
+  );

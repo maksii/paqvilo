@@ -86,14 +86,15 @@ export async function clrProject(t, { source, types, steps, files = {} }) {
 /**
  * `source` is C# with one class per name in `types`, each extending Step and overriding Run(ctx, svc); `steps` register them
  * (stepXml above); `files` are more files by path relative to the fixture folder (`solution/...`, `portal/...`,
- * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, start, call, soap }`, where
- * `call(method, suffix, body)` is a Web API request of the signed-in application and `soap(action, envelope)` one to the
- * Organization service; `start()` starts the same project again after `app.close()`.
+ * `pack.mjs`, a data pack when present); `options` add to the simulator options (a function gets the fixture folder).
+ * Answers `{ app, dir, start, call, soap }`, where `call(method, suffix, body)` is a Web API request of the signed-in
+ * application and `soap(action, envelope)` one to the Organization service; `start()` starts the same project again
+ * after `app.close()`.
  */
 export async function clrSolution(t, { options = {}, ...project }) {
   const { dir, options: defaults } = await clrProject(t, project);
   const start = async () => {
-    const host = await createSimulator({ ...defaults, ...options });
+    const host = await createSimulator({ ...defaults, ...(typeof options === 'function' ? options(dir) : options) });
     ownedFixture(t).add(() => host.close());
     return host;
   };

@@ -8,7 +8,7 @@ import { guidKey } from './dataverse-values.mjs';
 import { packDirectory } from './preset-registry.mjs';
 import { validatePackDataFiles } from './pack-data-files.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
-import { jsonChunks } from './state-stream.mjs';
+import { jsonChunks, stateDigest } from './state-stream.mjs';
 import { readStateFile } from './state-storage.mjs';
 import { INTERNAL_TABLES } from './dataverse-organization.mjs';
 import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
@@ -127,6 +127,8 @@ const hash = (value) => {
   for (const chunk of jsonChunks(value)) output.update(chunk);
   return output.digest('hex');
 };
+// Schema is compared by what it declares: the order of its members is no part of it (an import may bring another one).
+const schemaDigest = (value) => stateDigest(value, { sortKeys: true });
 const bytesHash = (value) => createHash('sha256').update(value).digest('hex');
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const UNSAFE_TABLE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
@@ -158,12 +160,12 @@ const schemaHashes = (state, platformMappings) => {
   const { mappings, ...rest } = schemaOf(state);
   // A mapping the runtime declared is left out as long as it is the declared one: adding it is no schema change.
   const declared = [...platformMappings]
-    .filter(([table, digest]) => Object.hasOwn(mappings, table) && hash(mappings[table]) === digest)
+    .filter(([table, digest]) => Object.hasOwn(mappings, table) && schemaDigest(mappings[table]) === digest)
     .map(([table]) => table);
   const compared = declared.length
     ? Object.fromEntries(Object.entries(mappings).filter(([table]) => !declared.includes(table)))
     : mappings;
-  return { mappings: hash(compared), rest: hash(rest) };
+  return { mappings: schemaDigest(compared), rest: schemaDigest(rest) };
 };
 const rowHashes = (state) => new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, hash(rows)]));
 // The table hashes after a transaction that names its written tables (DataStore passes the row
@@ -469,7 +471,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
     /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
     dataOwned: (table) => owners.has(table),
     /** Names a mapping that the runtime itself declares (DataStore.ensurePlatformTable, declarePlatformTables). */
-    platformMapping: (table, mapping) => platformMappings.set(table, hash(mapping)),
+    platformMapping: (table, mapping) => platformMappings.set(table, schemaDigest(mapping)),
     /** Runs fn (a preset application) with the preset's table mappings accepted as declared schema. */
     presetApplication: (fn) => {
       const application = { active: true };

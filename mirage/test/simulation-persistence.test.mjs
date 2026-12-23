@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { DataStore } from '../lib/data.mjs';
+import { QUEUE_MESSAGE_TABLE, QUEUE_RULE_TABLE } from '../lib/service-state.mjs';
+import { globalMetadataVersion } from '../lib/metadata-version.mjs';
 import { loadPack, validatePack } from '../lib/preset-registry.mjs';
 import { createSimulationPersistence } from '../lib/simulation-persistence.mjs';
 import { simulationSettings } from '../lib/simulation-settings.mjs';
@@ -548,4 +550,109 @@ test('continuations scheduled by a completed source publication no longer bypass
   release();
   await rejected;
   assert.equal(store.state.mappings.item.fields.late, undefined);
+});
+
+// The mappings of the local services come before the others, as in a composed organization.
+const withServiceTables = () => {
+  const seed = initial();
+  const service = (name) => [name, { idColumn: `${name}id`, fields: {} }];
+  seed.mappings = {
+    ...Object.fromEntries([service(QUEUE_MESSAGE_TABLE), service(QUEUE_RULE_TABLE)]),
+    ...seed.mappings,
+  };
+  return seed;
+};
+const second = '22222222-2222-4222-8222-222222222222';
+/** A transaction that renames the record and waits, as for the service that its step calls, while `beside` runs. */
+async function besideWaitingWrite(store, beside, after = () => {}) {
+  const waiting = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const run = store.transact(
+    async () => {
+      store.mutateRow('item', store.tableRows('item'), 0, { name: 'Waiting' });
+      store.isolatePluginTransaction();
+      waiting.resolve();
+      await release.promise;
+      after();
+    },
+    { incremental: true },
+  );
+  run.catch(() => {});
+  await waiting.promise;
+  try {
+    await beside();
+  } finally {
+    release.resolve();
+  }
+  return run;
+}
+const besides = {
+  'a record write': (store) =>
+    store.tryPluginCallback(() =>
+      store.insertRow('item', store.tableRows('item'), { itemid: second, name: 'From the service' }),
+    ),
+  'a write of a local service': (store) =>
+    store.serviceTransact(() => {
+      store.state.simulator ??= {};
+      store.state.simulator.azureTables = { jobs: {} };
+    }),
+};
+const withoutSchema = [{ file: 'data.json', tables: { item: { path: ['records'], idColumn: 'itemid' } } }];
+for (const [title, level, files] of [
+  ['dry run', 'dry-run'],
+  ['simulation', 'simulation'],
+  ['deep simulation without a schema location', 'deep', withoutSchema],
+  ['deep simulation', 'deep'],
+])
+  for (const [what, beside] of Object.entries(besides))
+    test(`${title}: ${what} beside a waiting write changes no schema`, async (t) => {
+      const work = await workspace(t, level, { files, seed: withServiceTables() });
+      const { store } = work;
+      const before = [JSON.stringify(store.state.mappings), globalMetadataVersion(store)];
+      await besideWaitingWrite(store, () => beside(store));
+      const added = what === 'a record write' ? ['From the service'] : [];
+      const names = (rows) => rows.map((row) => row.name);
+      assert.deepEqual(names(store.tableRows('item')), ['Waiting', ...added]);
+      assert.deepEqual([JSON.stringify(store.state.mappings), globalMetadataVersion(store)], before);
+      const data = JSON.parse(await fs.readFile(work.dataFile, 'utf8'));
+      assert.deepEqual(data.schema, {}, 'no schema was written');
+      assert.deepEqual(names(data.records), level === 'dry-run' ? ['Original'] : ['Waiting', ...added]);
+    });
+
+test('a schema change beside a waiting write or in it is refused in dry run, also in a nested value only', async (t) => {
+  const { store } = await workspace(t, 'dry-run', { seed: withServiceTables() });
+  const refused = { code: 'SimulationSchemaDisabled', status: 403 };
+  const type = () => store.state.mappings.item.fields.name.type;
+  const change = () => {
+    store.state.mappings.item.fields.name.type = 'memo';
+  };
+  await besideWaitingWrite(store, () => assert.rejects(store.tryPluginCallback(change), refused));
+  assert.deepEqual([store.tableRows('item')[0].name, type()], ['Waiting', 'text']);
+  await store.transact(() => store.mutateRow('item', store.tableRows('item'), 0, { name: 'Original' }));
+  for (const beside of Object.values(besides)) {
+    await assert.rejects(
+      besideWaitingWrite(store, () => beside(store), change),
+      refused,
+    );
+    assert.deepEqual([store.tableRows('item')[0].name, type()], ['Original', 'text']);
+  }
+});
+
+test('a replacement whose schema only has another order of members is no schema change', async (t) => {
+  const { store } = await workspace(t, 'dry-run', { seed: withServiceTables() });
+  const reversed = (value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value)
+            .reverse()
+            .map(([name, member]) => [name, reversed(member)]),
+        )
+      : value;
+  const next = store.snapshot();
+  next.mappings = reversed(next.mappings);
+  await store.replaceState(next);
+  assert.equal(Object.keys(store.state.mappings)[0], 'item');
+  const changed = store.snapshot();
+  changed.mappings.item.fields.name.type = 'memo';
+  await assert.rejects(store.replaceState(changed), { code: 'SimulationSchemaDisabled', status: 403 });
 });
