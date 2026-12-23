@@ -891,7 +891,10 @@ test('Quick Solution removal focuses the next entry or picker and keeps unsaved 
     sites: { demo: { source: 'site', mirage: { solutionRoots: ['outside/first', 'outside/second'] } } },
   };
   const { page, read, errors } = await editFiles(t, config, false, 1280);
-  await page.locator('[data-view=quick]').click();
+  // Open the page in this view: it is then painted once, with all readings. After a switch of views it is painted again when
+  // they arrive, and a key pressed at that moment is lost.
+  await page.addInitScript(() => localStorage.setItem('paqvilo-setup-view', 'quick'));
+  await page.goto(page.url().split('#')[0]);
   await page.locator('#quick-files').waitFor();
   const form = page.locator('[data-form=quick-files]');
   if (!(await form.isVisible())) await page.getByRole('button', { name: 'Change your exported files' }).click();
