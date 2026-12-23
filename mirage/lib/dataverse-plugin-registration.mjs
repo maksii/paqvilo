@@ -12,7 +12,6 @@ import { customMessageRows, processActionRows } from './custom-process-actions.m
 import { SDK_MESSAGES, pluginUnsupported } from './exported-plugins.mjs';
 import {
   CUSTOMIZED_PLATFORM_MESSAGES,
-  PLATFORM_MESSAGES_UNRECORDED,
   PLATFORM_SDK_MESSAGES,
   PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
   REQUEST_NAMES,
@@ -27,10 +26,9 @@ import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-c
 const NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // same as dataverse-api.mjs DATAVERSE_NAMESPACE
 const SIXTEEN_MB = 16 * 1024 * 1024;
 // The platform SDK messages with their native sdkmessage ids and flags (dataverse-sdk-message-catalogue.mjs), and the
-// platform messages the native corpus names without recording their ids. Messages a Microsoft solution installs are
+// private platform messages the native corpus names without recording their ids. Messages a Microsoft solution installs are
 // environment content, not platform constants.
 const PLATFORM_MESSAGES = PLATFORM_SDK_MESSAGES;
-const UNRECORDED_MESSAGES = [...PLATFORM_MESSAGES_UNRECORDED, ...PRIVATE_PLATFORM_MESSAGES_UNRECORDED];
 const PRIVATE_UNRECORDED = new Set(PRIVATE_PLATFORM_MESSAGES_UNRECORDED);
 // Native per-table filters of a custom table (proven for a user-owned and an organization-owned one) follow its
 // capabilities. Every table: data, state, retention and archive messages (IsValidStateTransition takes no custom step on
@@ -110,8 +108,7 @@ const STANDARD_TABLE_FILTERS = {
     'ValidateArchiveConfig',
     'ValidateRetentionConfig',
   ].map((message) => [message, true, ACCOUNT_SERVER_FILTERS.has(message) ? 0 : 2]),
-  // Native filter catalogue round 2 (native-filters-2). The messages of task, systemuser and team whose sdkmessageid it does
-  // not record take local ids (UNRECORDED_MESSAGES); contact's three adx_ filters are Power Pages solution content.
+  // Native filter catalogue round 2 (native-filters-2); contact's three adx_ filters are Power Pages solution content.
   contact: [
     ['Assign', true, 0],
     ['Create', true, 2],
@@ -363,14 +360,14 @@ function assemblyFacts(assembly) {
   };
 }
 
-// The message rows: the platform messages (catalogue flags), the platform messages without recorded ids, every registered
+// The message rows: the platform messages (catalogue flags), the private ones without recorded ids, every registered
 // name and every custom API (private ones flagged). A name outside the catalogue takes server-only availability and the
 // default flags.
 function messageRows(store, org, names, availability) {
   const apis = customMessageRows(store);
   const privateApis = new Set(apis.filter((api) => api.isprivate === true).map((api) => api.uniquename));
   const apiNames = new Set(store.tableRows('customapi').map((api) => api.uniquename));
-  const platformNames = new Set([...Object.keys(PLATFORM_MESSAGES), ...UNRECORDED_MESSAGES]);
+  const platformNames = new Set([...Object.keys(PLATFORM_MESSAGES), ...PRIVATE_UNRECORDED]);
   const all = new Set([...platformNames, ...names, ...apis.map((api) => api.uniquename).filter(Boolean)]);
   return [...all].map((name) => {
     const platform = platformMessage(name);
@@ -844,13 +841,10 @@ function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
 // A saved state keeps no message row under a replaced id: its steps move to the message that replaces it.
 function replaceMessages(store) {
   const messages = store.state.tables.sdkmessage ?? [];
-  let found = false;
   for (let i = messages.length - 1; i >= 0; i--)
-    if (REPLACED_MESSAGES.has(String(messages[i].sdkmessageid).toLowerCase())) {
+    if (REPLACED_MESSAGES.has(String(messages[i].sdkmessageid).toLowerCase()))
       store.removeRow('sdkmessage', messages, i);
-      found = true;
-    }
-  if (!found) return;
+  // Also without such a row: a step can come from a data pack.
   const steps = store.state.tables.sdkmessageprocessingstep ?? [];
   for (const [index, step] of steps.entries()) {
     const name = REPLACED_MESSAGES.get(String(idOfValue(step.sdkmessageid)).toLowerCase());

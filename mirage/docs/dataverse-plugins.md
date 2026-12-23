@@ -198,10 +198,9 @@ whether a step executes.
 
 **Message catalogue.** Standard SDK messages keep their native `sdkmessageid`, availability, private, auto-transaction
 and workflow flags and `none` filter: the request messages of the official SDK assemblies plus the data, bulk, retention
-and archive messages. AddMembers, RemoveMembers, AddPrivileges, RemovePrivilege, ReplacePrivileges, AssignUserRoles,
-RemoveUserRoles, Route, Handle, AddToQueue, Book, Reschedule and DeleteOpenInstances have their recorded id and
-`categoryname` too. Platform messages whose native id is not recorded (Send, SetParent, the Replicate messages, ...) get a
-local id. Web API actions whose message has another name (AddMembersTeam is AddMembers, SetParentTeam and
+and archive messages, and the queue, e-mail, recurrence, sharing and Replicate messages. Their ids, flags and
+`categoryname` were read online on 2026-12-23, in two runs. Only the private messages InviteUser, PromoteToAdmin and
+SetDevErrors, whose id is not recorded, get a local id. Web API actions whose message has another name (AddMembersTeam is AddMembers, SetParentTeam and
 SetParentSystemUser are SetParent, AddPrivilegesRole is AddPrivileges, RemovePrivilegeRole is RemovePrivilege,
 ReplacePrivilegesRole is ReplacePrivileges, ...) seed no message: a step registers on the message, and a step that names
 the action is reported as unsupported with the name to use. A saved state moves its steps from a local id to the recorded

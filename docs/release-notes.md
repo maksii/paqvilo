@@ -871,6 +871,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - While one plug-in step is debugged, other steps of the same assembly no longer end its host after two minutes.
 - A Web API call of a custom API that sends an `EntityCollection` parameter without rows now answers 400 `0x80040216`, as
   recorded online. Leave the parameter out instead.
+- 58 more platform messages, such as Send, SetParent, PickFromQueue and the Replicate messages, have the `sdkmessageid` and
+  flags of Dataverse, and every platform message has its `categoryname`. An exported step that names such a message by its
+  id only is now recognized. Saved steps move to the new ids at the next start.
 - A plug-in now gets the file `<assembly name>.dll` of its package in any version, as recorded online. A file that is older
   than the reference was refused before. A dependency that is not found fails with the text of the Dataverse sandbox
   ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).

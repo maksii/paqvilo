@@ -7,7 +7,12 @@ import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { EXTENSION as REGISTRATION } from '../lib/dataverse-plugin-registration.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
-import { pluginCatalogue, pluginUnsupported } from '../lib/exported-plugins.mjs';
+import {
+  importSolutionPlugins,
+  parsePluginDocument,
+  pluginCatalogue,
+  pluginUnsupported,
+} from '../lib/exported-plugins.mjs';
 
 const ROLE = '60000000-0000-4000-8000-0000000000a1';
 const TYPE = '50000000-0000-4000-8000-0000000000a1';
@@ -57,6 +62,51 @@ test('the messages have their recorded ids and columns', async (t) => {
   );
 });
 
+// @test-kind observation: sdkmessage rows read from a hosted Dataverse environment, recorded 2026-12-23, two runs
+test('the queue, e-mail, sharing and Replicate messages have their recorded ids and columns', async (t) => {
+  const { request, json } = await fixture(t);
+  const select = 'name,sdkmessageid,categoryname,isprivate,availability,autotransact,workflowsdkstepenabled';
+  const { value } = await json(await request('GET', `/sdkmessages?$select=${select}`), 200);
+  // Name, id, category, private, availability, auto-transaction, step in a workflow.
+  const recorded = [
+    ['Send', `18bebb1b${suffix}`, 'None', false, 2, true, false],
+    ['SendFromTemplate', '345bfa4a-2e0e-4d23-bb92-075beefb954f', 'SendFromTemplate', false, 0, true, false],
+    ['SetParent', `1abebb1b${suffix}`, 'None', false, 0, true, false],
+    ['SetBusiness', `19bebb1b${suffix}`, 'None', false, 0, false, false],
+    ['ReplicateCreate', '9f593457-5dad-42ea-bcb4-11c1504e665a', 'Create', false, 2, true, false],
+    ['PickFromQueue', '7459db03-bcf8-4faf-ba2a-b9f088c4bac4', 'None', false, 2, true, false],
+    ['CreateException', '81a1eff7-3bc4-4e09-b630-63b130c853b0', 'RecurringInstance', false, 2, true, false],
+    ['AddUserToRecordTeam', 'b7cf3b38-f366-4b5f-ab3f-2810f9d987ec', 'None', false, 0, true, true],
+    ['RemoveUserFromRecordTeam', 'cdb816ac-8b9f-406f-98d9-07c5740146c0', 'None', false, 0, true, true],
+    ['AddToQueue', RECORDED.AddToQueue[0], 'AddToQueue', false, 2, true, true],
+    ['Create', `9ebdbb1b${suffix}`, 'Create', false, 2, true, false],
+    ['Assign', `8cbdbb1b${suffix}`, 'Owned', false, 0, true, false],
+    ['WhoAmI', `26bebb1b${suffix}`, 'None', false, 2, false, false],
+  ];
+  for (const expected of recorded)
+    assert.deepEqual(
+      value
+        .filter((row) => row.name === expected[0])
+        .map((row) => [
+          ...[row.name, row.sdkmessageid, row.categoryname, row.isprivate],
+          ...[row.availability, row.autotransact, row.workflowsdkstepenabled],
+        ]),
+      [expected],
+    );
+});
+
+// @test-kind contract: a step file names its message by id; the platform's ids are the same in every organization
+test('an exported step on the recorded id of Send runs on Send', () => {
+  const xml = `<SdkMessageProcessingStep SdkMessageProcessingStepId="{30000000-0000-4000-8000-000000000001}"><Name>Invented step</Name><SdkMessageId>{18bebb1b${suffix}}</SdkMessageId><PluginTypeName>Invented.Recorder</PluginTypeName><PrimaryEntity>email</PrimaryEntity><Stage>20</Stage><Mode>0</Mode></SdkMessageProcessingStep>`;
+  const { steps } = importSolutionPlugins([
+    { documents: [{ file: '/invented/step.xml', facts: { plugins: parsePluginDocument(xml) } }] },
+  ]);
+  assert.deepEqual(
+    steps.map((item) => [item.message, item.messageEvidence]),
+    [['Send', 'platform-sdk-message']],
+  );
+});
+
 const step = (message, more = {}) => ({
   id: '30000000-0000-4000-8000-000000000001',
   name: 'Invented step',
@@ -99,16 +149,21 @@ test('a saved step on a local message id moves to the recorded message', async (
   const steps = [
     ['AddMembers', 'AddMembers'],
     ['AddPrivilegesRole', 'AddPrivileges'],
-  ].map(([saved, name], index) => ({
+    ['Send', 'Send'],
+    ['SetParent', 'SetParent', false],
+  ].map(([saved, name, hasMessage = true], index) => ({
     id: `30000000-0000-4000-8000-00000000000${index + 1}`,
     old: uuidV5(namespace, `sdkmessage:${saved}`),
     saved,
     name,
+    hasMessage,
   }));
+  const ids = { Send: `18bebb1b${suffix}`, SetParent: `1abebb1b${suffix}` };
   const { tables } = f.store.state;
   await f.store.transact(() => {
-    for (const { id, old, saved } of steps) {
-      f.store.insertRow('sdkmessage', tables.sdkmessage, { sdkmessageid: old, name: saved });
+    for (const { id, old, saved, hasMessage } of steps) {
+      // A step of a data pack can name the local id without the message row.
+      if (hasMessage) f.store.insertRow('sdkmessage', tables.sdkmessage, { sdkmessageid: old, name: saved });
       f.store.insertRow('sdkmessageprocessingstep', (tables.sdkmessageprocessingstep ??= []), {
         sdkmessageprocessingstepid: id,
         name: saved,
@@ -119,7 +174,7 @@ test('a saved step on a local message id moves to the recorded message', async (
   await REGISTRATION.reset(f.api);
   for (const { id, old, name } of steps) {
     const saved = tables.sdkmessageprocessingstep.find((row) => row.sdkmessageprocessingstepid === id);
-    assert.equal(saved.sdkmessageid, RECORDED[name][0]);
+    assert.equal(saved.sdkmessageid, ids[name] ?? RECORDED[name][0]);
     assert.equal(tables.sdkmessage.filter((row) => row.name === name).length, 1);
     assert.equal(
       tables.sdkmessage.some((row) => row.sdkmessageid === old),

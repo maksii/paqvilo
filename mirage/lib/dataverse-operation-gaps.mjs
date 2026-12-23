@@ -1,11 +1,7 @@
 // A Web API call that names a platform message without a handler answers 404, as recorded for the messages a hosted Web API
 // was asked for. A mistyped name answers the same, so the diagnostics list names the message as not simulated.
 import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
-import {
-  PLATFORM_MESSAGES_UNRECORDED,
-  PLATFORM_SDK_MESSAGES,
-  PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
-} from './dataverse-sdk-message-catalogue.mjs';
+import { PLATFORM_SDK_MESSAGES, PRIVATE_PLATFORM_MESSAGES_UNRECORDED } from './dataverse-sdk-message-catalogue.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { SOAP_MESSAGES } from './dataverse-soap.mjs';
 
@@ -13,7 +9,6 @@ const OVER_SOAP = new Set(SOAP_MESSAGES);
 const PLATFORM_NAMES = new Set([
   ...PLATFORM_OPERATIONS.map(([, { Name }]) => Name),
   ...Object.keys(PLATFORM_SDK_MESSAGES),
-  ...PLATFORM_MESSAGES_UNRECORDED,
   ...PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
   ...SOAP_MESSAGES,
 ]);
