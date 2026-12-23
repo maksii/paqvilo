@@ -24,6 +24,7 @@ const snippet = (file, name, language, value) => ({
 });
 const header = (source) => ({ 'web-templates/Header.webtemplate.source.html': `<header>${source}</header>` });
 const headerOf = (html) => /<header[^>]*>(.*?)<\/header>/s.exec(html)[1];
+const textOf = (html) => html.split(/<[^>]+>/).join('');
 
 test('the page, the page resources, the source index and Lense name the same snippet record', async (t) => {
   const script = (text) => `<b>${text}</b><script>window.shown = '${text}';</script>`;
@@ -89,7 +90,7 @@ test('snippet names that differ only in letter case show the text of the page la
     ['fr-FR', 'French', 'terms-fr'],
     ['de-DE', 'English', 'terms-en'],
   ]) {
-    const shown = headerOf(await (await browser.request(`/${code}/`)).text()).replace(/<[^>]+>/g, '');
+    const shown = textOf(headerOf(await (await browser.request(`/${code}/`)).text()));
     assert.equal(shown, [text, text, text].join('|'), code);
     const report = await (await browser.request(`/_sim/api/page-resources?path=/${code}/`)).json();
     const rows = report.snippets.filter((row) => /^terms$/i.test(row.name));
@@ -168,7 +169,7 @@ test('a shortcut without a title shows its target title in the page language', a
     ['fr-FR', 'Aides'],
     ['de-DE', 'Guides'],
   ]) {
-    const shown = headerOf(await (await browser.request(`/${code}/`)).text()).replace(/<[^>]+>/g, '');
+    const shown = textOf(headerOf(await (await browser.request(`/${code}/`)).text()));
     assert.equal(shown, `${title}=${title};My guides=My guides;external=external;`, code);
   }
 });

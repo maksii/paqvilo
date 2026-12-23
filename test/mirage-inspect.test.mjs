@@ -85,7 +85,7 @@ test('inspect parses a Solution file once, or not at all when a start has stored
       .filter((entry) => entry.isFile())
       .map((entry) => path.join(entry.parentPath, entry.name))
       .sort()
-      .map((file) => [file, fs.statSync(file).mtimeMs, fs.readFileSync(file, 'utf8')]);
+      .map((file) => [file, fs.readFileSync(file, 'utf8'), fs.statSync(file).mtimeMs]);
   const inspect = async () => {
     const before = files();
     // The files count as settled: one written less than two seconds ago is always read again.

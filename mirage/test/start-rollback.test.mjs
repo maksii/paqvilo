@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { json } from 'node:stream/consumers';
 import { createSimulator } from '../api.mjs';
 import { parseSetting } from '../lib/config-keys.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
@@ -301,13 +302,7 @@ test('pack data written by a start that is aborted is as it was', async (t) => {
   let written;
   // The administration answers once the listeners run: a write that reaches it before the start ends is part of it.
   const { port } = await listening(t, async (request, response) => {
-    const { searchParams } = new URL(request.url, 'http://127.0.0.1');
-    const created = await fetch(searchParams.get('admin') + '/_sim/api/records/x_part', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-sim-csrf': searchParams.get('csrf') },
-      body: JSON.stringify({ x_name: 'Written during the start' }),
-    });
-    written = { status: created.status, text: await created.text(), data: await fs.readFile(data, 'utf8') };
+    written = { ...(await json(request)), data: await fs.readFile(data, 'utf8') };
     response.end();
     controller.abort(REASON);
   });
@@ -315,7 +310,10 @@ test('pack data written by a start that is aborted is as it was', async (t) => {
     path.join(folder, 'writer.mjs'),
     `setInterval(() => {}, 1000);
      const { MIRAGE_ORIGIN: admin, MIRAGE_CSRF: csrf } = process.env;
-     await fetch(process.argv[2] + '?' + new URLSearchParams({ admin, csrf }));`,
+     const post = (url, body, headers) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+     const created = await post(admin + '/_sim/api/records/x_part', { x_name: 'Written during the start' },
+       { 'content-type': 'application/json', 'x-sim-csrf': csrf });
+     await post(process.argv[2], { status: created.status, text: await created.text() });`,
   );
   const writer = {
     name: 'writer',

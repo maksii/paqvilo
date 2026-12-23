@@ -27,6 +27,7 @@ import {
 } from '../lib/plugin-clr.mjs';
 import { CLR_SKIP, clrSdk, compileClr, hostCommand, toolchainPaths } from './fixtures/clr-sdk.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
+import { rewriteWithSameTimes } from './support/file-times.mjs';
 
 const user = '10000000-0000-0000-0000-000000000001',
   rowId = '20000000-0000-0000-0000-000000000001';
@@ -461,9 +462,7 @@ test(
       assert.ok(read % 2 === 0 && read <= opened * 2, 'one read for the bytes, one for the end');
 
     for (const file of [many.files[0].sourcePath, many.files[0].path]) {
-      const [original, { atime, mtime }] = [await fs.readFile(file), await fs.stat(file)];
-      await fs.writeFile(file, Buffer.alloc(original.length, 99));
-      await fs.utimes(file, atime, mtime);
+      const original = await rewriteWithSameTimes(file, (bytes) => bytes.fill(99));
       assert.throws(() => invoke(many), { code: 'LocalPluginSourceChanged' });
       await fs.writeFile(file, original);
       invoke(many);

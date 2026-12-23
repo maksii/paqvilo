@@ -188,9 +188,9 @@ test('a table that came into the state outside a saved write is written whole by
   const again = await open();
   assert.deepEqual(plain(again.state.tables.queue), plain(store.state.tables.queue));
   // The reopened file names its tables: the next commit on this one writes its row operations only.
-  const before = (await fs.stat(file)).size;
+  const before = await fs.readFile(file, 'utf8');
   await again.transact(() => void (again.state.tables.queue[0].name = 'changed'), { tracked: true });
-  const added = (await fs.readFile(file, 'utf8')).slice(before);
+  const added = (await fs.readFile(file, 'utf8')).slice(before.length);
   assert.match(added, /"op":"set","table":"queue"/);
   assert.doesNotMatch(added, /table-value/);
 });

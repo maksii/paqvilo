@@ -9,6 +9,7 @@ import path from 'node:path';
 import { clrHostPoolStatus, closeClrHostPool, executeClrPlugin } from '../lib/plugin-clr.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, compileClr, toolchainPaths } from './fixtures/clr-sdk.mjs';
+import { rewriteWithSameTimes } from './support/file-times.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const HOST_SOURCE = new URL('../lib/plugin-clr-host.cs', import.meta.url);
@@ -87,13 +88,7 @@ test('a file written while its times cannot tell it apart is read on every call'
 test('a rewrite that keeps the size and the modification time is refused', { skip: CLR_SKIP }, async (t) => {
   const { runtime, source, call, snapshot } = await fixture(t);
   const rewrite = async (file) => {
-    const before = await fs.stat(file);
-    const bytes = await fs.readFile(file);
-    const changed = Buffer.from(bytes);
-    changed[0] ^= 1;
-    await fs.writeFile(file, changed);
-    await fs.utimes(file, before.atime, before.mtime);
-    assert.equal((await fs.stat(file)).size, before.size);
+    const bytes = await rewriteWithSameTimes(file, (changed) => (changed[0] ^= 1));
     return () => fs.writeFile(file, bytes);
   };
   for (const target of [() => runtime.assembly, () => source, snapshot]) {

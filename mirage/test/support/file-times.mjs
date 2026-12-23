@@ -62,3 +62,19 @@ export function freezeFileTimes(t, timeMs = Date.now()) {
 
 /** freezeFileTimes at a time older than the racy window. */
 export const freezeSettledFileTimes = (t) => freezeFileTimes(t, Date.now() - SETTLED_OFFSET_MS);
+
+/** Rewrites `file` in place with as many bytes, which `change` edits, and keeps its times. Answers the bytes it had. */
+export async function rewriteWithSameTimes(file, change) {
+  const handle = await fs.promises.open(file, 'r+');
+  try {
+    const { atime, mtime } = await handle.stat();
+    const original = await handle.readFile();
+    const changed = Buffer.from(original);
+    change(changed);
+    await handle.write(changed, 0, changed.length, 0);
+    await handle.utimes(atime, mtime);
+    return original;
+  } finally {
+    await handle.close();
+  }
+}

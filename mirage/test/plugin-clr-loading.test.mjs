@@ -835,9 +835,12 @@ test(
       cacheRoot: path.join(project, '.paqvilo', 'described'),
       defaultMode: 'clr',
     });
+    await fs.writeFile(path.join(fixture.dir, 'runtimes.json'), JSON.stringify({ [pluginId(3)]: described }));
     await fs.writeFile(
       pack,
-      `export default {id:"ctso-linked",name:"Linked",description:"Invented",matches:()=>true,presets:()=>({}),pluginRuntimes:${JSON.stringify({ [pluginId(3)]: described })}};`,
+      `import fs from 'node:fs';
+const pluginRuntimes = JSON.parse(fs.readFileSync(new URL('./runtimes.json', import.meta.url), 'utf8'));
+export default { id: 'ctso-linked', name: 'Linked', description: 'Invented', matches: () => true, presets: () => ({}), pluginRuntimes };`,
     );
     assert.deepEqual(
       await createThroughProject(t, fixture, initial, project, { dataPacks: [{ id: 'ctso-linked', module: pack }] }),

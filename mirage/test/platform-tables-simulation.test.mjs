@@ -41,16 +41,19 @@ const invitation = {
 };
 // The business tables of the site with their pack DATA owner. None of the runtime's tables is declared or mapped.
 const BUSINESS = { contact: 'contactid', customeraddress: 'customeraddressid', adx_invitation: 'adx_invitationid' };
-const packText = (deep) =>
-  `export default ${JSON.stringify({ id: 'contoso', name: 'Contoso', description: 'Invented pack' }).slice(0, -1)},matches:()=>true,presets:()=>({}),dataFiles:[${JSON.stringify(
-    {
-      file: 'records.json',
-      tables: Object.fromEntries(
-        Object.entries(BUSINESS).map(([table, idColumn]) => [table, { path: [table], idColumn }]),
-      ),
-      ...(deep ? { newTablesPath: ['created'], schemaPath: ['schema'] } : {}),
-    },
-  )}]};`;
+const packText = (deep) => `const tables = {
+  ${Object.entries(BUSINESS)
+    .map(([table, idColumn]) => `${table}: { path: ['${table}'], idColumn: '${idColumn}' },`)
+    .join('\n  ')}
+};
+export default {
+  id: 'contoso',
+  name: 'Contoso',
+  description: 'Invented pack',
+  matches: () => true,
+  presets: () => ({}),
+  dataFiles: [{ file: 'records.json', tables${deep ? ", newTablesPath: ['created'], schemaPath: ['schema']" : ''} }],
+};`;
 
 /** A site with a multistep form, a local identity provider and one open invitation. */
 async function site(t, level, options = {}) {

@@ -41,7 +41,7 @@ async function client(appId) {
     method,
     path,
     body,
-    status = method === 'POST' && !/^\/[A-Z]|\/Microsoft/.test(path) ? 201 : 200,
+    status = method === 'POST' && !/^\/(?:[A-Z]|.*\/Microsoft)/.test(path) ? 201 : 200,
   ) => {
     const response = await loopbackFetch(`${server.origin}/api/data/v9.2${path}`, {
       method,

@@ -10,15 +10,25 @@ const RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000];
 // Afterwards only the held files are looked at, not the sources.
 const HELD_CHECK_MS = 30_000;
 const FILES_AT_ONCE = 32;
+// A named pipe is opened without waiting for the program that writes it. Windows has no such flag.
+const READ_AT_ONCE = fsSync.constants.O_RDONLY | (fsSync.constants.O_NONBLOCK ?? 0);
 
-// A missing file was removed, which is a change like any other.
-const holdFrom = (file, error) => (HELD.has(error.code) ? { file, code: error.code } : null);
+// A missing file was removed, which is a change like any other. Windows refuses to open a folder with the code of a held file.
+function holdFrom(file, error) {
+  if (!HELD.has(error.code)) return null;
+  try {
+    if (!fsSync.statSync(file).isFile()) return null;
+  } catch {
+    /* its folder refuses to be read */
+  }
+  return { file, code: error.code };
+}
 
 async function holdOf(file) {
   let handle;
   try {
-    if (!(await fs.stat(file)).isFile()) return null;
-    handle = await fs.open(file, 'r');
+    handle = await fs.open(file, READ_AT_ONCE);
+    if (!(await handle.stat()).isFile()) return null;
     // A lock on a part of the file lets it be opened, but not read.
     await handle.read(Buffer.alloc(1), 0, 1, 0);
     return null;
@@ -40,8 +50,8 @@ export async function heldFiles(files) {
 function holdOfSync(file) {
   let descriptor;
   try {
-    if (!fsSync.statSync(file).isFile()) return null;
-    descriptor = fsSync.openSync(file, 'r');
+    descriptor = fsSync.openSync(file, READ_AT_ONCE);
+    if (!fsSync.fstatSync(descriptor).isFile()) return null;
     fsSync.readSync(descriptor, Buffer.alloc(1), 0, 1, 0);
     return null;
   } catch (error) {

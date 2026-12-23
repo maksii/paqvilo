@@ -2,7 +2,6 @@
 // unmodified SDK clients, over the state that flows and web hooks use. This module owns the keys, the listeners' lifecycle and
 // the connection strings. Keys leave it only through connectionStrings(), environment() and secrets().
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createBlobStore } from './azure-blob-store.mjs';
@@ -27,24 +26,35 @@ const STORAGE_CONNECTIONS = new Set(['azure-blob', 'azure-queues', 'azure-tables
 
 const validKeys = (keys) =>
   ['storage', 'serviceBus'].every((name) => /^[A-Za-z0-9+/]{40,}={0,2}$/.test(keys?.[name] ?? ''));
+/** The text of the key file, or null when there is none. One that cannot be read counts as damaged. */
+const keyFileText = (file) =>
+  fs.readFile(file, 'utf8').catch((error) => (['ENOENT', 'ENOTDIR'].includes(error.code) ? null : ''));
+function parsedKeys(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 /** The generated keys of a state directory, created once; without one they last as long as the runtime. */
 async function generatedKeys(stateDirectory) {
   const fresh = { storage: randomBytes(64).toString('base64'), serviceBus: randomBytes(32).toString('base64') };
   if (!stateDirectory) return fresh;
   const file = path.join(stateDirectory, 'azure-endpoints', 'keys.json');
-  // Only a missing file is written.
-  if (!existsSync(file)) await keepOriginal(file);
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  try {
-    await fs.writeFile(file, JSON.stringify(fresh), { flag: 'wx', mode: 0o600 });
-    return fresh;
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
+  let text = await keyFileText(file);
+  if (text === null) {
+    await keepOriginal(file);
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    try {
+      await fs.writeFile(file, JSON.stringify(fresh), { flag: 'wx', mode: 0o600 });
+      return fresh;
+    } catch (error) {
+      // Another runtime wrote it in the meantime.
+      if (error.code !== 'EEXIST') throw error;
+      text = await keyFileText(file);
+    }
   }
-  const kept = await fs
-    .readFile(file, 'utf8')
-    .then(JSON.parse)
-    .catch(() => null);
+  const kept = parsedKeys(text);
   if (!validKeys(kept))
     throw new ProviderError(
       'Unavailable',

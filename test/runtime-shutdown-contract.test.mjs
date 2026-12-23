@@ -75,6 +75,31 @@ for (const signal of ['SIGHUP', ...(process.platform === 'win32' ? ['SIGBREAK'] 
     await assert.rejects(fs.stat(discovery), { code: 'ENOENT' });
   });
 
+// @test-kind security: the discovery record holds the runtime's token, so nobody else may read it, also while it stops
+test(
+  'the discovery record of a stopping runtime stays private to its owner',
+  { skip: process.platform === 'win32' && 'Windows keeps the access of a file in its folder, not in a mode' },
+  async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-shutdown-private-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const discovery = path.join(directory, 'owned.json');
+    await fs.writeFile(discovery, JSON.stringify({ token: 'invented' }), { mode: 0o600 });
+    const owner = new EventEmitter();
+    const { promise: exited, resolve } = Promise.withResolvers();
+    let seen;
+    const close = async () => {
+      seen = {
+        record: JSON.parse(await fs.readFile(discovery, 'utf8')),
+        mode: (await fs.stat(discovery)).mode & 0o777,
+      };
+    };
+    registerRuntimeShutdown({ owner, discovery, close, exit: resolve });
+    owner.emit('SIGTERM', 'SIGTERM');
+    await exited;
+    assert.deepEqual(seen, { record: { token: 'invented', stopping: true }, mode: 0o600 });
+  },
+);
+
 const interruptedWhileExiting = `
 import { registerRuntimeShutdown } from ${JSON.stringify(new URL('../mirage/lib/runtime-shutdown.mjs', import.meta.url).href)};
 registerRuntimeShutdown({ close: async () => {}, discovery: process.argv[1], input: null });

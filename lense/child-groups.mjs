@@ -40,9 +40,11 @@ const WATCHDOG = fileURLToPath(new URL('./child-groups-watchdog.mjs', import.met
 /** The environment variable that hands the trees of an owner that is gone to the watchdog. */
 export const LEFT_GROUPS_ENV = 'PAQVILO_LEFT_GROUPS';
 // A shell waits, because it needs far less memory than Node. Each line it reads replaces the trees to end; an empty one
-// means none. Its input ends with the owner, however that ends.
+// means none. Its input ends with the owner, however that ends. The two paths it starts then are in its environment.
+const WATCHDOG_NODE_ENV = 'PAQVILO_WATCHDOG_NODE';
+const WATCHDOG_FILE_ENV = 'PAQVILO_WATCHDOG_FILE';
 const WAIT_FOR_OWNER = `trap '' HUP INT TERM; while IFS= read -r line; do ${LEFT_GROUPS_ENV}=$line; done; \
-[ -z "$${LEFT_GROUPS_ENV}" ] || { export ${LEFT_GROUPS_ENV}; exec "$@"; }`;
+[ -z "$${LEFT_GROUPS_ENV}" ] || { export ${LEFT_GROUPS_ENV}; exec "$${WATCHDOG_NODE_ENV}" "$${WATCHDOG_FILE_ENV}"; }`;
 
 /**
  * Starts a watchdog that ends the groups of the last `watch({ file, groups })` once this process is gone. It leads its own
@@ -50,10 +52,14 @@ const WAIT_FOR_OWNER = `trap '' HUP INT TERM; while IFS= read -r line; do ${LEFT
  * folder of this process and does not keep it running; `release()` ends it. Where it cannot start, the records remain.
  */
 function groupWatchdog() {
-  const shell = spawn('/bin/sh', ['-c', WAIT_FOR_OWNER, 'paqvilo-watchdog', process.execPath, WATCHDOG], {
+  const shell = spawn('/bin/sh', ['-c', WAIT_FOR_OWNER, 'paqvilo-watchdog'], {
     cwd: '/',
     detached: true,
-    env: process.env.PATH === undefined ? {} : { PATH: process.env.PATH },
+    env: {
+      ...(process.env.PATH !== undefined && { PATH: process.env.PATH }),
+      [WATCHDOG_NODE_ENV]: process.execPath,
+      [WATCHDOG_FILE_ENV]: WATCHDOG,
+    },
     stdio: ['pipe', 'ignore', 'ignore'],
   });
   shell.on('error', () => {});

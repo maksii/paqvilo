@@ -197,23 +197,23 @@ const MISSING = new Set(['ENOENT', 'ENOTDIR']);
 
 /**
  * The text of a configuration file, or null when it does not exist. A project may supply a bounded reader (`readText`),
- * whose size and identity refusals pass unchanged. A folder is told by its kind: Windows refuses to open one with the
- * code of a missing permission.
+ * whose size and identity refusals pass unchanged. A folder is told by its kind, after the read failed: Windows refuses
+ * to open one with the code of a missing permission.
  */
 function readConfigurationText(file, readText, cwd) {
   const refused = (code) => configurationError(`${shownFile(file, cwd)} ${fileProblem(code)}.`);
   try {
-    if (fs.statSync(file).isDirectory()) throw Object.assign(new Error('a folder'), { code: 'EISDIR' });
+    return readText?.(file) ?? fs.readFileSync(file, 'utf8');
   } catch (error) {
-    if (MISSING.has(error.code)) return null;
-    throw refused(error.code);
-  }
-  const text = readText?.(file);
-  if (text != null) return text;
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch (error) {
-    throw refused(error.code);
+    let folder;
+    try {
+      folder = fs.statSync(file).isDirectory();
+    } catch (error_) {
+      if (MISSING.has(error_.code)) return null;
+      throw refused(error_.code);
+    }
+    if (folder) throw refused('EISDIR');
+    throw readText ? error : refused(error.code);
   }
 }
 

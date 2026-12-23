@@ -54,7 +54,7 @@ test('a standalone runtime starts a companion passed in the documented shape', a
     companionServices: [worker],
   });
   assert.equal(preset.companionServices, 'ready');
-  const port = await fs.readFile(path.join(root, 'port.txt'), 'utf8');
+  const port = Number(await fs.readFile(path.join(root, 'port.txt'), 'utf8'));
   assert.equal((await fetch(`http://127.0.0.1:${port}/ready`)).status, 200);
 });
 
@@ -112,9 +112,10 @@ test('${dataverseOrigin} gives a service the address of the Dataverse API, in ev
     });
     ownedFixture(t).add(() => sim.close());
     const address = await fs.readFile(path.join(root, 'api.txt'), 'utf8');
-    assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/api\/data\/v9\.2\/$/, kind);
+    const port = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/api\/data\/v9\.2\/$/.exec(address)?.[1]);
+    assert.ok(port, `${kind}: ${address}`);
     // The API answers there: a request without a token is refused by it.
-    assert.equal((await fetch(address + 'WhoAmI')).status, 401, kind);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/data/v9.2/WhoAmI`)).status, 401, kind);
   }
 });
 

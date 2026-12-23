@@ -368,7 +368,7 @@ test('the messages answer the SDK over SOAP in the contract of its scheduling ty
   });
   assert.equal(moved.status, 200, moved.text);
   assert.match(moved.text, /<ErrorCode><\/ErrorCode><ResourceList><\/ResourceList>/);
-  assert.doesNotMatch(moved.text, /schemas\.datacontract\.org\/2004\/07\/Microsoft\.Dynamics\.CRM/);
+  assert.doesNotMatch(moved.text, /\/2004\/07\/Microsoft\.Dynamics\.CRM/);
   const again = await instances(series);
   assert.deepEqual(shape(again), [
     [day(25, '11:00'), 0, 1, 2],

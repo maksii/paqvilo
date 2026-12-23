@@ -7,7 +7,6 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { stateOutputFilter } from '../lib/state-output.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { passFileTimes } from './support/file-times.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -37,7 +36,6 @@ async function workspace(t) {
     await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
     await fs.writeFile(path.join(root, name), content);
   }
-  passFileTimes(root);
   return root;
 }
 
@@ -178,7 +176,7 @@ for (const [name, host] of Object.entries(HOSTS))
         const before = reloads(diagnostics);
         const file = path.join(folder, logFile === true ? 'mirage/companions/worker.log' : logFile);
         await eventually(async () => await fs.readFile(path.join(root, 'port.txt'), 'utf8').catch(() => ''));
-        const port = await fs.readFile(path.join(root, 'port.txt'), 'utf8');
+        const port = Number(await fs.readFile(path.join(root, 'port.txt'), 'utf8'));
         await fetch(`http://127.0.0.1:${port}/work`);
         await eventually(async () => (await fs.readFile(file, 'utf8')).includes('worked'));
         await pause(NO_RELOAD_WINDOW_MS);

@@ -80,13 +80,16 @@ export function shutdownRequest() {
 /**
  * Marks the discovery record of a runtime that begins to stop, before a listener closes: from then on status says so and
  * a further stop waits for the runtime although it refuses requests. The file is replaced whole. A record that cannot be
- * marked only loses this hint; the shutdown goes on.
+ * marked only loses this hint; the shutdown goes on. The record holds a token, so its copy is for the owner alone too.
  */
 function markStopping(discovery) {
   const temporary = `${discovery}.${process.pid}.tmp`;
   try {
     const record = JSON.parse(fsSync.readFileSync(discovery, 'utf8'));
-    fsSync.writeFileSync(temporary, JSON.stringify({ ...record, stopping: true }, null, 2));
+    fsSync.writeFileSync(temporary, JSON.stringify({ ...record, stopping: true }, null, 2), {
+      flag: 'wx',
+      mode: 0o600,
+    });
     fsSync.renameSync(temporary, discovery);
   } catch {
     try {

@@ -1,6 +1,7 @@
 // @test-kind contract: a reload that could not read its files is asked for again without another file event, at growing intervals and then only once a held file is released.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +46,9 @@ test('only existing files that refuse to be read are held', async (t) => {
   assert.deepEqual(heldFilesSync(whole), [{ file: files[1], code: 'EBUSY' }]);
   release();
   assert.deepEqual([await heldFiles(whole), heldFilesSync(whole)], [[], []]);
+  // Windows refuses to open a folder with the code of a held file.
+  holdFile(t, dir, { code: 'EPERM' });
+  assert.deepEqual([await heldFiles([dir]), heldFilesSync([dir])], [[], []]);
   const error = heldFileError([
     { file: 'a.yml', code: 'EBUSY' },
     { file: 'b.yml', code: 'EBUSY' },
@@ -52,6 +56,17 @@ test('only existing files that refuse to be read are held', async (t) => {
   assert.equal(error.code, 'SOURCE_FILE_HELD');
   assert.match(error.message, /^a\.yml and 1 more cannot be read now \(EBUSY\).*previous sources stay in force/);
 });
+
+test(
+  'a named pipe among the files is no held file, and nobody waits for its writer',
+  { skip: process.platform === 'win32' && 'Windows has no named pipes in the file system' },
+  async (t) => {
+    const { dir } = await folder(t);
+    const pipe = path.join(dir, 'pipe.yml');
+    execFileSync('mkfifo', [pipe]);
+    assert.deepEqual([await heldFiles([pipe]), heldFilesSync([pipe])], [[], []]);
+  },
+);
 
 test('a failed reload is asked for again at growing intervals, and a success starts over', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

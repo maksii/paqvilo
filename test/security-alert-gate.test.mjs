@@ -105,4 +105,10 @@ test('the report writes of the parity tools keep the text by which their reviewe
     const text = fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
     assert.ok(text.includes(write + start), `${file}: GitHub reports a dismissed alert again when this text changes`);
   }
+  const acceptance = fs.readFileSync(new URL('../mirage/acceptance.mjs', import.meta.url), 'utf8');
+  assert.match(
+    acceptance,
+    /await fs\.writeFile\(observation\.auditFile, JSON\.stringify\(await response\.json\(\), null, 2\)\);\s+\}\s+observation\.browserNetworkFile = path\.join\(/,
+    'mirage/acceptance.mjs: GitHub reports a dismissed alert again when this text changes',
+  );
 });

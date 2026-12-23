@@ -772,11 +772,11 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
               observation.auditFile = path.join(outputDir, `${index + 1}-request-audit.json`);
               await fs.writeFile(observation.auditFile, JSON.stringify(await response.json(), null, 2));
             }
+            observation.browserNetworkFile = path.join(outputDir, `${index + 1}-browser-network.json`);
             const networkEvidence = {
               ...observer.networkEvidence(),
               ...(openedPages.length ? { openedPages: windows.networkEvidence() } : {}),
             };
-            observation.browserNetworkFile = path.join(outputDir, `${index + 1}-browser-network.json`);
             await fs.writeFile(observation.browserNetworkFile, JSON.stringify(networkEvidence, null, 2));
           } catch (error) {
             observation.auditError = safeMessage(error.message);

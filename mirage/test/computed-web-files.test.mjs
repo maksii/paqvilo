@@ -166,7 +166,10 @@ test('JSON and YAML profiles take the same content, and a later file replaces it
 });
 
 test('any other filecontent is refused, and so is a path outside the folder', async (t) => {
-  const { root, file, load } = await site(t);
+  const { root, write, load } = await site(t, {
+    text: `import fs from 'node:fs';
+export default () => ({ adx_webfile: [JSON.parse(fs.readFileSync(new URL('./patch.json', import.meta.url), 'utf8'))] });`,
+  });
   await fs.writeFile(path.join(root, 'outside.js'), 'outside');
   for (const [value, message] of [
     [{}, /must be a file path, \{ text/],
@@ -178,7 +181,7 @@ test('any other filecontent is refused, and so is a path outside the folder', as
     ['../outside.js', /not a file below the profile's folder/],
   ]) {
     const patch = { adx_webfileid: 'app', filecontent: value };
-    await fs.writeFile(file, `export default () => ({ adx_webfile: [${JSON.stringify(patch)}] });`);
+    await write('support/patch.json', JSON.stringify(patch));
     await assert.rejects(load(), message, JSON.stringify(value));
   }
 });
