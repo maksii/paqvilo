@@ -12,17 +12,21 @@ const messages = new Set([
   'associate',
   'disassociate',
 ]);
-// Native accepts steps on these messages but never executes them: the platform runs Upsert as Create/Update,
-// UpsertMultiple as CreateMultiple/UpdateMultiple and SetState as SetStateDynamicEntity (recorded native corpus).
+// Native accepts steps on these messages but does not execute them for a standard table: the platform runs Upsert as
+// Create/Update, UpsertMultiple as CreateMultiple/UpdateMultiple and SetState as SetStateDynamicEntity (recorded native corpus).
+// For elastic tables an unfiltered Upsert step did run (2026-12-23, seen once); its context was not recorded, so it does not run
+// here and the importer reports the step.
 const NEVER_EXECUTED_MESSAGES = new Set(['upsert', 'upsertmultiple', 'setstate']);
 
-// Registrations the platform accepts but never executes: unfiltered steps on Upsert and UpsertMultiple (native
+/** Whether the step is registered on Upsert or UpsertMultiple. */
+export const pluginStepOnUpsert = (step) => ['upsert', 'upsertmultiple'].includes(String(step.message).toLowerCase());
+
+// Registrations the platform accepts but does not execute for a standard table: unfiltered steps on Upsert and UpsertMultiple (native
 // recordings show no execution while those messages ran). They are admitted and silently match nothing, never a refusal
 // native would not produce. Global Merge steps run on a mergeable table (recorded native mergeAccount; Merge refuses
 // other tables before any step) and asynchronous Retrieve steps once the read commits (recorded native readAsync).
 export function pluginStepInert(step) {
-  const name = String(step.message).toLowerCase();
-  return step.unfiltered === true && ['upsert', 'upsertmultiple'].includes(name);
+  return step.unfiltered === true && pluginStepOnUpsert(step);
 }
 
 // Every other named message runs a generic pipeline at the entry points that perform it (Web API actions and functions,

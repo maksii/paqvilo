@@ -280,8 +280,8 @@ write is never caught and continued.
 
 ## Images, Custom API and snapshots
 
-- Images list exact columns, never all attributes; Upsert is not assumed to provide Update images, and asynchronous
-  steps register their own.
+- Images list exact columns, never all attributes; an Upsert of a standard table provides the images of the Create or Update
+  it runs, and asynchronous steps register their own.
 - `pqvd_EchoLabContext` is public because plug-ins cannot call private messages. Its execute privilege is the installed
   ChainNode Read privilege, it returns IDs and a typed echo, never secrets, and it is not a portal endpoint.
 - Every event is a schema-versioned DTO, never reflection over SDK objects. Context interfaces report availability

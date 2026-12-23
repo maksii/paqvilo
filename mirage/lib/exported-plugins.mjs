@@ -65,7 +65,7 @@ import { delegatedPluginParent, upsertSourceOperation } from './plugin-delegatio
 import { populatePluginSystemOutputs } from './plugin-response.mjs';
 import { notePluginFault, pluginFailure } from './plugin-fault.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
-import { pluginMessageHasPipeline, pluginStepInert } from './plugin-message-admission.mjs';
+import { pluginMessageHasPipeline, pluginStepInert, pluginStepOnUpsert } from './plugin-message-admission.mjs';
 import {
   bridgeTargetInputs,
   bulkTargetsCollection,
@@ -430,6 +430,14 @@ function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
     const message = pluginUnsupported(step, { images: true });
     if (message)
       diagnostics.push({ code: 'PLUGIN_STEP_UNSUPPORTED', stepId: step.id, sourceFile: step.sourceFile, message });
+    else if (pluginStepOnUpsert(step))
+      diagnostics.push({
+        code: 'PLUGIN_STEP_UPSERT_NOT_RUN',
+        severity: 'warning',
+        stepId: step.id,
+        sourceFile: step.sourceFile,
+        message: `A step on ${step.message} does not run here. Online it runs for elastic tables only: an upsert of a standard table runs the steps of Create or Update. Register the step on these messages.`,
+      });
   }
 }
 
