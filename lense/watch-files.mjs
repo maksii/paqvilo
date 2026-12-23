@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
-import { watchOptions } from './watch-options.mjs';
+import { isOrAbove, watchLinkedFolders } from './watch-links.mjs';
+import { polls, watchOptions } from './watch-options.mjs';
 
 // A write this long after the stream was replaced is reported again, also on a busy machine.
 const CHECK_DELAY_MS = 300;
@@ -23,8 +24,6 @@ const STATE = Symbol('watched files');
 const live = new Set();
 
 const stampOf = (stat) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-const isOrAbove = (folder, file) =>
-  file === folder || file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
 
 function statOf(file) {
   try {
@@ -97,8 +96,13 @@ function watchesChanged(except, sharedStream) {
   if (sharedStream) for (const later of live) if (later !== except) later();
 }
 
-/** The watcher underneath wherever the operating system reports no whole folder tree: chokidar. */
-export const watchPaths = (paths, options) => chokidar.watch(paths, watchOptions(paths, options));
+/** The watcher underneath: chokidar. Only macOS has one watch for a whole folder tree, which a link must not divide into
+ * one for each folder below it. chokidar does not use it with a `depth` or when it polls. */
+export function watchPaths(paths, options) {
+  if (process.platform === 'darwin' && options?.depth === undefined && !polls(options))
+    return watchLinkedFolders([paths].flat().filter(Boolean), options);
+  return chokidar.watch(paths, watchOptions(paths, options));
+}
 
 /**
  * chokidar.watch(roots, options) that also emits `all` for a change that was not reported (see above); `check()` does

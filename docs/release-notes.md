@@ -1055,6 +1055,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A start no longer counts the rows each visitor can read. The counts are made when the administration state is read, so
   a large project starts faster. `status.permissionModel.visibleCounts` of `simulator.state()` holds the counts of the
   moment you first read it: read it before you change data that you compare with.
+- On macOS, `mirage stop`, Ctrl+C and `simulator.close()` end as fast with source folders that are symbolic links as with
+  ordinary ones; a large project took half a minute. The same holds for the source watchers of Lense. You need not
+  change anything. Changes are reported with the paths you configured.
 
 #### Windows
 
