@@ -199,6 +199,12 @@ function rethrowTdsQueryError(error, tracing, state, root, timedOut) {
   throw error;
 }
 
+// The refusal of a user that is gone or disabled; null for one that may query.
+function signInRefusal(user) {
+  if (!user) return sqlError(18456, 'Sign-in failed: The user is not a member of the organization.', 14);
+  return user.isdisabled === true ? sqlError(18456, 'Sign-in failed: The user is disabled.', 14) : null;
+}
+
 export async function startDataverseTds({
   store,
   authority,
@@ -254,10 +260,8 @@ export async function startDataverseTds({
     const verdict = verifyToken(fedAuth.token);
     if (!verdict.ok) return { ok: false, error: sqlError(18456, SIGN_IN_FAILED, 14) };
     const resolved = principals.resolve(verdict.claims);
-    if (!resolved.user)
-      return { ok: false, error: sqlError(18456, 'Sign-in failed: The user is not a member of the organization.', 14) };
-    if (resolved.reason === 'disabled')
-      return { ok: false, error: sqlError(18456, 'Sign-in failed: The user is disabled.', 14) };
+    const refused = signInRefusal(resolved.user);
+    if (refused) return { ok: false, error: refused };
     return { ok: true, principal: { user: resolved.user, appId: verdict.claims.appid ?? null } };
   }
 
@@ -278,7 +282,11 @@ export async function startDataverseTds({
   }
 
   async function onQuery({ sql, params, paramTypes, principal, signal }) {
-    const { user, appId } = principal;
+    // The user as the organization holds it now: a connection outlives a move to another business unit and a disabling.
+    const user = principals.byId(principal.user.systemuserid),
+      { appId } = principal;
+    const refused = signInRefusal(user);
+    if (refused) throw refused;
     // Service protection admits the query as one request for the caller (the HTTP path admits each request).
     const admission = limits.admit(user.systemuserid);
     if (!admission.ok) throw sqlError(40501, admission.error.message, 17);

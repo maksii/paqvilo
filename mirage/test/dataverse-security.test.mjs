@@ -709,7 +709,7 @@ async function addUserIn(store, name, bu) {
   return id;
 }
 
-test("a team role at Basic admits team-owned rows to members only, never a member's own row", async () => {
+test("a team role at Basic admits the team's rows and, with member inheritance, the member's own rows", async () => {
   const store = await seeded();
   const p = createPrincipals(store, SETTINGS);
   const member = p.resolve({ oid: NOROLE_OID }).user;
@@ -721,25 +721,23 @@ test("a team role at Basic admits team-owned rows to members only, never a membe
   await store.transact(() => store.state.tables.widget.push(teamRow, ownRow));
 
   assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: teamRow }), DEPTH.Basic);
-  assert.throws(
-    () => p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }),
-    denial('AccessDenied', '0x80048306'),
-  );
+  assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }), DEPTH.Basic);
   assert.deepEqual(
     store
       .tableRows('widget')
       .filter(p.readFilter({ user: member, entity: 'widget' }))
       .map((r) => r.widgetid),
-    ['w-team'],
+    ['w-team', 'w-own'],
   );
-  // A Basic user who is not in the team sees neither the team's row nor its own row through the team.
-  assert.throws(
-    () => p.authorize({ user: outsider, entity: 'widget', operation: 'read', row: teamRow }),
-    denial('AccessDenied', '0x80048306'),
-  );
+  // A Basic user who is not in the team sees neither the team's row nor the member's.
+  for (const row of [teamRow, ownRow])
+    assert.throws(
+      () => p.authorize({ user: outsider, entity: 'widget', operation: 'read', row }),
+      denial('AccessDenied', '0x80048306'),
+    );
 });
 
-test("a team role at Local or Global admits the member's own row; Basic does not", async () => {
+test("a team role at Local or Global admits the member's own row at the depth of the grant", async () => {
   const store = await seeded();
   const p = createPrincipals(store, SETTINGS);
   const member = p.resolve({ oid: NOROLE_OID }).user;

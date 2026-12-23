@@ -3,77 +3,9 @@
 // applications and loopback only.
 import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { DataStore, emptyState } from '../lib/data.mjs';
-import { dataverseSettings } from '../lib/dataverse-settings.mjs';
-import { startDataverseApi } from '../lib/dataverse-api.mjs';
+import { accessApplication as app, startOrderAccess as start } from './support/order-access.mjs';
 
-const SECRET_VAR = 'PAQVILO_ROW_ACCESS_SECRET';
 const id = (n) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const app = (n, displayName, roles) => ({
-  appId: `22222222-2222-4222-8222-22222222222${n}`,
-  displayName,
-  secretEnvironmentVariable: SECRET_VAR,
-  roles,
-});
-const field = (dataverseType, more = {}) => ({ dataverseType, ...more });
-const orders = {
-  logicalName: 'x_order',
-  entitySet: 'x_orders',
-  idColumn: 'x_orderid',
-  nameColumn: 'x_name',
-  ownership: 'UserOwned',
-  fields: { x_name: field('nvarchar'), x_region: field('nvarchar'), ownerid: field('owner') },
-};
-
-// The API over x_order for the given applications: call(who, method, route, value, headers), and each one's user id.
-async function start(applications, tables = {}) {
-  const previous = process.env[SECRET_VAR];
-  process.env[SECRET_VAR] = 'invented-row-access-secret';
-  const state = emptyState();
-  state.mappings.x_order = structuredClone(orders);
-  Object.assign(state.tables, { x_order: [] }, structuredClone(tables));
-  const store = await new DataStore({ state }).init();
-  const api = await startDataverseApi({
-    store,
-    settings: dataverseSettings({ enabled: true, applications }),
-    log: () => {},
-  });
-  const tokens = {};
-  for (const { appId, displayName } of applications) {
-    const response = await fetch(`${api.origin}/${api.tenantId}/oauth2/v2.0/token`, {
-      method: 'POST',
-      body: new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: appId,
-        client_secret: process.env[SECRET_VAR],
-        scope: `${api.origin}/.default`,
-      }),
-    });
-    tokens[displayName] = (await response.json()).access_token;
-  }
-  const call = async (who, method, route, value, headers = {}) => {
-    const response = await fetch(`${api.origin}/api/data/v9.2/${route}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${tokens[who]}`,
-        prefer: 'return=representation',
-        ...(value === undefined ? {} : { 'content-type': 'application/json' }),
-        ...headers,
-      },
-      ...(value === undefined ? {} : { body: JSON.stringify(value) }),
-    });
-    const text = await response.text();
-    return { status: response.status, body: text ? JSON.parse(text) : null };
-  };
-  const users = await call('admin', 'GET', 'systemusers?$select=fullname,systemuserid,_businessunitid_value');
-  const people = Object.fromEntries(users.body.value.map((user) => [user.fullname, user]));
-  const close = async () => {
-    await api.close();
-    if (previous === undefined) delete process.env[SECRET_VAR];
-    else process.env[SECRET_VAR] = previous;
-  };
-  return { store, api, call, people, close };
-}
 
 // Adds one privilege to a role, as a copy of a grant the role table already holds.
 const grantPrivilege = ({ store }, roleId, privilege, more) =>

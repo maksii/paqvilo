@@ -500,7 +500,8 @@ environment id, tenant id, application-user status and user-agent presence.
 token locally); any other service type is null.
 
 `CreateOrganizationService(userId)` runs as that user: `null` is SYSTEM, `Guid.Empty` the step's `UserId`, another id
-that system user (a missing user faults `0x80040217`). That user is `UserId` and `InitiatingUserId` of the nested
+that system user (a missing user faults `0x80040217`, a disabled one `0x80040225`; the organization's own SYSTEM and
+integration users still run). That user is `UserId` and `InitiatingUserId` of the nested
 contexts and their jobs. Calls are authorized by the user's security roles like Web API calls (a missing privilege is
 `0x80040220`; SYSTEM is not checked). On a store without a Dataverse security model the descriptor's `serviceProfile`
 (and `sdkCallerProfiles` for other users) grants access instead.

@@ -276,15 +276,28 @@ create-only `importsequencenumber`, PATCH ignores that field and applies the oth
 **Depth.** A user-owned row is evaluated against its owner's business unit; a user-owned row without an owner is visible
 only at Global depth.
 
-| Depth  | Rows the caller can access                                       |
-| ------ | ---------------------------------------------------------------- |
-| Basic  | Rows the caller owns, or owned by a team the caller belongs to.  |
-| Local  | Rows in the caller's business unit.                              |
-| Deep   | Rows in the caller's business unit and its child business units. |
-| Global | All rows in the organization.                                    |
+| Depth  | Rows the caller can access                                      |
+| ------ | --------------------------------------------------------------- |
+| Basic  | Rows the caller owns, or owned by a team the caller belongs to. |
+| Local  | The rows of Basic, and rows in the caller's business unit.      |
+| Deep   | The rows of Local, and rows in the child business units.        |
+| Global | All rows in the organization.                                   |
 
-Team privileges apply as if the team were the caller: Basic covers team-owned rows, and Local, Deep and Global are
-evaluated against the team's business unit. `RetrieveUserPrivileges` reports team grants as Basic.
+A row that the caller or one of its teams owns is accessible at every depth, whatever business unit it belongs to.
+
+A role that a team holds covers the rows of the team; Local, Deep and Global are evaluated against the team's business
+unit. With `isinherited` 1 (Direct User access level and Team privileges, the default) the member holds the privilege as
+if the role were its own, so its own rows and those of its other teams are covered too. With `isinherited` 0 (Team
+privileges only) only rows of that team are. `RetrieveUserPrivileges` reports team grants as Basic.
+
+**Manager hierarchy.** Set `ishierarchicalsecuritymodelenabled` to true on the organization row to turn it on, and
+`maxdepthforhierarchicalsecuritymodel` for the number of levels (3 without a value). A manager
+(`systemuser.parentsystemuserid`) with at least Basic Read on the table reaches the rows that a direct report or one of
+its teams owns for Read, Write, Append and AppendTo, and the rows shared with either for the shared rights among those;
+reports further down give Read only. The hierarchy widens the rows of a privilege and gives none: a manager without
+Write on the table updates nothing, and a role of team privileges only does not count. The report must be in the
+manager's business unit or below it. The position hierarchy is not simulated: with `usepositionhierarchy` true neither
+model applies. Tables excluded from hierarchy security are not simulated either.
 
 **Sharing** adds to depth: a row shared with the caller or one of its teams is accessible for the rights in the share's
 mask, but the table privilege is still required. `GrantAccess` and `ModifyAccess` take
@@ -1245,7 +1258,8 @@ numbers and texts of TDS refusals are local choices, not captured answers.
 - Login takes an Entra access token (FEDAUTH); SQL and Windows logins are refused ("Sign-in failed: Request is not
   authenticated."). Each table read runs as the caller through the record handlers, so table, field and row security
   apply. A write answers error 102 with a "read-only" message, every refused construct answers error 102 naming it, and
-  an unsupported aggregate such as `CHECKSUM_AGG` answers error 195.
+  an unsupported aggregate such as `CHECKSUM_AGG` answers error 195. Each query reads the user anew: on an open
+  connection a move to another business unit takes effect, and a user who is disabled meanwhile gets error 18456.
   Service-protection rejections answer 40501.
 - Query time limit: 2 minutes when the batch has a JOIN or APPLY, a nested FROM or a `*` column, else 5 minutes; it also
   applies between `GO <count>` repeats (at most 1,000).

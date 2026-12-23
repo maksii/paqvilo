@@ -1669,6 +1669,9 @@ function buildIndex(store) {
     roleSets: new Map(),
     grantSets: new Map(),
     chains: new Map(),
+    // Manager hierarchy: the direct reports of each user, and per manager the principals it reaches.
+    reports: new Map(),
+    managed: new Map(),
     shares: new Map(),
     // Record filters are read from the store when a record-filter grant admits a row (record-filter.mjs).
     store,
@@ -1686,14 +1689,22 @@ function buildIndex(store) {
   for (const t of store.tableRows('teamroles', { readOnly: true }))
     add(idx.teamRoles, key(refId(t.teamid)), key(refId(t.roleid)));
   indexBusinessUnitChildren(store, idx, add);
-  // Org settings (hierarchySecurity) live on the organization row.
-  const org = organizationRecord(store),
-    depth = Number(org?.hierarchysecuritydepth);
-  idx.hierarchy = {
-    enabled: org?.hierarchysecurityenabled === true,
+  for (const [id, user] of idx.users) {
+    const manager = key(refId(user.parentsystemuserid));
+    if (manager) add(idx.reports, manager, id);
+  }
+  idx.hierarchy = hierarchySecurityOf(organizationRecord(store));
+  return idx;
+}
+// The hierarchical security model of the organization row. The hierarchysecurity* columns are the ones that state files written
+// before the platform's columns were read hold. The position model excludes the manager model and is not simulated.
+function hierarchySecurityOf(org) {
+  const enabled = org?.ishierarchicalsecuritymodelenabled ?? org?.hierarchysecurityenabled,
+    depth = Number(org?.maxdepthforhierarchicalsecuritymodel ?? org?.hierarchysecuritydepth);
+  return {
+    enabled: enabled === true && org.usepositionhierarchy !== true,
     depth: Number.isInteger(depth) && depth > 0 ? depth : DEFAULT_HIERARCHY_DEPTH,
   };
-  return idx;
 }
 function indexUsers(store, idx) {
   for (const u of store.tableRows('systemuser')) {
@@ -1932,26 +1943,32 @@ function holdsGrant(idx, user, { name, mask, recordFilterId, unit }) {
   );
 }
 
-// A direct grant admits a row: Basic = the user's own rows and rows owned by its teams; Local/Deep = by the user's business unit; Global = all.
+// Whether the user or one of its teams owns the row. Every depth admits such a row, whatever business unit it belongs to.
+function ownsRow(idx, uid, row) {
+  const owner = key(refId(row.ownerid));
+  return Boolean(owner) && (owner === uid || teamsOf(idx, uid).includes(owner));
+}
+
+// A direct grant admits a row: Basic = the user's own rows and rows owned by its teams; Local/Deep = those and the rows of the
+// user's business unit; Global = all.
 function directAdmits(idx, user, depth, row) {
-  if (depth >= DEPTH.Global) return true;
-  const uid = key(user.systemuserid),
-    owner = key(refId(row.ownerid));
-  if (depth < DEPTH.Local) return owner === uid || teamsOf(idx, uid).includes(owner);
+  if (depth >= DEPTH.Global || ownsRow(idx, key(user.systemuserid), row)) return true;
+  if (depth < DEPTH.Local) return false;
   return buAdmits(idx, depth, rowBusinessUnit(idx, row), key(refId(user.businessunitid)));
 }
 
-// A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by geometry, whoever owns the row
-// (inherited team privileges are evaluated as if the team were the caller, so a member's own row passes too).
+// A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by the team's business unit, whoever owns the
+// row. Member inheritance (isinherited 1) gives the member `uid` the privilege as a role of its own would: its own rows and
+// those of its teams pass at every depth. The team as the subject passes no uid and gains no member's rows.
 // A role of team privileges only reaches just the team's rows; a record filter narrows those as it narrows any other grant.
-function teamAdmits(idx, team, row, logical) {
+function teamAdmits(idx, team, row, logical, uid = null) {
   const owner = key(refId(row.ownerid));
   if (team.teamOnly && owner !== team.id) return false;
   if (team.depth === RECORD_FILTER_DEPTH)
     return recordFilterGrantAdmits(idx, null, [team.recordFilterId], logical, row);
   if (team.teamOnly) return true;
-  if (team.depth >= DEPTH.Global) return true;
-  if (team.depth < DEPTH.Local) return owner === team.id;
+  if (team.depth >= DEPTH.Global || owner === team.id || (uid && ownsRow(idx, uid, row))) return true;
+  if (team.depth < DEPTH.Local) return false;
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
 }
 
@@ -2017,43 +2034,74 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
       depth: grant.depth === RECORD_FILTER_DEPTH ? 0 : grant.depth,
       direct: false,
       recordFilter: grant.depth === RECORD_FILTER_DEPTH,
-      admits: (row) => teamAdmits(idx, grant, row, logical),
+      admits: (row) => teamAdmits(idx, grant, row, logical, uid),
     });
   }
-  const manager = hierarchy ? managerGrant(idx, user, name) : null;
+  const manager = hierarchy ? managerGrant(idx, user, name, logical) : null;
   if (manager) out.push(manager);
   return out;
 }
 
-// Manager hierarchy (org hierarchySecurity). Read, Write, Append and AppendTo; the caller needs the user-level Read
-// privilege on the table too. Requires the same-or-parent business unit rule below.
-const MANAGER_RIGHTS = ['prvAppendTo', 'prvAppend', 'prvWrite', 'prvRead'];
-
-function managerGrant(idx, user, name) {
-  const prefix = idx.hierarchy.enabled ? MANAGER_RIGHTS.find((p) => name.startsWith(p)) : undefined;
-  if (!prefix) return null;
-  const { direct, team } = grantsOf(idx, key(user.systemuserid)),
-    readSpellings = spellingsOf(idx, `prvRead${name.slice(prefix.length)}`);
-  if (!readSpellings.some((s) => direct.has(s) || team.has(s))) return null;
-  return { depth: DEPTH.Deep, direct: false, admits: (row) => managerAdmits(idx, user, prefix, row) };
+// Whether the user holds a privilege as its own, at any depth: by a role of its own, or by a team role with member inheritance.
+// Team privileges only (isinherited 0) and record filters serve the rows they name and nothing else.
+function holdsAsOwn(idx, uid, name) {
+  const { direct, team } = grantsOf(idx, uid);
+  return spellingsOf(idx, name).some(
+    (spelling) =>
+      direct.has(spelling) ||
+      (team.get(spelling) ?? []).some((grant) => !grant.teamOnly && grant.depth !== RECORD_FILTER_DEPTH),
+  );
 }
 
-// Level 1 = direct report (all four rights); levels 2..depth = nondirect reports in the chain (Read only).
-function managerAdmits(idx, user, prefix, row) {
-  const manager = key(user.systemuserid),
-    owner = key(refId(row.ownerid));
-  let level = 0;
-  for (let at = owner, n = 1; n <= idx.hierarchy.depth && at; n++) {
-    const parent = key(refId(idx.users.get(at)?.parentsystemuserid));
-    if (parent === manager) {
-      level = n;
-      break;
+// Manager hierarchy (the organization's hierarchical security model): Read, Write, Append and AppendTo. It widens the rows of a
+// privilege and gives none: the manager holds the privilege of the operation, and Read on the table, as its own.
+const MANAGER_RIGHTS = ['prvAppendTo', 'prvAppend', 'prvWrite', 'prvRead'];
+
+function managerGrant(idx, user, name, logical) {
+  const prefix = idx.hierarchy.enabled ? MANAGER_RIGHTS.find((p) => name.startsWith(p)) : undefined;
+  if (!prefix) return null;
+  const uid = key(user.systemuserid);
+  if (![name, `prvRead${name.slice(prefix.length)}`].every((held) => holdsAsOwn(idx, uid, held))) return null;
+  const idColumn = logical ? (idx.store.state.mappings[logical]?.idColumn ?? `${logical}id`) : null;
+  return { depth: DEPTH.Deep, direct: false, admits: (row) => managerAdmits(idx, user, prefix, row, idColumn) };
+}
+
+/**
+ * The principals whose rows a manager reaches, with the level of the nearest report: each report down to the configured depth
+ * and the teams it belongs to. ManagersMustBeInSameOrParentBusinessUnitAsReports (default true): a report counts only when its
+ * unit is the manager's or below it; the reports under it are still walked. A cycle of managers ends at the repeated user.
+ */
+function managedPrincipals(idx, user) {
+  const manager = key(user.systemuserid);
+  if (idx.managed.has(manager)) return idx.managed.get(manager);
+  const reached = new Map(),
+    seen = new Set([manager]),
+    unit = key(refId((idx.users.get(manager) ?? user).businessunitid));
+  let frontier = [manager];
+  for (let level = 1; level <= idx.hierarchy.depth && frontier.length; level++) {
+    frontier = frontier.flatMap((id) => idx.reports.get(id) ?? []).filter((id) => !seen.has(id));
+    for (const report of frontier) {
+      seen.add(report);
+      if (!buAdmits(idx, DEPTH.Deep, key(refId(idx.users.get(report)?.businessunitid)), unit)) continue;
+      for (const id of [report, ...teamsOf(idx, report)]) if (!reached.has(id)) reached.set(id, level);
     }
-    at = parent;
   }
-  if (!level || (prefix !== 'prvRead' && level !== 1)) return false;
-  // ManagersMustBeInSameOrParentBusinessUnitAsReports (default true): the report's unit is the manager's or below it.
-  return buAdmits(idx, DEPTH.Deep, key(refId(idx.users.get(owner)?.businessunitid)), key(refId(user.businessunitid)));
+  idx.managed.set(manager, reached);
+  return reached;
+}
+
+// Level 1 = direct report (all four rights); levels 2..depth = nondirect reports in the chain (Read only). A manager reaches the
+// rows that the report or one of its teams owns, and by the shared rights the rows shared with either.
+function managerAdmits(idx, user, prefix, row, idColumn) {
+  const reached = managedPrincipals(idx, user),
+    covers = (principal) => {
+      const level = reached.get(principal);
+      return level === 1 || (level !== undefined && prefix === 'prvRead');
+    };
+  if (covers(key(refId(row.ownerid)))) return true;
+  if (!idColumn || row[idColumn] == null) return false;
+  const right = ACCESS_RIGHTS[prefix.slice('prv'.length)];
+  return (idx.shares.get(key(row[idColumn])) ?? []).some((share) => share.mask & right && covers(share.principal));
 }
 
 /**
@@ -2141,7 +2189,10 @@ export function dataverseIdentity(store, user) {
   };
 }
 
-/** Sets the organization's hierarchySecurity (enabled, depth). Depth is the number of levels of read-only access below a manager. */
+/**
+ * Sets the organization's hierarchical security model (enabled, depth). Depth is the number of levels of read-only access
+ * below a manager.
+ */
 export function setHierarchySecurity(store, organizationId, { enabled, depth = DEFAULT_HIERARCHY_DEPTH } = {}) {
   return store.transact(() => {
     if (!Number.isInteger(depth) || depth < 1)
@@ -2149,6 +2200,8 @@ export function setHierarchySecurity(store, organizationId, { enabled, depth = D
     const row = rowOf(store, 'organization', organizationId);
     row.hierarchysecurityenabled = enabled === true;
     row.hierarchysecuritydepth = depth;
+    row.ishierarchicalsecuritymodelenabled = row.hierarchysecurityenabled;
+    row.maxdepthforhierarchicalsecuritymodel = depth;
     return { enabled: row.hierarchysecurityenabled, depth };
   });
 }
