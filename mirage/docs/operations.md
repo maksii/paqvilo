@@ -590,8 +590,13 @@ column '0': '<reason>'.` An `Until` names line `1` and, on the service, a column
   (`BadRequest`, recorded), have their `error` and no `outputs` too. Only a `ParseJson` that does not match its schema
   (`ValidationFailed`) has the errors in its `outputs`.
 - **A skipped action** has its reason as `error`, and no `outputs`.
-- **A failed call** of a connector, `Http` or child flow has the `error` `ActionFailed` and keeps the answer, or the local
-  error, in its `outputs`. What a hosted action without an answer has there is not recorded. The `error` is the same after a
+- **An `Http` action without an answer** has an `error` and no `outputs` (recorded 2026-12-23). A host under `.invalid` fails with
+  `UnresolvableHostName`; text that is no URL, a TLS call to a plain port and a service that does not answer in time fail with
+  `BadRequest` and the message of the service. The status is then `Failed`, not `TimedOut`. The service refuses loopback URLs;
+  Mirage calls them. A loopback service that is down, and a URL that Mirage does not call, have a local code
+  (`ProviderUnavailable`).
+- **Another failed call** of a connector, `Http` or child flow has the `error` `ActionFailed` and keeps the answer, or the local
+  error, in its `outputs`. What a hosted connector action without an answer has there is not recorded. The `error` is the same after a
   wait or a restart of the runtime. An action mocked as `Failed` takes it from the mock's `outputs`: from `error`
   (`{ code, message }`) or from a `statusCode` of 400 or more.
 - A message names the text that `json` could not read, up to 10,000 characters of it. In a run with secure inputs or

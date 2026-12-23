@@ -36,6 +36,7 @@ import {
   controlResultFailure,
   flowTypeName,
   inputsFailureText,
+  httpActionFailure,
   integerFailure,
   parameterFailure,
   selectionFailure,
@@ -2835,13 +2836,14 @@ export function executeFlowDefinition({
     called,
     started,
     turns,
+    unanswered,
   }) => {
-    const answer = outputs === undefined ? { status } : { status, outputs },
+    const answer = outputs === undefined || unanswered ? { status } : { status, outputs },
       result = {
         ...answer,
         // Recorded for a succeeded loop only.
         ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
-        ...actionError(called, error, failure),
+        ...actionError(called && !unanswered, error, failure),
       };
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);
@@ -2932,6 +2934,8 @@ export function executeFlowDefinition({
       error,
       failure = null,
       called = false;
+    // An Http action that got no answer: it has an error and no outputs.
+    let unanswered = false;
     // The action results of each turn of a Foreach or an Until, by its index, for result().
     const turns = [];
     // One failure rule for every provider-backed action (connector, Http, child flow, pack action): an answer of 400 or above
@@ -2965,7 +2969,9 @@ export function executeFlowDefinition({
         // A Wait has no outputs.
         outputs = action.type === 'Wait' && override.outputs == null ? undefined : clone(override.outputs ?? {});
         if (['Failed', 'TimedOut'].includes(status))
-          failure = replayedFailure(outputs, action.type !== 'Wait' && mayWait(action));
+          failure = replayedFailure(outputs, !['Wait', 'Http'].includes(action.type) && mayWait(action));
+        // The journal and a mock hold the error of an Http action without an answer as { error }.
+        unanswered = action.type === 'Http' && failure !== null && outputs?.statusCode === undefined;
       } else
         switch (action.type) {
           case 'Compose':
@@ -3185,7 +3191,8 @@ export function executeFlowDefinition({
             }
             fail('Unsupported action ' + key);
         }
-    } catch (cause) {
+    } catch (error_) {
+      const cause = called && action.type === 'Http' ? httpActionFailure(error_, sealedRun()) : error_;
       if (cause instanceof FlowSuspended) {
         suspension ??= cause;
         ctl.held.add(name);
@@ -3206,7 +3213,8 @@ export function executeFlowDefinition({
       else if (cause.status === 504) status = 'TimedOut';
       else status = 'Failed';
       // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22), except for a
-      // ParseJson that does not match its schema. A failed call
+      // ParseJson that does not match its schema. An Http action without an answer has none either (recorded 2026-12-23): its
+      // error stays in `outputs` for the journal only. Another failed call
       // keeps its error in the outputs too: what a hosted action answers then is recorded for a missing row only.
       failure = { code: cause.code ?? 'LocalFlowError', message: cause.message };
       // An Until reads its condition after a turn, so its actions have run.
@@ -3215,8 +3223,25 @@ export function executeFlowDefinition({
           skippedByParent(inner, name, 'Failed', templateCode(action, cause.code)),
         );
       outputs = called ? { ...missingRowAnswer(cause), error: failure } : cause.actionOutputs;
+      if (called && action.type === 'Http') unanswered = true;
     }
-    finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, failure, called, started, turns });
+    finishStep({
+      name,
+      key,
+      at,
+      action,
+      frame,
+      ctl,
+      span,
+      outputs,
+      status,
+      error,
+      failure,
+      called,
+      started,
+      turns,
+      unanswered,
+    });
   };
   // The branch scheduler. Every action whose runAfter dependencies have all settled starts at once (concurrent branches run
   // together; a provider call that answers asynchronously leaves its sibling branches running) and a join waits for every

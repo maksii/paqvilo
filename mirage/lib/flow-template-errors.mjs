@@ -47,6 +47,30 @@ export function controlResultFailure(kind, action, expression, value) {
   return new DataError(message, 400, code);
 }
 
+// Why an Http action got no answer, as the provider marks its error (`noAnswer`): the code and message of the service (recorded
+// 2026-12-23, two runs). A service that is not reachable for another reason keeps the local code and message.
+const NO_ANSWER = {
+  host: (host) => ['UnresolvableHostName', `The provided host name '${host}' could not be resolved.`],
+  uri: () => [
+    'BadRequest',
+    "The provided 'Http' action URI '*sanitized*' is not valid. The URI must be a well formed absolute URI not referencing local host or UNC path.",
+  ],
+  tls: () => [
+    'BadRequest',
+    "Http request failed as there is an error: 'The SSL connection could not be established, see inner exception.'.",
+  ],
+  timeout: () => [
+    'BadRequest',
+    'Http request failed: the server did not respond within the timeout limit. Please see logic app limits at https://aka.ms/logic-apps-limits-and-config#http-limits.',
+  ],
+};
+/** The failure of an Http action without an answer. A `sealed` run does not name the host. */
+export function httpActionFailure(error, sealed) {
+  const { kind, host } = error.noAnswer ?? {};
+  if (!kind) return error;
+  const [code, message] = NO_ANSWER[kind](sealed ? '*sanitized*' : host);
+  return new DataError(message, 400, code);
+}
 /** The error of an action that its runAfter skipped: `dependency` ended with a status that `accepted` does not name. */
 export const skippedByCondition = (action, dependency, accepted, status) => ({
   code: 'ActionConditionFailed',

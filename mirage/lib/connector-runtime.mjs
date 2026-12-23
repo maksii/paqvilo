@@ -73,8 +73,9 @@ const CODES = {
   ProviderFailed: 502,
 };
 const connectorError = (code, message) => new DataError(message, CODES[code], code);
-const fail = (code, message) => {
-  throw connectorError(code, message);
+// noAnswer: { kind, host? }, why an Http action of a flow got no answer (flow-template-errors.mjs httpActionFailure).
+const fail = (code, message, noAnswer) => {
+  throw Object.assign(connectorError(code, message), noAnswer && { noAnswer });
 };
 // The span error of a provider's own exception (connector-runtime invoke): its code (else the mapped one), message and cause.
 const providerFailure = (error, mapped, secure) => ({
@@ -797,7 +798,7 @@ function appendHttpQueries(url, queries) {
     for (const [key, value] of Object.entries(queries)) parsed.searchParams.append(key, contentText(value));
     return parsed.href;
   } catch {
-    fail('ProviderFailed', 'The http request uri is invalid.');
+    fail('ProviderFailed', 'The http request uri is invalid.', { kind: 'uri' });
   }
 }
 // The Http action request: method, uri, headers, body, queries (nextLink replaces uri for later pages, on the uri's host
@@ -899,11 +900,12 @@ const isRedirectRefusal = (error) => error?.code === 'LoopbackRedirect' || error
 // the caller's cancellation is not.
 function failLoopbackCall(error, deadline, callerSignal) {
   if (deadline.signal.aborted)
-    fail('ProviderTimeout', 'The local http service did not answer within the action time limit.');
+    fail('ProviderTimeout', 'The local http service did not answer within the action time limit.', { kind: 'timeout' });
   if (callerSignal?.aborted) throw aborted(callerSignal);
   if (isRedirectRefusal(error))
     fail('ProviderFailed', 'The local http service answered with a redirect; redirects are refused.');
-  fail('ProviderUnavailable', 'The local http service is unreachable.');
+  const tls = String(error?.cause?.code).startsWith('ERR_SSL_');
+  fail('ProviderUnavailable', 'The local http service is unreachable.', tls ? { kind: 'tls' } : undefined);
 }
 
 // A flow run that joined its caller's transaction keeps it open while it waits; any other run holds none (flow-runtime.mjs
@@ -913,12 +915,20 @@ export const waitOutside = (store) => {
   if (store?.inTransaction?.()) store.isolatePluginTransaction?.();
 };
 
+// A URL that no service answers anywhere: text that is no URL, or a host of the reserved domain .invalid (RFC 2606).
+function unreachable(url) {
+  if (!URL.canParse(url)) return { kind: 'uri' };
+  const { hostname } = new URL(url);
+  return hostname.endsWith('.invalid') ? { kind: 'host', host: hostname } : undefined;
+}
+
 // Sends one built request to a loopback URL (the http provider and compiled custom connectors share it).
 async function sendLoopback({ method, url, headers, body }, context) {
   if (!isLoopbackUrl(url))
     fail(
       'ProviderUnavailable',
       'The http provider reaches only loopback URLs; declare a connection rewrite to a local service.',
+      unreachable(url),
     );
   // A timer rather than AbortSignal.timeout, so the budget is a setTimeout that is cleared once the call settles.
   const deadline = new AbortController();

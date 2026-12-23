@@ -120,18 +120,23 @@ test('a failed call keeps its error when a resume replays it, and a mock of it h
       Read: { type: 'Compose', runAfter: { X: ['Failed'] }, inputs: "@actions('X')?['error']" },
     },
   };
-  for (const answer of [
-    () => ({ statusCode: 404, headers: {}, body: 'gone' }),
-    () => {
-      throw Object.assign(new Error('The service is down.'), { status: 502, code: 'ProviderFailed' });
-    },
+  // Without an answer the error keeps its own code (recorded on hosted flows, 2026-12-23, two runs).
+  for (const [code, answer] of [
+    ['ActionFailed', () => ({ statusCode: 404, headers: {}, body: 'gone' })],
+    [
+      'ProviderFailed',
+      () => {
+        throw Object.assign(new Error('The service is down.'), { status: 502, code: 'ProviderFailed' });
+      },
+    ],
   ]) {
     const journal = [],
       connectors = { ...createConnectorRuntime({}), invoke: async () => answer() },
       execute = (options) =>
         executeFlowDefinition({ definition, input: {}, connectors, context: { background: true }, ...options });
     const { X, Read } = (await execute({ journal: (path, entry) => journal.push([path, entry]) })).actions;
-    assert.equal(X.error.code, 'ActionFailed');
+    assert.equal(X.error.code, code);
+    assert.equal('outputs' in X, code === 'ActionFailed');
     assert.deepEqual(Read.outputs, X.error);
     const [[path, { status, outputs }]] = journal,
       context = { background: true, replay: [path], journal: { [path]: { status, outputs } } };

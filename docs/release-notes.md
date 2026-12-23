@@ -621,6 +621,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `result('Scope')` has the codes of Power Automate: `NotFound` instead of `ActionFailed` for a call that answered 404, and no
   `error` for it; read the status from `outputs`. Skipped actions have an `error` and no `outputs`, so filter on `status`, not on
   the presence of `error`.
+- An `Http` action that gets no answer has no `outputs`, and `actions('...')?['error']?['code']` is the code itself instead of
+  `ActionFailed`. A call that takes too long is `Failed`, not `TimedOut`: change a branch that runs after `TimedOut` only.
 - The actions of an Apply to each without items are now `Skipped`; `outputs()` and `actions()` of them no longer fail.
 - A `ParseJson` that does not match its schema has the details in `outputs('...')?['errors']`, not in its error message.
 - Expressions match property names in any letter case, and `addProperty` fails for a name that exists in another case.
