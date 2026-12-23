@@ -1018,7 +1018,8 @@ export function createFlowTriggerRunner({
 
 // "When an HTTP request is received" callback URLs (https://learn.microsoft.com/azure/connectors/connectors-native-reqres): each
 // flow has its own random HMAC-SHA256 key, sealed in state.simulator.flowCallbackKeys (flow-vault.mjs), and its URL carries the
-// signature of the flow, trigger and the sp, sv and api-version values as sig. A request without a valid sig answers 401.
+// signature of the flow, trigger and the sp, sv and api-version values as sig. The URL of a trigger that checks the token of its
+// caller has api-version only (recorded 2026-12-23).
 // The native URL shape and signed content are a guess; locally the URL is served under this host's /_sim/api/flow-triggers.
 const CALLBACK_API_VERSION = '2016-06-01';
 const callbackId = (processId) =>
@@ -1045,11 +1046,9 @@ const signature = (key, processId, triggerName, sp, sv, version) =>
   createHmac('sha256', key)
     .update([callbackId(processId), triggerName, sp, sv, version].join('\n'))
     .digest('base64url');
-/** The signed callback URL of a flow's Request trigger on origin: { method, url } (the key is created on first use). */
-export async function flowCallbackUrl({ store, vault, processId, triggerName, origin, method = null }) {
-  const key = await callbackKey(store, vault, processId, true),
-    sp = '/triggers/' + triggerName + '/run',
-    sv = '1.0';
+/** The callback URL of a flow's Request trigger on origin: { method, url }, signed unless `signed` is false (the key is
+ * created on first use). */
+export async function flowCallbackUrl({ store, vault, processId, triggerName, origin, method = null, signed = true }) {
   const url = new URL(
     '/_sim/api/flow-triggers/' +
       encodeURIComponent(callbackId(processId)) +
@@ -1058,13 +1057,15 @@ export async function flowCallbackUrl({ store, vault, processId, triggerName, or
       '/paths/invoke',
     origin,
   );
-  for (const [k, v] of Object.entries({
-    'api-version': CALLBACK_API_VERSION,
-    sp,
-    sv,
-    sig: signature(key, processId, triggerName, sp, sv, CALLBACK_API_VERSION),
-  }))
-    url.searchParams.set(k, v);
+  url.searchParams.set('api-version', CALLBACK_API_VERSION);
+  if (signed) {
+    const key = await callbackKey(store, vault, processId, true),
+      sp = '/triggers/' + triggerName + '/run',
+      sv = '1.0';
+    url.searchParams.set('sp', sp);
+    url.searchParams.set('sv', sv);
+    url.searchParams.set('sig', signature(key, processId, triggerName, sp, sv, CALLBACK_API_VERSION));
+  }
   return { method: method ?? 'POST', url: url.href };
 }
 /** Whether a callback request's query carries the flow's valid signature (constant-time comparison). */

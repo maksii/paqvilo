@@ -92,13 +92,18 @@ async function token(scope, grant = { grant_type: 'client_credentials' }) {
   });
   return (await response.json()).access_token;
 }
-async function call(authorization, { unsigned = false } = {}) {
+async function callbackUrl() {
   const issued = await fetch(`${app.url}/_sim/api/flow-triggers/${FLOW}/callback-url`, {
     method: 'POST',
     headers: { 'x-sim-csrf': app.csrf },
   });
-  const url = new URL((await issued.json()).url);
-  if (unsigned) url.searchParams.delete('sig');
+  return new URL((await issued.json()).url);
+}
+// `sig` replaces the signature of the URL; null removes it.
+async function call(authorization, { sig } = {}) {
+  const url = await callbackUrl();
+  if (sig) url.searchParams.set('sig', sig);
+  else if (sig === null) url.searchParams.delete('sig');
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) },
@@ -122,7 +127,24 @@ test('a trigger open to anyone runs for its URL, one for the tenant takes a toke
   assert.equal(await call('Bearer a.b.c'), '401 DirectApiAuthorizationRequired');
   assert.equal(await call(otherAudience), '403 MisMatchingOAuthClaims');
   assert.equal(await call(caller), 'ran', answer);
-  assert.equal(await call(caller, { unsigned: true }), '401 DirectApiInvalidAuthorizationSignature');
+});
+
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the query of the callback URL for each kind of caller, and a sig that a Tenant or User trigger ignores
+test('the URL of a trigger for named callers has no signature, and the token alone decides', async () => {
+  const caller = `Bearer ${await token(FLOW_SERVICE + '/.default')}`;
+  for (const [inputs, names] of [
+    [{ triggerAuthenticationType: 'All' }, ['api-version', 'sp', 'sv', 'sig']],
+    [{ triggerAuthenticationType: 'Tenant' }, ['api-version']],
+    [{ triggerAuthenticationType: 'User' }, ['api-version']],
+  ]) {
+    await save(inputs);
+    assert.deepEqual([...(await callbackUrl()).searchParams.keys()], names);
+    if (names.length > 1) continue;
+    for (const sig of [null, 'invented']) {
+      assert.equal(await call(caller, { sig }), 'ran', answer);
+      assert.equal(await call(null, { sig }), '401 DirectApiAuthorizationRequired');
+    }
+  }
 });
 
 test('a trigger for specific users takes those users only, and the whole tenant without a list', async () => {

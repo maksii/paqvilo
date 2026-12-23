@@ -2,9 +2,9 @@
 // delay or webhook wait). The answer schedules the host's resumeRun(runId, outcome) on the run store's scheduler.
 // Run payloads come from the run store views: no trigger input and no secure outputs (they are never journalled). Every
 // body still passes redactSecrets, because ordinary connector outputs (response headers, echoed tokens) are journalled; only the
-// answer of a signed callback URL is the flow's own, unchanged.
+// answer of a callback URL is the flow's own, unchanged.
 // It also starts runs on demand (POST /flow-runs, POST /flow-triggers/<flowId> for an HTTP Request trigger) and lists the
-// trigger hosts (GET /flow-triggers, flow-triggers.mjs). It serves the signed callback URL of an HTTP Request trigger
+// trigger hosts (GET /flow-triggers, flow-triggers.mjs). It serves the callback URL of an HTTP Request trigger
 // (POST /flow-triggers/<flowId>/callback-url answers it; any method on /flow-triggers/<flowId>/triggers/<name>/paths/invoke
 // runs the flow when its sig is valid, else 401) and the OAuth sign-in of a project connection
 // (GET /connections lists them, POST /connections/<id>/authorize, GET /connections/<id>/authorization). Every other POST needs the simulator CSRF token;
@@ -22,7 +22,7 @@ import {
   validateTriggerInput,
 } from './flow-runtime.mjs';
 import { answersWithResponse, awaitPortalFlowResponse } from './exported-operations.mjs';
-import { checkTriggerCaller } from './flow-trigger-callers.mjs';
+import { checkTriggerCaller, openToAnyone } from './flow-trigger-callers.mjs';
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
@@ -191,6 +191,9 @@ async function startRun(api, processId, input, { kinds, trigger }) {
   const response = Number.isInteger(result?.status) ? result : (result?.response ?? null);
   return { result, response, runId: result?.runId ?? runId, kind: inspected.kind };
 }
+// Whether the callback URL of a trigger is signed. One that takes named callers is not (recorded 2026-12-23), except in a runtime
+// that issues no tokens: it cannot check the caller, so its URL stays a secret.
+const signedUrl = (api, callers) => openToAnyone(callers) || !api.flowCaller;
 // The answer of an HTTP Request trigger: { response } is the flow's Response, also when the run waited before it. The request
 // stays open until then, at most 120 seconds from its arrival; a flow without a Response answers at once
 // (https://learn.microsoft.com/azure/connectors/connectors-native-reqres).
@@ -220,26 +223,27 @@ const answerError = (value, status) => ({
   code: typeof value?.error?.code === 'string' ? value.error.code : 'Http' + status,
   message: typeof value?.error?.message === 'string' ? value.error.message : `The flow answered status ${status}.`,
 });
-// The http root of a run-starting request (D-R3-28): an HTTP Request trigger's route or signed callback URL, or an on-demand
+// The http root of a run-starting request (D-R3-28): an HTTP Request trigger's route or callback URL, or an on-demand
 // POST /flow-runs. It joins the caller's trace (X-Trace-Id, X-Sim-Parent-Trace), names the serving host, and its actor is the
-// simulator administrator (CSRF-authorised routes) or an anonymous caller (a signed callback URL); the flow-run is its child.
-function flowRoot(traces, req, url, { origin, route, signed }) {
-  const where = typeof origin === 'function' ? origin() : origin;
+// simulator administrator (CSRF-authorised routes) or an anonymous caller (a callback URL); the flow-run is its child.
+function flowRoot(traces, req, url, { origin, route }) {
+  const where = typeof origin === 'function' ? origin() : origin,
+    called = route === 'flow-callback';
   return traces.start({
     kind: 'http',
     name: `${req.method} ${url.pathname}`,
     module: 'flows',
     operation: req.method,
-    actor: signed ? { kind: 'anonymous', id: null, name: 'caller' } : { kind: 'system', id: null, name: 'simulator' },
+    actor: called ? { kind: 'anonymous', id: null, name: 'caller' } : { kind: 'system', id: null, name: 'simulator' },
     session: { visitorId: null, sessionKey: null },
     origin: { host: where?.host ?? 'sim', portal: where?.portal ?? null, preset: where?.preset ?? null },
-    attributes: { route, method: req.method, ...(signed ? { signed: true } : {}) },
+    attributes: { route, method: req.method, ...(called && url.searchParams.has('sig') ? { signed: true } : {}) },
     ...traces.fromHeaders(req.headers),
   });
 }
 
 // A run an administrator starts answers a missing grant of the flow's identity as the 403 of the refused call. A caller of
-// the signed callback URL gets the failure of the run.
+// the callback URL gets the failure of the run.
 const DENIED = 'LocalBackendPermissionDenied';
 const startError = (error, route) =>
   route !== 'flow-callback' && error.failedAction?.code === DENIED
@@ -276,7 +280,7 @@ const startError = (error, route) =>
             ? 'flow-run'
             : null,
       traces = route && api?.store?.traces?.enabled ? api.store.traces : null,
-      span = traces ? flowRoot(traces, req, url, { origin, route, signed: route === 'flow-callback' }) : null;
+      span = traces ? flowRoot(traces, req, url, { origin, route }) : null;
     if (span) {
       setTraceHeaders(res, span);
       res.on('close', () => {
@@ -292,7 +296,7 @@ const startError = (error, route) =>
       failed(status, value);
       send(res, status, value, headers);
     };
-    // The caller of the signed callback URL gets what the flow answered; the administrator's route masks credentials, as every
+    // The caller of the callback URL gets what the flow answered; the administrator's route masks credentials, as every
     // other body here.
     const replyFlow = (response) => {
       failed(response.status, response.body);
@@ -304,9 +308,9 @@ const startError = (error, route) =>
     const serve = async () /* NOSONAR */ => {
       // NOSONAR: preserve state, evaluation order, and lifecycle
       try {
-        // The callback URL of an HTTP Request trigger: its signature authorises the call (no CSRF token), its method and
-        // schema are the trigger's (https://learn.microsoft.com/azure/connectors/connectors-native-reqres).
-        // The native status codes of a wrong method (405) and an invalid signature (401) are guesses.
+        // The callback URL of an HTTP Request trigger: its signature, or the token of its caller, authorises the call (no CSRF
+        // token), its method and schema are the trigger's (https://learn.microsoft.com/azure/connectors/connectors-native-reqres).
+        // The native status code of a wrong method (405) is a guess.
         if (invokeRoute) {
           const runs = api?.flowRuns;
           if (!runs) throw failure(501, 'FlowRunsNotConfigured', 'This runtime has no flow run store.');
@@ -314,16 +318,18 @@ const startError = (error, route) =>
             triggerName = segment(invokeRoute[2]),
             flow = runs.flowOf?.(processId);
           const name = flow?.definition ? Object.keys(flow.definition.triggers ?? {})[0] : null;
+          const known = flow?.definition && name === triggerName,
+            callers = known ? flowTriggerCallers(flow.definition, api.store) : null;
           if (
-            !flow?.definition ||
-            name !== triggerName ||
-            !(await verifyFlowCallback({
-              store: api.store,
-              vault: runs.vault,
-              processId,
-              triggerName,
-              query: url.searchParams,
-            }))
+            !known ||
+            (signedUrl(api, callers) &&
+              !(await verifyFlowCallback({
+                store: api.store,
+                vault: runs.vault,
+                processId,
+                triggerName,
+                query: url.searchParams,
+              })))
           )
             throw failure(
               401,
@@ -333,7 +339,6 @@ const startError = (error, route) =>
           const inspected = inspectFlowTrigger(flow.definition, { connectors: flow.connectors });
           if (inspected.kind !== 'http')
             throw failure(400, 'FlowTriggerUnsupported', 'This flow has no HTTP Request trigger.');
-          const callers = flowTriggerCallers(flow.definition, api.store);
           if (!checkTriggerCaller(callers, api.flowCaller, req.headers.authorization))
             api.diagnostic?.({
               code: 'FLOW_TRIGGER_CALLER_UNCHECKED',
@@ -415,6 +420,7 @@ const startError = (error, route) =>
               triggerName: Object.keys(flow.definition.triggers)[0],
               origin: url.origin,
               method: inspected.method,
+              signed: signedUrl(api, flowTriggerCallers(flow.definition, api.store)),
             }),
           );
           return true;

@@ -289,9 +289,9 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
 ### Flows and connectors
 
 - **Run-starting routes.** `POST /_sim/api/flow-runs`, an HTTP Request trigger's `POST /_sim/api/flow-triggers/<id>` and
-  its signed callback URL open an `http` root (module `flows`, `route` `flow-run`, `flow-trigger` or `flow-callback`)
+  its callback URL open an `http` root (module `flows`, `route` `flow-run`, `flow-trigger` or `flow-callback`)
   that joins the caller through the [headers](#headers), answers with `X-Trace-Id` and `X-Sim-Span-Id`, and parents the
-  `flow-run` span. The actor is the administrator, or an anonymous `caller` on the signed URL (`signed: true`).
+  `flow-run` span. The actor is the administrator, or an anonymous `caller` on the callback URL (`signed: true` when it has a `sig`).
 - **Row triggers.** The job span (`kind: 'flow'`, `processType: 'cloud-flow'`, `processId`, `processName`) and its
   `flow-run` name the trigger's table and row; a resumed run keeps them.
 - **Loops.** Each "Apply to each" or "Do until" iteration keeps its `flow-action` spans with `iteration` (0-based, the

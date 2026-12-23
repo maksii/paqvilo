@@ -653,7 +653,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `json()` of `null`, a number or a yes/no value fails; leave it out there. `xml()` keeps other XML content unread, so
   content that is no XML fails later, in `xpath()` or `json()`.
 - With the local Dataverse API on, an HTTP trigger limited to the organization or to specific users refuses calls without
-  a valid token (401 or 403). Send a token, or call `POST /_sim/api/flow-triggers/<flowId>` as administrator.
+  a valid token (401 or 403). Its callback URL has no `sp`, `sv` and `sig` any more. Send a token, or call `POST /_sim/api/flow-triggers/<flowId>` as administrator.
 - A flow that reads Service Bus `ContentData` as plain text needs `base64ToString()`. Text that is itself valid base64
   needs `base64()` when it is sent.
 

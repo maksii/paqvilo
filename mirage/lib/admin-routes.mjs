@@ -248,12 +248,12 @@ const ROUTES = [
     BOTH,
     { POST: body('Call an HTTP Request trigger; the flow chooses the answer, waited for up to 120 seconds') },
   ],
-  ['/flow-triggers/{flowId}/callback-url', BOTH, { POST: op('Create the signed callback URL of a trigger') }],
+  ['/flow-triggers/{flowId}/callback-url', BOTH, { POST: op('Create the callback URL of a trigger') }],
   [
     '/flow-triggers/{flowId}/triggers/{trigger}/paths/invoke',
     BOTH,
-    // The signature of the URL authorises the call; its method and body are the trigger's.
-    { '*': op('Signed callback URL of an HTTP Request trigger; it may need a bearer token', { token: false }) },
+    // The signature of the URL or the bearer token of the caller authorises the call; its method and body are the trigger's.
+    { '*': op('Callback URL of an HTTP Request trigger: signed, or with a bearer token', { token: false }) },
   ],
   ['/connections', BOTH, { GET: op('Connections that sign in with OAuth') }],
   ['/connections/{id}/authorize', BOTH, { POST: op('Start the sign-in of a connection', { status: 202 }) }],
