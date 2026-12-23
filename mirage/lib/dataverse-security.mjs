@@ -672,7 +672,7 @@ const roleIdOf = (organizationId, role) =>
   GUID_RE.test(role) ? role.toLowerCase() : uuidV5(organizationId, `role:${role}`);
 
 // An existing mapping (from a Solution or the user) is left exactly as it is: no flags, no dataverseOnly.
-function seedMappings(store) {
+export function seedMappings(store) {
   for (const [logical, def] of Object.entries(TABLE_DEFS)) {
     store.state.mappings[logical] ??= mappingFor(logical, def);
     rowsOf(store, logical);

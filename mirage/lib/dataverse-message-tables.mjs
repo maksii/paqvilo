@@ -255,5 +255,6 @@ export const EXTENSION = {
   name: 'dataverse-message-tables',
   install,
   reset: (api) => api.store.transact(() => seed(api.store)),
+  seedMappings: (api) => seed(api.store),
   describe,
 };

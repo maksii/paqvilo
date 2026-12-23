@@ -1474,4 +1474,10 @@ function describe() {
   };
 }
 
-export const EXTENSION = { name: 'activity-messages', install, reset, describe };
+export const EXTENSION = {
+  name: 'activity-messages',
+  install,
+  reset,
+  seedMappings: (api) => seedQueueMembership(api.store),
+  describe,
+};

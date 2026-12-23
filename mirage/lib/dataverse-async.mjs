@@ -186,7 +186,7 @@ const activeRuns = new WeakMap();
 
 // Seeds the system tables as Dataverse-only mappings. An existing mapping keeps its settings; missing fields are added.
 // Install and reset share it.
-function seedMappings(store) {
+export function seedMappings(store) {
   const user = {
     ownerid: { dataverseType: 'lookup' },
     owninguser: { dataverseType: 'lookup' },
@@ -287,6 +287,7 @@ function seedMappings(store) {
       fields: {},
       relationships: {},
     });
+    mapping.fields ??= {};
     for (const [name, type] of Object.entries(def.fields)) {
       if (STATE_COLUMNS.has(name) && mapping.fields[name]?.dataverseType !== type.dataverseType)
         mapping.fields[name] = type;

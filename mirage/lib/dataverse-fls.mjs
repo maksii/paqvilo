@@ -108,13 +108,17 @@ function mappingFor(logical, def) {
   };
 }
 
+function seedMappings(store) {
+  for (const [logical, def] of Object.entries(TABLE_DEFS)) {
+    store.state.mappings[logical] ??= mappingFor(logical, def);
+    rowsOf(store, logical);
+  }
+}
+
 /** Seeds the field security tables and the System Administrator profile. Insert-only: an existing mapping or row is left alone. */
 export function ensureFieldSecurity(store) {
   return store.transact(() => {
-    for (const [logical, def] of Object.entries(TABLE_DEFS)) {
-      store.state.mappings[logical] ??= mappingFor(logical, def);
-      rowsOf(store, logical);
-    }
+    seedMappings(store);
     const profiles = rowsOf(store, 'fieldsecurityprofile');
     if (!profiles.some((p) => same(p.fieldsecurityprofileid, SYSTEM_ADMINISTRATOR_PROFILE_ID))) {
       profiles.push({ fieldsecurityprofileid: SYSTEM_ADMINISTRATOR_PROFILE_ID, name: 'System Administrator' });
@@ -838,4 +842,5 @@ export const fieldSecurity = {
   reset(api) {
     return ensureFieldSecurity(api.store);
   },
+  seedMappings: (api) => seedMappings(api.store),
 };

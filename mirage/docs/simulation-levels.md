@@ -122,18 +122,19 @@ The control plane is private runtime state at every level, so only business tabl
   declares a DATA owner for `adx_inviteredemption`, a membership table or a time zone table gets those rows;
 - run history (`workflowlog`, `processsession`, `asyncoperation`, `plugintracelog`).
 
-Flow activation, a profile switch, a reset and a preset apply therefore work at `simulation`. Rows that belong to a
-business record are business rows too: creating a contact or an account also creates `customeraddress` rows, so declare
-an owner for that table beside `contact` or `account`. A preset applied through `/_sim/`
-needs a DATA owner for each business table it writes (`SimulationDataTargetRequired` otherwise). Its table mappings are
-declared schema and are accepted at every level. Any other schema it carries (custom API definitions, request
-parameters, response properties, metadata) keeps the level's rule: below `deep` the apply answers 403
-`SimulationSchemaDisabled` and nothing of the preset is applied; in `deep` that schema is written, with the preset's
-mappings and the rest of the normalized schema, to the declared `schemaPath`, so it is authoritative after a restart
-even without the private checkpoint. In `dry-run` the apply changes memory only. Solution definitions seed workflow rows
-(with their exported activation state) and the component rows of forms, views, site maps and apps; a `/_sim/` state
-replacement keeps them, and a preset that replaces an organization table such as `customapi` wins by id while the
-Solution's other rows stay.
+Flow activation, a profile switch, a reset and a preset apply therefore work at `simulation`. What the platform adds
+to its own tables is no schema change either, so it does not stop a changed environment variable, also one that a
+companion service sets at the start. Rows that belong to a business record are business rows too: creating a contact
+or an account also creates `customeraddress` rows, so declare an owner for that table beside `contact` or `account`. A
+preset applied through `/_sim/` needs a DATA owner for each business table it writes (`SimulationDataTargetRequired`
+otherwise). Its table mappings are declared schema and are accepted at every level. Any other schema it carries
+(custom API definitions, request parameters, response properties, metadata) keeps the level's rule: below `deep` the
+apply answers 403 `SimulationSchemaDisabled` and nothing of the preset is applied; in `deep` that schema is written,
+with the preset's mappings and the rest of the normalized schema, to the declared `schemaPath`, so it is authoritative
+after a restart even without the private checkpoint. In `dry-run` the apply changes memory only. Solution definitions
+seed workflow rows (with their exported activation state) and the component rows of forms, views, site maps and apps;
+a `/_sim/` state replacement keeps them, and a preset that replaces an organization table such as `customapi` wins by
+id while the Solution's other rows stay.
 
 `dry-run` neither loads nor saves the checkpoint and disables persistent source, asset, evidence and certificate caches;
 record edits, local registrations and password or secret hashes stay in memory, and `start` prints

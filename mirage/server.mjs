@@ -2016,6 +2016,7 @@ async function startSimulator(options) {
     const applied = applySolutions(state, {
       owned: owned || inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
     });
+    (organization ?? sharedOrganization?.organization)?.seedMappings(applied);
     if (turn) await turn();
     const candidate = compilePermissions(applied);
     const publishModel = preparePermissionViews(candidate);
@@ -12183,9 +12184,13 @@ async function startSimulator(options) {
             await organizationHost.loadCanvas({ publish: (use) => store.onCommit(use) });
           }
           candidate.renderer = await warmRendererInSteps(buildRenderer());
-          store.onCommit(() => adoptSources(candidate));
+          store.onCommit(() => {
+            adoptSources(candidate);
+            // Sources that leave the state as it is are not saved, but what is read from them is read again.
+            store.committed();
+          });
         },
-        { isolated: true, concurrentReads: true },
+        { isolated: true, concurrentReads: true, skipSaveIfUnchanged: true },
       );
     await (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish());
   }

@@ -184,7 +184,7 @@ const SEEDS = {
   },
 };
 
-function seedMappings(store) {
+export function seedMappings(store) {
   for (const [logical, def] of Object.entries(SEEDS)) {
     const mapping = (store.state.mappings[logical] ??= {
       logicalName: logical,
@@ -196,6 +196,7 @@ function seedMappings(store) {
       fields: {},
       relationships: {},
     });
+    mapping.fields ??= {};
     for (const [name, type] of Object.entries(def.fields)) mapping.fields[name] ??= type;
     store.state.tables[logical] ??= [];
   }

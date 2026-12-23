@@ -991,6 +991,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   from the export.
 - `dry-run`, `simulation` and `deep` levels run multistep forms, sign-in, invitations, web roles, reset and shared
   organizations without extra mappings.
+- A source reload, a changed environment variable and a preset keep what the platform adds to its own tables, for example
+  the primary name and columns of `sharepointdocument`, and a companion with `environmentVariables` starts in `dry-run`.
+  A table keeps the managed flag of an imported solution, and an alternate key with repeated values stays `Failed`.
+- A Solution may name platform tables such as `asyncoperation`, `solution` or `managedidentity` in its relationships;
+  such a start failed before. A platform table that the Solutions no longer define gets the platform's definition back.
+- A reload of unchanged sources does not write the state file.
 - A preset can declare a `version`; `PRESET_DRIFT` and `PRESET_VERSION_UNAVAILABLE` report a kept state that differs.
 - A kept state gains the tables that the sources name since. A file that is no state is refused with `StateFileInvalid`, and
   a state of a newer release with `StateVersion`.

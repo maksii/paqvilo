@@ -859,4 +859,10 @@ function describe() {
   };
 }
 
-export const EXTENSION = { name: 'dataverse-addon-d365', install, reset, describe };
+export const EXTENSION = {
+  name: 'dataverse-addon-d365',
+  install,
+  reset,
+  seedMappings: (api) => seedLead(api.store),
+  describe,
+};

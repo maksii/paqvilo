@@ -1,11 +1,16 @@
-// Extensions installed into the Dataverse API when it starts. An entry is { name, install(api), reset?(api), describe?(api) }:
+// Extensions installed into the Dataverse API when it starts. An entry is
+// { name, install(api), reset?(api), seedMappings?(api), describe?(api) }:
 // install runs once per API before the first request, reset runs on every reseed before security is re-seeded.
 // reset must use api.store directly: reseed runs inside the server's change queue, where api.change would wait on itself.
+// seedMappings adds again what install and reset write into api.store.state.mappings: an import of the Solutions (a reload,
+// a changed environment variable, a preset) replaces the mappings of their tables, and a table they no longer define is the
+// platform's again. It reads and writes api.store.state only, and that state may not be in force yet.
 // startDataverseApi({ extensions }) defaults to this list. dataverse-customapi is not listed: server.mjs passes its own
 // customApiExtension (the Solution's customapis rows), and installing the module here as well would register each operation twice.
 import {
   install as installStandard,
   reset as resetStandard,
+  seed as seedStandard,
   describe as describeStandard,
 } from './dataverse-standard.mjs';
 import { install as installFiles, reset as resetFiles, describe as describeFiles } from './dataverse-files.mjs';
@@ -18,6 +23,7 @@ import { install as installAudit, reset as resetAudit, describe as describeAudit
 import {
   install as installMetadataTables,
   reset as resetMetadataTables,
+  seedMappings as seedMetadataMappings,
   describe as describeMetadataTables,
 } from './dataverse-metadata-tables.mjs';
 import { install as installElastic, close as closeElastic, describe as describeElastic } from './dataverse-elastic.mjs';
@@ -36,12 +42,14 @@ import { EXTENSION as recordMessages } from './dataverse-record-messages.mjs';
 import {
   install as installAsync,
   reset as resetAsync,
+  seedMappings as seedAsyncMappings,
   close as closeAsync,
   describe as describeAsync,
 } from './dataverse-async.mjs';
 import {
   install as installSolutions,
   reset as resetSolutions,
+  seedMappings as seedSolutionMappings,
   describe as describeSolutions,
 } from './dataverse-solutions.mjs';
 import {
@@ -154,7 +162,13 @@ function withOperations(entry) {
 
 export const EXTENSIONS = [
   // First: the standard tables exist before the predefined and audit modules run, and the re-seed gives them privileges.
-  { name: 'dataverse-standard', install: installStandard, reset: resetStandard, describe: describeStandard },
+  {
+    name: 'dataverse-standard',
+    install: installStandard,
+    reset: resetStandard,
+    seedMappings: (api) => seedStandard(api.store),
+    describe: describeStandard,
+  },
   // After the standard tables and their relationships: hierarchical tables are read from the seeded metadata.
   hierarchy,
   entityTable,
@@ -174,6 +188,7 @@ export const EXTENSIONS = [
     name: 'dataverse-metadata-tables',
     install: installMetadataTables,
     reset: resetMetadataTables,
+    seedMappings: seedMetadataMappings,
     describe: describeMetadataTables,
   },
   { name: 'dataverse-elastic', install: installElastic, close: closeElastic, describe: describeElastic },
@@ -190,9 +205,22 @@ export const EXTENSIONS = [
   recordMessages,
   // Directly after record messages: it reuses their IsValidStateTransition registration.
   stateTransitions,
-  { name: 'dataverse-async', install: installAsync, reset: resetAsync, close: closeAsync, describe: describeAsync },
+  {
+    name: 'dataverse-async',
+    install: installAsync,
+    reset: resetAsync,
+    seedMappings: (api) => seedAsyncMappings(api.store),
+    close: closeAsync,
+    describe: describeAsync,
+  },
   // After async: ImportSolutionAsync writes its asyncoperation rows into the table async seeds.
-  { name: 'dataverse-solutions', install: installSolutions, reset: resetSolutions, describe: describeSolutions },
+  {
+    name: 'dataverse-solutions',
+    install: installSolutions,
+    reset: resetSolutions,
+    seedMappings: (api) => seedSolutionMappings(api.store),
+    describe: describeSolutions,
+  },
   {
     name: 'dataverse-security-messages',
     install: installSecurityMessages,

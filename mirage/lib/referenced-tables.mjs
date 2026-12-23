@@ -1,5 +1,6 @@
 // The tables that a portal export names, and what a state needs for them. mirage/docs/bootstrap-and-sources.md, "New tables".
 import { portalField as field } from './importer.mjs';
+import { isRemovedMapping } from './solution-data.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 
 const MISSING = 'TABLE_METADATA_MISSING';
@@ -51,6 +52,8 @@ export function addReferencedTables(state, portals, metadata) {
     }
     if (!imported) {
       const inferred = inferredMapping(entity);
+      // A table that lost its Solution is named by the portal alone, as at a start without that Solution.
+      if (isRemovedMapping(state.mappings[entity])) state.mappings[entity] = inferred;
       const mapping = (state.mappings[entity] ??= inferred);
       if (metadata?.mappings && mapping.entitySet === inferred.entitySet && mapping.idColumn === inferred.idColumn)
         findings.push({

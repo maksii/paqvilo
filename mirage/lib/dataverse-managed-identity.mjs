@@ -246,9 +246,8 @@ function legacySeedIds(rows, pending) {
     .map((row) => lowerGuid(row.managedidentityid));
 }
 
-// Synchronize only simulator-owned ids. Dataverse plug-ins bind to independently created rows by managedidentityid,
-// and more than one such record can use the same application. Runs inside the caller's store.transact.
-export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
+/** The table's mapping with its columns. A Solution's own mapping of the table gets the columns it lacks. */
+export function seedManagedIdentityMapping(store) {
   const mapping = (store.state.mappings.managedidentity ??= {
     logicalName: 'managedidentity',
     entitySet: 'managedidentities',
@@ -259,6 +258,7 @@ export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
     fields: {},
     relationships: {},
   });
+  mapping.fields ??= {};
   for (const [name, type] of Object.entries(MANAGED_IDENTITY_FIELDS)) mapping.fields[name] ??= structuredClone(type);
   // Upgrade the previous local default in persisted simulator tables without rewriting solution metadata.
   const options = mapping.fields.subjectscope.options;
@@ -266,6 +266,12 @@ export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
     const scope = options.find((option) => option.value === 1);
     if (scope?.label === 'EnvironmentScope') scope.label = 'EnviornmentScope';
   }
+}
+
+// Synchronize only simulator-owned ids. Dataverse plug-ins bind to independently created rows by managedidentityid,
+// and more than one such record can use the same application. Runs inside the caller's store.transact.
+export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
+  seedManagedIdentityMapping(store);
   const rows = (store.state.tables.managedidentity ??= []);
   const pending = new Map(identities.map((identity) => [seededId(tenantId, identity.clientId), identity]));
   const dataverse = (store.state.dataverse ??= {});

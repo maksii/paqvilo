@@ -1,11 +1,19 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
 import { randomUUID } from 'node:crypto';
-import { createPrincipals, ensureSecurityModel, stampSeededOwnership, uuidV5 } from './dataverse-security.mjs';
+import {
+  createPrincipals,
+  ensureSecurityModel,
+  seedMappings as seedSecurityMappings,
+  stampSeededOwnership,
+  uuidV5,
+} from './dataverse-security.mjs';
+import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import { isRemovedMapping } from './solution-data.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
 import { createChangeLog } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
-import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
+import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
@@ -212,6 +220,18 @@ function maxRowVersion(state) {
   return max;
 }
 
+// A table that the Solutions no longer define is the platform's again. Takes the mappings their removal left out of the
+// state while the platform seeds its own. Answers what ends that: a table the platform has none for gets its mapping back.
+function setRemovedMappingsAside(state) {
+  const removed = Object.entries(state.mappings ?? {}).filter(([, mapping]) => isRemovedMapping(mapping));
+  for (const [logical] of removed) delete state.mappings[logical];
+  return () => {
+    for (const [logical, mapping] of removed) state.mappings[logical] ??= mapping;
+    // The columns the metadata API added to such a table belong to the mapping it has now.
+    if (removed.length) applyCustomColumns(state);
+  };
+}
+
 export async function createOrganizationRuntime(options) {
   let organization;
   try {
@@ -301,6 +321,7 @@ async function composeOrganizationRuntime({
     await stampSeededRows();
     return seeded;
   };
+  const restoreRemovedMappings = setRemovedMappingsAside(store.state);
   await change(registerApplications);
   const unsetSecrets = () => unsetApplicationSecrets(settings, store.state.dataverse);
   for (const finding of unsetSecrets()) diagnostic(finding);
@@ -513,6 +534,17 @@ async function composeOrganizationRuntime({
       const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
       if (failures.length) throw new AggregateError(failures, 'Organization extension cleanup failed.');
     })());
+  // What the organization and its extensions add to the mappings that an import of the Solutions replaced or removed.
+  // `state` can be a state that is not in force yet.
+  const seedMappings = (state) => {
+    const store = { state };
+    const restore = setRemovedMappingsAside(state);
+    seedManagedIdentityMapping(store);
+    seedSecurityMappings(store);
+    const view = Object.create(api, { store: { value: store } });
+    for (const extension of extensions) extension.seedMappings?.(view);
+    restore();
+  };
   try {
     api.diagnostic.hold();
     for (const extension of extensions) {
@@ -525,6 +557,7 @@ async function composeOrganizationRuntime({
       await extension.install(api, { diagnostic: api.diagnostic });
     }
     api.diagnostic.flush();
+    restoreRemovedMappings();
     if (extensions.length) await change(seedSecurity);
   } catch (error) {
     await close().catch((error_) => log('organization-cleanup', error_));
@@ -535,6 +568,8 @@ async function composeOrganizationRuntime({
     .tableRows('organization')
     .find((row) => String(row.organizationid).toLowerCase() === organizationId);
   api.settings = { ...settings, organizationId: organizationRow?.organizationid ?? organizationId };
+  // Some facts name components by the organization's id (the managed flags of dataverse-metadata-tables.mjs).
+  seedMappings(store.state);
   // Query hierarchy operators resolve through the hierarchy module when it is installed: Dataverse callers through their
   // principal context (dataverse-principal-context.mjs), every other caller through the host query scope
   // (dataverse-conditions.mjs runWithQueryResolvers); the module then reports its query operators at behaviour.
@@ -620,6 +655,8 @@ async function composeOrganizationRuntime({
       store.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true }),
     // A preset applied to a running organization (its rows bypass the create pipeline).
     stampSeededRows,
+    // Every host calls it after it applied the Solution data, before that state is compared or saved.
+    seedMappings,
     // What a replaced state lacks, for a caller that replaces it in the same transaction and calls expireChanges() after.
     seedAgain,
     expireChanges,

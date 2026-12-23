@@ -533,9 +533,17 @@ function packDeclaredFields(fields, schema, name) {
   return kept.length ? copyPlainGraph(Object.fromEntries(kept)) : null;
 }
 
+/** Whether this is what resetRemovedMappings leaves for a table that the Solutions no longer define. */
+export const isRemovedMapping = (mapping) =>
+  mapping?.inferred === true &&
+  mapping.userConfigured !== true &&
+  mapping.entitySetInferred !== undefined &&
+  !mapping.metadataSources;
+
 function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
   for (const [name, mapping] of untrackedEntries(resultMappings))
-    if (!importedMappings[name] && mapping.userConfigured !== true && mapping.metadataSources?.length) {
+    // A table that only relationships name has an empty list of sources.
+    if (!importedMappings[name] && mapping.userConfigured !== true && Array.isArray(mapping.metadataSources)) {
       resultMappings[name] = {
         entitySet: standardTable(name)?.entitySet ?? pluralizeEntitySetName(name),
         entitySetSource: standardTable(name) ? 'dataverse-reference' : 'pluralized',

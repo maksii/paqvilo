@@ -45,6 +45,7 @@ import { createModelDrivenData, storeCatalogue } from './model-driven/data.mjs';
 import { createModelDrivenHandler, routes as MODEL_DRIVEN_ROUTES } from './model-driven/http.mjs';
 import { offlineSessionState } from './model-driven/offline.mjs';
 import { canvasAppNames, solutionApps } from './model-driven/catalogue.mjs';
+import { recheckSeededKeys } from './dataverse-metadata-tables.mjs';
 import { createSolutionMetadataOverlay } from './dataverse-solution-metadata.mjs';
 import { createSourceSolutionComponentStorage } from './dataverse-source-components.mjs';
 import { applySolutionData, environmentVariableLayers, solutionSeedRows } from './solution-data.mjs';
@@ -1574,12 +1575,18 @@ function profileDefaultLocation({ setup, project }) {
             async () => {
               sources = next;
               profile = nextProfile;
+              const before = { mappings: { ...store.state.mappings } };
               store.state = applySolutionData(store.state, next.solutionData, solutionDataOptions(next));
+              organization.seedMappings(store.state);
               sourceComponents.materialize();
+              const keyFindings = recheckSeededKeys(store.state, before);
+              store.onCommit(() => keyFindings.forEach(diagnostic));
               await organizationHost.refreshSources();
               await organizationHost.loadCanvas();
+              // Sources that leave the state as it is are not saved, but what is read from them is read again.
+              store.onCommit(() => store.committed());
             },
-            { isolated: true },
+            { isolated: true, skipSaveIfUnchanged: true },
           );
         } catch (error) {
           ({ sources, profile } = previous);

@@ -1420,7 +1420,7 @@ export function failDuplicateSeededKeys(api, diagnostic = () => {}, include = ()
 
 // Reapplying a Solution replaces imported key declarations, including their activation status. The
 // organization is already installed on sibling startup and source reload. Check any newly seeded rows
-// as at install. Otherwise revisit only failed keys whose status was lost during composition.
+// as at install. Otherwise visit only a key that is new and a failed one whose status was lost during composition.
 export function recheckSeededKeys(state, previous) {
   const prior = new Set(previous.provenance?.datasetSlices);
   const added = state.provenance?.datasetSlices?.some((id) => !prior.has(id));
@@ -1428,9 +1428,10 @@ export function recheckSeededKeys(state, previous) {
   failDuplicateSeededKeys(
     { store: { state } },
     (entry) => diagnostics.push(entry),
-    (logical, key) =>
-      added ||
-      previous.mappings[logical]?.alternateKeys?.some((old) => old.name === key.name && old.indexStatus === 'Failed'),
+    (logical, key) => {
+      const old = previous.mappings[logical]?.alternateKeys?.find(({ name }) => name === key.name);
+      return added || !old || old.indexStatus === 'Failed';
+    },
   );
   return diagnostics;
 }
@@ -1469,6 +1470,11 @@ export function reset(api) {
     projectManagedFlags(api);
     failDuplicateSeededKeys(api, api.diagnostic);
   });
+}
+
+/** The managed flags of an imported mapping, from the layer stacks. The columns this API created are back with the import. */
+export function seedMappings(api) {
+  if (Object.keys(api.store.state.dataverse?.managedLayers ?? {}).length) projectManagedFlags(api);
 }
 
 /** PublishXml and PublishAllXml (route.kind 'function'), synchronously: a plug-in's SDK Execute calls it too. */

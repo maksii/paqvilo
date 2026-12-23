@@ -117,6 +117,15 @@ metadata and packs supply project behaviour. State writes follow the
   `dataverse.sourceSeeded` records them) and reports `SOURCE_EXTENSIONS_REFRESHED`. A reload equals a restart for these
   registrations. A definition that cannot be read fails the whole reload: the table permissions and other compiled state
   stay as they were too.
+- When Mirage applies the Solutions again (a reload, a changed environment variable, a preset, a state import, a restart),
+  what the platform adds to a table stays: the columns and answers of platform tables such as `sharepointdocument`,
+  `asyncoperation` and `entity`, the managed flag of a table, column or key that an imported managed solution holds, and
+  the `Failed` status of an alternate key with repeated values. A key that a reload adds is checked as at a start
+  (`ALTERNATE_KEY_DUPLICATES`).
+- A table that the Solutions no longer define, or no longer name in a relationship, is reported as
+  `SOLUTION_MAPPING_REMOVED`. A platform table gets the platform's own definition back; any other table keeps an inferred
+  one. Its rows stay.
+- A full reload of unchanged sources does not write the state file.
 - Every Solution re-scan (a reload, or a deployment-profile change through `PUT /_sim/api/environment/profiles`) is
   compared with the last accepted scan. A new error (for example `SOLUTION_ROOT_READ_FAILED` for a root renamed during a
   checkout, or `SOLUTION_XML_INVALID`) rejects it with 409 `SOURCE_RELOAD_REJECTED` (`SourceReloadRejected` in the API answer): portal, metadata, environment
