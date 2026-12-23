@@ -1053,8 +1053,11 @@ function deepFreeze(value) {
 // (ConditionStep, WaitStep) is logged when it is evaluated; a branch when the body it ran completed; any other step when
 // it completed. A step that fails is logged with status 3 and error code 0x80044331 (-2147204303), and so is every
 // condition around it; a Stop is logged completed. Message: '' for conditions, branches and Stop, null for other steps.
+// While the run waits, the wait is Waiting (5) and every condition around it Running (1) (hosted, two captures).
+const RUNNING = 1;
 const LOGGED = 2;
 const FAILED = 3;
+const WAITING = 5;
 export const FAILED_STEP_CODE = -2147204303;
 const logEntry = (step, message) => ({
   stepname: `Step_${step.number}`,
@@ -1065,6 +1068,11 @@ const logEntry = (step, message) => ({
 });
 function markFailed(entry, error) {
   Object.assign(entry, { status: FAILED, errorcode: FAILED_STEP_CODE, message: String(error?.message ?? error) });
+}
+// The run suspends inside the open conditions, of which `wait` (a logged wait) is the innermost.
+function noteSuspension(state, wait) {
+  for (const condition of state.conditions) condition.status = RUNNING;
+  if (wait) state.conditions.at(-1).status = WAITING;
 }
 // The first failure of a run: where it resumes (the current step path) and the log rows it marks failed (the failing
 // step's own, when it has one, and every open condition around it).
@@ -1340,10 +1348,11 @@ function* runBranch(state, step) {
 }
 
 // A logged condition: its entry is written when it is evaluated and stays open while its body runs, so a failure inside
-// marks it failed too. A condition passed on the way back to a resumed step was logged by the earlier part of the run.
+// marks it failed too. A condition passed on the way back to a resumed step was logged by the earlier part of the run: its
+// entry (reopened) says how that row ends.
 function* withCondition(state, step, work, { log = true } = {}) {
-  const entry = step.step && log ? logEntry(step.step, '') : null;
-  if (entry) state.logs.push(entry);
+  const entry = step.step ? logEntry(step.step, '') : null;
+  if (entry) (log ? state.logs : state.reopened).push(entry);
   if (entry) state.conditions.push(entry);
   try {
     return yield* work();
@@ -1419,6 +1428,7 @@ function* runWait(state, step) {
         columns: step.columns ?? [],
         path: [...state.path],
       };
+      noteSuspension(state, Boolean(step.step));
       state.host.trace(
         until === null
           ? 'Wait: no wait condition holds; the run waits for a change of the columns its conditions read.'
@@ -1438,6 +1448,7 @@ function runPostpone(state, step) {
   if (!Number.isFinite(until)) fail('Postpone PostponeUntil is not a date and time.');
   if (until <= state.host.now()) return;
   state.suspended = { kind: 'timeout', until, columns: [], path: [...state.path] };
+  noteSuspension(state, false);
   state.host.trace(`Postpone: the run waits until ${new Date(until).toISOString()}.`);
 }
 
@@ -1650,6 +1661,7 @@ function* programSteps(program, host, { resume = null, suspendOnFailure = false 
     action: null,
     conditions: [],
     logs: [],
+    reopened: [],
     path: [],
     resume: resume ? [...resume.path] : [],
     // A run resumed at a wait or Postpone evaluates it again without logging it again.
@@ -1669,13 +1681,21 @@ function* programSteps(program, host, { resume = null, suspendOnFailure = false 
   } catch (error) {
     // A background run that fails at a step waits there (the job Suspended / Waiting); its earlier writes stay.
     if (!suspendOnFailure) throw error;
-    return { status: 'failed', error, logs: state.logs, snapshot: snapshot(state.failure?.path ?? [], 'failure') };
+    return {
+      status: 'failed',
+      error,
+      logs: state.logs,
+      ...(resume ? { reopened: state.reopened } : {}),
+      snapshot: snapshot(state.failure?.path ?? [], 'failure'),
+    };
   }
   for (const name of host.arguments?.keys() ?? []) host.arguments.set(name, state.vars.get(name));
-  if (state.stop) return { ...state.stop, logs: state.logs };
+  // How the open rows of an earlier part of the run end.
+  const logged = { logs: state.logs, ...(resume ? { reopened: state.reopened } : {}) };
+  if (state.stop) return { ...state.stop, ...logged };
   if (state.suspended) {
     const { kind, until, columns, path } = state.suspended;
-    return { status: 'waiting', wait: { kind, until, columns }, logs: state.logs, snapshot: snapshot(path, kind) };
+    return { status: 'waiting', wait: { kind, until, columns }, ...logged, snapshot: snapshot(path, kind) };
   }
-  return { status: 'succeeded', message: null, logs: state.logs };
+  return { status: 'succeeded', message: null, ...logged };
 }

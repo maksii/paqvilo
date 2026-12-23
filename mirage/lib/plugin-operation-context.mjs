@@ -12,7 +12,9 @@ export function initializePluginOperation(frame, store, parent, { createdOn, req
   const values = parent?.values;
   frame.requestId ??= values?.RequestId?.value ?? requestId ?? (store?.ids ?? systemIds).uuid();
   frame.operationId ??= values?.OperationId?.value ?? frame.requestId;
-  frame.correlationId ??= values?.CorrelationId?.value ?? (store?.ids ?? systemIds).uuid();
+  // The writes of a classic workflow keep the correlation of the operation that started it.
+  frame.correlationId ??=
+    values?.CorrelationId?.value ?? store?.flowChain?.correlationId ?? (store?.ids ?? systemIds).uuid();
   // Native OperationCreatedOn is whole seconds in every context (corpus: all 1736 occurrences).
   frame.createdOn ??=
     values?.OperationCreatedOn?.value ??

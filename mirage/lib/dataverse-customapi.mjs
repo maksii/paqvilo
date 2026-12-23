@@ -48,8 +48,7 @@ import {
   pluginExecutionDepth,
   prepareClrRuntime,
   releaseClrRuntime,
-  PLUGIN_MAX_DEPTH,
-  pluginDepthFault,
+  nextOperationDepth,
 } from './plugin-clr.mjs';
 import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
 import { buildFailureNote } from './clr-toolchain.mjs';
@@ -717,7 +716,7 @@ function mainInvocationContext(execution, api, ctx) {
 }
 async function runHandler(api, handler, ctx, plugin, timeoutMs, contextOf) {
   api.store.ensureReadSnapshot();
-  const depth = mainPluginDepth(api.store);
+  const depth = nextOperationDepth(api.store);
   const started = performance.now(),
     startedAt = new Date(stampMs(api.store, api.store.clock)).toISOString();
   let failure;
@@ -860,7 +859,7 @@ function clrRegistration(store, row, options) {
 
 function runHandlerSync(api, handler, ctx, plugin, contextOf) {
   api.store.ensureReadSnapshot();
-  const depth = mainPluginDepth(api.store);
+  const depth = nextOperationDepth(api.store);
   const execution = pluginExecutionLifetime(api.store, depth, contextOf ? () => contextOf(depth) : undefined);
   const started = performance.now(),
     startedAt = new Date(stampMs(api.store, api.store.clock)).toISOString();
@@ -895,17 +894,6 @@ function runHandlerSync(api, handler, ctx, plugin, contextOf) {
       ...plugin.traceIds?.(),
     });
   }
-}
-
-function mainPluginDepth(store) {
-  const depth =
-    Math.max(
-      pluginExecutionDepth(),
-      pluginInvocationDepth(store),
-      Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
-    ) + 1;
-  if (depth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
-  return depth;
 }
 
 function driveMessageSync(iterator) {
@@ -1347,7 +1335,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   const acceptLanguage = c.headers?.get?.('accept-language') ?? c.headers?.['accept-language'] ?? '';
   let frame = {
       requestTag,
-      operationDepth: mainPluginDepth(store),
+      operationDepth: nextOperationDepth(store),
       suppliedRequestId: store.pluginRequestId,
       sharedVariables: {
         $type: 'ParameterCollection',
@@ -1465,7 +1453,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
         contract: { mode: 0 },
         images: [],
       };
-      const depth = mainPluginDepth(store),
+      const depth = nextOperationDepth(store),
         started = performance.now(),
         startedAt = new Date(stampMs(store, store.clock)).toISOString();
       const answer = yield* executeClrMainOperation({
@@ -1709,7 +1697,7 @@ function fxInvocation(api, row, inputs, c, contextOf, synchronous = false) {
       'PowerFxExpressionMissing',
     );
   const plugin = { name: row.uniquename, id: row.customapiid, type: row.uniquename, traces: [] };
-  const depth = mainPluginDepth(api.store),
+  const depth = nextOperationDepth(api.store),
     execution = pluginExecutionLifetime(api.store, depth, contextOf ? () => contextOf(depth) : undefined);
   const host = {
     ...dataverseHost(api, { c, assertActive: execution.assertActive }),

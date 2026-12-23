@@ -22,6 +22,8 @@ export const storeOperationFields = [
   'stateTracker',
   'committedEventCandidates',
   'flowChain',
+  // The write that started the running real-time workflow: the parent context of the workflow's own writes.
+  'workflowOperation',
   'pluginODataChangeset',
 ];
 

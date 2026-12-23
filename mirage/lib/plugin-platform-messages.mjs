@@ -11,18 +11,8 @@ import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
-import {
-  pluginExecutionLifetime,
-  pluginInvocationDepth,
-  pluginInvocationSdkParent,
-} from './plugin-execution-lifetime.mjs';
-import {
-  pluginDepthFault,
-  pluginImage,
-  PLUGIN_MAX_DEPTH,
-  pluginExecutionDepth,
-  recordToSdkEntity,
-} from './plugin-clr.mjs';
+import { pluginExecutionLifetime, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
+import { nextOperationDepth, pluginImage, pluginExecutionDepth, recordToSdkEntity } from './plugin-clr.mjs';
 import {
   mainOperationParent,
   mainOperationStep,
@@ -139,19 +129,6 @@ export const accessNamesOf = (mask) =>
     .filter((right) => mask & ACCESS_RIGHTS[right])
     .map((right) => `${right}Access`)
     .join(', ') || 'None';
-
-// The depth of a message issued now: one below the calling plug-in or operation. A nested caller's SDK parent is the
-// depth-1 step (plugin-clr.mjs dispatchSdkCall), so the executing CLR steps count too.
-function messageDepth(store) {
-  const depth =
-    Math.max(
-      pluginExecutionDepth(),
-      pluginInvocationDepth(store),
-      Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
-    ) + 1;
-  if (depth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
-  return depth;
-}
 
 function recordMessageEvent(store, mapping, operation, record, event) {
   if (store.committedEventCandidates || !store.commitStagers?.size)
@@ -302,7 +279,7 @@ function* messagePipelineSteps(
     id,
     inputs,
     identity,
-    depth = messageDepth(store),
+    depth = nextOperationDepth(store),
     acceptLanguage = '',
     bypassStepIds,
     bypassCustomPlugins = false,
@@ -1549,7 +1526,7 @@ export function runRetrieveExchangeRate(
     executing = system ?? callerId;
   const issuing = bulk ? bulk.frame : (store.pluginFrames?.get(row) ?? {}),
     outer = issuing.delegatedParentContext ?? store.pluginParentContext ?? pluginInvocationSdkParent(store) ?? null,
-    depth = issuing.operationDepth ?? messageDepth(store);
+    depth = issuing.operationDepth ?? nextOperationDepth(store);
   issuing.callerIdentity ??= identity;
   initializePluginOperation(issuing, store, outer, { requestId: issuing.suppliedRequestId ?? store.pluginRequestId });
   const guid = (value) => ({ $type: 'Guid', value });
@@ -1690,7 +1667,7 @@ function* runMergeDeactivationReads(store, { mapping, row, target, identity, awa
   const callerId = identity?.systemUserId ?? identity?.id ?? null,
     executing = system ?? callerId;
   const merge = store.pluginMainOperation?.namedMessage ? store.pluginMainOperation : null;
-  const depth = (merge?.depth ?? messageDepth(store) - 1) + 1;
+  const depth = (merge?.depth ?? nextOperationDepth(store) - 1) + 1;
   // Local organizations hold no action cards; the platform table the query reads exists empty.
   store.state.tables.actioncard ??= [];
   let delegated = null;
@@ -1782,7 +1759,7 @@ export function runStateMessage(store, mapping, row, identity, options = {}, { t
   const scalar = (value) => Number(value?.value ?? value);
   const id = row[mapping.idColumn],
     update = store.pluginFrames?.get(row),
-    depth = (update?.operationDepth ?? messageDepth(store)) + 1;
+    depth = (update?.operationDepth ?? nextOperationDepth(store)) + 1;
   const request = Object.fromEntries(
     [
       ['RequestId', update?.requestId],

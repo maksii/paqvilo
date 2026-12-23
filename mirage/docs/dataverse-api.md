@@ -1065,14 +1065,19 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
     authorization the visitor's mapped user; in the standard model the observed application user
     (`observed.portalApplicationUserId`) when that user exists, else SYSTEM. It never falls back to the workflow owner:
     a calling-user run without a calling user fails.
-  - Background: a run completes 3/30; Stop Succeeded 3/30 and Stop Canceled 3/32, without a message. A failing step
-    suspends the job 1/10 (Waiting) with error code -2147204303 (`0x80044331`), the step's message as `friendlymessage`
-    and in a plug-in trace `message`, and wait-until 9999-12-30; the writes of earlier steps stay. A Resume runs the
+  - Background: a run completes 3/30; Stop Succeeded 3/30 and Stop Canceled 3/32, without a message. A step that the
+    platform refuses (a text longer than its column) does not complete the job: it stays 1/10 (Waiting) with error code
+    -2147204303 (`0x80044331`), the step's message as `friendlymessage` and in a plug-in trace `message`, and wait-until
+    9999-12-30. It is no pending work: Mirage does not run it again, `settle()` ends, and the trace shows its run as an
+    error. The exception of a plug-in ends the job Failed (3/31) with -2147220891 (`0x80040265`) and the plug-in's text;
+    only `InvalidPluginExecutionException` is recorded, another exception ends it too, with its own code (local model). In
+    both cases the writes of earlier steps stay and those of the failing step are undone. A Resume of a waiting job runs the
     failing step again (local model): the failing designer step, else the innermost activity or condition evaluation
     that failed, never the steps before it.
   - Logs: one `workflowlog` row per executed designer step, `Step_<number>` with activity `<step>_step`: a condition
     when it is evaluated, a branch when the body it ran completed, any other step when it completed; status 2, message
-    `''` for conditions, branches and Stop, null otherwise. A failing step and the conditions around it get status 3,
+    `''` for conditions, branches and Stop, null otherwise. While a run waits, its wait has status 5 and the conditions
+    around it 1; they become 2 when it continues and 4 when the job is canceled. A failing step and the conditions around it get status 3,
     its error code and message; a Stop is logged status 2 even when it cancels.
 - Waits (Learn: a wait condition pauses a background workflow until its criteria are met, and it starts again
   automatically; real-time workflows cannot use wait conditions). A ConditionSequence with `Wait` True holds wait
@@ -1082,12 +1087,13 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   wake when that time passed), inside the committing transaction; the run continues at the wait, which reads the
   record again and suspends once more when no branch holds. A write that comes while the run still holds the job is
   not lost: the job is woken once that run ends. A Web API Resume (`statecode` 0) runs it the same way; a Cancel ends
-  it. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
+  it 3/32 with the `friendlymessage` "This system job was canceled as a result of a user action."; its error code and
+  `message` stay. A new `postponeuntil` runs it at that time, and it waits again when no branch holds. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
   system job to the same runner. Waiting jobs survive a restart. A suspended job (waiting, or stopped at a failed step)
-  continues with the steps its run started with, also when the workflow was edited or deactivated meanwhile; a run that
-  starts after the edit uses the new steps (local model). When the workflow was deleted, the job ends Canceled ("The
-  workflow definition is no longer available."). A job that an earlier version of Mirage suspended holds no steps and
-  continues in the current ones. A real-time definition that waits is not interpreted
+  continues with the steps its run started with, also when the workflow was edited, deactivated or deleted meanwhile
+  (hosted); a run that starts after the edit uses the new steps. A job that an earlier version of Mirage suspended holds no
+  steps: it continues in the current ones, and ends Canceled ("The workflow definition is no longer available.") when the
+  workflow was deleted. A real-time definition that waits is not interpreted
   ("A real-time workflow cannot use wait conditions or Postpone.").
 - Timeout waits, as the process designer saves them and a hosted environment runs them: the branch condition
   "Process Timeout equals {Due}" or "{N Minutes After Due}" (RetrieveLastExecutionTime, the date column, an optional
@@ -1100,23 +1106,35 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   observed running.
   Postpone with `BlockExecution` True and `PostponeUntil` a DateTime variable suspends the run until that time on the
   runtime clock (`postponeuntil`); BlockExecution False, or a time already passed, does not suspend.
-- Depth: a run has the `Depth` of the operation that started it, and its writes are one deeper. A plug-in step below a
-  workflow that a request started sees Depth 2 (hosted for a real-time workflow; a background, child or on-demand run
-  follows Learn, `IExecutionContext.Depth`). A custom workflow activity reads the Depth of its workflow. A loop of
-  workflows and plug-ins ends where a plug-in step would pass [Depth 12](dataverse-plugins.md#pipeline): a
-  real-time chain refuses the request with `0x80044182`, and a background run fails at that step.
+- Definitions (hosted): an active definition is neither edited (400 `0x80045002`) nor deleted (400 `0x8004500f`, "Cannot
+  delete an active workflow definition."). Each activation creates a record of its own (type 2), which
+  `_activeworkflowid_value` names; a deactivation sets it to 0/1 and it stays, also after the definition is deleted. A
+  job's `_workflowactivationid_value` is the record it started with.
+- Depth (hosted): a run that a request or a user started has Depth 1, a child workflow 2, and what a run writes is one
+  deeper: a step below them sees 2 and 3. The job row and `IWorkflowContext` of a custom activity show the Depth of the
+  run. One CorrelationId goes through jobs, children and nested steps. `MessageName` is the message that triggered the
+  run, and ExecuteWorkflow in a child or on-demand run. A step on a write of a real-time workflow has the operation that
+  started the workflow among its parents; below a background workflow it has none.
+- Loops (hosted): a chain of real-time workflows and plug-ins ends at [Depth 12](dataverse-plugins.md#pipeline). The request
+  is refused with 400 `0x80040265` and rolls back. Inside a background job Depth 16 is the last; the job that passes it
+  ends Failed (3/31) with -2147204734 (`0x80044182`) and what earlier jobs wrote stays. The text is "This workflow job was
+  canceled because the workflow that started it included an infinite loop. …".
+- Not recorded, local model: a run whose caller is not the owner of the workflow, and a loop of workflows without a
+  plug-in, which ends in the same way as one with a plug-in.
+- ExecuteWorkflow answers 200 with the job for a background workflow and 204 for a real-time one (hosted).
 - Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The
   first-branch choice when several wait branches hold, string comparison without case, and the Resume of a failed step
   are a local model.
 - Handler and mock runs write one `workflowlog` row (a handler's `{ message }` is the
   job's and the log's `message`); a real-time failure with `syncworkflowlogonfailure` writes a `processsession` row. A
   failed real-time run, from a handler's error or a mock set to status 31, answers 400 `0x80040265` with its message
-  (a handler's own Dataverse error keeps its code). A chain of runs that start one another runs 16 times; the 17th is
+  (a handler's own Dataverse error keeps its code). A chain of handler or mock runs that start one another runs 16 times; the 17th is
   cancelled (job status 32, `errorcode` `0x80044182`, which the Web API returns as the signed integer -2147204734,
   "This workflow job was canceled because the workflow that started it included an infinite loop. …"). Background runs
   are committed jobs ([asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs)). The job of a
   succeeded background run is removed with its logs when the workflow has `asyncautodelete` ("Automatically delete
-  completed workflow jobs"); the platform removes it in a later batch. A failed, canceled or waiting job stays.
+  completed workflow jobs"). Mirage removes it at once; the platform shows it as 3/30 first and removes it seconds to
+  many minutes later, so a test must not rely on either. A failed, canceled or waiting job stays (hosted).
   Preflight lists active definitions as `classic-workflow:<workflowid>` requirements. A trusted handler
   (`resolution.by: 'pack'`) or interpreted XAML (`resolution.by: 'xaml'`) satisfies the requirement and is reported as
   registered. Placeholder, mock and disabled choices remain visible to a scenario that requires the workflow.

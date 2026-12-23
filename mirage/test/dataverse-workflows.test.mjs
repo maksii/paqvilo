@@ -378,8 +378,8 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
 
   it('runs a real-time classic workflow inside the request, so its write is visible at once', async () => {
     const response = await call(executeOf(WF(5)), { method: 'POST', body: widgetRef });
-    assert.equal(response.status, 200, await response.clone().text());
-    assert.equal((await response.json()).asyncoperationid, '00000000-0000-0000-0000-000000000000');
+    // Hosted, two captures: 204 without a body, because there is no job.
+    assert.deepEqual([response.status, await response.text()], [204, '']);
     assert.equal(store.tableRows('contoso_widget')[0].status, 88);
   });
 
@@ -502,14 +502,17 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     );
   });
 
-  it('deactivates an on-demand definition by PATCH (its activation row goes), then activates it again', async () => {
+  it('deactivates an on-demand definition by PATCH (its activation row stays, as Draft), then activates it again', async () => {
     const off = await call(webApi(`workflows(${WF(10)})`), { method: 'PATCH', body: { statecode: 0 } });
     assert.equal(off.status, 204, await off.clone().text());
-    assert.equal((await call(webApi(`workflows(${activationOf(WF(10))})`))).status, 404);
+    const ended = await row('workflows', activationOf(WF(10)));
+    assert.deepEqual([ended.type, ended.statecode, ended.statuscode], [2, 0, 1]);
     assert.equal((await row('workflows', WF(10)))._activeworkflowid_value, null);
     const on = await call(webApi(`workflows(${WF(10)})`), { method: 'PATCH', body: { statecode: 1 } });
     assert.equal(on.status, 204, await on.clone().text());
-    assert.equal((await row('workflows', activationOf(WF(10)))).type, 2);
+    const activation = await row('workflows', (await row('workflows', WF(10)))._activeworkflowid_value);
+    assert.notEqual(activation.workflowid, activationOf(WF(10)));
+    assert.deepEqual([activation.type, activation.statecode], [2, 1]);
   });
 
   it('a cloud flow deactivated by PATCH is inactive in the flow map the portal triggers read', async () => {

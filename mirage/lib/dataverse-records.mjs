@@ -469,8 +469,14 @@ function keyAsDeclared(mapping, text, kindOf) {
 const ACTIVITY_VIEW = 'activitypointer';
 // A party's bind to the row it names (partyid_<table>@odata.bind).
 const PARTY_BIND = /^partyid_\w+@odata\.bind$/;
+// A system job that is gone is worded with its table in quotes (hosted, two captures).
 const notFoundRecord = (logical, id, innerCode = '0x80040217') =>
-  new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode });
+  new DataError(
+    `${logical === 'asyncoperation' ? "Entity 'asyncoperation'" : logical} With Id = ${id} Does Not Exist`,
+    404,
+    'NotFound',
+    { id, innerCode },
+  );
 // A request by an alternate key names the key, one by a named id the row (live open40 code.*, named.*).
 const missingByKey = (c, mapping, key) => {
   if (!key.alternate || !c.dataverseHttpReader || c.portal) return notFoundRecord(mapping.logicalName, key.text);

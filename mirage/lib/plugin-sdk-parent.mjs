@@ -81,6 +81,19 @@ export function asyncOriginParent(entry) {
   };
 }
 
+/** The parent of a write by a real-time classic workflow (hosted workflow depth, two captures): the PostOperation of the
+ * write that started the workflow and its main operation, both at the Depth of the workflow's write. Null for other
+ * operations, a background workflow's writes included. */
+export function workflowOperationParent(store, depth) {
+  const started = store?.workflowOperation;
+  if (!started) return null;
+  const { ParentContext: main, ...step } = started.values;
+  return {
+    ...started,
+    values: { ...step, Depth: depth, ParentContext: main && { ...main, values: { ...main.values, Depth: depth } } },
+  };
+}
+
 /** The origin of a request an ExecuteMultiple from a plug-in runs: natively each request is a new root operation in
  * the caller's request two levels below the caller (native and native-r2 bulkRequests: Create at Depth 3 under an
  * Update/40/d1 step, no ParentContext, IsInTransaction false at PreValidation, a new CorrelationId per request,

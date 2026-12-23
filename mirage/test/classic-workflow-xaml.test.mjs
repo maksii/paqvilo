@@ -512,12 +512,12 @@ test('XAML outside the subset keeps the placeholder and reports WORKFLOW_XAML_UN
   assert.match(message(WF(10)), /Microsoft\.Crm\.Workflow\.Activities\.StartChildWorkflow/);
 });
 
-test('a self-triggering workflow stops at the depth limit: real-time refuses the write, background cancels the 17th job', async (t) => {
+test('a self-triggering workflow stops at the depth limit: real-time refuses the write, the 16th background job fails', async (t) => {
   const bump = workflowXaml(updatePrimary('x_widget', { x_count: { type: 'Integer', value: '1' } }));
   const realtime = await fixture(t, [fact(WF(11), bump, { mode: 1, triggeronupdateattributelist: 'x_count' })]);
   const refused = await realtime.request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 2 });
   assert.equal(refused.status, 400);
-  assert.equal(refused.json.error.code, '0x80044182');
+  assert.equal(refused.json.error.code, '0x80040265');
   assert.equal(realtime.widget().x_count, 0, 'the whole chain rolled back');
 
   const background = await fixture(t, [fact(WF(12), bump, { triggeronupdateattributelist: 'x_count' })]);
@@ -525,7 +525,7 @@ test('a self-triggering workflow stops at the depth limit: real-time refuses the
   for (let round = 0; round < 40 && background.jobs(WF(12)).some((job) => job.statecode !== 3); round += 1)
     await background.settle();
   const statuses = background.jobs(WF(12)).map((job) => job.statuscode);
-  assert.deepEqual(statuses, [...Array(16).fill(30), 32]);
+  assert.deepEqual(statuses, [...Array(15).fill(30), 31]);
   assert.match(background.jobs(WF(12)).at(-1).message, /infinite loop/);
 });
 
@@ -1740,7 +1740,7 @@ test('a real-time parent that starts a workflow not marked as a child is refused
 });
 
 // @test-kind unproven: local model; a child chain shares the parent's run chain, so the documented infinite-loop stop (Learn "Best practices for real-time workflow processes": the limit is 16) ends a child that starts itself
-test('a real-time child that starts itself stops at the depth limit and the write is refused with 0x80044182', async (t) => {
+test('a real-time child that starts itself stops at the depth limit and the write is refused with 0x80040265', async (t) => {
   const { request, widget, store } = await fixture(t, [
     fact(WF(88), workflowXaml(startChild(WF(89), 'x_widget')), { mode: 1, triggeronupdateattributelist: 'x_name' }),
     childOf(
@@ -1751,7 +1751,7 @@ test('a real-time child that starts itself stops at the depth limit and the writ
   ]);
   const refused = await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'looping' });
   assert.equal(refused.status, 400);
-  assert.equal(refused.json.error.code, '0x80044182');
+  assert.equal(refused.json.error.code, '0x80040265');
   assert.equal(widget().x_name, 'alpha');
   assert.deepEqual(store.tableRows('x_note'), [], 'the whole chain rolled back');
 });

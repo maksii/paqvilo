@@ -172,7 +172,7 @@ import {
   pluginInvocationDepth,
   pluginInvocationSdkParent,
 } from './plugin-execution-lifetime.mjs';
-import { asyncCallerParent, recordRequestRootChange } from './plugin-sdk-parent.mjs';
+import { asyncCallerParent, recordRequestRootChange, workflowOperationParent } from './plugin-sdk-parent.mjs';
 import { runStateMessage } from './plugin-platform-messages.mjs';
 import {
   storeOperationFields,
@@ -4428,10 +4428,11 @@ export class DataStore {
   }
   /** sdkMutation for an SDK call on the asynchronous pipeline (a flow Dataverse action, data.mjs createRecordAsync): the
    * same savepoint, held until fn's promise settles. The caller runs inside the store's transaction queue (the flow run's
-   * transaction), so no other write interleaves while the call awaits its I/O. */
-  async sdkMutationAsync(fn) {
-    if (!this.hasOperationContext()) return this.withOperationContext(() => this.sdkMutationAsync(fn));
-    const savepoint = this.sdkSavepoint();
+   * transaction), so no other write interleaves while the call awaits its I/O. `joined` commits the call with that
+   * transaction, also outside a plug-in. */
+  async sdkMutationAsync(fn, options) {
+    if (!this.hasOperationContext()) return this.withOperationContext(() => this.sdkMutationAsync(fn, options));
+    const savepoint = this.sdkSavepoint(options);
     try {
       const result = await fn();
       savepoint.commit();
@@ -4550,12 +4551,11 @@ export class DataStore {
     await Promise.all(this.readLaneCommits ?? []);
   }
   // One SDK call's savepoint (sdkMutation, sdkMutationAsync): commit, rollback, then close.
-  sdkSavepoint() {
+  sdkSavepoint({ joined = this.pluginInTransaction === true } = {}) {
     assertPluginExecutionActive(this);
     this.assertPluginTransactionActive();
     this.ensureReadSnapshot();
-    const joined = this.pluginInTransaction === true,
-      previousBoundary = this.pluginRollbackBoundary,
+    const previousBoundary = this.pluginRollbackBoundary,
       previousRows = this.rowTransaction;
     const pluginCaller = Boolean(this.pluginParentContext || pluginInvocationDepth(this) > 0);
     const previousFailures = [];
@@ -4776,7 +4776,9 @@ export class DataStore {
     // The operation's synchronous caller chain, for its asynchronous jobs' ParentContext (plugin-sdk-parent.mjs
     // asynchronousParentChain): a named message's steps see it directly, a record operation under its main operation.
     if (event.frame && typeof event.frame === 'object' && event.frame.asyncCallerParent === undefined)
-      event.frame.asyncCallerParent = asyncCallerParent(this.pluginParentContext ?? pluginInvocationSdkParent(this));
+      event.frame.asyncCallerParent = asyncCallerParent(
+        workflowOperationParent(this, depth) ?? this.pluginParentContext ?? pluginInvocationSdkParent(this),
+      );
     // The staging span (tracing): kept beside the event, never in it (the event is persisted in asyncoperation.data), so a
     // job staged from it remembers it as its parent (committed-work.mjs stage, stagingSpan).
     const staging = this.traces?.enabled ? (this.traces.current() ?? currentRequest()) : null;
@@ -4979,6 +4981,11 @@ export class DataStore {
       boundary.rollbackNotes ??= [];
       boundary.rollbackNotes.push(fn);
     }
+  }
+  /** Runs fn() in a transaction of its own after the open one, which it does not join: for an onRollback note that writes,
+   * because the transaction is still open while it rolls back. */
+  transactLater(fn) {
+    return transactionFrames.run(undefined, () => outsideStoreOperations(() => this.transact(fn)));
   }
   /** Runs fn() once the outermost open transaction has committed (dataverse-virtual-providers.mjs: an enlisted provider's
    * commit). Outside a transaction it does nothing. */

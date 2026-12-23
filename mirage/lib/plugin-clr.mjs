@@ -27,6 +27,7 @@ import {
   observedParentChain,
   selectSdkEntryParent,
   asyncOriginParent,
+  workflowOperationParent,
 } from './plugin-sdk-parent.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { internalStageContext, internalStageSource, internalStepReference } from './plugin-internal-stage.mjs';
@@ -107,6 +108,9 @@ const executionDepth = () => executionDepths.getStore() ?? rootDepth;
 // chains run to Depth 12, and the operation that would start Depth 13 fails with 0x80044182 (the whole synchronous
 // chain rolls back).
 export const PLUGIN_MAX_DEPTH = 12;
+// Inside a background workflow job, its synchronous plug-ins and real-time children included, an operation at Depth 16
+// runs and one at Depth 17 is refused (hosted workflow depth, two captures).
+export const WORKFLOW_JOB_MAX_DEPTH = 16;
 // An invocation's deadline includes its nested SDK calls (and their plug-ins). Native plug-in execution and the whole
 // message operation are limited to 2 minutes (Learn: Analyze plug-in performance), so a descriptor may ask up to that.
 const CLR_MAX_TIMEOUT_MS = 120_000;
@@ -123,7 +127,7 @@ const CLR_HOST_START_GUARD_MS = 120_000;
 const SANDBOX_MESSAGE_LIMIT = Math.floor(116.85 * 1024 * 1024);
 const PLUGIN_DEPTH_MESSAGE =
   'This workflow job was canceled because the workflow that started it included an infinite loop. Correct the workflow logic and try again. For information about workflow logic, see Help.';
-/** The platform's infinite-loop fault for an execution past PLUGIN_MAX_DEPTH (code LocalPluginDepth for local callers). */
+/** The platform's infinite-loop fault for an operation past the Depth limit (code LocalPluginDepth for local callers). */
 export const pluginDepthFault = () =>
   new DataError(PLUGIN_DEPTH_MESSAGE, 400, 'LocalPluginDepth', { innerCode: '0x80044182' });
 const pooledHosts = new Map();
@@ -169,8 +173,17 @@ export const pluginOperationDepth = (store) =>
     pluginInvocationDepth(store),
     Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
   ) + 1;
+/** The highest Depth of an operation here. */
+export const pluginDepthLimit = () => executionDepth().limit ?? PLUGIN_MAX_DEPTH;
+/** pluginOperationDepth of an operation that starts here; one past the limit is refused, whether or not a step runs on it. */
+export function nextOperationDepth(store) {
+  const depth = pluginOperationDepth(store);
+  if (depth > pluginDepthLimit()) throw pluginDepthFault();
+  return depth;
+}
 /** Runs `fn`, whose operations start one below `depth` (a classic workflow run at that Depth), also after it awaits. */
-export const atPluginExecutionDepth = (depth, fn) => executionDepths.run({ value: depth }, fn);
+export const atPluginExecutionDepth = (depth, fn, limit = executionDepth().limit) =>
+  executionDepths.run({ value: depth, limit }, fn);
 function clrTimeout(descriptor) {
   const value = descriptor.timeoutMs;
   if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0))
@@ -1557,11 +1570,13 @@ function* sdkCallSteps(args) {
     previous = store.pluginParentContext,
     previousRequestMetadata = store.pluginRequestId,
     previousMainOperation = store.pluginMainOperation,
-    previousWrapper = store.pluginSdkWrapper;
+    previousWrapper = store.pluginSdkWrapper,
+    previousWorkflowOperation = store.workflowOperation;
   // A plug-in's SDK request is its own operation, never part of a named message's main operation or of the
   // ExecuteTransaction its caller runs in (plugin-sdk-messages.mjs).
   store.pluginMainOperation = null;
   store.pluginSdkWrapper = null;
+  store.workflowOperation = null;
   // A plug-in that itself runs inside an SDK-issued pipeline (Depth 2 and deeper) keeps the depth-1 sandbox step as the
   // ParentContext of its own SDK requests; Depth still counts every level (native depth: Create/10/dN < Create/40/d1
   // < Create/30/d1 for N 3..10).
@@ -1577,6 +1592,7 @@ function* sdkCallSteps(args) {
   // (exported-plugins.mjs runPluginPhase).
   store.pluginSdkRequests = (store.pluginSdkRequests ?? 0) + 1;
   try {
+    nextOperationDepth(store);
     if (!store.traces?.enabled) return yield* dispatchSdkCallCore(args);
     const result = store.traces.wrap(sdkCallSpan(message, store), (span) => drivePluginIo(tracedSdkCall(args, span)));
     return yield* awaitPluginIo(result);
@@ -1609,6 +1625,7 @@ function* sdkCallSteps(args) {
     store.pluginRequestId = previousRequestMetadata;
     store.pluginMainOperation = previousMainOperation;
     store.pluginSdkWrapper = previousWrapper;
+    store.workflowOperation = previousWorkflowOperation;
   }
 }
 // The sdk-call span of one CLR RPC (tracing): it runs on the main thread inside the plugin-step span, so the record entries it
@@ -2607,7 +2624,7 @@ function verifyClrRuntimeFiles(runtime, { read }) {
 }
 
 export function executeClrPlugin(runtime, input, options) {
-  return executionDepths.run({ value: pluginExecutionDepth() }, () => drivePluginIo(clrSteps(runtime, input, options)));
+  return atPluginExecutionDepth(pluginExecutionDepth(), () => drivePluginIo(clrSteps(runtime, input, options)));
 }
 
 function* clrSteps(runtime, input, options) {
@@ -2961,7 +2978,7 @@ function startClrWorker(pooled, data) {
  * domainStamp; depth: nested steps run in the caller's process). Each execution constructs a new plug-in instance. */
 function* executePooledClr(runtime, input, options, verified) {
   const key = runtime.directory;
-  if (pluginExecutionDepth() + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
+  if (pluginExecutionDepth() + 1 > pluginDepthLimit()) throw pluginDepthFault();
   drainPooledSessions(options.diagnostic);
   let session = pooledHosts.get(key);
   if (!session) {
@@ -3019,7 +3036,7 @@ function* executePooledClr(runtime, input, options, verified) {
   session,
 ) {
   // Checked before any host is started: a call past the depth limit must not start one.
-  if (pluginExecutionDepth() + 1 > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
+  if (pluginExecutionDepth() + 1 > pluginDepthLimit()) throw pluginDepthFault();
   const sdkParentContext = selectSdkEntryParent(clrSdkEntryContext(input), input.sdkFrameworkSource);
   const timeout = clrTimeout(runtime.descriptor);
   const credentials = companionReader(store?.companionScope);
@@ -3417,8 +3434,6 @@ export function deleteExecutionUser(store, operation, stage) {
   const descriptor = runtime.descriptor,
     context = descriptor.context,
     parent = frame.delegatedParentContext ?? store.pluginParentContext ?? pluginInvocationSdkParent(store),
-    // An asynchronous step's SDK request has no ParentContext (asyncOriginParent).
-    chainParent = parent?.rootOrigin ? null : parent || null,
     primary = entity && !(frame.customApi && entity === 'none') ? store.resolveMapping(entity).idColumn : null;
   let contextDepth;
   if (frame.exactDepth) contextDepth = frame.delegatedDepth;
@@ -3436,7 +3451,11 @@ export function deleteExecutionUser(store, operation, stage) {
       frame.operationDepth ?? 0,
       parent ? Number(parent.values.Depth) + 1 : 0,
     );
-  if (contextDepth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
+  const workflowParent = frame.delegatedParentContext ? null : workflowOperationParent(store, contextDepth),
+    // An asynchronous step's SDK request has no ParentContext (asyncOriginParent).
+    chainParent = workflowParent ?? (parent?.rootOrigin ? null : parent || null);
+  // An asynchronous step is no operation: the write that queued it has passed the limit of its own chain.
+  if ((step.contract?.mode ?? 0) !== 1 && contextDepth > pluginDepthLimit()) throw pluginDepthFault();
   const preValidationParent =
     stage !== 10 &&
     (step.contract?.mode ?? 0) === 0 &&

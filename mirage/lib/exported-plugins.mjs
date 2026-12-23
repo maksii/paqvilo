@@ -34,7 +34,7 @@ import {
   leavePluginExecution,
   pluginExecutionDepth,
   recordToSdkEntity,
-  PLUGIN_MAX_DEPTH,
+  pluginDepthLimit,
   pluginDepthFault,
   pluginHandlerServices,
 } from './plugin-clr.mjs';
@@ -58,6 +58,7 @@ import {
   requestRootSnapshot,
   selectSdkEntryParent,
   withRequestRootChanges,
+  workflowOperationParent,
 } from './plugin-sdk-parent.mjs';
 import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
 import { delegatedPluginParent, upsertSourceOperation } from './plugin-delegation.mjs';
@@ -698,7 +699,7 @@ export function pluginHandlers(packs = []) {
 const handlerOf = (handlers, step) => handlers.get(step.id) ?? handlers.get(step.typeName);
 // Nesting of synchronous JavaScript handlers (step id and plug-in type): a write a handler makes runs its own steps one level
 // deeper (Depth). The counter is the one CLR steps use (plugin-clr.mjs pluginExecutionDepth), so a JS/CLR chain shares one
-// Depth. Handlers must return synchronously, so it is balanced within one call stack. Depth past PLUGIN_MAX_DEPTH fails.
+// Depth. Handlers must return synchronously, so it is balanced within one call stack. Depth past the limit fails.
 // A plug-in type handler's exception is the InvalidPluginExecutionException fault: 0x80040265 with the SubErrorCode native sends.
 // A step-id handler's exception is one only when it says so ({ pluginFault: 'InvalidPluginExecutionException' }, as for custom
 // API handlers); any other throw is an ordinary exception: 400 0x80040224 with the authored message (native faults: a plug-in's
@@ -1023,7 +1024,10 @@ function typedContext({
       deleteExecutionUser(store, operation, stage) ??
       store?.pluginPlatformUserId ??
       executing,
-    ParentContext: pluginContextValues(parent, store),
+    ParentContext: pluginContextValues(
+      (frame?.delegatedParentContext || preValidationParent ? null : workflowOperationParent(store, depth)) ?? parent,
+      store,
+    ),
     ...(frame?.requestId === undefined ? {} : { RequestId: frame.requestId }),
     ...(frame?.operationId === undefined ? {} : { OperationId: frame.operationId }),
     ...(frame?.correlationId === undefined ? {} : { CorrelationId: frame.correlationId }),
@@ -2618,7 +2622,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
                 Number((store?.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0) + 1,
               );
           nested = true;
-          if (handlerDepth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
+          if (!asyncExecution && handlerDepth > pluginDepthLimit()) throw pluginDepthFault();
           executed = true;
           started = performance.now();
           startedAt = new Date((store?.clock ?? systemClock).now()).toISOString();

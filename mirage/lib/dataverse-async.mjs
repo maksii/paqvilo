@@ -27,6 +27,7 @@ import { responsePropertyTypes } from './dataverse-customapi.mjs';
 import { isElastic, recordKey } from './dataverse-elastic.mjs';
 
 const BULK_DELETE_TYPE = 13; // asyncoperation.operationtype: Bulk Delete
+const WORKFLOW_TYPE = 10;
 // asyncoperation.operationtype: Bulk Duplicate Detection. Used by dataverse-duplicates.mjs.
 export const BULK_DUPLICATE_TYPE = 8;
 // asyncoperation.operationtype labels. 202, 203, 207, 208 and 211 are the solution jobs (dataverse-solutions.mjs,
@@ -421,6 +422,9 @@ function checkJobUpdate(data, existing, running) {
   }
   data.statecode = to;
   data.statuscode = status;
+  // Hosted, two captures of a waiting workflow job; its errorcode and message stay. Other jobs and states are not recorded.
+  if (key === '1>3' && Number(existing.operationtype) === WORKFLOW_TYPE)
+    data.friendlymessage = 'This system job was canceled as a result of a user action.';
 }
 
 // The QueryExpression model of a QuerySet item. DataSource is not part of the query model: the job reads it (see collectIds).

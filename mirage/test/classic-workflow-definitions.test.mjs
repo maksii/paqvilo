@@ -1,4 +1,4 @@
-// @test-kind unproven: local model of a classic workflow edited while one of its jobs waits (its job continues with the steps its run started with); no hosted capture cited
+// @test-kind observation: hosted jobs that wait while their definition is edited, deactivated or deleted (two captures, 11 cases): the job always ends with the steps its run started with; the restarts, the shared copy and the resumed failed step are Mirage's own
 // Jobs of background classic workflows against the definition that started them. Schemas, names and ids are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +8,7 @@ import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '..
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import {
   note,
+  pluginStep,
   postpone,
   startChild,
   stopCanceled,
@@ -152,7 +153,167 @@ test('a waiting job continues when its definition was deactivated or made real-t
   assert.deepEqual([notes().sort(), states([...jobs(1), ...jobs(2)])], [['old 1', 'old 2'], Array(2).fill([3, 30])]);
 });
 
-test('a job saved without its definition continues in the current one, and a deleted definition ends its jobs', async (t) => {
+const deactivated = { statecode: 0, statuscode: 1 },
+  activated = { statecode: 1, statuscode: 2 };
+const refusal = async (answer) => {
+  const { status, json } = await answer;
+  return [status, json.error.code, json.error.message];
+};
+
+test('an active definition is neither deleted nor edited, and a job of a deleted one ends with its steps', async (t) => {
+  const { store, create, request, send, settle, notes, jobs } = await workflowOrganization(t, {
+    workflows: [workflow(1, waitForCount(5, note('old')) + note('after'), { triggeroncreate: true })],
+  });
+  const id = await create({ x_name: 'row', x_count: 0 });
+  await settle();
+  const definition = `/workflows(${workflowId(1)})`;
+  assert.deepEqual(await refusal(request('DELETE', definition)), [
+    400,
+    '0x8004500f',
+    'Cannot delete an active workflow definition.',
+  ]);
+  const { xaml } = workflow(1, note('new'));
+  assert.deepEqual(await refusal(request('PATCH', definition, { xaml })), [
+    400,
+    '0x80045002',
+    'Cannot update a published workflow definition.',
+  ]);
+  await send('PATCH', definition, deactivated);
+  assert.equal((await request('DELETE', definition)).status, 204);
+  await settle();
+  assert.equal(definitionOf(store, 1), undefined);
+  assert.deepEqual([notes(), states(jobs(1))], [[], [[1, 10]]]);
+  await send('PATCH', `/x_widgets(${id})`, { x_count: 5 });
+  await settle();
+  assert.deepEqual([notes(), states(jobs(1)), kept(store)], [['old', 'after'], [[3, 30]], []]);
+});
+
+test('every activation has a record of its own, which outlives the definition and its jobs', async (t) => {
+  const { store, create, send, settle, jobs } = await workflowOrganization(t, {
+    workflows: [workflow(1, waitForCount(5, note('old')), { triggeroncreate: true })],
+  });
+  const definition = `/workflows(${workflowId(1)})`;
+  const active = async () => (await send('GET', definition))._activeworkflowid_value;
+  const records = () =>
+    store
+      .tableRows('workflow')
+      .filter((row) => row.type === 2)
+      .map((row) => [row.workflowid, row.statecode, row.statuscode]);
+  const id = await create({ x_name: 'row', x_count: 0 });
+  await settle();
+  const first = await active();
+  assert.deepEqual(records(), [[first, 1, 2]]);
+  await send('PATCH', definition, deactivated);
+  assert.equal(await active(), null);
+  assert.deepEqual(records(), [[first, 0, 1]]);
+  await send('PATCH', definition, activated);
+  const second = await active();
+  assert.notEqual(second, first);
+  assert.deepEqual(records(), [
+    [first, 0, 1],
+    [second, 1, 2],
+  ]);
+  await send('PATCH', definition, deactivated);
+  await send('DELETE', definition);
+  await send('PATCH', `/x_widgets(${id})`, { x_count: 5 });
+  await settle();
+  assert.deepEqual(records(), [
+    [first, 0, 1],
+    [second, 0, 1],
+  ]);
+  const [{ asyncoperationid }] = jobs(1);
+  const job = await send('GET', `/asyncoperations(${asyncoperationid})`);
+  assert.deepEqual([job._workflowactivationid_value, job.statuscode], [first, 30]);
+  assert.equal((await send('GET', `/workflows(${first})`))._parentworkflowid_value, workflowId(1));
+});
+
+// @test-kind contract: a restart seeds the definitions of the Solution again
+test('a restart keeps the activation records and their ids', async (t) => {
+  const workflows = [workflow(1, note('A'), { triggeroncreate: true })];
+  const first = await workflowOrganization(t, { workflows });
+  await first.send('PATCH', `/workflows(${workflowId(1)})`, deactivated);
+  await first.send('PATCH', `/workflows(${workflowId(1)})`, activated);
+  const records = ({ store }) =>
+    store
+      .tableRows('workflow')
+      .filter((row) => row.type === 2)
+      .map((row) => `${row.workflowid} ${row.statecode}`)
+      .sort();
+  const before = records(first);
+  assert.equal(before.length, 2);
+  const second = await workflowOrganization(t, { workflows, state: first.store.snapshot() });
+  assert.deepEqual(records(second), before);
+  const definition = await second.send('GET', `/workflows(${workflowId(1)})`);
+  assert.ok(before.includes(`${definition._activeworkflowid_value} 1`));
+
+  // The Solution activates a definition again that was deactivated here: a new record, beside the ended ones.
+  await second.send('PATCH', `/workflows(${workflowId(1)})`, deactivated);
+  const third = await workflowOrganization(t, { workflows, state: second.store.snapshot() });
+  const after = records(third);
+  const active = (await third.send('GET', `/workflows(${workflowId(1)})`))._activeworkflowid_value;
+  assert.equal(new Set(after.map((row) => row.slice(0, 36))).size, after.length, 'every record has its own id');
+  assert.deepEqual(
+    after.filter((row) => row.endsWith(' 1')),
+    active ? [`${active} 1`] : [],
+  );
+  assert.equal(after.filter((row) => row.endsWith(' 0')).length, 2);
+});
+
+// @test-kind observation: hosted designer jobs whose step failed kept the writes of the steps before it
+test('a failing step of a background run undoes its own writes only', async (t) => {
+  for (const [status, fail] of [
+    [
+      31,
+      (service) => {
+        service.create('x_parent', { x_name: 'undone' });
+        throw new Error('Invented failure');
+      },
+    ],
+    [10, (service) => service.create('x_unknown', {})],
+  ]) {
+    const { store, create, settle, notes, jobs } = await workflowOrganization(t, {
+      workflows: [workflow(1, note('A') + note('B') + note('C'), { triggeroncreate: true })],
+      steps: [pluginStep(1, 'Invented.Fails', 'x_note', { stage: 40 })],
+      stepHandlers: {
+        'Invented.Fails': ({ target, organizationService }) =>
+          target.x_name === 'B' ? fail(organizationService(null)) : undefined,
+      },
+    });
+    await create({ x_name: 'row' });
+    await settle();
+    assert.deepEqual([notes(), store.tableRows('x_parent').length], [['A'], 0]);
+    assert.equal(jobs(1)[0].statuscode, status);
+  }
+});
+
+// Recorded for the Timeout branch of a wait; an SDK Postpone waits in the same way here.
+test('a job whose waiting time is changed runs at that time and waits again for its own', async (t) => {
+  const clock = fixedClock(START);
+  const due = '2026-03-02T09:05:00.000Z';
+  const { create, send, settle, notes, jobs, scheduler } = await workflowOrganization(t, {
+    clock,
+    workflows: [workflow(1, postpone(due) + note('late'), { triggeroncreate: true })],
+  });
+  await create({ x_name: 'row' });
+  await settle();
+  const [before] = jobs(1).map((job) => ({ ...job }));
+  assert.deepEqual([states([before]), new Date(before.postponeuntil).toISOString()], [[[1, 10]], due]);
+  await send('PATCH', `/workflows(${workflowId(1)})`, deactivated);
+  await send('PATCH', `/asyncoperations(${before.asyncoperationid})`, { postponeuntil: '2026-03-02T09:00:45Z' });
+  clock.advance(46_000);
+  await settle();
+  const [again] = jobs(1);
+  assert.deepEqual([states([again]), new Date(again.postponeuntil).toISOString(), notes()], [[[1, 10]], due, []]);
+  assert.ok(again.startedon > before.startedon);
+  assert.deepEqual([again.message ?? null, again.errorcode ?? null], [null, null]);
+  clock.advance(5 * 60_000);
+  await scheduler.runDue();
+  await settle();
+  assert.deepEqual([states(jobs(1)), notes()], [[[3, 30]], ['late']]);
+});
+
+// @test-kind compatibility: state files of earlier versions: their waiting jobs name no steps
+test('a job saved without its steps continues in the current definition, and is canceled once that is deleted', async (t) => {
   const { store, create, send, settle, notes, jobs } = await workflowOrganization(t, {
     workflows: [workflow(1, waitForCount(5, note('B')), { triggeroncreate: true })],
   });
@@ -171,9 +332,12 @@ test('a job saved without its definition continues in the current one, and a del
   store.tableRows('workflow').splice(store.tableRows('workflow').indexOf(definitionOf(store, 1)), 1);
   for (const id of ids.slice(1)) await send('PATCH', `/x_widgets(${id})`, { x_count: 5 });
   await settle();
-  for (const job of jobs(1).slice(1))
-    assert.deepEqual([job.statuscode, job.message], [32, 'The workflow definition is no longer available.']);
-  assert.deepEqual([notes(), kept(store)], [['B'], []]);
+  const [, unnamed, named] = jobs(1);
+  assert.deepEqual(
+    [unnamed.statuscode, unnamed.message, named.statuscode],
+    [32, 'The workflow definition is no longer available.', 30],
+  );
+  assert.deepEqual([notes(), kept(store)], [['B', 'B'], []]);
 });
 
 // @test-kind compatibility: Learn workflow (Process) table reference, AsyncAutodelete: "Indicates whether the asynchronous system job is automatically deleted on completion"; hosted jobs of such a workflow are not recorded

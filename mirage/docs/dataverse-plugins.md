@@ -258,7 +258,8 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   delivered as `NotSupportedException`) do not invalidate it. A caught refused Create still fails the operation with
   `0x8009000c`.
 - **Depth.** JavaScript handlers, CLR steps and classic workflow runs share one `Depth` counter. The cap is 12, as recorded natively for
-  synchronous and asynchronous chains: a thirteenth level fails with 400 `0x80044182` ("This workflow job was canceled
+  synchronous and asynchronous chains, and 16 inside the job of a background classic workflow, its synchronous steps
+  included: a plug-in runs at that Depth, and its next request fails with 400 `0x80044182` ("This workflow job was canceled
   because the workflow that started it included an infinite loop. ...", `LocalPluginDepth` for local callers) and the
   synchronous chain rolls back.
 - **Timeout.** A CLR invocation's deadline (`timeoutMs`, default and maximum 120 seconds, the native 2-minute limit)
@@ -583,7 +584,8 @@ Dataverse API off the job row is only the queue entry and is removed when the ru
   edits do not reach it) and at most four parent frames, outside a transaction, without images. A request it issues is a
   new root operation of the originating request at the job's Depth + 1.
 - **Limits.** Runs are never dropped: past each 100 queued runs a `PLUGIN_ASYNC_BACKLOG` diagnostic is recorded. Only
-  the depth guard (`PLUGIN_ASYNC_LIMIT`, Depth 12) skips runs.
+  the depth guard (`PLUGIN_ASYNC_LIMIT`, a chain of 12 asynchronous runs) skips runs. An asynchronous step that a workflow
+  job queued above Depth 12 runs, but its own requests are refused (local model).
 - **Restart.** Ready jobs live in the state file. Mirage runs them once, at the end of the next start, when the plug-in
   steps, the flow run store, the listeners and the companion services of every site are ready. The same moment continues
   saved bulk deletes and flow waits. A start that fails leaves them for the next one. A job left Locked by an interrupted process returns to Ready with `COMMITTED_JOB_RECOVERED`; this is
@@ -848,7 +850,7 @@ named "CustomApi '<name>' implementation". A caught fault from a main operation 
 - Preparation confines and hashes the assembly, SDK, host source and generated host, and hashes them again before
   every start. A call in a running host hashes a file again when its size, times or identity changed. No SDK download runs
   at startup.
-- Limits: Depth 12; the deadline (at most 2 minutes); a context over 116.85 MB (measured as the local JSON context)
+- Limits: Depth 12, 16 inside a background workflow job; the deadline (at most 2 minutes); a context over 116.85 MB (measured as the local JSON context)
   fails with 400 `0x80040216` (-2147220970) "Message size exceeded when sending context to Sandbox. Message size: <n>
   Mb". A host that exits mid-invocation fails it with
   `0x8004418d` SandboxWorkerNotAvailable; one that cannot start fails the call with 503 `LocalPluginHostUnavailable`.

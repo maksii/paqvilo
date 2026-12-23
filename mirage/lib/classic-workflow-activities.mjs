@@ -87,24 +87,35 @@ function* activitySteps({ store, config, run, context, trace }, step, values) {
   const entity = run.target.logicalName;
   // The activity runs at the workflow's own Depth, and its requests one deeper; it is no step below the workflow.
   const depth = pluginExecutionDepth();
-  const input = clrContext({
-    runtime,
-    store,
-    entity,
-    operation: 'executeworkflow',
-    stage: 40,
-    target: {},
-    record: { [store.resolveMapping(entity).idColumn]: run.target.id },
-    step: {
-      id: run.row.workflowid,
-      name: run.row.name,
-      assemblyName: item.assemblyName,
-      impersonatingUserId: context.user.systemuserid,
-      contract: { mode: run.realtime ? 0 : 1 },
-    },
-    frame: { callerIdentity: context.identity, customApi: { name: 'ExecuteWorkflow', platformMessage: true } },
-    depth,
-  });
+  // The parent of the workflow's writes is none of the activity's own context.
+  const started = store.workflowOperation;
+  store.workflowOperation = null;
+  let input;
+  try {
+    input = clrContext({
+      runtime,
+      store,
+      entity,
+      operation: 'executeworkflow',
+      stage: 40,
+      target: {},
+      record: { [store.resolveMapping(entity).idColumn]: run.target.id },
+      step: {
+        id: run.row.workflowid,
+        name: run.row.name,
+        assemblyName: item.assemblyName,
+        impersonatingUserId: context.user.systemuserid,
+        contract: { mode: run.realtime ? 0 : 1 },
+      },
+      frame: {
+        callerIdentity: context.identity,
+        customApi: { name: run.messageName ?? 'ExecuteWorkflow', platformMessage: true },
+      },
+      depth,
+    });
+  } finally {
+    store.workflowOperation = started;
+  }
   input.context.OwningExtension.logicalName = 'workflow';
   input.context.InitiatingUserId.value =
     run.user?.systemuserid ?? run.caller?.systemuserid ?? context.user.systemuserid;

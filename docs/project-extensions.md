@@ -206,7 +206,7 @@ organization service `service` / `organizationService(userId)`, see
 object:
 
 - `MessageName`, `PrimaryEntityName`, `PrimaryEntityId`, `Stage`, `Mode` (0 or 1), `Depth` (1 at the top, one more for
-  each nested handler write or classic workflow run) and `InitiatingUserId`.
+  each nested handler write, a workflow's writes included) and `InitiatingUserId`.
 - `UserId`: the step's impersonated user when it names one, else the initiating user.
 - `InputParameters`: `Target` for Create, Update and Delete; `Targets` for bulk messages.
 - `OutputParameters`: `id` for a PostOperation Create.
