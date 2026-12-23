@@ -150,8 +150,18 @@ async function fixture(t, localSimulation = false, hasTouch = false, commands) {
 
 const commandKey = 'paqvilo.modelActions.commands.v1';
 const commandFile = (commands) => JSON.stringify({ version: 1, commands });
-const savedCommands = (page) =>
-  page.evaluate((key) => JSON.parse(localStorage.getItem(key))?.commands ?? [], commandKey);
+const commandText = (page) => page.evaluate((key) => localStorage.getItem(key), commandKey);
+// The browser hands a localStorage write to the other tabs some time after it was made: wait until this one has it.
+async function commandsReached(page, writer) {
+  await page.waitForFunction(
+    ([key, text]) => localStorage.getItem(key) === text,
+    [commandKey, await commandText(writer)],
+  );
+}
+async function savedCommands(page, writer = page) {
+  if (writer !== page) await commandsReached(page, writer);
+  return JSON.parse(await commandText(page))?.commands ?? [];
+}
 async function showCustom(page) {
   await page.getByRole('tab', { name: 'Actions', exact: true }).click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
@@ -202,7 +212,7 @@ test('Custom commands added in two pre-opened tabs both survive in a fresh tab',
     'Alpha',
     'Bravo',
   ]);
-  assert.deepEqual(await savedCommands(a), await savedCommands(b));
+  assert.deepEqual(await savedCommands(a, b), await savedCommands(b));
   assert.deepEqual(initial.errors, []);
 });
 
@@ -251,6 +261,113 @@ test('Custom serializes simultaneous saves of the same command and keeps the sec
   assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
 });
 
+// A tab in another process can get the lock before the browser hands it the write of the tab that released it. The page
+// keeps the text it has now until it writes the key itself, as a browser does.
+const holdCommandText = (page) =>
+  page.evaluate((key) => {
+    const { getItem, setItem } = Storage.prototype,
+      text = localStorage.getItem(key);
+    Storage.prototype.getItem = function (item) {
+      return item === key ? text : getItem.call(this, item);
+    };
+    Storage.prototype.setItem = function (item, value) {
+      if (item === key) Object.assign(Storage.prototype, { getItem, setItem });
+      setItem.call(this, item, value);
+    };
+  }, commandKey);
+const commandOutcome = async (page) => {
+  const status = page.locator('.actions-command-status').filter({ hasText: /saved in this browser|in another tab/ });
+  await status.waitFor();
+  return status.innerText();
+};
+
+test('Custom finds the conflict when the save of another tab has not reached this tab yet', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Alpha');
+  await editCommand(a, 'First edit', 'return 11');
+  await editCommand(b, 'Second edit', 'return 12');
+  await holdCommandText(b);
+  await saveCommand(a);
+  await commandButton(b, 'Save command').click();
+  assert.match(await commandOutcome(b), /changed in another tab/);
+  assert.equal((await savedCommands(b))[0].code, 'return 11');
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
+  await commandButton(b, 'Load saved version').click();
+  assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 11');
+});
+
+test('Custom keeps every save of another tab that has not reached this tab yet', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(a, 'Alpha');
+  await chooseCommand(b, 'Bravo');
+  const codes = async () => (await savedCommands(b)).map(({ code }) => code);
+  // The first round starts from a text without a revision, the second from a text this panel wrote. Tab a saves twice.
+  for (const round of [1, 2]) {
+    await commandsReached(a, b);
+    await holdCommandText(b);
+    for (const step of [1, 2]) {
+      await editCommand(a, 'First', `return ${round}${step}`);
+      await saveCommand(a);
+    }
+    await editCommand(b, 'Second', `return 2${round}`);
+    await saveCommand(b);
+    assert.deepEqual(await codes(), [`return ${round}2`, `return 2${round}`]);
+  }
+});
+
+test('Custom keeps commands that an earlier release saved after this one', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await chooseCommand(b, 'Bravo');
+  await editCommand(b, 'Second', 'return 22');
+  await saveCommand(b);
+  await commandsReached(a, b);
+  const text = commandFile([...(await savedCommands(a)), { id: 'three', label: 'Earlier', code: 'return 3' }]);
+  await a.evaluate(([key, value]) => localStorage.setItem(key, value), [commandKey, text]);
+  await commandsReached(b, a);
+  await editCommand(b, 'Second', 'return 222');
+  await saveCommand(b);
+  assert.deepEqual(
+    (await savedCommands(b)).map(({ code }) => code),
+    ['return 1', 'return 222', 'return 3'],
+  );
+});
+
+test('Custom saves without Cache storage', async (t) => {
+  const { a, b } = await twoEditors(t);
+  await b.evaluate(() => {
+    CacheStorage.prototype.open = () => Promise.reject(new DOMException('Blocked', 'SecurityError'));
+  });
+  await chooseCommand(b, 'Alpha');
+  await editCommand(b, 'Edited', 'return 11');
+  await saveCommand(b);
+  assert.equal((await savedCommands(a, b))[0].code, 'return 11');
+});
+
+test('favorites, hidden and recent actions of two pre-opened tabs are all kept', async (t) => {
+  const initial = await fixture(t);
+  const a = initial.page;
+  const b = await freshCommands(initial);
+  for (const page of [a, b]) {
+    await page.getByRole('tab', { name: 'Actions', exact: true }).click();
+    await page.getByRole('button', { name: 'Built-in', exact: true }).click();
+  }
+  const labels = (page) => page.evaluate(() => localStorage.getItem('paqvilo.modelActions.labels.v1'));
+  await commandButton(a, 'Favorite Read values').click();
+  await commandButton(a, 'Run Read values').click();
+  await a.getByRole('cell', { name: 'PRIVATE_NATIVE_VALUE', exact: true }).waitFor();
+  await b.waitForFunction((text) => localStorage.getItem('paqvilo.modelActions.labels.v1') === text, await labels(a));
+  await commandButton(b, 'Favorite Open by ID').click();
+  await commandButton(b, 'Hide Open by ID').click();
+  assert.deepEqual(JSON.parse(await labels(b)), {
+    version: 1,
+    favorites: ['Read values', 'Open by ID'],
+    hidden: ['Open by ID'],
+    recent: ['Read values'],
+  });
+  assert.deepEqual(initial.errors, []);
+});
+
 test('Custom keeps typing and focus when editing while a save waits on another tab', async (t) => {
   const { a, b } = await twoEditors(t);
   await chooseCommand(b, 'Alpha');
@@ -265,7 +382,7 @@ test('Custom keeps typing and focus when editing while a save waits on another t
   assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
   assert.equal((await savedCommands(a))[0].code, 'return 1');
   await saveCommand(b);
-  assert.equal((await savedCommands(a))[0].code, 'return 12');
+  assert.equal((await savedCommands(a, b))[0].code, 'return 12');
 });
 
 test('Custom edits merge by ID and deleting in a stale tab cannot resurrect a removed command', async (t) => {
@@ -277,7 +394,7 @@ test('Custom edits merge by ID and deleting in a stale tab cannot resurrect a re
   await saveCommand(a);
   await saveCommand(b);
   assert.deepEqual(
-    (await savedCommands(a)).map(({ code }) => code),
+    (await savedCommands(a, b)).map(({ code }) => code),
     ['return 11', 'return 22'],
   );
   await commandButton(a, 'Delete command').click();
@@ -286,7 +403,7 @@ test('Custom edits merge by ID and deleting in a stale tab cannot resurrect a re
   await commandButton(b, 'Delete command').click();
   await commandButton(b, 'Confirm delete').click();
   await b.getByText('Second deleted.', { exact: true }).waitFor();
-  assert.deepEqual(await savedCommands(a), []);
+  assert.deepEqual(await savedCommands(a, b), []);
 });
 
 test('Custom retains a conflicting draft across saving another command and offers a safe copy', async (t) => {
@@ -299,13 +416,13 @@ test('Custom retains a conflicting draft across saving another command and offer
   await chooseCommand(b, 'Bravo');
   await editCommand(b, 'Second', 'return 22');
   await saveCommand(b);
-  assert.equal((await savedCommands(a))[0].code, 'return 11');
+  assert.equal((await savedCommands(a, b))[0].code, 'return 11');
   await b.getByLabel('Saved custom commands').selectOption('one');
   assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
   assert.match(await b.locator('.actions-panel').innerText(), /changed in another tab/);
   await commandButton(b, 'Save a copy').click();
   await waitForCommandSave(b);
-  const stored = await savedCommands(a);
+  const stored = await savedCommands(a, b);
   assert.deepEqual(
     stored.map(({ code }) => code),
     ['return 11', 'return 22', 'return 12'],
@@ -384,6 +501,7 @@ test('Custom leaves unsupported saved command data intact even if replaced while
   const invalid = '{"version":2,"commands":[]}';
   await editCommand(b, 'Local', 'return 8');
   await a.evaluate(([key, data]) => localStorage.setItem(key, data), [commandKey, invalid]);
+  await commandsReached(b, a);
   await commandButton(b, 'Save command').click();
   await b.getByText(/saved command data is invalid/).waitFor();
   assert.equal(await a.evaluate((key) => localStorage.getItem(key), commandKey), invalid);
@@ -419,6 +537,7 @@ test('Custom reloads the latest saved command at recovery time without replacing
   const { a, b } = await conflictBeforeLoad(t);
   await editCommand(a, 'Saved two', 'return 12');
   await saveCommand(a);
+  await commandsReached(b, a);
   await commandButton(b, 'Load saved version').click();
   assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 12');
   assert.equal(await b.getByLabel('Command label').inputValue(), 'Saved two');
@@ -432,6 +551,7 @@ test('Custom keeps the draft when recovery finds a deletion', async (t) => {
   await commandButton(a, 'Delete command').click();
   await commandButton(a, 'Confirm delete').click();
   await a.getByText('Saved one deleted.').waitFor();
+  await commandsReached(b, a);
   await commandButton(b, 'Load saved version').click();
   assert.equal(await b.getByLabel('Command JavaScript').inputValue(), 'return 10');
   assert.match(await b.locator('.actions-panel').innerText(), /removed in another tab/);

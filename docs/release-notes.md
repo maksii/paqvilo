@@ -659,6 +659,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The panel keeps its state after a download or a stopped navigation and stays usable beside page modals. Saved styles
   also update frames and web components, and nested or cut-off credentials are redacted.
 - Source inspection works when the selected deployment profile maps no Pages file.
+- Two tabs that save custom commands at the same moment keep both saves, or report the conflict when they changed the same
+  command. Before, the second save could overwrite the first one without a message. Favorite, hidden and recent actions
+  of open tabs no longer replace each other. You do not need to do anything.
 
 #### Portal pages and Liquid
 

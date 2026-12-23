@@ -108,6 +108,7 @@ account (a login page is not application proof).
 Open **Actions > Built-in** to see what the current page supports. Expand **Not available here** to learn why
 an action is missing. For example, a record action may require a saved form. Search includes unavailable actions.
 Use the star to keep favorites, **Recent** to revisit a run and **Hidden** to restore actions you hid in this browser.
+Open tabs keep each other's changes to these lists.
 
 1. Select **Run**. If inputs appear under the row, fill them in and select **Run** again.
 2. Read the result in the view that ran it (Built-in, Identity or Custom). In **Saved record fields**, choose
@@ -186,7 +187,9 @@ or a Promise. The result keeps the label of the command you ran, even if you swi
 
 Saving in another tab keeps changes to other commands. If both tabs change the same command, your draft stays
 open. Choose **Save a copy** to keep both versions, or **Load saved version** to replace your draft. If the other
-tab deleted the command, you can save a copy or discard the draft.
+tab deleted the command, you can save a copy or discard the draft. This also holds when both tabs save at the same
+moment. For that, the last save is kept a second time in the browser's Cache storage. To remove all saved commands,
+delete them here or clear the site data of the origin, not only its local storage.
 
 **Import replaces saved commands and discards drafts.** Save any drafts you want to keep and use **Export**
 before importing. Import validates the entire version 1 JSON document (up to 4 MiB and 50 commands) without
