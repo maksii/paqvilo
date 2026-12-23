@@ -1163,8 +1163,9 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   is refused with 400 `0x80040265` and rolls back. Inside a background job Depth 16 is the last; the job that passes it
   ends Failed (3/31) with -2147204734 (`0x80044182`) and what earlier jobs wrote stays. The text is "This workflow job was
   canceled because the workflow that started it included an infinite loop. …".
-- Not recorded, local model: a run whose caller is not the owner of the workflow, and a loop of workflows without a
-  plug-in, which ends in the same way as one with a plug-in.
+- Not recorded, local model: an on-demand run started by a user who does not own the workflow, and a loop of workflows
+  without a plug-in, which ends in the same way as one with a plug-in. Runs that a write of another user starts are
+  recorded: see Run-as above.
 - ExecuteWorkflow answers 200 with the job for a background workflow and 204 for a real-time one (hosted).
 - Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The
   first-branch choice when several wait branches hold, string comparison without case, and the Resume of a failed step

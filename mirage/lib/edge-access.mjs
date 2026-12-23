@@ -9,8 +9,8 @@
 //
 // WAF custom rules: the rule shape is the Power Platform API's (Learn REST reference "Websites - Create Waf Rules",
 // api-version 2024-10-01) and its evaluation follows Azure Front Door's custom rules (priority order, conditions joined
-// with and, values with or). Hosted enforcement of a custom rule was not observed (F5: the firewall never reached
-// Created), so this part is a local model. Where the local runtime cannot know the answer (missing geography, match values
+// with and, values with or). Hosted enforcement of a custom rule was not observed (F5: the firewall reached Created
+// once, and no rule was tested then), so this part is a local model. Where the local runtime cannot know the answer (missing geography, match values
 // the read withheld, a request body, a comparison whose result depends on letter case) it fails closed: a Block rule
 // acts, an Allow rule does not, and the decision is logged. The managed rule set (DRS) is not modelled: its tuned rule
 // content and anomaly thresholds are not published.

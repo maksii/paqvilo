@@ -169,10 +169,11 @@ takes its marks from the locale data (uncaptured).
 - **The visitor's zone.** A page's script writes the browser's zone to the cookies `timezoneoffset`, `isDSTSupport` and
   `isDSTObserved`, and the server answers them once with `timeZoneCode`, a Dataverse time zone code such as 130. A form
   post uses the zone of that cookie. A script that posts without these cookies gets UTC, so a time with an offset saves
-  the right instant. How the server chooses the code is not recorded. Mirage sets the recorded codes: for
+  the right instant. The server never replaces a code that the browser has; it chooses one only when the cookie is missing
+  or empty. Its choice is recorded (2026-12-23, two runs), with and without summer time, for
   the offsets 720, 480, 420, 300, 240, 60, 0, -60, -120, -180, -330, -345, -540, -600 and -780, of which 720, -330 and
-  -345 have a code only without summer time and -780 only with it. For a browser with another offset send `timeZoneCode`
-  yourself, or its dates are read as UTC. A code that is no number also reads as UTC. With a number that names no zone no
+  -345 have a code only without summer time and -780 only with it. Mirage sets these codes. The rule for other offsets is
+  not recorded: send `timeZoneCode` yourself for such a browser, or its dates are read as UTC. A code that is no number also reads as UTC. With a number that names no zone no
   date is saved, not even one with a `Z`: Mirage answers with a form message, while the site sometimes answers 500.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated

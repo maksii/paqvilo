@@ -179,8 +179,8 @@ Power Platform API's shape (`matchValue` for `values`): `name`, `priority`, `ena
 and `matchConditions` (`matchVariable`, `operator` `Contains`, `EndsWith`, `Equals`, `GeoMatch` or `StartsWith`,
 `negateCondition`, `selector`, `transforms`, `values`). `mode` is the policy mode, `Prevention` or `Detection`.
 
-Hosted enforcement of a custom rule was not observed (on the hosted site observed, the firewall never reached
-`Created`), so the evaluation is a local model of Azure Front Door's custom rules, reported as
+Hosted enforcement of a custom rule was not observed: the firewall of the hosted site reached `Created` once, and no rule
+was tested then. So the evaluation is a local model of Azure Front Door's custom rules, reported as
 `PORTAL_EDGE_FIREWALL_LOCAL_MODEL`: enabled rules run in priority order, the conditions of a rule must all match and any
 value of a condition matches; `Allow` admits the request without the later rules, `Block` answers 403 before the site,
 `Log` writes a `request` log line with `kind: edge` and goes on, and a rate-limit rule acts once one client address sent
