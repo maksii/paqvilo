@@ -1260,10 +1260,15 @@ throwing:
 - A `$filter` path into the virtual table (`<lookup>/<column>`, `any`, `all`), on a collection read or `/$count`,
   answers 500 `9004010D` "Common Data Service error occurred." with `cdscode` `0x80044150`, and the provider is never
   called, in both permission pipelines. A column the list does not enable (403 `90040101`), a table the caller cannot
-  read (403 `90040120`) and a select-less read are refused first. A path that ends at the lookup (`<lookup> eq null`),
-  filters nested in `$expand` and `$apply` paths were not captured and keep the local model.
+  read (403 `90040120`) and a select-less read are refused first. A `$apply` with such a path in its `filter` answers the
+  same 500 without a provider call (recorded 2026-11-27, two runs). A path that ends at the lookup (`<lookup> eq null`) was
+  not captured and keeps the local model. A `groupby` or `aggregate` path into the virtual table was not captured either;
+  Mirage refuses it like the `filter`.
 - A single-valued `$expand` into the virtual table reads `null` and calls no provider. A collection-valued `$expand`
   and the table's own collection read are served from the provider.
+- `$filter`, `$orderby` and `$top` inside a collection-valued `$expand` go to the provider. The portal applies none of them
+  itself, so a provider that ignores the query returns every row, in its own order (recorded 2026-11-27, two runs). The
+  hosted query also joins the parent table, and its page size counts for all parents together. Mirage's query has neither.
 - A provider that throws: a collection read or a collection `$expand` answers 400 `9004010D` with `cdscode`
   `0x80040265` and none of the provider's message; a keyed read of the virtual table answers 500 `9004010A` "An
   unexpected error occurred while processing the request".
