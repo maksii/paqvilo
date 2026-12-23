@@ -2,7 +2,9 @@
 // Column security on every query path: a navigation, lambda, $expand option, $apply step or FetchXML link-entity/root
 // condition, order or aggregate over a secured column must not tell a right guess from a wrong one. Hidden columns (no read
 // permission) evaluate as null; masked columns (read with a masking rule, no unmask) are refused as operands with 400
-// 0x80041155 (CannotFilterOnMaskedAttribute). Lookups cannot be secured, so joins still work. CUST is a System Customizer.
+// 0x80041155 (CannotFilterOnMaskedAttribute). The lookups here
+// are not secured, so joins still work (a secured one: dataverse-hidden-lookups-recorded.test.mjs). CUST is a System
+// Customizer.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CUST, readFixture } from './read-projection-fixture.mjs';
@@ -205,7 +207,7 @@ test('a hidden column on a navigation, lambda, $expand, $apply or FetchXML path 
     assert.doesNotMatch(a.body, /TOP-SECRET|CHILD-SECRET|AAA-LOW/, name);
   }
   assert.deepEqual(await f.answer(linkOrder(false)), await f.answer(linkOrder(true)), 'FetchXML link-entity order');
-  // Lookups are join keys and are never nulled: the child still reaches its parent.
+  // The lookup is not secured: the child still reaches its parent.
   const joined = JSON.parse(
     (await f.answer(`/x_children?$select=x_name&$expand=${q('x_itemid($select=x_name)')}&$orderby=x_name`)).body,
   );

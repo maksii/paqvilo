@@ -319,6 +319,19 @@ function stateAttributeMetadata(metadata, facts, type, custom, lcid, system) {
   });
 }
 
+// The lookups of standard tables that column security can cover, as recorded on 2026-12-24. The other
+// recorded ones cannot be secured: the owner, the users of a change, the currency, and the parents of an account and a contact.
+const SECURABLE_STANDARD_LOOKUPS = {
+  account: ['preferredsystemuserid', 'primarycontactid', 'slaid'],
+  contact: ['preferredsystemuserid'],
+  email: ['bcc', 'cc', 'from', 'to'],
+  task: ['regardingobjectid'],
+};
+const LOOKUP_TYPES = new Set(['lookup', 'customer', 'partylist']);
+/** Whether column security can cover a lookup column: every custom one, and the recorded ones of the standard tables. */
+export const isSecurableLookup = (entity, attribute, type, custom) =>
+  LOOKUP_TYPES.has(type) && (custom || SECURABLE_STANDARD_LOOKUPS[entity]?.includes(attribute) === true);
+
 /**
  * Full AttributeMetadata of one column, or null when the field carries no exported column
  * facts (callers then fall back to their compact shape).
@@ -336,6 +349,7 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
   const system = !custom && facts.customTable === false;
   const isPrimaryName = attribute === primaryName || facts.isPrimaryName === true;
   const calculable = CALCULABLE.has(type);
+  const securable = (custom && !isPrimaryName) || isSecurableLookup(entity, attribute, type, custom);
   const audit = facts.isAuditEnabled ?? false;
   const metadata = {
     AttributeOf: facts.attributeOf ?? null,
@@ -356,9 +370,9 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
     IsValidForCreate: facts.validForCreate ?? true,
     IsValidForRead: facts.validForRead ?? true,
     IsValidForUpdate: facts.validForUpdate ?? true,
-    CanBeSecuredForRead: custom && !isPrimaryName,
-    CanBeSecuredForCreate: custom && !isPrimaryName,
-    CanBeSecuredForUpdate: custom && !isPrimaryName,
+    CanBeSecuredForRead: securable,
+    CanBeSecuredForCreate: securable,
+    CanBeSecuredForUpdate: securable,
     IsSecured: facts.isSecured ?? false,
     IsRetrievable: facts.isRetrievable ?? false,
     IsFilterable: facts.isFilterable ?? false,

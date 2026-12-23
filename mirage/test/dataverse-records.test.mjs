@@ -3089,6 +3089,7 @@ test('expanded back-references preserve child masking and intersect semantics', 
 });
 
 // @test-kind security: An implicit expanded back-reference cannot reveal a secured child lookup that ordinary row projection denied.
+// The expansion over a lookup the caller cannot read finds no child (Dataverse Web API, recorded 2026-12-24, two runs).
 test('expanded parent back-references still pass through actual field-security projection', async () => {
   const runtime = await securedSetup();
   const parent = await securedRow(runtime, 'widgets', { name: 'Parent' });
@@ -3103,8 +3104,7 @@ test('expanded parent back-references still pass through actual field-security p
     { user: runtime.basic },
   );
   assert.equal(response.body.value.length, 1);
-  assert.equal(response.body.value[0].widget_gadgets.length, 1);
-  assert.equal(response.body.value[0].widget_gadgets[0]._widgetid_value, null);
+  assert.deepEqual(response.body.value[0].widget_gadgets, []);
 });
 
 // @test-kind observation: two native captures in fixtures/dataverse-native-record-shapes.json record the context column orders as derived facts and hashes; the FetchXML input is typed in this test, so it is not a replay case.

@@ -208,8 +208,15 @@ function dropAnnotations(row, form) {
   for (const key of Object.keys(row)) if (key.startsWith(`${form}@`)) delete row[key];
 }
 
-// The columns Dataverse adds beside a file, image or money column. They tell of its value, so its security is theirs.
-const COMPANIONS = { file: ['_name'], image: ['id', '_url', '_timestamp'], money: [BASE_AMOUNT] };
+// The columns Dataverse adds beside a file, image, money or lookup column. They tell of its value, so its security is
+// theirs.
+const COMPANIONS = {
+  file: ['_name'],
+  image: ['id', '_url', '_timestamp'],
+  money: [BASE_AMOUNT],
+  lookup: ['name', 'yominame'],
+  customer: ['name', 'yominame', 'type'],
+};
 const companionsOf = (field, name) =>
   (COMPANIONS[fieldKind(field) === 'money' ? 'money' : key(field.dataverseType ?? field.type)] ?? []).map(
     (suffix) => name + suffix,
@@ -251,10 +258,10 @@ function createFieldSecurity({
     ...mapping?.fieldMetadata?.[name],
     ...mapping?.fields?.[name],
   });
-  // The column whose security governs a column: the file, image or money column of a companion, else the column itself. A
-  // base amount that a definition secures by itself keeps its own.
+  // The column whose security governs a column: the file, image, money or lookup column of a companion, else the column
+  // itself. A base amount that a definition secures by itself keeps its own.
   const governingColumn = (mapping, name, source) => {
-    const owner = /^(.+)(?:_name|id|_url|_timestamp|_base)$/.exec(name)?.[1];
+    const owner = /^(.+?)(?:_name|yominame|name|type|id|_url|_timestamp|_base)$/.exec(name)?.[1];
     if (!owner || !companionsOf(mappingField(mapping, owner, source), owner).includes(name)) return name;
     return name.endsWith(BASE_AMOUNT) && isSecuredField(mappingField(mapping, name, source)) ? name : owner;
   };
@@ -675,22 +682,21 @@ function createFieldSecurity({
     /**
      * Query-context row mask for a table (store.queryContext backendRowsMask): null when the table has no secured column, else
      * a function returning a copy of a row with each secured column this user cannot read nulled. Readable columns keep their
-     * stored value (masking applies to what the caller receives, not to evaluation). Lookups are join keys and are never
-     * nulled: lookup columns cannot be secured. Its `hiddenColumn(column)` tells a hidden column from a stored null: null for
-     * a column that is not secured, else (row) => whether this user cannot read it.
+     * stored value (masking applies to what the caller receives, not to evaluation). A secured lookup is one of them: a join,
+     * an expansion or a navigation over it finds no row, from either side (recorded 2026-12-24, two runs). Its
+     * `hiddenColumn(column)` tells a hidden column from a stored null: null for a column that is not secured, else (row) =>
+     * whether this user cannot read it.
      */
     rowMask(user, logical) {
       const mapping = mappingOf(logical);
       if (!mapping) return null;
       const source = metadataFields(mapping.logicalName) ?? null;
-      const secured = isAdmin(user)
-        ? []
-        : securedNames(mapping).filter((name) => fieldKind(mappingField(mapping, name, source)) !== 'lookup');
+      const secured = isAdmin(user) ? [] : securedNames(mapping);
       const hidden = new Set(hiddenNames(user, mapping));
       const names = [...new Set([...secured, ...hidden])];
       if (!names.length) return null;
       const columns = new Map(
-        names.map((name) => [name, [name, ...companionsOf(mappingField(mapping, name, source), name)]]),
+        names.map((name) => [name, formsOf('', name, companionsOf(mappingField(mapping, name, source), name))]),
       );
       const readable = (name, row) => !hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read;
       const mask = (row) => {

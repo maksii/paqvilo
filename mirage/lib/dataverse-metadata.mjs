@@ -12,7 +12,7 @@ import { decimalParts, decimalText } from './exact-numeric.mjs';
 import { createHash } from 'node:crypto';
 import { mappedODataPropertyOrder } from './odata-property-order.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
-import { ATTRIBUTE_TYPE_NAMES, attributeMetadata } from './attribute-metadata.mjs';
+import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import {
@@ -2135,6 +2135,8 @@ export function createMetadataService({
         IsPrimaryImage: facts.isPrimaryImage ?? null,
       });
     meta.IsSecured = boolOf(dm.IsSecured ?? facts.isSecured ?? meta.IsSecured ?? false);
+    if (isSecurableLookup(src.logical, name, type, facts.isCustomField ?? custom))
+      Object.assign(meta, { CanBeSecuredForRead: true, CanBeSecuredForCreate: true, CanBeSecuredForUpdate: true });
     // Solution exports may omit system columns. Their generated definitions lack mapping flags.
     const mappedAudit = src.fields[name]
       ? undefined

@@ -458,6 +458,32 @@ function customColumnOf(api, logical, mapping, name) {
   return bucket[name];
 }
 
+// The definition of a lookup that a created relationship made: it lives with the relationship, not among the custom columns.
+// Its facts stay on the field itself until a first PUT writes them as column facts.
+function createdLookupOf(mapping, name) {
+  const field = mapping.fields?.[name];
+  const created = Object.values(mapping.relationships ?? {}).some(
+    (rel) => !rel.many && rel.from === name && rel.isManaged === false && rel.isCustomizable === true,
+  );
+  if (!created || !field || field.columnMetadata) return null;
+  const { label, labels, descriptionLabels, requiredLevel, schemaName } = field;
+  return {
+    ...structuredClone(field),
+    columnMetadata: {
+      name,
+      type: field.dataverseType,
+      isCustomField: true,
+      isManaged: false,
+      isCustomizable: true,
+      schemaName: schemaName ?? name,
+      labels: labels ?? (label ? { [DEFAULT_LCID]: label } : {}),
+      ...(descriptionLabels ? { descriptionLabels } : {}),
+      requiredLevel: requiredLevel ?? 'none',
+      displayMask: 'ValidForAdvancedFind|ValidForForm|ValidForGrid',
+    },
+  };
+}
+
 // Re-applies every stored custom column onto its table's mapping fields. Call after a Solution reload, inside a store
 // transaction: a reloaded mapping has its Solution fields only, and the custom columns come back from customColumns.
 export function reapplyCustomColumns(store) {
@@ -911,7 +937,8 @@ function updateColumn(c, key, attributeId, body) {
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertCustomizable(c.api, 'attribute', logical, name, `${logical}.${name}`);
   assertTypedColumnProperties(body, typeOf(body));
-  const field = customColumnOf(c.api, logical, mapping, name);
+  // A PUT of a created lookup's whole definition is taken and can secure it (Dataverse Web API, recorded 2026-12-24, once).
+  const field = createdLookupOf(mapping, name) ?? customColumnOf(c.api, logical, mapping, name);
   const facts = field.columnMetadata;
   // Live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.schema-name.
 

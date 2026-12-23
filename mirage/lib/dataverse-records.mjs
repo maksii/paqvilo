@@ -7012,9 +7012,9 @@ export function createRecordHandlers({
   function relatedRows(c, mapping, row, rel, segmentKey) {
     const target = store.resolveMapping(rel.entity);
     const wanted = segmentKey ? parseKey(segmentKey)?.id : null;
-    // Resolve both ends of a direct HTTP join under the same column masks as $expand.
+    // Resolve both ends of the join under the same column masks as $expand.
     // The parent came from the key lookup, outside queryContext's masked readRows.
-    const options = c.dataverseHttpReader && !c.portal ? rowsOptionsOf(c) : { backendRowsFilter: rowsFilterOf(c) };
+    const options = rowsOptionsOf(c);
     const parent = options.backendRowsMask?.(mapping.logicalName)?.(row) ?? row;
     const rows = store
       .queryContext(c.identity, { metadata: readFieldsOf, ...options })

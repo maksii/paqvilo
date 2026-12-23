@@ -889,6 +889,41 @@ follows the Dataverse recording, because it tells the visitor nothing about the 
 order, a join or a `distinct` query either, and an aggregate or a group of it is refused, except in the Dataverse Web API
 as follows.
 
+### Secured lookup columns
+
+A lookup column can be secured. These are the answers of the Dataverse Web API to a caller who cannot read the lookup but
+can read both tables (recorded 2026-12-24, two runs with different links). One rule explains them all: the lookup is null
+in every join.
+
+- The lookup value is null, without annotations. `child(id)/parent`, its `$ref` and the lookup property answer 204.
+- `$expand` gives null from the child and an empty list from the parent. `parent(id)/children` is empty.
+- An order on the lookup is ignored, and the next order counts.
+- A condition on the lookup matches no row, `eq null` and `ne null` included. `parent/column eq`, `gt` and `eq null`
+  match no row. `parent/column ne` and `not (...)` match every row. `children/any(...)` matches no row.
+- In `$apply`, a group on a column of the parent is empty.
+- In `fetchXml`, an `inner` link finds no row. An `outer` link returns every row without the columns of the parent, and a
+  count, minimum, maximum or sum of a whole number over it is 0. A group on the lookup is one group. This holds from
+  child to parent and from parent to child.
+
+Which lookups can be secured (`CanBeSecuredForRead`, `CanBeSecuredForCreate`, `CanBeSecuredForUpdate`):
+
+- Every custom lookup can.
+- `account.primarycontactid`, `account.preferredsystemuserid`, `account.slaid`, `contact.preferredsystemuserid`,
+  `task.regardingobjectid` and `to`, `from`, `cc` and `bcc` of `email` can.
+- The owner columns, `createdby`, `modifiedby`, `createdonbehalfby`, `transactioncurrencyid`, `masterid`,
+  `account.parentaccountid`, and `parentcustomerid`, `accountid` and `parentcontactid` of `contact` cannot.
+- Mirage reports false for the other standard lookups. It hides a column by its `IsSecured`, whatever these flags say.
+
+`IsSecured` in a `POST` to `RelationshipDefinitions` is ignored: the answer is 204 and the lookup stays unsecured. A `PUT`
+of the whole column definition with `IsSecured` true secures it (each seen once).
+
+Not recorded:
+
+- A custom customer column. Mirage treats it like a custom lookup.
+- Plug-in and flow reads, SOAP, TDS and portals with enhanced authorization. Mirage applies the same rule there.
+- Writes. Mirage refuses a write that names the lookup without the create or update permission. It does not check the
+  permission when the link is written from the parent (`parent(id)/children/$ref`, or children inside a new parent).
+
 ### Hidden columns in the Dataverse Web API
 
 These are the answers of the Dataverse Web API to a caller who cannot read the column (recorded 2026-12-23 and

@@ -1250,8 +1250,10 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     `$expand` with `$orderby` in a collection read come in the true order of the hidden values. Groups and aggregates
     read the column as null in the Web API
     ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)); plug-in queries refuse them with
-    403 `0x8004f508`. The base amount of a hidden money column is hidden with it. Lookups cannot be secured, so joins keep
-    working.
+    403 `0x8004f508`. The base amount of a hidden money column is hidden with it.
+  - **Unreadable lookups.** A lookup column can be secured. For a caller who cannot read it, the lookup is null in every
+    join, condition, order, group and expansion, also when the related row is readable
+    ([secured lookups](dataverse-parity.md#secured-lookup-columns)).
   - **Masked columns in queries.** In the Web API, `$filter` on a masked column of the table needs `CanReadUnmasked` All
     Records, with or without `UnMaskedData`, also beside `fetchXml`. It compares stored values, and the rows still show
     masked ones. Without the permission it answers 400 `0x80041155` "Filtering on masked attributes without the read
