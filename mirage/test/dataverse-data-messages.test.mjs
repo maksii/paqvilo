@@ -767,21 +767,19 @@ const otherOwnerState = (state) => {
   ];
 };
 
-// @test-kind security: an override that assigns the restored row to another user needs the assign right, as an ordinary create with that owner does.
-test('Restore refuses a Target override that assigns the row to another user as a create does', async (t) => {
+// @test-kind security: an override that assigns the restored row to another user needs the assign right.
+test('Restore refuses a Target override that assigns the row to another user without the assign right', async (t) => {
   const h = await startServer({ roles: ['System Customizer'], extendState: otherOwnerState });
   ownedFixture(t).add(() => h.close());
   await withoutAssignOnWidget(h, 'System Customizer');
   const user = (await (await h.get('/WhoAmI')).json()).UserId;
   seedSnapshot(h, { contoso_widgetid: GONE, name: 'Archived', ownerid: user });
   const bind = { 'ownerid@odata.bind': `/systemusers(${OTHER_OWNER})` };
-  const created = await h.send('POST', '/contoso_widgets', { name: 'Created', ...bind });
-  const createdError = (await created.clone().json()).error;
   const denied = await restoreGone(h, bind);
   const deniedError = (await denied.clone().json()).error;
-  assert.equal(created.status, 403, JSON.stringify(createdError));
-  assert.equal(denied.status, created.status, JSON.stringify(deniedError));
-  assert.equal(deniedError.code, createdError.code);
+  assert.equal(denied.status, 403, JSON.stringify(deniedError));
+  assert.equal(deniedError.code, '0x80040220');
+  assert.match(deniedError.message, /is missing prvAssignContoso_widget privilege/);
   assert.equal(h.store.state.tables.deleteditemreference.length, 1);
 });
 

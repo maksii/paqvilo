@@ -6097,8 +6097,8 @@ export function createRecordHandlers({
           mapping: target,
           privilegeOnly: true,
         });
-        authorize(c, target.logicalName, 'append', target);
         authorize(c, mapping.logicalName, 'appendto', mapping);
+        authorize(c, target.logicalName, 'append', target);
         const input = bindsOf(c, target, createPayload(target, child), null, earlier);
         authorizeCreatedRow(c, target, input);
         const childData = await deepPayload(c, target, input, earlier);
@@ -6204,21 +6204,37 @@ export function createRecordHandlers({
     if (c.sdkReferences) throw missingLookup(mapping, rel?.from ?? nav, target, ref.id);
     throw notFoundRecord(target.logicalName, ref.id);
   }
-  function authorizeOwnerBind(c, mapping, nav, existing) {
-    if (!isMember(mapping, nav)) throw undeclared(mapping.entitySet, nav);
-    authorize(c, mapping.logicalName, 'assign', mapping, existing ?? undefined);
+  const isOwner = (existing, id) => guidKey(id) === guidKey(existing.ownerid?.id ?? existing.ownerid);
+  // The owner is no lookup that asks for Append or AppendTo (recorded). On an existing row a change of it asks for Assign,
+  // and for Read on the table of the new owner; the owner of a new row is checked with that row (authorizeCreatedRow).
+  function authorizeOwnerBind(c, mapping, existing, target, row) {
+    if (!existing || (row && isOwner(existing, row[target.idColumn]))) return;
+    authorize(c, mapping.logicalName, 'assign', mapping, existing);
+    if (row) assertOwnerReads(c, mapping, { id: row[target.idColumn], logical_name: target.logicalName }, false);
+  }
+  // A bind to null and one to a row that is not there have no row.
+  function authorizeBind(c, mapping, nav, existing, target, row) {
+    if (nav === 'ownerid') authorizeOwnerBind(c, mapping, existing, target, row);
+    else if (row) authorize(c, target.logicalName, 'appendto', target, row);
+  }
+  const OWNER_BIND = `ownerid${BIND}`;
+  const boundColumns = (data) => Object.keys(data).filter((key) => data[key] !== null);
+  // Append on the written table for the lookups a write binds, after AppendTo on each row they name (recorded order).
+  function authorizeAppend(c, mapping, columns) {
+    if (columns.some((key) => key.endsWith(BIND) && key !== OWNER_BIND))
+      authorize(c, mapping.logicalName, 'append', mapping);
   }
   // What a link names below its row: a member of the table, or a system segment.
   function assertLinkSegment(mapping, segment) {
     if (segment.startsWith('$') || segment.includes('.') || columnType(mapping, segment) !== undefined) return;
     if (!isMember(mapping, segment)) throw unrecognizedSegment(segment);
   }
-  // Authorizes each bind (appendto on the bound row, assign for ownerid) and normalises it to /set(key).
+  // Authorizes each bind (authorizeBind) and normalises it to /set(key).
   function bindOne(c, mapping, data, existing, key, earlier, pendingParent) {
     if (!key.endsWith(BIND)) return;
     const nav = key.slice(0, -BIND.length);
-    if (nav === 'ownerid') authorizeOwnerBind(c, mapping, nav, existing);
-    if (data[key] === null) return;
+    if (nav === 'ownerid' && !isMember(mapping, nav)) throw undeclared(mapping.entitySet, nav);
+    if (data[key] === null) return authorizeBind(c, mapping, nav, existing);
     // A create binds the rows of a collection navigation one by one; each is associated once the row exists.
     if (Array.isArray(data[key]) && !existing && navigationOf(mapping, nav)?.many) {
       bindEachRow(c, mapping, data, existing, key, earlier, pendingParent);
@@ -6242,11 +6258,8 @@ export function createRecordHandlers({
       activity?.row ??
       rowOf(c, target, ref.id, isElastic(target) ? data[`${rel?.from ?? nav}pid`] : null) ??
       pendingParent?.(target, ref.id, rel?.from ?? nav);
+    authorizeBind(c, mapping, nav, existing, activity?.mapping ?? target, row);
     if (!row) return bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier });
-    authorize(c, (activity?.mapping ?? target).logicalName, 'appendto', activity?.mapping ?? target, row);
-    // The owner of a new row is checked with the row (authorizeCreatedRow).
-    if (nav === 'ownerid' && existing && guidKey(ref.id) !== guidKey(existing.ownerid?.id ?? existing.ownerid))
-      assertOwnerReads(c, mapping, { id: ref.id, logical_name: target.logicalName }, false);
     data[key] = `/${ref.set}(${ref.id})`;
     // A mismatched navigation still goes through the store's lookup validation.
     if (!rel || (rel.many === false && rel.entity === target.logicalName))
@@ -6433,10 +6446,9 @@ export function createRecordHandlers({
 
   async function createData(c, mapping, body) {
     const data = createPayload(mapping, body, c.method === 'PATCH' && !c.embedded);
-    const logical = mapping.logicalName;
     deferCreateRefusal(c, mapping, data);
-    if (Object.keys(data).some((key) => key.endsWith(BIND))) authorize(c, logical, 'append', mapping);
     bindsOf(c, mapping, data, null);
+    authorizeAppend(c, mapping, Object.keys(data));
     deferCreatedRow(c, mapping, data);
     await deepPayload(c, mapping, data);
     derivedCreateColumns.set(data, prepareCreateState(mapping, data));
@@ -6514,6 +6526,7 @@ export function createRecordHandlers({
 
   async function updateData(c, mapping, body, existing) {
     const data = bindsOf(c, mapping, payload(mapping, body, true, c.embedded), existing);
+    authorizeAppend(c, mapping, boundColumns(data));
     delete data[mapping.idColumn];
     await beforeWrite(c, mapping, { operation: 'update', data, existing });
     // Transition handlers (e.g. canceling an async job) choose their own reason when the caller omitted it.
@@ -6647,7 +6660,7 @@ export function createRecordHandlers({
       const operation = key.row ? 'update' : 'create';
       if (key.row) authorize(c, logical, operation, mapping, key.row);
       else authorizeCreatedRow(c, mapping, data);
-      if (Object.keys(data).some((name) => name.endsWith(BIND))) authorize(c, logical, 'append', mapping);
+      authorizeAppend(c, mapping, Object.keys(data));
       await beforeWrite(c, mapping, { operation, data, existing: key.row });
       const result = await store.elasticUpsertRecordAsync(
         logical,
@@ -8228,7 +8241,16 @@ export function createRecordHandlers({
       bypassStepIds: c.bypassStepIds,
       systemParameters: c.systemParameters,
       authorize: (operation, values, previous, written) => {
-        authorize(c, mapping.logicalName, operation, mapping, previous ?? values);
+        // A new row without an owner is the caller's.
+        if (previous) authorize(c, mapping.logicalName, operation, mapping, previous);
+        else
+          principals.authorize({
+            user: c.user,
+            entity: mapping.logicalName,
+            operation,
+            mapping,
+            owner: ownerOf(values),
+          });
         authorizeLookups(c, mapping, written);
       },
       write: async (_update, id, data, options) => {
@@ -8495,22 +8517,21 @@ export function createRecordHandlers({
   // Assign on the row, and the new owner reads the table.
   function authorizeOwnerChange(c, mapping, data, existing) {
     const owner = ownerOf(data);
-    if (!owner || guidKey(owner.id) === guidKey(existing.ownerid?.id ?? existing.ownerid)) return;
+    if (!owner || isOwner(existing, owner.id)) return;
     authorize(c, mapping.logicalName, 'assign', mapping, existing);
     assertOwnerReads(c, mapping, owner, false);
   }
-  // append on the table and appendTo on each looked-up row of { id, logical_name } lookups (system lookups excluded).
+  // appendTo on each looked-up row, then append on the table, of { id, logical_name } lookups (system lookups excluded).
   function authorizeLookups(c, mapping, data) {
     const lookups = Object.entries(data).filter(
       ([column, value]) => !LOOKUP_SYSTEM.has(column) && isLookupValue(value),
     );
-    if (lookups.length) authorize(c, mapping.logicalName, 'append', mapping);
     for (const [, value] of lookups) authorizeBoundRow(c, value);
+    if (lookups.length) authorize(c, mapping.logicalName, 'append', mapping);
   }
   /**
-   * The lookup authorisation of a row written with lookup values rather than binds (a Restore Target override): the owner is
-   * bound as a create binds it (assign on the table, then appendTo on the owner row, as bindOne asks), the other lookups as
-   * authorizeLookups asks. Exposed on the records API for the messages that write such rows.
+   * The lookup authorisation of a Restore Target override: assign on the table and appendTo on the owner row for an owner,
+   * which a create does not ask, and for the other lookups what authorizeLookups asks. Exposed on the records API.
    */
   function authorizeLookupValues(c, mapping, data) {
     if (isLookupValue(data.ownerid)) {
@@ -8525,9 +8546,9 @@ export function createRecordHandlers({
     const mapping = store.resolveMapping(logical);
     if (existing) assertNoDeepUpdate(mapping, target);
     const data = existing ? payload(mapping, target, true) : target;
-    if (Object.keys(data).some((key) => key.endsWith(BIND) && data[key] !== null))
-      authorize(c, logical, 'append', mapping);
-    return bindsOf(c, mapping, data, existing);
+    bindsOf(c, mapping, data, existing);
+    authorizeAppend(c, mapping, boundColumns(data));
+    return data;
   }
   // The stored row a write addresses, as the hooks' `existing`; the store write itself checks the caller's identity.
   const existingRow = (mapping, id, partitionId, missing = (table, key) => notFoundRecord(table.logicalName, key)) => {
@@ -8565,6 +8586,10 @@ export function createRecordHandlers({
       () => drive(createSteps(context, logical, data, options), options),
     );
   }
+  // Whether an internal write asks for the privileges of its lookups: one the caller has not authorized, and one of a
+  // plug-in's service, whose user's roles decide. The table permissions of a portal write have decided its lookups.
+  const asksLookups = (c, authorized, authorizeOwner) =>
+    Boolean(c.user) && (!authorized || (authorizeOwner && !c.portal));
   function* createSteps(
     c,
     logical,
@@ -8572,10 +8597,8 @@ export function createRecordHandlers({
     { authorized = false, authorizeOwner = false, writeOptions: extra = {}, sync = false, postWriteEffects },
   ) {
     const mapping = store.resolveMapping(logical);
-    if (c.user && !authorized) {
-      deferCreateRefusal(c, mapping, data);
-      authorizeLookups(c, mapping, data);
-    }
+    if (c.user && !authorized) deferCreateRefusal(c, mapping, data);
+    if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
     if (c.user && (!authorized || authorizeOwner)) deferCreatedRow(c, mapping, data);
     const derived = {};
     if (!('statecode' in data) && hasStateColumns(mapping)) data.statecode = derived.statecode = 0;
@@ -8638,10 +8661,8 @@ export function createRecordHandlers({
   ) {
     const mapping = store.resolveMapping(logical);
     const existing = existingRow(mapping, id, partitionId);
-    if (c.user && !authorized) {
-      authorize(c, mapping.logicalName, 'update', mapping, existing);
-      authorizeLookups(c, mapping, data);
-    }
+    if (c.user && !authorized) authorize(c, mapping.logicalName, 'update', mapping, existing);
+    if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
     if (c.user && (!authorized || authorizeOwner)) authorizeOwnerChange(c, mapping, data, existing);
     delete data[mapping.idColumn];
     const hookInfo = { operation: 'update', data, existing, sync };

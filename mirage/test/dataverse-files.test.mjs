@@ -1050,16 +1050,17 @@ after(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-// Rows a message creates go through the records create rules, including the regarding row's appendTo.
-test('a block-committed note needs appendTo on the regarding row', async (t) => {
+// Rows a message creates go through the records create rules: appendTo on the regarding row, then append on the note
+// (recorded order of the two for a create, 2026-12-23).
+test('a block-committed note needs appendTo on the regarding row and append on the note', async (t) => {
   const h = await sharedApi();
   const principals = h.server.organization.api.principals,
     authorize = principals.authorize;
   const seen = [];
+  let withheld = 'appendto:fx_widget';
   principals.authorize = (options) => {
     seen.push(`${options.operation}:${options.entity}`);
-    if (options.operation === 'appendto' && options.entity === 'fx_widget')
-      throw new DataError('Principal is missing prvAppendTofx_widget.', 403, 'PrivilegeDenied');
+    if (seen.at(-1) === withheld) throw new DataError(`Principal is missing ${withheld}.`, 403, 'PrivilegeDenied');
     return authorize.call(principals, options);
   };
   t.after(() => {
@@ -1067,7 +1068,11 @@ test('a block-committed note needs appendTo on the regarding row', async (t) => 
   });
   const committed = await h.blocks('Annotation', ['regarded'], { FileName: 'r.txt' });
   assert.equal(committed.status, 403, JSON.stringify(committed.json));
-  assert.ok(seen.includes('append:annotation') && seen.includes('appendto:fx_widget'), seen.join());
+  assert.equal(seen.at(-1), 'appendto:fx_widget', seen.join());
+  withheld = 'append:annotation';
+  const unappended = await h.blocks('Annotation', ['regarded'], { FileName: 'r.txt' });
+  assert.equal(unappended.status, 403, JSON.stringify(unappended.json));
+  assert.deepEqual(seen.slice(-2), ['appendto:fx_widget', 'append:annotation'], seen.join());
   assert.equal(h.store.tableRows('annotation').length, 0, 'no note is stored');
 });
 

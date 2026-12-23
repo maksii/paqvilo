@@ -194,14 +194,11 @@ describe('a member of a team whose role gives team privileges only at Global dep
     assert.equal(await org.access(org.paths.member, x_orderid), 'ReadAccess, CreateAccess');
   });
 
-  test('creates a row for any owner', async (t) => {
-    // Mirage asks for Append and Assign when a create names an owner.
-    const wide = await startTeam(0, [], { depth: 'Global', rights: ['Create', 'Read', 'Append', 'Assign'] });
-    t.after(() => wide.close());
+  test('creates a row for any owner', async () => {
     for (const owner of ['member', 'T', 'admin']) {
-      const { status, body } = await wide.as('POST', 'x_orders', { x_name: owner, ...wide.bind(owner) });
+      const { status, body } = await org.as('POST', 'x_orders', { x_name: owner, ...org.bind(owner) });
       assert.equal(status, 204, JSON.stringify(body));
-      assert.equal(wide.ownerOf(wide.rows().at(-1).x_orderid), owner);
+      assert.equal(org.ownerOf(org.rows().at(-1).x_orderid), owner);
     }
   });
 

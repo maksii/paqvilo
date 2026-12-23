@@ -316,6 +316,12 @@ create without an owner is refused and stores nothing. It is the same for upsert
 SOAP, the service of a plug-in, portal writes under enhanced authorization, the rows of a data import, notes uploaded in
 blocks, `Book` and an email sent from a template.
 
+Naming an owner in the Dataverse API needs neither Append on the table nor AppendTo on the user or team. A new row needs
+Create alone for it. On an existing row a change of the owner needs Assign, and naming the present owner needs nothing more.
+Every other lookup needs AppendTo on the table it points to and Append on the written table; without either the refusal
+names AppendTo. The service of a plug-in that runs as a user asks for both as well. A `Restore` whose Target names an owner
+needs Assign on the table and AppendTo on the user or team.
+
 A synchronous step on Create may set `ownerid` in its Target. The owner is checked after the PreValidation steps and once
 more in the operation, after the PreOperation steps, each time against the calling user. So a PreValidation step can
 correct an owner that the caller may not name, and a PreOperation step cannot.

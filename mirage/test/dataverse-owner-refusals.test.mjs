@@ -166,6 +166,26 @@ describe('the owner of a row', () => {
     assert.equal(rows().length, count);
   });
 
+  // @test-kind compatibility: a user row of an initial state may name no business unit; the recorded refusal then leaves the unit out
+  test('is refused by a create and an update alike when its row names no business unit', async () => {
+    const owner = { id: '11111111-2222-4333-8444-555555555510', logical_name: 'systemuser' };
+    await org.store.transact(() => {
+      org.store.state.tables.systemuser.push({ systemuserid: owner.id, fullname: 'Without a unit' });
+    });
+    const id = await org.order('kept', path(user('member')));
+    const count = rows().length;
+    for (const answer of [await create('admin', owner), await patch('admin', id, owner)]) {
+      assert.equal(answer.status, 403, JSON.stringify(answer.body));
+      const { code, message } = answer.body.error;
+      assert.equal(code, '0x80040299');
+      assert.ok(message.includes(`Principal user (Id=${owner.id}, `), message);
+      assert.match(message, /is missing prvReadx_order privilege/);
+      assert.doesNotMatch(message, /Business Unit/);
+    }
+    assert.equal(rows().length, count);
+    assert.equal(ownerOf(id), org.uid.member);
+  });
+
   test('is the impersonated user or an owner that user reaches, and the caller is kept as the one on whose behalf', async () => {
     const as = (who) => ({ MSCRMCallerID: org.uid[who] });
     const stamps = async (id) => {

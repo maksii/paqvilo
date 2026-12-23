@@ -347,7 +347,11 @@ function ownerRefusal(idx, team) {
     ? { status: 403, innerCode: '0x80040299' }
     : { status: 400, innerCode: '0x80042f0a' };
 }
-const inBusinessUnit = (unit, unitId) => ` in Business Unit: ${unit.name} (Id=${unitId})`;
+// The unit of an owner as the refusal of a create names it; an owner whose row names no stored unit gets no such part.
+const inBusinessUnit = (store, unitId) => {
+  const unit = store.tableRows('businessunit', { readOnly: true }).find((row) => sameId(row.businessunitid, unitId));
+  return unit ? ` in Business Unit: ${unit.name} (Id=${unitId})` : '';
+};
 const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const rootId = (organizationId) => uuidV5(organizationId, 'businessunit:root');
@@ -2952,7 +2956,6 @@ export function createPrincipals(store, settings = {}) {
         : grantsNamed(index, user, name).length;
       if (reads) return;
       const unitId = key(refId((team ?? user).businessunitid)),
-        unit = create ? rowOf(store, 'businessunit', unitId) : null,
         label = displayName ?? logical;
       const principal = team
         ? `Principal team (Id=${id}, type=9, teamType=${teamTypeOf(store, team.teamid)}, privilegeCount=${grants.size}, ` +
@@ -2961,7 +2964,7 @@ export function createPrincipals(store, settings = {}) {
           `privilegeCount=${privilegeCountOf(index, id)}, accessMode=${user.accessmode ?? 0})`;
       const message =
         `${create ? 'Read Privilege Check For Owner failed with exception: ' : ''}${principal}, is missing ${name} privilege (Id=${privilegeId(refId(caller.organizationid), name, store)}) ` +
-        `on OTC=${objectTypeCode} for entity '${logical}' (LocalizedName='${label}')${create ? inBusinessUnit(unit, unitId) : ''}. ` +
+        `on OTC=${objectTypeCode} for entity '${logical}' (LocalizedName='${label}')${create ? inBusinessUnit(store, unitId) : ''}. ` +
         `context.Caller=${key(caller.systemuserid)}. Consider adding missed privilege to one of the principal (user/team) roles.`;
       const { status, innerCode } = ownerRefusal(index, team);
       throw new DataError(message, status, 'PrivilegeDenied', {

@@ -253,7 +253,7 @@ function overrideRow(api, c, mapping, target) {
 }
 
 // The Target columns are written as a create. Each one needs that column's create permission (api.fieldSecurity, the check
-// a create runs), and the lookups bound in Target need the create's lookup authorisation (api.records).
+// a create runs), and the lookups bound in Target need Append and AppendTo, the owner Assign (api.records).
 function authorizeOverride(api, c, mapping, recordId, override) {
   const fls = api.fieldSecurity;
   for (const column of Object.keys(override))

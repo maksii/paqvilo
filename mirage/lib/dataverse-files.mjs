@@ -1994,11 +1994,8 @@ export function install(api) {
       });
     }
     fillBlocksRow(row, logical, session, target, body);
-    if (session.own) {
-      // A lookup value takes the same checks as a bind, the owner's assign included.
-      api.records.authorizeLookupValues(c, store.resolveMapping(logical), row);
-      api.records.authorizeRowBinds(c, logical, row);
-    }
+    // The create checks the lookup values and the owner.
+    if (session.own) api.records.authorizeRowBinds(c, logical, row);
     return write(() => createThroughPipeline(api, c, logical, row));
   }
 
