@@ -1,5 +1,5 @@
 // Display settings from the app's Properties.json, overridden per field by observed settings; absent values do not become defaults.
-import { expectedKeys } from './close-matches.mjs';
+// The browser loads this module too, so it imports nothing.
 const fields = new Set([
   'designWidth',
   'designHeight',
@@ -19,7 +19,7 @@ function validateCanvasPolicy(name, policy, label) {
     !Object.keys(policy).length ||
     Object.keys(policy).some((key) => !fields.has(key))
   )
-    throw new Error(`${label} requires app names and known display fields${expectedKeys(fields)}`);
+    throw new Error(`${label} requires app names and known display fields; expected ${[...fields].join(', ')}`);
   for (const [key, item] of Object.entries(policy)) {
     if (['designWidth', 'designHeight'].includes(key) && (!Number.isInteger(item) || item < 1 || item > 8192))
       throw new Error(`${label}.${name}.${key} must be an integer from 1 to 8192`);
