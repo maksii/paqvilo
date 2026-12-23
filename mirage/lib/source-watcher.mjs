@@ -59,7 +59,7 @@ function watchWindowsSources(roots, options, watchFolder) {
         pending.delete(file);
         let eventName;
         if (!info) eventName = 'unlink';
-        else if (notification.event === 'rename') eventName = 'add';
+        else if (notification.event === 'rename') eventName = info.isDirectory() ? 'addDir' : 'add';
         else eventName = 'change';
         events.emit('all', eventName, file);
       } catch (error) {
@@ -81,8 +81,11 @@ function watchWindowsSources(roots, options, watchFolder) {
     // its rename/add/remove notification is a source change; the child event
     // carries the actual file and its output/DATA exclusion rules.
     if (event === 'change' && info?.isDirectory()) return;
-    clearTimeout(pending.get(file)?.timer);
-    const notification = { info, event };
+    const earlier = pending.get(file);
+    clearTimeout(earlier?.timer);
+    // Windows reports a new file twice, as renamed and as changed by its first write, in any order after the look above.
+    // It stays a new file: a reader that looks at changed files only has to look for it.
+    const notification = { info, event: earlier?.event === 'rename' ? earlier.event : event };
     pending.set(file, notification);
     settle(file, notification);
   };
