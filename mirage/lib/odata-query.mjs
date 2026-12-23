@@ -1001,20 +1001,19 @@ export function compileODataPredicate(ast, mapping, ctx) {
         // the caller neither meets nor fails it. A lambda in a lambda is not recorded and stays unknown.
         const settles = ctx.nativeQuery && node.body && !holdsLambda(node.body);
         const hidden = settles && ctx.hiddenColumn ? readsHidden(node.body) : null;
+        // any: true if one item is true; all: false if one item is false; else
+        // unknown when an item is unknown.
+        const decisive = node.kind === 'any';
+        // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
+        // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none. A direct
+        // Dataverse read leaves such a row out of `not all` as well (recorded 2026-12-23, two runs).
+        let overNone = !decisive && !ctx.lambdaAllNeedsRows;
+        if (!decisive && ctx.nativeQuery) overNone = null;
         return (row, rowMapping, scope) => {
           const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
           if (!body) return rows.length > 0;
-          // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
-          // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none. A direct
-          // Dataverse read leaves such a row out of `not all` as well (recorded 2026-12-23, two runs).
-          if (node.kind === 'all' && rows.length === 0) {
-            if (ctx.nativeQuery) return null;
-            if (ctx.lambdaAllNeedsRows) return false;
-          }
+          if (rows.length === 0) return overNone;
           const scopeOf = (item) => new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]);
-          // any: true if one item is true; all: false if one item is false; else
-          // unknown when an item is unknown.
-          const decisive = node.kind === 'any';
           let unknown = false;
           for (const item of rows) {
             const inner = scopeOf(item);
