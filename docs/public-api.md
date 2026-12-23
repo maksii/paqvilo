@@ -576,7 +576,8 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
   in `openedPages` (and `openedPageErrors`). A window sent to another host is listed with its refused documents and
   does not fail the flow.
 - A link that the browser saves as a file is no failed request, in the page or in a new window: the page lists it in
-  `downloads`. `observeContext` does the same.
+  `downloads`. `observeContext` does the same. The list of downloads that Microsoft Edge then opens by itself is
+  not reported.
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
 - `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each

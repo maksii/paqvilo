@@ -4,6 +4,7 @@ import { EventEmitter, once } from 'node:events';
 import http from 'node:http';
 import test from 'node:test';
 import { observeContext } from '../acceptance-api.mjs';
+import { watchPages } from '../lib/page-watch.mjs';
 
 const ORIGIN = 'http://127.0.0.1:3000';
 const evidence = 'The reference site logs it too.';
@@ -249,4 +250,48 @@ test('a read whose end the browser never reports is explained by the audit entry
     assert.deepEqual(open.failures, ['pendingRequests']);
     assert.deepEqual(open.pages[0].supersededReads, []);
   }
+});
+
+// @test-kind contract: a page that the browser opens for itself is not listed, and is released with the others
+test('the window in which Microsoft Edge lists its downloads is no page of the project', async () => {
+  const detached = new Set();
+  const pageOf = (url, ...documents) => ({
+    url: () => url,
+    isClosed: () => false,
+    resources: documents.map((document) => ({ type: 'document', url: document })),
+  });
+  const file = `${ORIGIN}/orders.csv`;
+  const pages = {
+    'the page of the project': pageOf(`${ORIGIN}/files`, `${ORIGIN}/files`),
+    'a window that only saved a file': pageOf('', file),
+    'a window without a document of a host': pageOf('about:blank'),
+    'a page that went on to a page of the browser': pageOf('chrome://version/', `${ORIGIN}/files`),
+    'a refused document': pageOf('chrome-error://chromewebdata/', 'https://reference.invalid/help'),
+    'the list of downloads': pageOf('edge://downloads-hub/'),
+    'the same before it has an address': pageOf(''),
+  };
+  const ofProject = Object.keys(pages).slice(0, 5);
+  const answers = (page) => ofProject.some((name) => pages[name] === page);
+  const context = Object.assign(emptyContext(), { pages: () => Object.values(pages) });
+  const { all, open, ofBrowser, errors, stop } = watchPages(context, {
+    text: String,
+    observe: (page) => ({
+      observation: { resources: page.resources },
+      // The browser's own pages need not answer.
+      attach: async () => assert.ok(answers(page), 'no answer'),
+      detach: async () => {
+        detached.add(page);
+        return answers(page);
+      },
+      crashed: () => false,
+      activity: () => 0,
+    }),
+  });
+  const named = (list) => Object.keys(pages).filter((name) => list.includes(pages[name]));
+  assert.deepEqual(named(all().map(({ page }) => page)), ofProject);
+  assert.deepEqual(named(open().map(({ page }) => page)), ofProject);
+  assert.deepEqual(named(Object.values(pages).filter(ofBrowser)), Object.keys(pages).slice(5));
+  assert.deepEqual(await stop(), [], 'one that keeps what was added to it is no fault of the project');
+  assert.deepEqual(errors(), []);
+  assert.deepEqual(named([...detached]), Object.keys(pages), 'every page is released');
 });
