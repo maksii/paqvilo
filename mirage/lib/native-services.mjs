@@ -1990,6 +1990,23 @@ function includeGridStateColumns(root, tableFields) {
 }
 
 /**
+ * The answer of `read` to the page that `fetch` asks for. A list and a subgrid that have rows read the page before an empty
+ * one, once (recorded 2026-12-23, two runs). An entityview was not recorded, nor were a calendar feed and a download, whose
+ * `kind` is null here.
+ */
+async function readGridPage(fetch, read, kind) {
+  const stepsBack = kind === 'list' || kind === 'subgrid';
+  const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
+  const page = Number(fetch.attrs.page);
+  let result = await read();
+  if (stepsBack && page > 1 && !rowsOf(result).length && Number(result.total_record_count) > 0) {
+    fetch.attrs.page = String(page - 1);
+    result = await read();
+  }
+  return { result, rows: rowsOf(result) };
+}
+
+/**
  * Run one view query with the native grid semantics (relationship, user and
  * metadata filters, quick search, sort, 1-based pages, 5,000 count cap).
  */
@@ -2081,17 +2098,8 @@ export async function executeGridQuery(model, request, context) {
     lcid == null && !parentOptions && !viewOptions
       ? undefined
       : { ...languageOption, ...parentOptions, ...viewOptions };
-  const readPage = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
-  const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
-  let result = await readPage();
-  // A list or a subgrid with rows asks once for the page before an empty one, and answers what that holds under the number
-  // of the requested page (recorded 2026-12-23, two runs). An entityview, a calendar feed and a download were not recorded.
-  const stepsBack = ['list', 'subgrid'].includes(model.kind) && viewOptions && page > 1;
-  if (stepsBack && !rowsOf(result).length && Number(result.total_record_count) > 0) {
-    fetch.attrs.page = String(page - 1);
-    result = await readPage();
-  }
-  const rows = rowsOf(result);
+  const read = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
+  const { result, rows } = await readGridPage(fetch, read, viewOptions ? model.kind : null);
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
   return {
