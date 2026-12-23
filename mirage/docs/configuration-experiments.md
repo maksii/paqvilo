@@ -104,7 +104,7 @@ Under `/_sim/api` (alias `/__sim/api`) on the loopback administration origin:
 | `DELETE /experiments/{id}`                  | Delete a saved preset; built-in and pack presets are protected (403)                                                               |
 
 Mutations need the administration token in `x-sim-csrf`. Unknown controls, invalid types or ranges and prototype keys
-answer 400 `InvalidPlatformSetting`, other keys in an import 400 `InvalidExperimentPreset`, and a site value that is not
+answer 400 `InvalidPlatformSetting` (an unknown control with the closest names), other keys in an import 400 `InvalidExperimentPreset`, and a site value that is not
 a string or `null` 400 `InvalidPortalOverride`, before anything persists. Saving an existing id answers 409; a runtime
 holds at most 100 saved presets (413 after that). Individual site values use the `portal-settings` and `portal-snippets`
 routes, where `DELETE` resets an override and a `null` PATCH removes the effective value. The portal reads the names of site

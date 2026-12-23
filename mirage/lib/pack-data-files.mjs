@@ -26,16 +26,17 @@ function validateEntryShape(entry, at) {
 
 function validateTableOwners(entry, at) {
   const tables = {};
+  const fields = ['path', 'idColumn'];
   for (const [table, owner] of Object.entries(entry.tables ?? {})) {
     if (
       !tableName.test(table) ||
       unsafe.has(table) ||
       !plain(owner) ||
-      Object.keys(owner).some((key) => !['path', 'idColumn'].includes(key)) ||
+      Object.keys(owner).some((key) => !fields.includes(key)) ||
       !tableName.test(owner.idColumn ?? '') ||
       unsafe.has(owner.idColumn)
     )
-      throw new Error(`${at}.tables.${table} requires a safe idColumn and JSON path.`);
+      throw new Error(`${at}.tables.${table} requires a safe idColumn and JSON path${expectedKeys(fields)}.`);
     tables[table] = { path: pathOf(owner.path, `${at}.tables.${table}.path`), idColumn: owner.idColumn };
   }
   return tables;

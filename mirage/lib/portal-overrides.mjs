@@ -1,4 +1,5 @@
 import { bindSiteSettings, effectiveEnvironmentVariables } from './secret-resolver.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const safeName = (name) =>
   typeof name === 'string' &&
@@ -28,14 +29,15 @@ function validateAccessRule(content) {
 }
 
 function validateRole(content) {
+  const fields = ['name', 'authenticatedUsersRole', 'anonymousUsersRole'];
   if (
     !content ||
     typeof content !== 'object' ||
     Array.isArray(content) ||
     !safeName(content.name) ||
-    Object.keys(content).some((key) => !['name', 'authenticatedUsersRole', 'anonymousUsersRole'].includes(key))
+    Object.keys(content).some((key) => !fields.includes(key))
   )
-    throw invalid('Web roles require a name and optional automatic-membership flags.');
+    throw invalid(`Web roles require a name and optional automatic-membership flags${expectedKeys(fields)}.`);
   for (const key of ['authenticatedUsersRole', 'anonymousUsersRole'])
     if (content[key] !== undefined && typeof content[key] !== 'boolean')
       throw invalid('Web role flags must be boolean.');

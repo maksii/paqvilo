@@ -281,7 +281,13 @@ export function operationCatalogue({
 const mockMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const mockName = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]*$/i.test(value);
 const mockGuid = (value) => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
-const mockKeys = (value, keys) => mockMap(value) && Object.keys(value).every((key) => keys.includes(key));
+// Whether `value` is an object of a mock. A key that its shape does not take is refused by name.
+function mockKeys(value, keys) {
+  if (!mockMap(value)) return false;
+  const unknown = Object.keys(value).find((key) => !keys.includes(key));
+  if (unknown !== undefined) fail(`Plugin mock has an unknown key '${unknown}'${expectedKeys(keys)}.`);
+  return true;
+}
 function validateMockValues(value, depth = 0) {
   if (depth > 64) fail('Plugin mock values exceed local nesting bounds.');
   if (!value || typeof value !== 'object') return;
@@ -549,6 +555,7 @@ function validateFlowSteps(key, steps) {
     Object.keys(steps).length > 250
   )
     fail('Flow steps must map exact action paths to at most 250 choices.');
+  const fields = ['mode', 'status', 'outputs'];
   for (const [action, choice] of Object.entries(steps)) {
     if (
       !action ||
@@ -557,10 +564,10 @@ function validateFlowSteps(key, steps) {
       typeof choice !== 'object' ||
       Array.isArray(choice) ||
       !['exported', 'mock', 'disabled'].includes(choice.mode) ||
-      Object.keys(choice).some((k) => !['mode', 'status', 'outputs'].includes(k)) ||
+      Object.keys(choice).some((k) => !fields.includes(k)) ||
       (choice.status !== undefined && !['Succeeded', 'Failed', 'Skipped', 'TimedOut'].includes(choice.status))
     )
-      fail('Invalid flow action configuration.');
+      fail(`Invalid flow action configuration${expectedKeys(fields)}.`);
   }
 }
 

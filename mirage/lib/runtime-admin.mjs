@@ -7,6 +7,7 @@ import { platformSettingEntries, validatePlatformOverrides } from './platform-se
 import { sameToken } from './admin-origin.mjs';
 import { changeWithBody } from './http-body.mjs';
 import { asksForPage, createRecordChecks, queryFlag, queryInteger } from './admin-record-checks.mjs';
+import { unknownPlatformSetting } from './platform-setting-definitions.mjs';
 /** The Content-Security-Policy of the /_sim/ administration page on both hosts: same-origin only, no inline script or style. */
 export const ADMIN_CSP =
   "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -297,7 +298,7 @@ export function createRuntimeAdminRouter({
             change(async () => {
               const key = decodeAdminIdentifier(c.relative.slice('/platform-settings/'.length));
               if (!platformSettingEntries(store.state).some((item) => item.key === key))
-                throw error('Unknown platform setting.', 404);
+                throw error(unknownPlatformSetting(key), 404);
               await store.transact(() => {
                 delete store.state.simulator.platformOverrides?.[key];
                 delete store.state.simulator.activeExperiment;

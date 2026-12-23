@@ -3,6 +3,7 @@ import { portalField } from './importer.mjs';
 import { validateLivePath } from './live.mjs';
 import { webFileBytes, webFileBytesSync, webFileSourcePath } from './web-file-source.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const diagnostic = (code, message) => ({ code, message });
@@ -41,7 +42,10 @@ export function validateRichTextConfiguration(
     typeof value.defaultSupportedProps !== 'object' ||
     Object.keys(value).some((key) => !topKeys.has(key))
   )
-    throw failure('RICHTEXT_CONFIG_INVALID', 'The response is not a supported static rich text configuration object.');
+    throw failure(
+      'RICHTEXT_CONFIG_INVALID',
+      `The response is not a supported static rich text configuration object${expectedKeys(topKeys)}.`,
+    );
   let nodes = 0;
   const visit = (item, depth = 0) => {
     if (++nodes > 10000 || depth > 12)

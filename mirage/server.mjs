@@ -50,7 +50,7 @@ import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
 import { refusedPersona } from './lib/startup-persona.mjs';
 import { operationLayers, profileField } from './lib/operation-defaults.mjs';
 import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
-import { nameChoices } from './lib/close-matches.mjs';
+import { expectedKeys, nameChoices } from './lib/close-matches.mjs';
 import { blobAccountsOf } from './lib/azure-blob-store.mjs';
 import { companionOptions } from './lib/companion-options.mjs';
 import { assertKnownNames } from './lib/known-names.mjs';
@@ -5117,14 +5117,15 @@ async function startSimulator(options) {
       }),
   });
   const resolvePersonaLaunch = (body) => {
+    const fields = ['personaKey', 'scenario', 'instanceKey', 'returnUrl'];
     if (
       !body ||
       typeof body !== 'object' ||
       Array.isArray(body) ||
-      Object.keys(body).some((key) => !['personaKey', 'scenario', 'instanceKey', 'returnUrl'].includes(key)) ||
+      Object.keys(body).some((key) => !fields.includes(key)) ||
       Boolean(body.personaKey) === Boolean(body.scenario)
     )
-      throw error('Choose exactly one personaKey or scenario.', 400, 'PersonaLaunchInvalid');
+      throw error(`Choose exactly one personaKey or scenario${expectedKeys(fields)}.`, 400, 'PersonaLaunchInvalid');
     if (
       body.instanceKey !== undefined &&
       (typeof body.instanceKey !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(body.instanceKey))
@@ -5779,7 +5780,8 @@ async function startSimulator(options) {
   };
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const validateScenario = (value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw error('A scenario must be a JSON object.');
-    for (const key of Object.keys(value)) if (!SCENARIO_FIELDS.has(key)) throw error(`Unknown scenario field: ${key}`);
+    for (const key of Object.keys(value))
+      if (!SCENARIO_FIELDS.has(key)) throw error(`Unknown scenario field: ${key}${expectedKeys(SCENARIO_FIELDS)}`);
     if (typeof value.id !== 'string' || !/^[\w.-]{1,80}$/.test(value.id))
       throw error('Scenario id must have 1-80 letters, numbers, dots, underscores or hyphens.');
     if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 160)
@@ -7139,7 +7141,8 @@ async function startSimulator(options) {
           'platformOverrides',
           'operations',
         ]);
-        for (const key of Object.keys(patch)) if (!allowed.has(key)) throw error(`Unknown configuration field: ${key}`);
+        for (const key of Object.keys(patch))
+          if (!allowed.has(key)) throw error(`Unknown configuration field: ${key}${expectedKeys(allowed)}`);
         // Live writes need the runtime flag; the /_sim switch alone never enables them.
         if (patch.live?.allowWrites === true && !allowLiveWrites)
           throw error(

@@ -1,6 +1,7 @@
 // Explicit Dataverse/Windows timezone rules for formatted-value annotations.
 // UTC = local + bias; transition clocks use the bias in effect before the change.
 // No browser zone or organisation-specific timezone is inferred.
+import { expectedKeys } from './close-matches.mjs';
 const integerInRange = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
 
 function transitionPoint(source, prefix, integer) {
@@ -50,17 +51,18 @@ function compileRule(source, integer) {
   return rule;
 }
 
-function invalidTimeZoneProfile() {
-  throw new Error('formattedValueTimeZone requires evidence and 1–512 valid Dataverse timezonerule records');
+function invalidTimeZoneProfile(expected = '') {
+  throw new Error('formattedValueTimeZone requires evidence and 1–512 valid Dataverse timezonerule records' + expected);
 }
 
 export function compileFormattedTimeZone(profile) {
   if (profile == null) return null;
+  const fields = ['evidence', 'rules'];
   if (
     !profile ||
     typeof profile !== 'object' ||
     Array.isArray(profile) ||
-    Object.keys(profile).some((key) => !['evidence', 'rules'].includes(key)) ||
+    Object.keys(profile).some((key) => !fields.includes(key)) ||
     typeof profile.evidence !== 'string' ||
     !profile.evidence.trim() ||
     profile.evidence.length > 2000 ||
@@ -68,7 +70,7 @@ export function compileFormattedTimeZone(profile) {
     !profile.rules.length ||
     profile.rules.length > 512
   )
-    invalidTimeZoneProfile();
+    invalidTimeZoneProfile(expectedKeys(fields));
   const integer = integerInRange;
   const rules = profile.rules.map((source) => compileRule(source, integer)).sort((a, b) => a.effective - b.effective);
   if (rules.some((rule, index) => index && rule.effective === rules[index - 1].effective)) invalidTimeZoneProfile();

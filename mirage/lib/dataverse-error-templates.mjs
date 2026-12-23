@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { templateDataRecord, templateDataArray } from './error-template-data.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const SHA = /^[a-f0-9]{64}$/;
@@ -53,7 +54,10 @@ function dataverseReaderTemplateKey(descriptor) {
     Object.keys(descriptor).length !== fields.length + 2 ||
     Object.keys(descriptor).some((key) => !['kind', 'target', ...fields].includes(key))
   )
-    throw new Error('Finite Dataverse reader template descriptor required');
+    throw new Error(
+      'Finite Dataverse reader template descriptor required' +
+        (fields ? expectedKeys(['kind', 'target', ...fields]) : ''),
+    );
   for (const field of fields)
     if (!(field.endsWith('Type') ? TYPES : NODES).has(descriptor[field]))
       throw new Error('Unsupported Dataverse reader template type/node');

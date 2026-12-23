@@ -58,8 +58,16 @@ export const unknownPortal = (project, id) =>
 export const personaChoices = (key, personas) =>
   nameChoices(key, closestPersonaKeys(key, personas, personas.length), 'personas', { close: 'Closest keys' });
 
-/** The end of the refusal of an unknown key: the keys that are accepted there. */
-export function expectedKeys(keys) {
-  const accepted = [...keys];
-  return `; expected ${accepted.length ? accepted.join(', ') : 'no keys'}`;
+/**
+ * The end of the refusal of an unknown key: the keys that are accepted there. Of a list too long to print, give the
+ * unknown `name` and `listedAt`, which says where all of them are: then only the nearest keys are named.
+ */
+export function expectedKeys(keys, { name, listedAt } = {}) {
+  const known = [...keys];
+  if (listedAt) {
+    const matches = closeMatches(name, known);
+    const close = matches.length ? `; close matches: ${matches.join(', ')}` : '';
+    return `${close}. ${listedAt}`;
+  }
+  return known.length ? `; expected ${known.join(', ')}` : '; expected no keys';
 }

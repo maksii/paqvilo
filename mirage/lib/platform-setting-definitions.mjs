@@ -2,6 +2,7 @@
 // state. The `platform` settings contract (platform-config.mjs) validates through it without loading the query engine;
 // platform-settings.mjs re-exports validatePlatformOverrides and resolves the values of a running organization.
 import { DataError } from './data-error.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const learn = 'https://learn.microsoft.com/en-us/';
 const organization = learn + 'power-apps/developer/data-platform/organization-table';
@@ -199,12 +200,16 @@ export const PLATFORM_SETTINGS = Object.freeze([
   }),
 ]);
 const definitions = new Map(PLATFORM_SETTINGS.map((x) => [x.key, x]));
+const LISTED_AT = 'GET /_sim/api/platform-settings and schemas/catalogue.schema.json (platform) list all of them.';
+/** The refusal of a platform setting that does not exist. */
+export const unknownPlatformSetting = (key) =>
+  'Unknown platform setting: ' + key + expectedKeys(definitions.keys(), { name: key, listedAt: LISTED_AT });
 export function validatePlatformOverrides(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new DataError('Platform overrides must be an object.', 400, 'InvalidPlatformSetting');
   for (const [key, v] of Object.entries(value)) {
     const d = definitions.get(key);
-    if (!d) throw new DataError('Unknown platform setting: ' + key, 400, 'InvalidPlatformSetting');
+    if (!d) throw new DataError(unknownPlatformSetting(key), 400, 'InvalidPlatformSetting');
     if (
       (d.type === 'integer' && (!Number.isSafeInteger(v) || v < d.min || v > d.max)) ||
       (d.type === 'boolean' && typeof v !== 'boolean') ||

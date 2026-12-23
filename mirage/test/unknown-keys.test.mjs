@@ -12,12 +12,20 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { observedFirewall } from '../lib/edge-access.mjs';
 import { identityProviderSettings } from '../lib/identity-provider-settings.mjs';
 import { messagingSettings } from '../lib/messaging-settings.mjs';
-import { observedConfig } from '../lib/project-config.mjs';
+import { validateOperationOverrides } from '../lib/operation-catalogue.mjs';
+import { validatePackDataFiles } from '../lib/pack-data-files.mjs';
+import { validatePlatformOverrides } from '../lib/platform-setting-definitions.mjs';
+import { validatePortalOverrides } from '../lib/portal-overrides.mjs';
+import { loadProjectConfig, observedConfig } from '../lib/project-config.mjs';
+import { compileFormattedTimeZone } from '../lib/formatted-time-zone.mjs';
+import { validateRichTextConfiguration } from '../lib/richtext-config.mjs';
+import { webApiReaderTemplateKey } from '../lib/webapi-error-templates.mjs';
 import { runtimeSettings } from '../lib/runtime-config.mjs';
 import { secretSettings } from '../lib/secret-settings.mjs';
 import { storageSettings } from '../lib/storage-settings.mjs';
 import { traceSettings } from '../lib/trace-settings.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { personaFixture } from './fixtures/persona-catalog.mjs';
 
 async function catalogue(t, mirage) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-unknown-keys-'));
@@ -74,4 +82,76 @@ test('each settings contract names what it accepts where it refuses a key', () =
       assert.ok(error.message.includes(`; expected ${expected}`), error.message);
       return true;
     });
+});
+
+test('a combined refusal of a configuration names the accepted keys', () => {
+  const x_key = { x_key: 1 };
+  const observed = (entry) => () => observedConfig({ evidence: 'recorded for Contoso', ...entry });
+  const id = '11111111-1111-4111-8111-111111111111';
+  const cases = [
+    [observed({ webApiFetchXmlTransport: x_key }), 'encoding, maxHeaderXmlBytes, maxUrlXmlBytes, maxConstructed'],
+    [observed({ tablePermissionGrantOrder: x_key }), 'normalizedGraphHash, tables'],
+    [observed({ sdkMessages: { [id]: x_key } }), 'name, evidence, availability, filterAvailability'],
+    [observed({ pluginSources: { 'Contoso.Plugin': x_key } }), 'path, evidence, root'],
+    [observed({ canvasDisplay: { contoso: x_key } }), 'designWidth, '],
+    [() => compileFormattedTimeZone(x_key), 'evidence, rules'],
+    [() => validateRichTextConfiguration(JSON.stringify(x_key)), 'defaultSupportedProps'],
+    [() => validatePortalOverrides({ roles: { contoso: x_key } }), 'name, authenticatedUsersRole, '],
+    [() => validatePackDataFiles([{ file: 'x.json', tables: { x_table: x_key } }]), 'path, idColumn'],
+    [() => webApiReaderTemplateKey({ kind: 'count-select', ...x_key }), 'kind'],
+    [
+      () =>
+        validateOperationOverrides({
+          'cloud-flow:contoso': { mode: 'exported', steps: { Act: { mode: 'mock', ...x_key } } },
+        }),
+      'mode, status, outputs',
+    ],
+    [
+      () => validateOperationOverrides({ 'plugin-step:contoso': { mode: 'mock', body: x_key } }),
+      'target, targets, query, collection, entityResult, error',
+    ],
+    [() => validateOperationOverrides({ 'plugin-step:contoso': { mode: 'mock', body: { error: x_key } } }), 'message'],
+  ];
+  for (const [refused, expected] of cases)
+    assert.throws(refused, (error) => {
+      assert.ok(error.message.includes(`; expected ${expected}`), error.message);
+      return true;
+    });
+});
+
+test('an unknown platform setting names the closest ones and where all are listed', () => {
+  assert.throws(() => validatePlatformOverrides({ QueryLinkEntityLimt: 1 }), {
+    message:
+      'Unknown platform setting: QueryLinkEntityLimt; close matches: QueryLinkEntityLimit. ' +
+      'GET /_sim/api/platform-settings and schemas/catalogue.schema.json (platform) list all of them.',
+  });
+  assert.throws(() => validatePlatformOverrides({ x_contoso: 1 }), {
+    message: /^Unknown platform setting: x_contoso\. GET /,
+  });
+});
+
+test('the administration names the accepted keys of what it refuses', async (t) => {
+  const { app, call } = await personaFixture(t);
+  const refused = async (route, method, body, message) => {
+    const { response, value } = await call(route, method, body);
+    assert.ok(response.status >= 400, route);
+    assert.match(value.error.message, message);
+  };
+  await refused('/scenarios', 'POST', { x_key: 1 }, /^Unknown scenario field: x_key; expected id, name, /);
+  await refused('/config', 'PATCH', { x_key: 1 }, /^Unknown configuration field: x_key; expected mode, pageMode, /);
+  await refused('/personas/launch', 'POST', { x_key: 1 }, /; expected personaKey, scenario, instanceKey, returnUrl\.$/);
+  await refused('/platform-settings/FetchLinkDept', 'DELETE', undefined, /close matches: FetchLinkDepth\. GET /);
+  assert.ok(app.url);
+});
+
+test('the warning of an unknown project key names the keys its version reads', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-unknown-keys-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = path.join(root, 'mirage.project.yml');
+  const portals = [{ id: 'web', source: 'portal' }];
+  await fs.writeFile(file, JSON.stringify({ version: 1, portals, port: 8791 }));
+  const project = await loadProjectConfig(file, { checkSources: false });
+  const [warning] = project.diagnostics;
+  assert.match(warning.message, /^Unknown project configuration key 'port' is ignored; expected .*portals.*\.$/);
+  assert.doesNotMatch(warning.message.split('; expected ')[1], /\bport\b|stateFile|browser/);
 });

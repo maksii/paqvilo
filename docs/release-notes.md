@@ -113,7 +113,9 @@ Then check the lists below for what your project uses.
   `--json applies only with --help, where mirage <name> prints its help as JSON.` on stderr. A script that parsed the
   JSON error of `functions-host --json` reads stderr.
 - Update scripts that match old error texts. The refusal of an unknown key now ends with `; expected` and the accepted
-  keys, in the catalogue, in project files and in the settings of packs and of the administration. Unknown-site errors of `analyze`, `mirage capture-shell` and project files
+  keys, in the catalogue, in project files and in the settings of packs and of the administration, also for the warning
+  `PROJECT_CONFIG_KEY_UNKNOWN`. An unknown platform setting names the closest settings and where all are listed.
+  Unknown-site errors of `analyze`, `mirage capture-shell` and project files
   now name the value and the configured sites; a broken personal project file is named once, not twice; errors about a
   `--session` discovery file of `lense agent` name the option, the path and `lense agent sessions`; and a missing or
   wrong `--project`, `--resource-map` or `--pack-module` file is reported with the option and path instead of a raw file

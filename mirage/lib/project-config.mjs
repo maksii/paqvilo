@@ -57,6 +57,7 @@ const KNOWN_KEYS = new Set([...PROJECT_ONLY_KEYS, ...projectKeys()]);
 // Version 1 files keep loading unchanged: these settings came with version 2, so version 1 still ignores them.
 const VERSION_2_KEYS = new Set(['port', 'stateFile', 'browser']);
 const unknownKey = (key, version) => !KNOWN_KEYS.has(key) || (version < 2 && VERSION_2_KEYS.has(key));
+const keysOfVersion = (version) => [...KNOWN_KEYS].filter((key) => !unknownKey(key, version));
 // Setting rows resolved by dedicated code below (per portal, async or path-bearing); the loop parses the others.
 const RESOLVED_SEPARATELY = new Set([
   'runtime',
@@ -321,19 +322,20 @@ function applyObservedBasics(value, label, observed) {
     observed.canvasDisplay = validateCanvasDisplay(value.canvasDisplay, `${label}.canvasDisplay`);
   if (value.webApiFetchXmlTransport != null) {
     const transport = value.webApiFetchXmlTransport,
-      limits = ['maxHeaderXmlBytes', 'maxUrlXmlBytes', 'maxConstructedXmlBytes'];
+      limits = ['maxHeaderXmlBytes', 'maxUrlXmlBytes', 'maxConstructedXmlBytes'],
+      fields = ['encoding', ...limits];
     if (
       !transport ||
       typeof transport !== 'object' ||
       Array.isArray(transport) ||
       transport.encoding !== 'double-rfc3986' ||
-      Object.keys(transport).some((key) => !['encoding', ...limits].includes(key)) ||
+      Object.keys(transport).some((key) => !fields.includes(key)) ||
       limits.some((key) => !Number.isSafeInteger(transport[key]) || transport[key] < 1 || transport[key] > 4000000) ||
       transport.maxHeaderXmlBytes > transport.maxUrlXmlBytes ||
       transport.maxUrlXmlBytes > transport.maxConstructedXmlBytes
     )
       throw new Error(
-        `${label}.webApiFetchXmlTransport requires double-rfc3986 encoding and ordered bounded integer XML byte budgets`,
+        `${label}.webApiFetchXmlTransport requires double-rfc3986 encoding and ordered bounded integer XML byte budgets${expectedKeys(fields)}`,
       );
     observed.webApiFetchXmlTransport = { ...transport };
   }
@@ -401,15 +403,18 @@ function normalizePermissionTables(input, field, label) {
 }
 
 function normalizePermissionOrder(order, field, label) {
+  const fields = ['normalizedGraphHash', 'tables'];
   if (
     !observedObject(order) ||
-    Object.keys(order).some((key) => !['normalizedGraphHash', 'tables'].includes(key)) ||
+    Object.keys(order).some((key) => !fields.includes(key)) ||
     typeof order.normalizedGraphHash !== 'string' ||
     !/^[a-f\d]{64}$/.test(order.normalizedGraphHash) ||
     !observedObject(order.tables) ||
     Object.keys(order.tables).length > 100
   )
-    throw new Error(`${label}.${field} requires a normalized graph SHA256 and at most 100 logical tables`);
+    throw new Error(
+      `${label}.${field} requires a normalized graph SHA256 and at most 100 logical tables${expectedKeys(fields)}`,
+    );
   return {
     normalizedGraphHash: order.normalizedGraphHash,
     tables: normalizePermissionTables(order.tables, field, label),
@@ -451,13 +456,14 @@ function applyObservedFetchSettings(value, label, observed) {
 }
 
 function normalizeObservedPluginSource(name, source, label) {
+  const fields = ['path', 'evidence', 'root'];
   const relative = typeof source?.path === 'string' ? source.path.replaceAll('\\', '/') : '';
   if (
     !/^[_a-z][\w.+`]{0,249}$/i.test(name) ||
     !source ||
     typeof source !== 'object' ||
     Array.isArray(source) ||
-    Object.keys(source).some((key) => !['path', 'evidence', 'root'].includes(key)) ||
+    Object.keys(source).some((key) => !fields.includes(key)) ||
     !relative.endsWith('.cs') ||
     path.isAbsolute(relative) ||
     // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
@@ -476,7 +482,7 @@ function normalizeObservedPluginSource(name, source, label) {
       (typeof source.root !== 'string' || !source.root.trim() || /[\x00-\x1f]/.test(source.root)))
   )
     throw new Error(
-      `${label}.pluginSources requires exact type names, relative .cs paths, evidence and an optional trusted root`,
+      `${label}.pluginSources requires exact type names, relative .cs paths, evidence and an optional trusted root${expectedKeys(fields)}`,
     );
   return {
     path: relative,
@@ -503,19 +509,20 @@ function applyObservedPluginSources(value, label, observed) {
 }
 
 function normalizeObservedSdkMessage(message, id, label, observed) {
+  const fields = ['name', 'evidence', 'availability', 'filterAvailability'];
   if (
     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ||
     !message ||
     typeof message !== 'object' ||
     Array.isArray(message) ||
-    Object.keys(message).some((key) => !['name', 'evidence', 'availability', 'filterAvailability'].includes(key)) ||
+    Object.keys(message).some((key) => !fields.includes(key)) ||
     typeof message.name !== 'string' ||
     !/^[a-z][a-z0-9_]{0,199}$/i.test(message.name) ||
     typeof message.evidence !== 'string' ||
     !message.evidence.trim() ||
     message.evidence.length > 2000
   )
-    throw new Error(`${label}.sdkMessages requires GUID keys, SDK names and evidence`);
+    throw new Error(`${label}.sdkMessages requires GUID keys, SDK names and evidence${expectedKeys(fields)}`);
   if (Object.hasOwn(observed.sdkMessages, id)) throw new Error(`${label}.sdkMessages has a duplicate SDK message GUID`);
   if (message.availability !== undefined && ![0, 1, 2].includes(message.availability))
     throw new Error(`${label}.sdkMessages availability must be 0 (server), 1 (client) or 2 (both)`);
@@ -1107,7 +1114,7 @@ function checkProjectConfigKeys(raw, diagnostics) {
       code: 'PROJECT_CONFIG_KEY_UNKNOWN',
       severity: 'warning',
       key,
-      message: `Unknown project configuration key '${key}' is ignored.`,
+      message: `Unknown project configuration key '${key}' is ignored${expectedKeys(keysOfVersion(raw.version))}.`,
     });
   }
 }

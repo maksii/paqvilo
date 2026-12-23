@@ -3,7 +3,8 @@
 A shared `paqvilo.config.yml` (the catalogue) connects source exports, live environments and local runtimes. Create one
 with [project scaffolding](project-scaffold.md), or edit it in the [setup workspace](setup.md) with
 `paqvilo setup --open`. Unknown catalogue keys are rejected, and the refusal ends with the keys that are accepted
-there (`Unknown setting sites.portal.bogus; expected source, sourceProfile, ...`). A file that is
+there (`Unknown setting sites.portal.bogus; expected source, sourceProfile, ...`). For a platform setting, a long list,
+it names the closest ones and where all are listed. A file that is
 not valid YAML is refused by position, without its content, for example
 `paqvilo.config.yml is not valid YAML (BAD_INDENT at line 3, column 1). Fix the file.` Catalogue and
 project files accept YAML anchors and merge keys (`<<: *base`).
