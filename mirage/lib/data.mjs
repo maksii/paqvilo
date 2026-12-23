@@ -10140,7 +10140,7 @@ export class DataStore {
   }
   /**
    * The portal sends an OData list with a filter for each path of the table permissions. Over the limit of joins and filter
-   * links that query fails (recorded 2026-12-23 with 28 Parent permissions of one step, seen once; other paths are inferred
+   * links that query fails (recorded 2026-12-23 with 28 Parent permissions of one step, two runs; other paths are inferred
    * from their links). A permission whose filter has no recorded form is not counted.
    */
   assertListQuery(entity, identity = {}) {

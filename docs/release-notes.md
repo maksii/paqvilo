@@ -299,6 +299,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `link-type="any"` applies no table permission, and `any` and `all` in the `$filter` of a portal Web API list check the
   permission and the condition on separate rows. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
   `PERMISSION_LAMBDA_UNCHECKED` name the table. Do not rely on table permissions to keep such a condition secret.
+- A list, a subgrid and an `entityview` now show the joined columns of their view also for rows that the visitor may not
+  read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
+  too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
+  which names the view and the table, and remove the join and its column where the values must stay hidden.
+- The search of a list, a subgrid or an `entityview` looks only at columns of the listed table, and a sort by a joined
+  column is accepted but does not order the rows. Correct tests that search or sort by a joined column.
 - `webApiFetchXmlLinkTypes` and `liquidFetchXmlLinkTypes` default to `portal-classic`. In portal FetchXML, `exists`, `in`
   and `matchfirstrowusingcrossapply` then work as inner joins that repeat rows, and `not any`, `all` and `not all` fail.
   Add `distinct="true"` or rewrite the query. For a site that shows the documented link types, set both to `dataverse`.

@@ -748,7 +748,7 @@ const sameLookup = (count) => {
 };
 
 for (const pipeline of [null, 'native-classic'])
-  // @test-kind observation: recorded live 2026-12-23, seen once: 28 Parent permissions of one step; that 27 still answer follows from the limit of Dataverse, measured there twice
+  // @test-kind observation: recorded live 2026-12-23, two runs: 28 Parent permissions of one step fail and 27 still answer
   test(`an OData list with more than 27 filter links of permissions is refused (${pipeline ?? 'default'})`, async (t) => {
     const allowed = await openLimitSite(t, 27, pipeline);
     await assertLists(allowed.read);
@@ -864,7 +864,7 @@ const referencePages = {
 };
 
 for (const pipeline of [null, 'native-classic'])
-  // @test-kind observation: recorded live 2026-12-23, seen once: 15 Parent permissions on a joined table; 13 and 14 follow from the limit that Dataverse was measured with
+  // @test-kind observation: recorded live 2026-12-23: 15 Parent permissions on a joined table fail in two runs; that 14 fail and 13 work was seen once
   test(`each permission of a joined table costs two links, and $expand of it still works (${pipeline ?? 'default'})`, async (t) => {
     const reads = async (count) => {
       const { api, page } = await openReferenceSite(t, count, pipeline);
