@@ -284,3 +284,41 @@ for (const [level, schemaPath] of [
       assert.deepEqual(await host.saved(), file('late', 'of the run', 'of the service'));
     },
   );
+
+// A button flow and a flow that waits an hour before its Response.
+const PRESSED = id('b7'),
+  HELD = id('b8');
+const removable = (origin) => ({
+  [PRESSED]: {
+    triggers: { manual: { type: 'Request', kind: 'Button', inputs: { schema: {} } } },
+    actions: { Call: post(`${origin}/pressed`) },
+  },
+  [HELD]: {
+    triggers: request,
+    actions: {
+      Hold: { type: 'Wait', runAfter: {}, inputs: { interval: { count: 1, unit: 'Hour' } } },
+      Reply: reply('Hold'),
+    },
+  },
+});
+
+test('a started run that a reset removes is answered as removed, else with its status', LIMIT, async (t) => {
+  const { service, admin } = await callbackHost(t, removable, { portal: true });
+  const start = () => admin('/flow-runs', { method: 'POST', body: { processId: PRESSED } });
+  const ended = await start();
+  assert.deepEqual([ended.status, ended.body.status], [201, 'Succeeded']);
+  service.pressed = async () => void (await admin('/reset', { method: 'POST', body: {} }));
+  const removed = await start();
+  assert.deepEqual([removed.status, removed.body.error.code], [404, 'FlowRunNotFound']);
+  assert.equal((await admin(`/flow-runs/${removed.body.runId}`)).status, 404);
+});
+
+test('a request held for a waiting run is answered when a reset removes the run', LIMIT, async (t) => {
+  const { sim, admin, run } = await callbackHost(t, removable, { portal: true });
+  const held = run(HELD);
+  while (sim.store.state.tables.flowrun?.[0]?.status !== 'Waiting')
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal((await admin('/reset', { method: 'POST', body: {} })).status, 200);
+  const answer = await held;
+  assert.deepEqual([answer.status, answer.body.error.code], [409, 'FlowRunCancelled']);
+});

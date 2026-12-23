@@ -4924,6 +4924,7 @@ export class DataStore {
         this.state = next;
         // A replaced state (preset apply, import, reset) is stamped from the clock again, not held at the old state's stamps.
         releaseStamps(this);
+        this.onCommit(() => this.replacedListeners?.forEach((listener) => listener()));
         return returnSnapshot ? this.state : undefined;
       },
       { cloneResult: returnSnapshot, lazyReadSnapshot: true, skipSaveIfUnchanged, nested },
@@ -5033,6 +5034,12 @@ export class DataStore {
    * because the transaction is still open while it rolls back. `options` are those of transact. */
   transactLater(fn, options) {
     return transactionFrames.run(undefined, () => outsideStoreOperations(() => this.transact(fn, options)));
+  }
+  /** Calls listener() after each committed replaceState (reset, preset, import); returns a function that ends that. */
+  onReplaced(listener) {
+    this.replacedListeners ??= new Set();
+    this.replacedListeners.add(listener);
+    return () => this.replacedListeners.delete(listener);
   }
   /** Runs fn() once the outermost open transaction has committed (dataverse-virtual-providers.mjs: an enlisted provider's
    * commit). Outside a transaction it does nothing. */

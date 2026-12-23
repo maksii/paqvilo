@@ -541,6 +541,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Code that reads the rows of type 2 must filter for `statecode` 1.
 - `POST /_sim/api/flow-runs` answers 403 `LocalBackendPermissionDenied` with the run ID when the grants of a flow refuse
   an action. Update a script that checks for 400 `LocalFlowFailed`.
+- A reset or a preset that removes a flow run while you wait for it now answers so: `POST /_sim/api/flow-runs` with 404
+  `FlowRunNotFound`, and a request that waits for the Response of a waiting run with 409 `FlowRunCancelled` at once. Start
+  the flow again if you need its result.
 - A flow with an invalid `If` or `Until` condition, also on a branch that never ran, is unsupported before it runs. Fix
   the condition, mock the action or disable the flow.
 - A Wait until takes only a time that ends in `Z`; write it with `Z`, for example with `convertToUtc(...)`. Wait has no

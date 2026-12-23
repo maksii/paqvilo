@@ -436,8 +436,16 @@ const startError = (error, route) =>
             reply(202, { runId: null, status: 'Skipped', reason: result.reason });
             return true;
           }
+          const run = runs.get(runId);
+          // A reset or a preset removes a run while it goes on: there is no run to answer with.
+          if (!run)
+            throw Object.assign(
+              failure(404, 'FlowRunNotFound', 'A reset or a preset removed the flow run before it ended.'),
+              { runId },
+            );
           reply(201, {
-            ...(runs.get(runId) ? { ...runs.get(runId), journal: undefined } : { runId }),
+            ...run,
+            journal: undefined,
             ...(response ? { response: { status: response.status, body: response.body ?? null } } : {}),
           });
           return true;

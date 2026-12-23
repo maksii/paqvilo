@@ -766,6 +766,12 @@ export function createHostFlowRuns({
     for (const settle of waiters ?? []) settle(value);
     return Boolean(waiters);
   };
+  // A reset or a preset that removes a waiting run cancels the requests held for its Response: nothing resumes it.
+  const releaseRemoved = () => {
+    for (const runId of responseWaiters.keys())
+      if (!runs.recorded(runId)) settleWaiters(runId, { status: 'Cancelled' });
+  };
+  const stopReleasing = store.onReplaced?.(releaseRemoved);
   // Release HTTP requests before a host drains its handlers. Durable run timers belong to the later store close.
   const closeResponses = () => {
     closed = true;
@@ -942,6 +948,7 @@ export function createHostFlowRuns({
     },
     close() {
       if (attached.get(store) === runs) attached.delete(store);
+      stopReleasing?.();
       closeResponses();
       closeTimers();
     },
