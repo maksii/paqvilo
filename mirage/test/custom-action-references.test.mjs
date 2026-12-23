@@ -45,7 +45,9 @@ const source = `
     ctx.OutputParameters["Reply"] = who == null ? "none" : who.LogicalName + " " + who.Id;
   } }
   public class Caller : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
-    var answer = (EntityReference)svc.Execute(new OrganizationRequest("x_Point") { ["Who"] = new EntityReference("contact", new Guid("${FIRST}")) })["OWho"];
+    var point = new OrganizationRequest("x_Point");
+    point["Who"] = new EntityReference("contact", new Guid("${FIRST}"));
+    var answer = (EntityReference)svc.Execute(point)["OWho"];
     ((Entity)ctx.InputParameters["Target"])["description"] = answer.LogicalName + " " + answer.Id;
   } }`;
 

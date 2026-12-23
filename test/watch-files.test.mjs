@@ -10,6 +10,7 @@ import { watchFiles } from '../lense/watch-files.mjs';
 import { watchSources } from '../lense/commands/dev.mjs';
 import { createFixture } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { passFileTimes } from '../mirage/test/support/file-times.mjs';
 
 /** A folder with `files`; its path is the real one, as a watcher reports it. */
 function folder(t, files) {
@@ -19,6 +20,7 @@ function folder(t, files) {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), text);
   }
+  passFileTimes(dir);
   return dir;
 }
 

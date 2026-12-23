@@ -101,7 +101,8 @@ test('a proxy that the user turned off stays off', async () => {
     const on = () => Boolean(http.globalAgent.options.proxyEnv);
     const before = on();
     await (await import(${JSON.stringify(module)})).keepLoopbackDirect();
-    console.log(before, on());`;
+    // Text, so that FORCE_COLOR of a CI job adds nothing to it.
+    console.log([before, on()].join(' '));`;
   const proxyUse = (args, options) =>
     new Promise((resolve, reject) => {
       const env = Object.fromEntries(
