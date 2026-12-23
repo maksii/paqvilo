@@ -2575,25 +2575,64 @@ function permissionPredicateColumns(t, mapping) {
   return columns;
 }
 
+/** Reports a table whose permissions a list could not count, once for each request. */
+function uncountedReporter(t) {
+  t.uncountedTables ??= new Set();
+  return (finding) => {
+    if (t.uncountedTables.has(finding.table)) return;
+    t.uncountedTables.add(finding.table);
+    t.deps.reportUncheckedRead?.(finding);
+  };
+}
 // Only the list of a table was recorded over the limit of filter links, not the rows of a navigation or an $apply.
-function assertListLimit({ store, deps }, mapping, { apply, ids, expand }) {
+function assertListLimit(t, mapping, { apply, ids, expand }) {
   if (apply || ids) return;
+  const { store, deps } = t;
   const lookups = parseExpand(expand)
     .map(({ navigation }) => ownRelationship(mapping, navigation))
     .filter((relationship) => relationship && !relationship.many);
-  store.assertListQuery(mapping.logicalName, deps.identity, lookups);
+  store.assertListQuery(mapping.logicalName, deps.identity, lookups, uncountedReporter(t));
 }
-// The children of a one-to-many $expand are read with a query of their own, which joins the rows of a list and names a single
-// row in a condition (recorded 2026-12-23).
-// A many-to-many $expand and an $expand inside another were not recorded, nor was one whose list has no rows.
-function assertChildrenLimit({ store, deps }, mapping, specs, rows = null) {
+// The rows of a collection in $expand: a list reads them with a query of their own, which joins the listed rows; for one row
+// their filters travel in the read of that row (recorded 2026-12-23). The permissions of the listed table do not count there.
+// An $expand inside another was not recorded, nor was one whose list has no rows.
+function assertChildrenLimit(t, mapping, specs, rows = null) {
   if (rows && !rows.length) return;
+  const { store, deps } = t;
+  const report = uncountedReporter(t);
+  for (const entity of nestedExpandTables(store, mapping, specs))
+    store.reportUncountedExpand(entity, deps.identity, 'an $expand inside another $expand', report);
   for (const { navigation } of specs) {
     const relationship = ownRelationship(mapping, navigation);
-    if (!relationship?.many || relationship.intersect) continue;
-    const parent = rows ? { entity: mapping.logicalName, from: relationship.to, to: relationship.from } : null;
-    store.assertChildrenQuery(relationship.entity, deps.identity, parent);
+    if (!relationship?.many && !relationship?.intersect) continue;
+    if (relationship.intersect && !rows) store.reportManyToManyOfRow(relationship.entity, deps.identity, report);
+    else {
+      const parents = rows ? joinsToListed(mapping, relationship) : [];
+      store.assertChildrenQuery(relationship.entity, deps.identity, parents, report);
+    }
   }
+}
+/** The joins from the rows of an $expand to the listed rows, through the intersect table of a many-to-many relationship. */
+function joinsToListed(mapping, { from, to, intersect }) {
+  const listed = mapping.logicalName;
+  if (!intersect) return [{ entity: listed, from: to, to: from }];
+  return [
+    { entity: intersect.entity, from: to, to: intersect.to },
+    { entity: listed, from: intersect.from, to: from },
+  ];
+}
+/** The tables that an $expand inside another $expand reads. */
+function nestedExpandTables(store, mapping, specs, inside = false) {
+  const tables = new Set();
+  for (const { navigation, expand } of specs) {
+    const relationship = ownRelationship(mapping, navigation);
+    if (!relationship) continue;
+    if (inside) tables.add(relationship.entity);
+    if (expand?.length)
+      for (const entity of nestedExpandTables(store, store.resolveMapping(relationship.entity), expand, true))
+        tables.add(entity);
+  }
+  return tables;
 }
 
 async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {

@@ -845,14 +845,40 @@ test('a lookup in $expand adds one join and the filters of its table to a list',
   assert.equal((await api('x_children?$select=x_name&$expand=x_lines($select=x_name)')).status, 200);
 });
 
-/** Parents that every visitor reads, whose children need one of `count` Parent permissions of one step. */
-function openParentSite(t, count) {
+/**
+ * Parents with children, one-to-many and many-to-many, that need one of `count` Parent permissions of one step. Every visitor
+ * reads the parents, or a visitor with one of `own` Parent permissions of one step.
+ */
+function openParentSite(t, count, own = 0) {
   const { state } = open(t, ...sameLookup(count));
+  const intersect = { entity: 'x_parent_child', from: 'x_parentid', to: 'x_childid' };
+  state.mappings.x_parent_child = { entitySet: 'x_parent_children', idColumn: 'x_parent_childid', isIntersect: true };
+  state.tables.x_parent_child = [{ x_parent_childid: id('f1'), x_parentid: id('a1'), x_childid: id('b1') }];
   state.mappings.x_parent.relationships = {
     x_children: { entity: 'x_child', from: 'x_parentid', to: 'x_parent', many: true },
+    x_linked: { entity: 'x_child', from: 'x_parentid', to: 'x_childid', many: true, intersect },
   };
   for (const row of state.tables.x_parent) row.x_name = 'Parent';
-  state.permissions.push({ id: 'all', entity: 'x_parent', scope: 'global', roles: ['Member'], operations: ['read'] });
+  const read = { roles: ['Member'], operations: ['read'] };
+  if (!own) state.permissions.push({ ...read, id: 'all', entity: 'x_parent', scope: 'global' });
+  state.mappings.x_top = table('x_tops', 'x_topid');
+  state.tables.x_top = [{ x_topid: id('d1') }];
+  for (const row of state.tables.x_parent) row.x_top = { id: id('d1'), logical_name: 'x_top' };
+  const relationship = { entity: 'x_top', from: 'x_top', to: 'x_topid', many: false };
+  for (let index = 1; index <= own; index++) {
+    state.tables.x_top[0][`x_t${index}`] = contact;
+    state.permissions.push(
+      { ...read, id: `top-${index}`, entity: 'x_top', scope: 'contact', field: `x_t${index}` },
+      {
+        ...read,
+        id: `own-${index}`,
+        entity: 'x_parent',
+        scope: 'parent',
+        parentPermissionId: `top-${index}`,
+        relationship,
+      },
+    );
+  }
   return openSite(t, state, undefined, {
     'ParentEnabled.sitesetting.yml': 'adx_name: Webapi/x_parent/enabled\nadx_value: true',
     'ParentFields.sitesetting.yml': 'adx_name: Webapi/x_parent/fields\nadx_value: x_parentid,x_name',
@@ -880,6 +906,46 @@ test('a one-to-many $expand adds one join to the filters of its rows', async (t)
   // The lookup of one row is read with a query of its own.
   const line = `x_lines(${id('e1')})?$select=x_name&$expand=x_child($select=x_name)`;
   assert.equal((await (await openLineSite(t, 27, null, 'global')).api(line)).status, 200);
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: the rows of a many-to-many $expand cost two joins and their filter links in a list; by ID 25 and 26 filter links answer
+test('a many-to-many $expand adds two joins to the filters of its rows in a list', async (t) => {
+  const list = 'x_parents?$select=x_name&$expand=x_linked($select=x_name)';
+  const one = `x_parents(${id('a1')})?$select=x_name&$expand=x_linked($select=x_name)`;
+  const names = ({ status, body }) => [status, body.x_linked?.map((row) => row.x_name)];
+  const works = await openParentSite(t, 25);
+  const listed = await works.api(list);
+  assert.deepEqual([listed.status, listed.body.value[0].x_linked.map((row) => row.x_name)], [200, ['Both']]);
+  assert.deepEqual(names(await works.api(one)), [200, ['Both']]);
+  const { app, api } = await openParentSite(t, 26);
+  assert.deepEqual(names(await api(one)), [200, ['Both']]);
+  assert.deepEqual(await budgetFindings(app), []);
+  assert.deepEqual(await api(list), budgetError);
+  const [finding, ...rest] = await budgetFindings(app);
+  assert.deepEqual(rest, []);
+  assert.deepEqual([finding.table, finding.ordinaryLinks, finding.filterLinks], ['x_child', 2, 26]);
+  assert.match(finding.message, /many-to-many \$expand with a join to x_parent_child and a join to x_parent/);
+});
+
+// @test-kind unproven: more than 26 filter links in a many-to-many $expand of one row are not recorded, so the read answers and an info finding says so
+test('a many-to-many $expand of one row is not refused and reports what is not recorded', async (t) => {
+  const { app, api } = await openParentSite(t, 28);
+  assert.equal((await api(`x_parents(${id('a1')})?$select=x_name&$expand=x_linked($select=x_name)`)).status, 200);
+  assert.deepEqual(await budgetFindings(app), []);
+  const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+  const reported = diagnostics.filter(({ code }) => code === 'PERMISSION_LIST_LIMIT_UNCHECKED');
+  assert.deepEqual(
+    reported.map(({ table: name, severity, paths }) => [name, severity, paths]),
+    [['x_child', 'info', 28]],
+  );
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: 7 Parent permissions of one step on the listed table and 21 filter links on the children answer
+test('the permissions of the listed table do not count in the query of the rows of an $expand', async (t) => {
+  const { app, api } = await openParentSite(t, 21, 7);
+  const { status, body } = await api('x_parents?$select=x_name&$expand=x_children($select=x_name)');
+  assert.deepEqual([status, body.value.map((row) => row.x_children.length)], [200, [1, 0]]);
+  assert.deepEqual(await budgetFindings(app), []);
 });
 
 // @test-kind unproven: inferred from the number of links of each path and the limit that Dataverse was measured with; the many-to-many path was not recorded through the portal

@@ -163,6 +163,7 @@ import {
   headStartFragment,
 } from './lib/liquid.mjs';
 import { formContentStyles } from './lib/form-head.mjs';
+import { PERMISSION_LIMIT_CODE, unreportedFinding } from './lib/permission-limit.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
 import { pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
@@ -3283,6 +3284,11 @@ async function startSimulator(options) {
     };
     return store.inTransaction() ? read() : store.readOperation(read, { duringCommit: true });
   };
+  // A read of a page or a service that table permissions push over the join limit reports that here, once, whatever its
+  // caller does with the error. A caller that asks for the findings of its query gets this one with them.
+  const reportLimit = (entry) => {
+    if (entry.code === PERMISSION_LIMIT_CODE) recordDiagnostic({ ...entry, path: trace.getStore()?.path });
+  };
   const localPortalFetch = (xml, identity, fetchOptions = {}) => {
     const metadata = solutionMetadata;
     return readPortalData(async () =>
@@ -3293,7 +3299,7 @@ async function startSimulator(options) {
             portalRequest: true,
             right: fetchOptions.right,
             fetchCache: fetchOptions.fetchCache,
-            diagnostic: fetchOptions.diagnostic,
+            diagnostic: fetchOptions.diagnostic ?? reportLimit,
             liquidTag: fetchOptions.liquidTag,
             nativeGridIntersection: fetchOptions.nativeGridIntersection,
             gridParent: fetchOptions.gridParent,
@@ -3342,7 +3348,7 @@ async function startSimulator(options) {
           const result = await store.withPortalReadSources(
             identity,
             { table: entity, expand: queryValue('$expand') },
-            () => store.query(entity, params, identity, undefined, { portalRequest: true }),
+            () => store.query(entity, params, identity, undefined, { portalRequest: true, diagnostic: reportLimit }),
           );
           const mappings = liquidMappings(solutionMetadata);
           return {
@@ -4131,7 +4137,8 @@ async function startSimulator(options) {
       entity: mutableRenderInput((entity, id, _user, readOptions) =>
         observedLiquidEntityRead(async () => {
           const row = await readProvider.get(entity, id, currentIdentity(), readOptions);
-          if (row && config().mode !== 'live') store.assertRecordCheckQuery(entity, id, currentIdentity());
+          if (row && config().mode !== 'live')
+            store.assertRecordCheckQuery(entity, id, currentIdentity(), { diagnostic: reportLimit });
           return row;
         }, config().observed ?? source.observed),
       ),
@@ -10122,7 +10129,7 @@ async function startSimulator(options) {
           });
           trace.getStore().error = error_;
           recordDiagnostic({
-            ...(error_.details?.permissionDiagnostic ?? {
+            ...(unreportedFinding(error_) ?? {
               code: error_.code ?? 'FORM_SAVE_FAILED',
               message: error_.message,
             }),
@@ -10930,7 +10937,7 @@ async function startSimulator(options) {
         });
         nativeContext.error = error_;
         recordDiagnostic({
-          ...(error_.details?.permissionDiagnostic ?? {
+          ...(unreportedFinding(error_) ?? {
             code: error_.code ?? 'FORM_SAVE_FAILED',
             message: error_.message,
           }),
@@ -11111,8 +11118,8 @@ async function startSimulator(options) {
       requestDiagnostic(
         err.details?.configurationPresetDiagnostic ?? { code, severity: 'error', message: requestErrorMessage(err) },
       );
-    if (err?.details?.permissionDiagnostic)
-      requestDiagnostic({ ...err.details.permissionDiagnostic, path: req.url?.split('?')[0] });
+    const finding = unreportedFinding(err);
+    if (finding) requestDiagnostic({ ...finding, path: req.url?.split('?')[0] });
     // Administration API errors are answered to their caller; they are not portal runtime observations.
     if (!req.url?.startsWith('/__sim/api') && !err?.details?.permissionDiagnostic)
       requestDiagnostic({

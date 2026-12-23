@@ -332,10 +332,36 @@ A lookup in `$expand` is one join more, with the filter links of the permissions
 the 27. With 7 permissions of two steps, each over a permission of the expanded table, the list with `$expand` fails (1 + 21 +
 7 = 29, seen once), while the list without it answers.
 
-The rows of a one-to-many `$expand` are read with a query of their own. In a list it has one join to the parent rows and the
-filter links of the child table's permissions, so 26 Parent permissions of one step work and 27 fail. By ID it has no such
-join: 27 work and 28 fail. A lookup in the `$expand` of a single row does not count (recorded 2026-12-23). A many-to-many
-`$expand` and an `$expand` inside another were not recorded and are not counted.
+The rows of a one-to-many `$expand` of a list are read with a query of their own. It has one join to the parent rows and the
+filter links of the child table's permissions, so 26 Parent permissions of one step work and 27 fail. A many-to-many
+`$expand` of a list has two joins, to the intersect table and to the listed table: 25 work and 26 fail (seen once,
+2026-12-23). The permissions of the listed table do not count in these queries (seen once, 2026-12-23).
+
+By ID, the filters travel in the read of the parent row, without a join. A one-to-many `$expand` works with 27 and fails with
+28 (recorded 2026-12-23, two runs). A lookup in `$expand` does not count: 27 paths of one step and 7 of two steps work
+(recorded 2026-12-23, two runs). A many-to-many `$expand` works with 25 and 26 (seen once, 2026-12-23); 27 and more were not
+recorded, so Mirage does not refuse them.
+
+Mirage counts these permission paths of an OData list and of its `$expand`:
+
+| Path                                                                                 | Filter links                                           |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Contact, Account or Self permission                                                  | 0                                                      |
+| Parent permission through one lookup, or two lookups in a row, over one of the above | 1 for one step, 3 for two                              |
+| Parent permission through a many-to-many relationship over one of the above          | 2                                                      |
+| Parent permission on the same table                                                  | 0, only with `odataSameTableParentAnchor: shared-root` |
+
+It does not count these, because the filter that the portal sends for them is not recorded:
+
+- a Parent permission whose parent table points at its children (the parent holds the lookup), or on the same table;
+- a path of more than two lookups, or one that mixes a lookup with a many-to-many relationship;
+- a path that ends in a Global or Custom Access permission;
+- the tables of an `$expand` inside another `$expand`, and a many-to-many `$expand` by ID with more than 26 filter links.
+
+The other permissions of the table are still counted, and the list fails when they alone pass the limit. When a list has more
+than 15 permission paths and some are not counted, the info finding `PERMISSION_LIST_LIMIT_UNCHECKED` names the table, the
+permissions and the reason (`uncounted`), once for each table of a request. Such a list can fail on the hosted site although
+it works in Mirage: replace several permissions by one, or test the list there. The rows of `$apply` are not checked.
 
 A permission of a joined table costs two links in the join of the query. With 15 Parent permissions on the joined table the
 `fetchXml` and Liquid reads fail, with 14 too, and 13 work (recorded 2026-12-23, two runs). An `$expand` of the same lookup works.
@@ -346,10 +372,14 @@ isReport=False.`, and the page still shows its grid (recorded 2026-12-23, two ru
 A Parent permission counts the same when its parent permission grants no Read, only Write (recorded 2026-12-23, two runs).
 
 An authored join counts too: 15 Parent permissions and one authored join give the same `fetchXml` and Liquid errors, while
-an `$expand` of that lookup works. The answers do not tell the cause. Mirage reports it to the developer as the finding
-`PERMISSION_LINK_BUDGET_EXCEEDED` with the number of joins, the limit that was passed (`setting` and `limit`) and the
-permissions that add the same join (`repeatedJoins`). To need fewer joins, replace permissions through the same lookup by one permission that covers them, or
-read the table with an OData list.
+an `$expand` of that lookup works. The answers do not tell the cause. Mirage reports it to the developer, once for each read
+that fails, as the finding `PERMISSION_LINK_BUDGET_EXCEEDED` with the table, the number of joins, the limit that was passed
+(`setting` and `limit`) and the permissions that add the same join (`repeatedJoins`). To need fewer joins, replace
+permissions through the same lookup by one permission that covers them, or read the table with an OData list.
+
+Every portal read gives this finding: Liquid `fetchxml`, `entities`, the relation of a record, `entityview`, forms, lists,
+subgrids, lookup dialogs, downloads and the Web API. What a visitor sees for a relation, an `entityview`, a form, a subgrid and
+a lookup dialog over the limit is not recorded: Mirage shows the text of the refused query.
 
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
@@ -398,6 +428,10 @@ joined row.
 | 27 and 28 Parent permissions in an OData list, 15 on a joined table                    | Recorded 2026-12-23, two runs |
 | 13 and 14 Parent permissions on a joined table, one web role per path                  | Recorded 2026-12-23, two runs |
 | 7 to 10 Parent permissions of two steps, and a list of them with a lookup in `$expand` | Seen once, 2026-12-23         |
+| 26 to 28 Parent permissions on the children of a one-to-many `$expand`                 | Recorded 2026-12-23, two runs |
+| 25 and 26 Parent permissions on the table of a many-to-many `$expand`, list and by ID  | Seen once, 2026-12-23         |
+| Permissions of the listed table beside those of a one-to-many `$expand`                | Seen once, 2026-12-23         |
+| A lookup in the `$expand` of one row, 27 paths of one step or 7 of two                 | Recorded 2026-12-23, two runs |
 | Many-to-many paths in an OData list, other counts with `$expand`                       | Inferred: the same limit      |
 | Two Parent permissions whose paths begin with the same join                            | Recorded 2026-12-23, two runs |
 | Two Parent permissions over one many-to-many relationship, rows and counts             | Recorded 2026-12-23, two runs |
@@ -512,7 +546,7 @@ refused before permission expansion), Liquid `fetchxml` and plug-in query conver
 [native-classic profile](#native-classic-profile) the portal Web API refuses an authored query that exceeds the budget on
 its own with the generic 500 `9004010A` ("An unexpected error occurred while processing the request", no `innererror`)
 in either mode; a query that only the permission joins push over the budget keeps the 400 `9004010D` with the selected
-text in `innererror`. A Liquid page never shows this text when permission joins push the query over the budget
+text in `innererror`. The `fetchxml` tag never shows this text when permission joins push the query over the budget
 ([default query shape](#default-query-shape)).
 
 `paqvilo mirage query-inventory --portal <dir> [--json]` counts the literal `{% fetchxml %}` blocks in exported web

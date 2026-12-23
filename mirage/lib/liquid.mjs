@@ -17,6 +17,7 @@ import { parseFragment } from 'parse5';
 import { normalizePortalPath, portalField, pageTemplateKind, pageTemplateInactive } from './importer.mjs';
 import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
+import { exceedsPermissionLimit, INVOCATION_FAILED, limitText, unreportedFinding } from './permission-limit.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
 import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
 import { portalPagesById, portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
@@ -686,7 +687,7 @@ class EntityRecordDrop extends LiquidDrop {
     const name = key.toLowerCase();
     if (name === 'notes') return readEntityMember(() => members.notes?.(table, id, identity));
     if (name === 'permissions') return readEntityMember(() => members.permissions?.(table, id, identity));
-    return readEntityMember(() => members.related?.(table, id, key, identity));
+    return readEntityMember(() => shownRead('relation', () => members.related?.(table, id, key, identity)));
   }
 }
 const ENTITIES_ENHANCED_HIDDEN =
@@ -767,7 +768,7 @@ class EntityTableDrop extends LiquidDrop {
             // A record the table permissions do not grant is nil; infrastructure failures propagate.
             if (!isInfrastructureError(error) && Number(error?.status) === 403) return null;
             // So is every record of a table whose permissions need too many joins (recorded 2026-12-23, two runs).
-            if (exceedsPermissionJoins(error) && context) {
+            if (exceedsPermissionLimit(error) && context) {
               fetchDiagnostics(context, error);
               return null;
             }
@@ -1113,22 +1114,28 @@ async function evaluateAttributes(markup, context) {
   return args;
 }
 function fetchDiagnostics(context, value) {
-  const diagnostics =
-    value?.permissionQuery?.diagnostics ??
-    (value?.details?.permissionDiagnostic ? [value.details.permissionDiagnostic] : []);
+  const diagnostics = value?.permissionQuery?.diagnostics ?? [unreportedFinding(value)].filter(Boolean);
   for (const diagnostic of diagnostics)
     context.diagnostic(diagnostic.code, diagnostic.message, {
       ...diagnostic,
       path: context.engine.portalHost.request(context)?.path,
     });
 }
-/** Whether table permissions pushed a read over the join budget of Dataverse. */
-const exceedsPermissionJoins = (error) =>
-  error?.details?.permissionDiagnostic?.code === 'PERMISSION_LINK_BUDGET_EXCEEDED';
 /** Whether the portal reports a failed query where a page reads its results; the query itself stays readable. */
-const failsAtResults = (error) => exceedsPermissionJoins(error) || error?.details?.filterLinkType != null;
+const failsAtResults = (error) => exceedsPermissionLimit(error) || error?.details?.filterLinkType != null;
 const invocationError = (cause) =>
-  new LiquidError('Exception has been thrown by the target of an invocation.', { cause });
+  new LiquidError((exceedsPermissionLimit(cause) && limitText('fetchxml', cause)) || INVOCATION_FAILED, { cause });
+/** Runs a read of the portal; over the limit of joins it fails with the text of its kind (permission-limit.mjs). */
+async function shownRead(kind, read) {
+  try {
+    return await read();
+  } catch (error) {
+    const text = exceedsPermissionLimit(error) ? limitText(kind, error) : null;
+    throw text == null ? error : new LiquidError(text, { cause: error });
+  }
+}
+/** The kind of read of a component tag, for the tags that read rows while the page renders. */
+const COMPONENT_READS = { entityform: 'form', webform: 'form', entityview: 'entityview' };
 class LazyFetchXmlQueryDrop extends LiquidDrop {
   constructor({ xml, preview, host, context, right, failure = null }) {
     super();
@@ -1739,7 +1746,10 @@ function componentTag(tag) {
       });
       const host = context.engine.portalHost;
       let result;
-      if (host.renderComponent) result = await host.renderComponent(tag, args, context.snapshot(), host.portal);
+      if (host.renderComponent)
+        result = await shownRead(COMPONENT_READS[tag], () =>
+          host.renderComponent(tag, args, context.snapshot(), host.portal),
+        );
       else {
         context.diagnostic('unsupported-platform-component', `No renderer for ${tag}`, { tag, args });
         // The alert is the tag's own platform output (render provenance: liquid-tag:<name> and its arguments).

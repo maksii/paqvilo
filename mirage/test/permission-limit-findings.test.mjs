@@ -1,0 +1,283 @@
+// @test-kind contract: the findings that tell the developer about the limit of joins and filter links; what the visitor sees is tested where it is recorded
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DataStore } from '../lib/data.mjs';
+import { exceedsPermissionLimit, unreportedFinding } from '../lib/permission-limit.mjs';
+import { grant, id, joinedViewSite, view, VISITOR } from './support/joined-view-site.mjs';
+
+const EXCEEDED = 'PERMISSION_LINK_BUDGET_EXCEEDED';
+const UNCHECKED = 'PERMISSION_LIST_LIMIT_UNCHECKED';
+const plain = view('', { columns: ['x_name'] });
+const names = '{% for r in rows %}{{ r.x_name }};{% endfor %}';
+const liquid = {
+  tag: `{% fetchxml q %}${plain.fetchXml}{% endfetchxml %}{% assign rows = q.results.entities %}${names}`,
+  one: `{% assign r = entities['x_ref']['${id('e1')}'] %}{{ r.x_name }};`,
+  two: `{{ entities['x_ref']['${id('e1')}'].x_name }};{{ entities['x_ref']['${id('e3')}'].x_name }};`,
+  relation: `{% assign o = entities['x_item']['${id('11')}'] %}{% assign rows = o.x_item_refs %}${names}`,
+};
+/** `count` Parent permissions of x_ref over Contact permissions of x_item on as many columns, in place of the Global one. */
+function parentPermissions(count) {
+  return (state) => {
+    state.permissions = state.permissions.filter(({ entity }) => entity !== 'x_ref');
+    const relationship = { entity: 'x_item', from: 'x_item', to: 'x_itemid', many: false };
+    for (let index = 1; index <= count; index++) {
+      const field = `x_v${index}`;
+      state.mappings.x_item.fields[field] = { dataverseType: 'lookup', targets: ['contact'] };
+      state.tables.x_item[0][field] = { id: VISITOR, logical_name: 'contact' };
+      state.permissions.push(
+        grant(`item-${index}`, 'x_item', 'contact', { field }),
+        grant(`ref-${index}`, 'x_ref', 'parent', { parentPermissionId: `item-${index}`, relationship }),
+      );
+    }
+  };
+}
+/** Every occurrence of a finding: the log has a line for each, where the list keeps one entry with a count. */
+async function occurrences(site, code) {
+  const { items } = await (await fetch(`${site.app.url}/_sim/api/logs?type=diagnostic&limit=1000`)).json();
+  return items.map((line) => line.diagnostic).filter((finding) => finding.code === code);
+}
+const openSite = (t, count, options) =>
+  joinedViewSite(t, {
+    views: { refs: plain },
+    subgrids: { Refs: { view: plain, relationship: 'x_item_refs' } },
+    lookupView: plain,
+    liquid,
+    edit: parentPermissions(count),
+    ...options,
+  });
+/** Every kind of read of x_ref, the path that its finding names and the number of reads that fail. */
+const reads = {
+  fetchxml: [(site) => site.get('/tag/'), '/tag/'],
+  'a record': [(site) => site.get('/one/'), '/one/'],
+  'two records': [(site) => site.get('/two/'), '/two/', 2],
+  'a relation': [(site) => site.get('/relation/'), '/relation/'],
+  entityview: [(site) => site.get('/refs-view/'), '/refs-view/'],
+  'an edit form': [(site) => site.get(`/ref/?id=${id('e1')}`), '/ref/'],
+  'a list': [(site) => site.list('refs'), '/_services/entity-grid-data.json/'],
+  'a subgrid': [(site) => site.subgrid('Refs'), '/_services/entity-subgrid-data.json/'],
+  'a lookup dialog': [(site) => site.lookupDialog(), '/_services/entity-lookup-grid-data.json/'],
+  'the Web API by ID': [(site) => site.get(`/_api/x_refs(${id('e1')})?$select=x_name`), '/_api/x_refs('],
+  'the Web API with fetchXml': [
+    (site) => site.get(`/_api/x_refs?fetchXml=${encodeURIComponent(plain.fetchXml)}`),
+    '/_api/x_refs',
+  ],
+};
+
+for (const pipeline of [undefined, 'native-classic'])
+  test(`each read over the limit of joins reports it once (${pipeline ?? 'default'})`, async (t) => {
+    const observed = pipeline && { tablePermissionQueryPipeline: pipeline };
+    const site = await openSite(t, 16, { observed });
+    let before = 0;
+    for (const [name, [read, path, count = 1]] of Object.entries(reads)) {
+      const answer = await read(site);
+      assert.doesNotMatch(JSON.stringify(answer.body), /F1/, name);
+      const findings = (await occurrences(site, EXCEEDED)).slice(before);
+      before += findings.length;
+      assert.equal(findings.length, count, name);
+      for (const finding of findings) {
+        assert.ok(finding.path.startsWith(path), `${name}: ${finding.path}`);
+        assert.deepEqual([finding.table, finding.generatedLinks, finding.limit], ['x_ref', 16, 15], name);
+        assert.equal(finding.repeatedJoins[0].permissions.length, 16, name);
+      }
+    }
+    // The list counts one report for each load of a page.
+    for (let load = 0; load < 3; load++) await site.get('/tag/');
+    const [entry, ...others] = (await site.findings(EXCEEDED)).filter(({ path }) => path === '/tag/');
+    assert.deepEqual([others.length, entry.count], [0, 4]);
+  });
+
+test('a raised limit answers every read without a finding', async (t) => {
+  const platform = { QueryLinkEntityLimit: 50, FetchLinkAndFilterLimit: 50 };
+  const site = await openSite(t, 16, {
+    edit: (state) => {
+      parentPermissions(16)(state);
+      state.simulator.platformOverrides = platform;
+    },
+  });
+  for (const [name, [read]] of Object.entries(reads)) assert.match(JSON.stringify((await read(site)).body), /F1/, name);
+  assert.deepEqual(await site.findings(EXCEEDED), []);
+});
+
+/** The permission paths of an invented child table; each builds one permission and what it stands under. */
+const contactId = id('0c');
+const under = (index, relationship) => ({ parentPermissionId: `up-${index}`, relationship });
+const PATHS = {
+  lookup: (index) => [
+    grant(`up-${index}`, 'x_order', 'contact', { field: `x_v${index}` }),
+    grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_order', from: 'x_order', to: 'x_orderid' })),
+  ],
+  reversed: (index) => [
+    grant(`up-${index}`, 'x_order', 'contact', { field: `x_v${index}` }),
+    grant(
+      `line-${index}`,
+      'x_line',
+      'parent',
+      under(index, { entity: 'x_order', from: 'x_lineid', to: 'x_line', many: true }),
+    ),
+  ],
+  sameTable: (index) => [
+    grant(`up-${index}`, 'x_line', 'contact', { field: `x_v${index}`, operations: ['append'] }),
+    grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
+  ],
+};
+function openStore(t, counts, more = []) {
+  let index = 0;
+  const permissions = Object.entries(counts).flatMap(([path, count]) =>
+    Array.from({ length: count }, () => PATHS[path](++index)).flat(),
+  );
+  const mapping = (logicalName) => ({
+    logicalName,
+    entitySet: `${logicalName}s`,
+    idColumn: `${logicalName}id`,
+    nameColumn: 'x_name',
+  });
+  const tables = ['x_order', 'x_line', 'x_note'];
+  const store = new DataStore({
+    state: {
+      mappings: Object.fromEntries(tables.map((table) => [table, mapping(table)])),
+      tables: Object.fromEntries(tables.map((table) => [table, []])),
+      permissions: [...permissions, ...more],
+      plugins: [],
+      settings: { permissionMode: 'enforce' },
+    },
+  });
+  t.after(() => store.close());
+  return store;
+}
+const visitor = { contactId, id: contactId, roles: ['Member'] };
+/** The findings of a list, or the limit that refuses it. */
+function listed(store, { table = 'x_line', lookups = [] } = {}) {
+  const findings = [];
+  try {
+    store.assertListQuery(table, visitor, lookups, (finding) => findings.push(finding));
+  } catch (error) {
+    assert.ok(exceedsPermissionLimit(error));
+    assert.ok(unreportedFinding(error), 'the caller that answers the error reports the finding');
+    return [error.details.setting, error.details.filterLinks];
+  }
+  return findings;
+}
+
+test('a store query with a plug-in step on it reports the limit once and names the paths', (t) => {
+  const store = openStore(t, { lookup: 28 });
+  store.setPluginPipeline(
+    () => {},
+    () => true,
+  );
+  const findings = [];
+  const diagnostic = (finding) => findings.push(finding);
+  const read = (options) =>
+    store.query('x_line', { $select: 'x_name' }, visitor, undefined, { portalRequest: true, ...options });
+  assert.throws(
+    () => read({ diagnostic }),
+    (error) => exceedsPermissionLimit(error) && !unreportedFinding(error),
+  );
+  assert.deepEqual(
+    findings.map(({ table, generatedLinks, grantPaths }) => [table, generatedLinks, grantPaths.length]),
+    [['x_line', 28, 28]],
+  );
+  // Without the option the finding stays with the error, for the caller that answers it.
+  assert.throws(read, (error) => unreportedFinding(error)?.code === EXCEEDED);
+});
+
+test('a list counts the permissions whose filter is recorded beside those whose filter is not', (t) => {
+  assert.deepEqual(listed(openStore(t, { lookup: 28 })), ['FetchLinkAndFilterLimit', 28]);
+  for (const other of ['reversed', 'sameTable']) {
+    assert.deepEqual(listed(openStore(t, { lookup: 28, [other]: 1 })), ['FetchLinkAndFilterLimit', 28], other);
+    const [finding, ...rest] = listed(openStore(t, { lookup: 27, [other]: 1 }));
+    assert.deepEqual(rest, []);
+    const { code, severity, table, paths, countedPaths, countedLinks, limit } = finding;
+    assert.deepEqual([code, severity, table], [UNCHECKED, 'info', 'x_line']);
+    assert.deepEqual([paths, countedPaths, countedLinks, limit], [28, 27, 27, 27]);
+  }
+});
+
+test('a list with more than 15 paths names the permissions that it could not count and the reason', (t) => {
+  assert.deepEqual(listed(openStore(t, { lookup: 27 })), []);
+  assert.deepEqual(listed(openStore(t, { reversed: 15 })), []);
+  for (const [path, reason] of [
+    ['reversed', 'a parent table that points at its children'],
+    ['sameTable', 'a parent permission on the same table'],
+  ]) {
+    const [finding, ...rest] = listed(openStore(t, { [path]: 16 }));
+    assert.deepEqual(rest, []);
+    assert.equal(finding.uncounted.length, 16);
+    assert.deepEqual(finding.uncounted[0], { permission: 'line-1', reason });
+    assert.ok(finding.message.includes(`16 of the 16 permission paths of x_line`), finding.message);
+    assert.ok(finding.message.includes(`(${reason})`), finding.message);
+  }
+  // A Global permission reads the table without a filter.
+  assert.deepEqual(listed(openStore(t, { reversed: 16 }, [grant('all', 'x_line', 'global')])), []);
+});
+
+test('the permissions of a table in $expand are counted and reported as those of the list', (t) => {
+  const lookups = [{ entity: 'x_line', from: 'x_line', to: 'x_lineid', many: false }];
+  const notes = [grant('notes', 'x_note', 'global')];
+  const expanded = (counts) => listed(openStore(t, counts, notes), { table: 'x_note', lookups });
+  // The lookup is one join of its own.
+  assert.deepEqual(expanded({ lookup: 26 }), []);
+  assert.deepEqual(expanded({ lookup: 27, reversed: 1 }), ['FetchLinkAndFilterLimit', 27]);
+  assert.deepEqual(
+    expanded({ lookup: 10, sameTable: 6 }).map(({ table, paths, countedPaths }) => [table, paths, countedPaths]),
+    [['x_line', 16, 10]],
+  );
+  const store = openStore(t, { reversed: 16 });
+  const findings = [];
+  store.assertChildrenQuery('x_line', visitor, [], (finding) => findings.push(finding));
+  store.reportManyToManyOfRow('x_line', visitor, (finding) => findings.push(finding));
+  assert.deepEqual(
+    findings.map(({ code, uncounted }) => [code, uncounted.length]),
+    [
+      [UNCHECKED, 16],
+      [UNCHECKED, 16],
+    ],
+  );
+  assert.match(findings[1].message, /\(a many-to-many \$expand of one row\)/);
+});
+
+test('the Web API reports a list and an $expand whose permissions it could not count', async (t) => {
+  const site = await openSite(t, 0, {
+    edit: (state) => {
+      const relationship = { entity: 'x_item', from: 'x_refid', to: 'x_pick', many: true };
+      parentPermissions(16)(state);
+      for (const permission of state.permissions)
+        if (permission.entity === 'x_ref') permission.relationship = relationship;
+      state.tables.x_item[0].x_pick = { id: id('e1'), logical_name: 'x_ref' };
+    },
+    files: {
+      'portal/item.sitesetting.yml':
+        "- adx_name: Webapi/x_item/enabled\n  adx_value: 'true'\n- adx_name: Webapi/x_item/fields\n  adx_value: 'x_itemid,x_name,x_pick'",
+    },
+  });
+  const urls = {
+    'x_refs?$select=x_name': 'a parent table that points at its children',
+    'x_items?$select=x_name&$expand=x_pick($select=x_name)': 'a parent table that points at its children',
+    'x_items?$select=x_name&$expand=x_item_refs($select=x_name)': 'a parent table that points at its children',
+    'x_items?$select=x_name&$expand=x_item_linked($select=x_name)': 'a parent table that points at its children',
+    [`x_items(${id('11')})?$select=x_name&$expand=x_item_linked($select=x_name)`]: 'a many-to-many $expand of one row',
+    // One finding for x_ref, although two reads of it are not counted.
+    'x_items?$select=x_name&$expand=x_item_refs($select=x_name),x_item_linked($select=x_name)':
+      'a parent table that points at its children',
+    'x_cases?$select=x_name&$expand=x_item($select=x_name;$expand=x_item_refs($select=x_name))':
+      'an $expand inside another $expand',
+  };
+  let before = 0;
+  for (const [url, reason] of Object.entries(urls)) {
+    const { status, body } = await site.get(`/_api/${url}`);
+    assert.equal(status, 200, `${url} ${body}`);
+    const findings = (await occurrences(site, UNCHECKED)).slice(before);
+    before += findings.length;
+    assert.deepEqual(
+      findings.map((finding) => [finding.table, finding.uncounted[0].reason]),
+      [['x_ref', reason]],
+      url,
+    );
+  }
+  // A list in use is one entry.
+  await site.get('/_api/x_refs?$select=x_name');
+  const listed = (await site.findings(UNCHECKED)).filter(({ path }) => path === '/_api/x_refs');
+  assert.deepEqual(
+    listed.map(({ count }) => count),
+    [2],
+  );
+});

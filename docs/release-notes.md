@@ -343,7 +343,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A portal Web API list answers 400 `9004010D` with `cdscode` `0x8004430d` when table permissions add more than 27 filter
   links, for example 28 Parent permissions of one step. A lookup in `$expand` counts as one more, and so do the permissions
   of its table. Mirage returned the rows. `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions; replace several of them
-  by one, or read the expanded table on its own.
+  by one, or read the expanded table on its own. A many-to-many `$expand` of a list fails when the permissions of the
+  expanded table add more than 25 filter links.
+- A list with permissions that Mirage cannot count is now checked with the others alone, so it can fail where it answered.
+  Look for the new info finding `PERMISSION_LIST_LIMIT_UNCHECKED`: it names a table with many permission paths whose list
+  can fail on the hosted site although it works in Mirage. The guide lists
+  [the paths that are counted](../mirage/docs/dataverse-parity.md#joins-that-permissions-add).
 - A Parent permission shows its child rows although its parent permission grants no Read. Check each such permission: to
   hide the rows, turn off Read on the child permission.
 - When a query has its own join to the parent table, the join that a permission adds is named
@@ -715,6 +720,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   (`@generated_alias_<table>_<n>.OData.Community.Display.V1.CurrentEntityField`), as the hosted site does.
 - Plug-in steps see the query of a portal OData list under several table permissions without `$filter` in the hosted
   form, without an extra outer filter.
+- `PERMISSION_LINK_BUDGET_EXCEEDED` is reported once for each read that fails. A relation of a record, an `entityview`, a
+  form, a subgrid, a lookup dialog and a download gave no finding, and Liquid `fetchxml` gave two. Correct a test that
+  adds up `count`.
 - `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.

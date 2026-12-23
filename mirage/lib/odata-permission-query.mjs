@@ -24,14 +24,16 @@ const walk = function* (element) {
   yield element;
   for (const child of element.children) yield* walk(child);
 };
-const fail = (message) => {
-  throw new DataError(message, 501, 'ODataPermissionQueryUnsupported');
+// `path` says in plain words what the permission path has that no recording shows (the finding of an uncounted list).
+const fail = (message, path) => {
+  throw new DataError(message, 501, 'ODataPermissionQueryUnsupported', path && { path });
 };
 const binaryOr = (nodes) =>
   nodes.slice(1).reduce((left, right) => node('filter', { type: 'or' }, [left, right]), nodes[0]);
 const binaryAnd = (nodes) => nodes.slice(1).reduce((left, right) => filter([left, right]), nodes[0]);
 const navigationFailure = (message, status, innerCode, permissionId, lookupHops) => {
   throw new DataError(message, status, 'ODataPermissionNavigationFailure', {
+    path: status === 501 ? 'more than two lookups' : 'a many-to-many relationship after a lookup',
     phase: 'native-odata-conversion',
     innerCode,
     permissionId,
@@ -211,7 +213,9 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
  * supplies authored OData converted to an unexpanded Fetch AST. This compiler
  * never accepts a captured full query or a business-case response lookup.
  * Lookup Parent guards retain the native any/not-any expansion. Backend
- * navigation binding failures occur before a FetchExpression is admitted. */
+ * navigation binding failures occur before a FetchExpression is admitted.
+ * `skipUnrecorded` leaves out each permission without a recorded filter and
+ * names it in `unrecorded`: the links that are known can then be counted. */
 /* NOSONAR */ export function compileODataPermissionQuery(
   authoredXml,
   {
@@ -228,6 +232,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     sameTableParentAnchor,
     globalGrantParentPaths,
     anyGrantOrder = false,
+    skipUnrecorded = false,
   } = {},
 ) {
   const authored = parseXmlDocument(authoredXml, { root: 'fetch' });
@@ -279,8 +284,9 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
   // observed.odataGlobalGrantParentPaths nested-lookup-error, the user's Parent paths of the table are still bound for
   // their nested-lookup 501 (one hosted capture: a Global read grant beside inherited Parent paths of three or more
   // lookups answered 501 0x8006088a). A bypass or an administrator binds none.
-  const globalParentPaths = !bypass && !identity.admin && global && globalGrantParentPaths === 'nested-lookup-error';
-  let bound = global ? [] : grants;
+  const globalParentPaths =
+    !skipUnrecorded && !bypass && !identity.admin && global && globalGrantParentPaths === 'nested-lookup-error';
+  let bound = global || skipUnrecorded ? [] : grants;
   if (globalParentPaths) bound = grants.filter((grant) => grant.scope === 'parent');
   for (const leaf of bound) {
     let current = leaf,
@@ -393,10 +399,17 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
       }
       if (grant.entity === parent.entity) {
         if (sameTableParentAnchor !== 'shared-root')
-          fail('Same-table Parent OData anchor behaviour requires an explicit evidenced profile.');
+          fail(
+            'Same-table Parent OData anchor behaviour requires an explicit evidenced profile.',
+            'a parent permission on the same table',
+          );
         return filter([condition(relation.from, 'not-null'), render(parent, anyallalias, visited)]);
       }
-      if (anyallalias) fail('Lookup traversal inside an N:N OData lambda requires separate native qualification.');
+      if (anyallalias)
+        fail(
+          'Lookup traversal inside an N:N OData lambda requires separate native qualification.',
+          'a lookup after a many-to-many relationship',
+        );
       const chain = [],
         seen = new Set(visiting);
       let current = grant;
@@ -417,7 +430,12 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
           fail('OData parent permission has no complete enabled Read path for this identity.');
         if (r.intersect) break;
         if (current.entity === target.entity || r.many === true)
-          fail('Mixed same-table/reverse OData parent traversal requires separate native qualification.');
+          fail(
+            'Mixed same-table/reverse OData parent traversal requires separate native qualification.',
+            r.many === true
+              ? 'a parent table that points at its children'
+              : 'a parent permission on the same table further up the path',
+          );
         chain.push(r);
         current = target;
       }
@@ -468,7 +486,10 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
       return binaryAnd([...guards, wrap(chain, filter([terminal]), 'any')]);
     }
     if (grant.scope === 'global' || grant.identityRelationship || !['contact', 'account', 'self'].includes(grant.scope))
-      fail('This terminal OData scope/direction requires a separately qualified conversion.');
+      fail(
+        'This terminal OData scope/direction requires a separately qualified conversion.',
+        'an end other than a Contact, Account or Self permission',
+      );
     const value = grant.scope === 'account' ? identity.accountId : (identity.contactId ?? identity.id);
     if (!value) fail('OData permission terminal has no applicable identity GUID.');
     const field = permissionGrantColumn(grant, primary(grant.entity));
@@ -512,13 +533,19 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     .map((child) => normalize(child));
   const filters = root.children.filter((child) => child.name === 'filter').map((child) => normalize(child, true));
   const authoredFilter = filters.length > 1 ? filter(filters) : filters[0];
-  const alternatives = global
-    ? []
-    : grants.map((grant) => {
-        const expression = render(grant);
-        paths.push({ permissionId: key(grant.id), expression });
-        return expression;
-      });
+  const unrecorded = [];
+  const alternative = (grant) => {
+    try {
+      const expression = render(grant);
+      paths.push({ permissionId: key(grant.id), expression });
+      return [expression];
+    } catch (error) {
+      if (!skipUnrecorded || !(error instanceof DataError)) throw error;
+      unrecorded.push({ permission: grant.name ?? grant.id, reason: error.details?.path ?? error.message });
+      return [];
+    }
+  };
+  const alternatives = global ? [] : grants.flatMap(alternative);
   const permissionFilter = alternatives.length ? binaryOr(alternatives) : null;
   // Without a filter of the request, the "or" of several permissions is the root filter (recorded 2026-12-23, two runs).
   let rootFilter = authoredFilter;
@@ -580,6 +607,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
     generatedTerminalConditions: terminalConditions,
     grantIds: grants.map((grant) => key(grant.id)),
     paths,
+    unrecorded,
     diagnostics,
     qualification: diagnostics.length ? 'modeled-unqualified-terminal' : 'bounded-source-derived-odata-contract',
     universalNativeParity: false,

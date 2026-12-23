@@ -155,6 +155,12 @@ import {
   authoredScalarODataFetch,
   permissionGrantColumn,
 } from './odata-permission-query.mjs';
+import {
+  passesLinkLimit,
+  PERMISSION_LIMIT_CODE,
+  UNCOUNTED_LIST_PATHS,
+  uncountedListFinding,
+} from './permission-limit.mjs';
 import { assertPortalFetchXmlTransport } from './portal-fetch-transport.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import {
@@ -6995,14 +7001,8 @@ export class DataStore {
       )
         return this.queryCore(entity, params, identity, paging, options);
       const permissionQuery = observedQuery ?? this.portalODataQuery(mapping, p, identity, options);
-      const answer = yield* awaitPluginIo(
-        this.executePermissionFetchXml(
-          permissionQuery.xml,
-          identity,
-          { ...options, profile: 'webapi' },
-          permissionQuery,
-        ),
-      );
+      const webApiOptions = { ...options, profile: 'webapi' };
+      const answer = yield* this.limitedPermissionFetch(permissionQuery.xml, identity, webApiOptions, permissionQuery);
       const result = { value: answer.entities };
       if (p.$count === 'true') result['@odata.count'] = answer.total_record_count;
       if (paging)
@@ -10139,7 +10139,17 @@ export class DataStore {
         (any.has(link) || (options.liquidTag === true && heldRules(link).length === 0)),
     );
   }
-  /** The finding for the developer when table permissions push a portal query over the join budget. */
+  /**
+   * `error` with the finding for the developer. Every portal read that table permissions push over the limit fails through
+   * here. A read with a `diagnostic` option reports the finding now; otherwise whoever answers the error does
+   * (unreportedFinding). `cause` is the refusal of the query when `error` replaces it.
+   */
+  withLimitFinding(error, { table, query, note, diagnostic, cause = error }) {
+    const finding = this.permissionJoinFinding(table, query, cause, note);
+    error.details = { ...error.details, permissionDiagnostic: finding, findingReported: Boolean(diagnostic) };
+    diagnostic?.(finding);
+    return error;
+  }
   permissionJoinFinding(table, permissionQuery, error, note = '') {
     const limit = error.details.limit ?? this.querySettings().fetchLimits.links;
     const repeatedJoins = repeatedPermissionJoins(
@@ -10150,7 +10160,7 @@ export class DataStore {
       .map((group) => ` These permissions each add the same join: ${group.permissions.join(', ')}.`)
       .join('');
     return {
-      code: 'PERMISSION_LINK_BUDGET_EXCEEDED',
+      code: PERMISSION_LIMIT_CODE,
       severity: 'warning',
       table,
       authoredLinks: permissionQuery.authoredLinkCount,
@@ -10169,9 +10179,10 @@ export class DataStore {
    * The portal sends an OData list with a filter for each path of the table permissions. Over the limit of joins and filter
    * links that query fails (recorded 2026-12-23 with 28 Parent permissions of one step, two runs; other paths are inferred
    * from their links). Each lookup in $expand is one join more, with the filters of its table's permissions inside (recorded
-   * 2026-12-23). A permission whose filter has no recorded form is not counted.
+   * 2026-12-23). A permission whose filter has no recorded form is not counted; `report` then gets a finding for a list with
+   * many permissions.
    */
-  assertListQuery(entity, identity = {}, lookups = []) {
+  assertListQuery(entity, identity = {}, lookups = [], report) {
     if (!this.sendsListQuery(entity, identity)) return;
     const joins = lookups
       .filter(({ entity: name }) => !this.portalProviderAnswer(this.resolveMapping(name).logicalName))
@@ -10180,40 +10191,94 @@ export class DataStore {
     const note = tables
       ? ` The portal sends an OData list with filter links for each permission of the table and of the tables in $expand (${tables}), so this list fails.`
       : ' The portal sends an OData list with filter links for each permission, so the table cannot be listed.';
-    this.assertListLinks(entity, identity, joins, note);
+    this.assertListLinks(entity, identity, joins, { note, report });
   }
   /**
-   * The children of a one-to-many $expand are a list of their own. In a list it has one join to the rows they belong to,
-   * which holds no filters; for one row it has none (recorded 2026-12-23). `parent` is the relationship from the children to
-   * those rows, or null for one row.
+   * The rows of an $expand of a collection. In a list they are a list of their own, whose joins to the listed rows hold no
+   * filters: one for a one-to-many $expand (recorded 2026-12-23, two runs), two through the intersect table for a many-to-many
+   * one (recorded 2026-12-23, seen once). For one row their filters travel in the read of that row, without a join (recorded
+   * 2026-12-23, two runs). `parents`: { entity, from, to } of each join.
    */
-  assertChildrenQuery(entity, identity = {}, parent) {
+  assertChildrenQuery(entity, identity = {}, parents = [], report) {
     if (!this.sendsListQuery(entity, identity)) return;
-    const joins = parent ? [{ ...parent, type: 'inner', query: null }] : [];
-    const join = parent ? `a join to ${parent.entity} and ` : '';
-    const note = ` The portal reads the rows of a one-to-many $expand with ${join}filter links for each permission, so this $expand fails.`;
-    this.assertListLinks(entity, identity, joins, note);
+    const joins = parents.map((parent) => ({ ...parent, type: 'inner', query: null }));
+    const kind = parents.length > 1 ? 'many-to-many' : 'one-to-many';
+    const join = parents.map((parent) => `a join to ${parent.entity} and `).join('');
+    const note = ` The portal reads the rows of a ${kind} $expand with ${join}filter links for each permission, so this $expand fails.`;
+    this.assertListLinks(entity, identity, joins, { note, report });
   }
   sendsListQuery(entity, identity) {
     if (identity.admin || this.state.settings.permissionMode === 'permissive') return false;
     return !this.portalProviderAnswer(this.resolveMapping(entity).logicalName);
   }
+  /** The query of a list with the filters whose form is known; `unrecorded` holds the other permissions. Null without a grant. */
   permissionListQuery(entity, identity) {
     const table = this.resolveMapping(entity);
-    return this.observedODataQuery(table, { $select: table.idColumn }, identity, {});
+    try {
+      return this.portalODataQuery(
+        table,
+        { $select: table.idColumn },
+        identity,
+        {},
+        { anyGrantOrder: true, grantOrder: undefined, skipUnrecorded: true },
+      );
+    } catch (error) {
+      if (error instanceof DataError) return null;
+      throw error;
+    }
+  }
+  /** One finding for each table of a list whose permissions could not all be counted, when the list has many of them. */
+  reportUncountedLists(queries, report) {
+    if (!report) return;
+    const paths = queries.reduce((sum, query) => sum + query.paths, 0);
+    if (paths <= UNCOUNTED_LIST_PATHS) return;
+    const countedLinks = queries.reduce((sum, query) => sum + query.countedLinks, 0);
+    const tables = new Map(queries.filter((query) => query.uncounted.length).map((query) => [query.table, query]));
+    for (const { table, paths: held, uncounted } of tables.values())
+      report(
+        uncountedListFinding({
+          table,
+          paths: held,
+          uncounted,
+          countedLinks,
+          limit: this.querySettings().fetchLimits.linksAndFilters,
+        }),
+      );
+  }
+  /** The permissions of a table whose rows an unrecorded kind of $expand reads: none of them is counted. */
+  reportUncountedExpand(entity, identity = {}, reason, report) {
+    if (!this.sendsListQuery(entity, identity)) return;
+    const table = this.resolveMapping(entity).logicalName;
+    const grants = this.rules(table, 'read', identity);
+    if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) return;
+    const uncounted = grants.map((grant) => ({ permission: grant.name ?? grant.id, reason }));
+    this.reportUncountedLists([{ table, paths: grants.length, uncounted, countedLinks: 0 }], report);
+  }
+  /**
+   * A many-to-many $expand of one row answers with 26 filter links; more were not recorded (seen once, 2026-12-23), so it is
+   * reported and not refused.
+   */
+  reportManyToManyOfRow(entity, identity = {}, report) {
+    if (!this.sendsListQuery(entity, identity)) return;
+    const query = this.permissionListQuery(entity, identity);
+    const recorded = query?.permissionLinkCount < this.querySettings().fetchLimits.linksAndFilters;
+    if (!recorded || query.unrecorded.length)
+      this.reportUncountedExpand(entity, identity, 'a many-to-many $expand of one row', report);
   }
   /** `joins`: { entity, from, to } of a relationship, the link type, and the query whose filters the join holds. */
-  assertListLinks(entity, identity, joins, note) {
+  assertListLinks(entity, identity, joins, { note, report }) {
     const query = this.permissionListQuery(entity, identity);
     if (!query) return;
     const fetch = parseFetchXml(query.xml);
     const rootOf = (tree) => tree.children.find((node) => node.name === 'entity');
     const filtersOf = (own) => rootOf(parseFetchXml(own.xml)).children.filter((node) => node.name === 'filter');
+    const filtered = joins.filter((join) => join.query);
+    const queries = [query, ...filtered.map((join) => join.query)];
     for (const [index, { entity: name, from, to, type, query: own }] of joins.entries())
       rootOf(fetch).children.push({
         name: 'link-entity',
         attrs: {
-          name: this.resolveMapping(name).logicalName,
+          name,
           from: to,
           to: from,
           'link-type': type,
@@ -10228,12 +10293,8 @@ export class DataStore {
         linkBudgetError: this.observed?.fetchLinkBudgetError,
       });
     } catch (error) {
-      if (error.details?.innerCode !== '0x8004430d') throw error;
-      const filtered = joins.filter((join) => join.query);
-      const generated = [query, ...filtered.map((join) => join.query)].reduce(
-        (sum, item) => sum + item.permissionLinkCount,
-        0,
-      );
+      if (!passesLinkLimit(error)) throw error;
+      const generated = queries.reduce((sum, item) => sum + item.permissionLinkCount, 0);
       const counts = {
         authoredLinkCount: joins.length,
         permissionLinkCount: generated,
@@ -10242,33 +10303,38 @@ export class DataStore {
           (name) => this.recordCheckQuery(this.resolveMapping(name), '', identity).grantPaths,
         ),
       };
-      const finding = this.permissionJoinFinding(this.resolveMapping(entity).logicalName, counts, error, note);
-      error.details = { ...error.details, permissionDiagnostic: finding };
-      throw error;
+      throw this.withLimitFinding(error, { table: this.resolveMapping(entity).logicalName, query: counts, note });
     }
+    this.reportUncountedLists(
+      queries.map((item) => ({
+        table: item.table,
+        paths: item.globalPermissionGranted ? 0 : item.grantIds.length,
+        uncounted: item.unrecorded,
+        countedLinks: item.permissionLinkCount,
+      })),
+      report,
+    );
   }
   /**
    * The portal checks a read of one row with a query that has a join for each path of the table permissions. Over the join
    * budget that query fails, whichever row is read (recorded 2026-12-23, two runs).
    */
-  assertRecordCheckQuery(entity, id, identity = {}) {
+  assertRecordCheckQuery(entity, id, identity = {}, { diagnostic } = {}) {
     if (identity.admin || this.state.settings.permissionMode === 'permissive') return;
     const mapping = this.resolveMapping(entity);
     const query = this.recordCheckQuery(mapping, id, identity);
     try {
       planFetch(parseFetchXml(query.xml), { profile: 'webapi', limits: this.querySettings().fetchLimits });
     } catch (error) {
-      if (error.details?.innerCode !== '0x8004430d') throw error;
+      if (!passesLinkLimit(error)) throw error;
       const note = ' The portal checks each read of one row with this query, so no row of the table can be read by ID.';
-      throw new DataError(
+      const refusal = new DataError(
         'An unexpected error occurred while processing the request',
         500,
         'PortalQueryAdmissionFailure',
-        {
-          phase: 'native-api-admission',
-          permissionDiagnostic: this.permissionJoinFinding(mapping.logicalName, query, error, note),
-        },
+        { phase: 'native-api-admission' },
       );
+      throw this.withLimitFinding(refusal, { table: mapping.logicalName, query, note, diagnostic, cause: error });
     }
   }
   recordCheckQuery(mapping, id, identity) {
@@ -10438,21 +10504,7 @@ export class DataStore {
     for (const entry of permissionQuery.diagnostics)
       if (['PERMISSION_ANY_LINK_UNCHECKED', 'PERMISSION_VIEW_JOIN_UNCHECKED'].includes(entry.code))
         options.reportUncheckedRead?.(entry);
-    let result;
-    try {
-      result = yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
-    } catch (error) {
-      if (
-        options.portalRequest &&
-        permissionQuery.permissionLinkCount > 0 &&
-        error.details?.innerCode === '0x8004430d'
-      ) {
-        const diagnostic = this.permissionJoinFinding(entity, permissionQuery, error);
-        error.details = { ...error.details, permissionDiagnostic: diagnostic };
-        options.diagnostic?.(diagnostic);
-      }
-      throw error;
-    }
+    const result = yield* this.limitedPermissionFetch(xml, identity, options, permissionQuery);
     return options.portalRequest === true && options.profile !== 'webapi'
       ? Object.assign(result, {
           permission_granted: permissionQuery.permissionGranted,
@@ -10460,6 +10512,20 @@ export class DataStore {
           rules_exist: true,
         })
       : result;
+  }
+  /** Runs the query of a read; a portal read that its table permissions push over the limit fails with the finding. */
+  *limitedPermissionFetch(xml, identity, options, permissionQuery) {
+    try {
+      return yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
+    } catch (error) {
+      if (!options.portalRequest || !permissionQuery.permissionLinkCount || !passesLinkLimit(error)) throw error;
+      const table = parseFetchXml(xml).children.find((node) => node.name === 'entity')?.attrs.name;
+      // The query of an OData read does not hold the paths of its permissions.
+      const grantPaths =
+        permissionQuery.grantPaths ?? this.recordCheckQuery(this.resolveMapping(table), '', identity).grantPaths;
+      const query = { ...permissionQuery, grantPaths };
+      throw this.withLimitFinding(error, { table, query, diagnostic: options.diagnostic });
+    }
   }
   executePermissionFetchXml(xml, identity, options, permissionQuery) {
     const fetch = parseFetchXml(xml);

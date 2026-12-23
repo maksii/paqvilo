@@ -145,11 +145,21 @@ const layout = (cells) => [
 /**
  * A running site with a list page and an entityview page for each view of `views`, and a page with a form of x_item that
  * has a subgrid for each entry of `subgrids` ({ view, relationship }) and a lookup dialog with the view `lookupView`.
- * `list` has more lines of the list records, `liquid` the source of more pages by name.
+ * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files.
  */
 export async function joinedViewSite(
   t,
-  { views = {}, subgrids = {}, lookupView, observed, edit, list = '', enhanced = false, liquid = {} } = {},
+  {
+    views = {},
+    subgrids = {},
+    lookupView,
+    observed,
+    edit,
+    list = '',
+    enhanced = false,
+    liquid = {},
+    files: more = {},
+  } = {},
 ) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-joined-views-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
@@ -196,7 +206,7 @@ export async function joinedViewSite(
       ),
     );
   });
-  await writeFixtureFiles(directory, files);
+  await writeFixtureFiles(directory, { ...files, ...more });
   const state = initial();
   state.simulator = {
     permissionSource: 'configured',

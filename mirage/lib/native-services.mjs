@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { reportedLinkBudget } from './fetchxml-engine.mjs';
+import { limitText, passesLinkLimit, unreportedFinding } from './permission-limit.mjs';
 import { DataError } from './data.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
@@ -2767,9 +2767,9 @@ function sendAccessDenied(res) {
 const HTTP_ERROR = Symbol.for('paqvilo.mirage.httpError');
 /** The text of the platform's 500 body for a failed grid query, null when the failure keeps Mirage's own answer. */
 function gridQueryFailure(error, secure) {
-  // An entity list shows the text of Dataverse for too many joins (recorded 2026-12-23, two runs). Subgrids and lookup
-  // dialogs are not recorded.
-  if (secure.t === 'list' && error?.details?.innerCode === '0x8004430d') return reportedLinkBudget(error.details);
+  // What each kind of grid shows for too many joins is in permission-limit.mjs.
+  const text = passesLinkLimit(error) ? limitText(secure.t, error) : null;
+  if (text != null) return text;
   // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's 500 body;
   // Mirage's own request refusals keep their answers.
   if (!secure.pcf || ['Invalid_Request', 'MissingPortalRequestVerificationToken'].includes(error?.code)) return null;
@@ -4304,8 +4304,8 @@ export function antiForgeryCookie(csrf) {
       } catch (error) {
         const message = gridQueryFailure(error, secure);
         if (message == null) throw error;
-        if (error.details?.permissionDiagnostic)
-          context.recordDiagnostic?.({ ...error.details.permissionDiagnostic, path: url.pathname });
+        const finding = unreportedFinding(error);
+        if (finding) context.recordDiagnostic?.({ ...finding, path: url.pathname });
         sendJson(res, 500, { InternalServerError: 500, Message: message });
         return true;
       }
