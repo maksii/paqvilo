@@ -34,6 +34,14 @@ const RECORDED = [
 ];
 const REFUSED = [
   '2026-12-22',
+  '12/22/2026',
+  '12/22/2026 10:00 AM',
+  '22/12/2026',
+  '2026-12-22 10:00:00',
+  '2026-12-22T10:00',
+  '2026-12-22T10:00Z',
+  'tomorrow',
+  '2026-02-30T10:00:00.0000000Z',
   '2026-12-22T10:00:00',
   '2026-12-22T10:00:00Z',
   '2026-12-22T10:00:00.000Z',
@@ -139,18 +147,36 @@ test('a user-local column reads UTC when the zone cookies give no code', async (
   assert.equal(instant(orders()[0].x_when), '2026-12-22T10:00:00.000Z');
 });
 
-// @test-kind unproven: not recorded: a request without a code yet uses the code it is about to get, and a code outside Dataverse's zone list reads as UTC
-test('a user-local column uses the code a first request is about to get, and UTC for an unknown one', async (t) => {
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): the zone cookies of a first request count for that same post, and a code that is no number reads as UTC
+test('a user-local column uses the code a first request is about to get, and UTC for a code that is no number', async (t) => {
   const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });
-  for (const [cookie, expected] of [
-    ['timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false', '2026-12-22T08:00:00.000Z'],
-    ['timeZoneCode=9999', '2026-12-22T10:00:00.000Z'],
-    ['timeZoneCode=abc; timezoneoffset=-120', '2026-12-22T10:00:00.000Z'],
-    ['', '2026-12-22T10:00:00.000Z'],
-  ]) {
-    await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: '2026-12-22T10:00:00.0000000' }, cookie);
-    assert.equal(instant(orders().at(-1).x_when), expected, cookie);
+  for (const [cookie, winter, summer] of [
+    ['timezoneoffset=300; isDSTSupport=true; isDSTObserved=false', '15:00', '16:00'],
+    ['timezoneoffset=-330; isDSTSupport=false; isDSTObserved=false', '04:30', '06:30'],
+    ['timezoneoffset=-120; isDSTSupport=false; isDSTObserved=false', '08:00', '10:00'],
+    ['timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false', '10:00', '12:00'],
+    ['timeZoneCode=abc', '10:00', '12:00'],
+    ['', '10:00', '12:00'],
+  ])
+    for (const [posted, expected] of [
+      ['2026-12-22T10:00', `2026-12-22T${winter}`],
+      ['2026-07-15T12:00', `2026-07-15T${summer}`],
+    ]) {
+      await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: `${posted}:00.0000000` }, cookie);
+      assert.equal(instant(orders().at(-1).x_when), `${expected}:00.000Z`, `${posted} ${cookie}`);
+    }
+});
+
+// @test-kind observation: hosted Power Pages capture (2026-12-23, four runs): a post with a zone code that names no zone stores nothing; one run answered 200 with this message, three HTTP 500
+test('a user-local column refuses every date when the zone code names no zone', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });
+  for (const posted of ['2026-12-22T10:00:00.0000000', '2026-12-22T10:00:00.0000000Z']) {
+    const values = { x_depotcode: 'N-7', x_when: posted };
+    const { status, html } = await submitOrder(app, 'entityform', values, 'timeZoneCode=9999');
+    assert.equal(status, 200);
+    assert.ok(html.includes('Unable to find TimeZoneDefinition with time zone code 9999'), posted);
   }
+  assert.deepEqual(orders(), []);
 });
 
 // @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): the server answers timezoneoffset, isDSTSupport and isDSTObserved with the cookie timeZoneCode, once

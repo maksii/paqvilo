@@ -2649,6 +2649,12 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         // not the Web API's ISO date/date-time literals. Server-assigned on-save
         // dates have already been typed and do not come from that control.
         const behavior = field.dateTimeBehavior ?? field.behavior ?? (nativeDateOnly(field) ? 'DateOnly' : 'UserLocal');
+        const { unknownCode } = assigned.has(key) || behavior !== 'UserLocal' ? {} : timeZone;
+        if (unknownCode) {
+          const message = `Unable to find TimeZoneDefinition with time zone code ${unknownCode}`;
+          invalid(field, 'FormFieldInvalid', message);
+          continue;
+        }
         const saved = assigned.has(key) ? parseDateValue(value) && value : postedDate(value, behavior, timeZone);
         if (typeof value !== 'string' || !saved)
           invalid(field, 'FormFieldInvalid', field.validationMessage || dateFormatMessage(field.label));

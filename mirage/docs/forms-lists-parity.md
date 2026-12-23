@@ -172,8 +172,8 @@ takes its marks from the locale data (uncaptured).
   the right instant. How the server chooses the code is not recorded. Mirage sets the recorded codes: for
   the offsets 720, 480, 420, 300, 240, 60, 0, -60, -120, -180, -330, -345, -540, -600 and -780, of which 720, -330 and
   -345 have a code only without summer time and -780 only with it. For a browser with another offset send `timeZoneCode`
-  yourself, or its dates are read as UTC. The code of a first request that has none yet, and UTC for an unknown code, are
-  local choices without a recording.
+  yourself, or its dates are read as UTC. A code that is no number also reads as UTC. With a number that names no zone no
+  date is saved, not even one with a `Z`: Mirage answers with a form message, while the site sometimes answers 500.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range

@@ -47,14 +47,15 @@ const MORE_ZONES = [
 ];
 const zones = new Map([...TIME_ZONE_IDS, ...MORE_ZONES].map(([code, , iana]) => [String(code), { iana }]));
 /**
- * The zone of a request's Cookie header, as minutes east of UTC or a function of the instant: UTC without zone cookies and
- * with cookies that give no code. Not recorded: UTC for an unknown code such as 9999, and that a first request, which has no
- * code yet, reads its dates in the zone of the code it is about to get.
+ * The zone of a request's Cookie header, as minutes east of UTC or a function of the instant: UTC without zone cookies, with
+ * cookies that give no code and for a code that is no number. A request without a code yet reads its dates in the zone of the
+ * code it is about to get. A number that names no zone answers { unknownCode }: the site stores no date then (all recorded).
  */
 export function visitorZone(header) {
   const cookies = parseCookies(header);
-  const zone = zones.get(cookies.timeZoneCode || String(codeOf(cookies)));
-  if (!zone) return 0;
+  const code = cookies.timeZoneCode || String(codeOf(cookies));
+  const zone = zones.get(code);
+  if (!zone) return /^\d+$/.test(code) ? { unknownCode: code } : 0;
   zone.offset ??= zoneOffsetFunction(zone.iana);
   return zone.offset;
 }
