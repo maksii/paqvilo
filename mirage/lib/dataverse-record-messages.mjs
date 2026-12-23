@@ -384,11 +384,10 @@ async function calculateRollupField(api, ctx) {
   };
 }
 
-// IsValidStateTransition: the new status must exist, carry the proposed state and, when the
-// current status lists TransitionData, be one of its allowed targets. NewState is the statecode
-// value as a string, or the invariant name or label of that statecode option.
-// TransitionData is assumed to be an array of allowed status values; the exported metadata carries it as null.
-// Exported: dataverse-state-transitions.mjs calls this evaluator for its enforced-table answer.
+// IsValidStateTransition: a table that enforces state transitions answers 200 with IsValid null, for an allowed target, a
+// refused one, the current status and a status of the other state alike (recorded 2026-12-23, two runs).
+// NewState is the statecode value as a string, or the invariant name or label of that statecode option.
+// Exported: dataverse-state-transitions.mjs calls this evaluator for the tables its configuration names.
 // NewState names a statecode option; an unknown one is state -1, refused before the row is read. A table that does not
 // enforce state transitions refuses the message (405) for any valid state (recorded native IsValidStateTransition.absent
 // and .success). The enforced option overrides the table's metadata flag (dataverse-state-transitions.mjs).
@@ -422,33 +421,19 @@ export async function isValidStateTransition(api, ctx, { enforced: enforcedOptio
 
   const options = fieldOf(api, entity.mapping, 'statuscode').options ?? [];
   const status = Number(params.NewStatus);
-  const next = options.find((option) => Number(option.value) === status);
   // 0x8004F00E (InvalidStateCodeStatusCode) for an unknown status is a guess (0x80044331 is StringLengthTooLong, not a status error).
-  if (!next)
+  if (!options.some((option) => Number(option.value) === status))
     throw new DataError(
       `The status ${params.NewStatus} is not valid for ${entity.mapping.logicalName}.`,
       400,
       'InvalidValue',
       { innerCode: '0x8004F00E' },
     );
-  const current = options.find((option) => Number(option.value) === Number(row.statuscode));
-  const allowed = current?.TransitionData;
-  const stateValue = Number(next.state ?? 0);
-  const stateOption = (fieldOf(api, entity.mapping, 'statecode').options ?? []).find(
-    (option) => Number(option.value) === stateValue,
-  );
-  const wanted = String(params.NewState ?? '').toLowerCase();
-  const stateMatches =
-    wanted === String(stateValue) ||
-    [stateOption?.invariantName, stateOption?.label].some(
-      (name) => name != null && String(name).toLowerCase() === wanted,
-    );
-  const isValid = stateMatches && (!Array.isArray(allowed) || allowed.map(Number).includes(status));
   return {
     status: 200,
     body: {
       '@odata.context': contextFor(ctx, 'Microsoft.Dynamics.CRM.IsValidStateTransitionResponse'),
-      IsValid: isValid,
+      IsValid: null,
     },
   };
 }

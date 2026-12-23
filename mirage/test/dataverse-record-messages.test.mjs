@@ -785,21 +785,21 @@ test('CalculateRollupField rejects a column without a rollup definition', async 
   );
 });
 
-test("IsValidStateTransition checks the status option's state, its TransitionData and the statecode name", async () => {
+// @test-kind observation: IsValid is null on a table that enforces transitions, whatever the target (recorded 2026-12-23, two
+// runs); the refusal of a status without an option is a local model
+test('IsValidStateTransition holds no verdict, and an unknown status is refused', async () => {
   const t = setup();
   const check = (status, state) =>
     t.call('IsValidStateTransition', {
       method: 'GET',
       params: { Entity: moniker('accounts', ACCOUNT_A), NewState: state, NewStatus: status },
     });
-  assert.equal((await check(2, '1')).body.IsValid, true);
-  assert.equal((await check(2, '0')).body.IsValid, false, 'the state must match the status option');
-  assert.equal((await check(2, 'Inactive')).body.IsValid, true, 'the statecode label is accepted');
-  assert.equal((await check(1, 'Inactive')).body.IsValid, false);
-
-  t.row('account', ACCOUNT_A, 'accountid').statuscode = 3;
-  assert.equal((await check(1, '0')).body.IsValid, true, 'TransitionData allows Active');
-  assert.equal((await check(2, '1')).body.IsValid, false, 'TransitionData does not allow Inactive');
+  for (const [status, state] of [
+    [2, '1'],
+    [2, '0'],
+    [1, 'Inactive'],
+  ])
+    assert.equal((await check(status, state)).body.IsValid, null, `${state} ${status}`);
 
   const unknown = await failure(check(9, '0'));
   assert.equal(unknown.status, 400);

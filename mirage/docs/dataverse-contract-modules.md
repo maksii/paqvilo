@@ -266,16 +266,26 @@ flag and wins over the flag for that table. Passed as `install(api, { hierarchie
 Module: `mirage/lib/dataverse-state-transitions.mjs`. Capability record: level `behaviour`, requires
 `metadata:TransitionData`.
 
-**Behaviour.** On a table that enforces status transitions, a write that changes `statuscode` is checked before the row
-is stored (update, and an upsert that updates; creates are not transitions). A status change is allowed only to a status
-the current status allows, whichever state the target status belongs to. A state change through Update (a PATCH of
-`statecode` and `statuscode`) is the Web API's way to change state, so the state change itself is not refused; Mirage's
-SOAP `SetState` is such a PATCH and gets the same check. A refused write answers 400 with inner code `0x8004f00e` and
-stores nothing (the code is the documented `InvalidStateTransition`; the 400 status is assumed).
-`IsValidStateTransition` stays registered by `dataverse-record-messages.mjs`; when this module is installed its handler
-asks `api.stateTransitions.isValid` first. On an enforced table that answer uses the same targets (the state must match
-the target status option and the target must be allowed; a state change is valid there). Other tables keep the
-record-messages answer.
+**Behaviour.** On a table that enforces status transitions, an update is checked before the row is stored. The answers
+were recorded 2026-12-23 in two runs, with and without `If-Match`:
+
+| Body of the update                        | Answer                                                                                  |
+| ----------------------------------------- | --------------------------------------------------------------------------------------- |
+| `statecode` and `statuscode`, allowed     | 204                                                                                     |
+| `statecode` and `statuscode`, not allowed | 400 `0x8004f00e` "Entity: `<table>` does not have valid status code"; nothing is stored |
+| `statecode` and the current `statuscode`  | the same 400, because a status does not list itself                                     |
+| `statuscode` alone, of the row's state    | 204, stored without a check of the transition                                           |
+| `statuscode` alone, of the other state    | 400 `0x80048408` "`<status>` is not a valid status code for state code …"               |
+| `statecode` alone                         | 204 with the default status of that state                                               |
+
+A create is stored with any status. SOAP `SetState` names both columns and gets the same check: a change that is not
+allowed is a fault with `0x8004f00e`. Send `statecode` with `statuscode` when a client relies on the check.
+
+Not recorded: `statecode` alone when the transitions do not allow the default status of that state. Mirage stores it.
+
+`IsValidStateTransition` answers 200 with `"IsValid": null` on an enforced table, for an allowed target, a refused one,
+the current status and a status of the other state. Do not use it to decide on a change. A table that does not enforce
+transitions refuses the message with 405.
 
 A table enforces transitions when the install option `transitions` names it, or when its metadata has
 `EnforceStateTransitions` true (`dataverseMetadata.EnforceStateTransitions`). Other tables are untouched.
