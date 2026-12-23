@@ -47,14 +47,11 @@ export function createBlobStore({ store, bindings, providerOf, defaultStorage })
   const now = () => new Date(store.clock.now()).toISOString();
   const etag = () => `"0x${store.ids.uuid().replaceAll('-', '').slice(0, 16).toUpperCase()}"`;
   const change = (fn) =>
-    store.transact(
-      () => {
-        store.state.simulator ??= {};
-        store.state.simulator.azureBlobs ??= {};
-        return fn(store.state.simulator.azureBlobs);
-      },
-      { incremental: true, nested: true },
-    );
+    store.serviceTransact(() => {
+      store.state.simulator ??= {};
+      store.state.simulator.azureBlobs ??= {};
+      return fn(store.state.simulator.azureBlobs);
+    });
   // One writer per blob: the object and its state entry change together.
   const locks = new Map();
   async function exclusive(name, fn) {

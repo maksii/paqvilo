@@ -100,14 +100,11 @@ export function tableRoutes({ store, origin }) {
     return found;
   };
   const change = (fn) =>
-    store.transact(
-      () => {
-        const simulator = (store.state.simulator ??= {});
-        simulator.azureTables ??= {};
-        return fn(simulator.azureTables);
-      },
-      { incremental: true, nested: true },
-    );
+    store.serviceTransact(() => {
+      const simulator = (store.state.simulator ??= {});
+      simulator.azureTables ??= {};
+      return fn(simulator.azureTables);
+    });
   // odata=nometadata leaves out every annotation; full metadata is answered as minimal.
   const wantsMetadata = ({ headers }) => !/odata=nometadata/i.test(headers.accept ?? '');
   const json = (request, status, body, headers = {}) => {

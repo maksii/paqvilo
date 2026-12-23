@@ -29,9 +29,12 @@ export const parts = (text) =>
       .map((part) => [part.slice(0, part.indexOf('=')), part.slice(part.indexOf('=') + 1)]),
   );
 
-/** Providers with started endpoints over a bare store. */
-export async function startEndpoints(t, { providers = {}, connections, clock, stateDirectory = null } = {}) {
-  const store = await new DataStore({ state: emptyState(), ...(clock ? { clock } : {}) }).init();
+/** Providers with started endpoints over a bare store, or over `options.store`. */
+export async function startEndpoints(
+  t,
+  { providers = {}, connections, clock, stateDirectory = null, ...options } = {},
+) {
+  const store = options.store ?? (await new DataStore({ state: emptyState(), ...(clock ? { clock } : {}) }).init());
   const notes = [];
   const composed = await composeProviders({
     store,

@@ -19,8 +19,11 @@ must survive a restart.
 
 ## Local message bus
 
-The local bus works over the store. Each mutation is one journaled store transaction; `{ nested: true }` joins a running
-transaction, so the message rolls back with it.
+The local bus works over the store. Each mutation is one journaled store transaction of its own. It never waits for a
+running Dataverse transaction and stays when that one rolls back, as with Azure Service Bus. `{ nested: true }` joins the
+caller's running transaction instead, so the message rolls back with it. Both keep one numbering per entity: messages that
+join are numbered when their transaction commits. If a consumer and the transaction both change one message, the
+transaction fails with HTTP 409.
 
 | Operation                                                             | Behaviour                                                                                                                                                                                        |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

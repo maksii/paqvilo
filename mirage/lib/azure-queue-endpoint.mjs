@@ -52,28 +52,15 @@ function indexOfHeld(messages, id, receipt) {
 /** route(request) of the Queue service; origin() is the endpoint's own address, for listings. */
 export function queueRoutes({ store, origin }) {
   const change = (fn) =>
-    store.transact(
-      () => {
-        const simulator = (store.state.simulator ??= {});
-        simulator.azureQueues ??= {};
-        simulator.azureQueueMetadata ??= {};
-        return fn(simulator.azureQueues, simulator.azureQueueMetadata);
-      },
-      { incremental: true, nested: true },
-    );
-  const stateOf = (section) => store.state.simulator?.[section] ?? {};
-  // Whether a request has anything to write. While a transaction is queued or running, a flow's for example, the answer can
-  // still change, so the look takes its place behind it. It commits nothing.
-  const look = async (fn) => {
-    const answer = () => fn(stateOf('azureQueues'), stateOf('azureQueueMetadata'));
-    if (!store.transactionPending()) return answer();
-    return store.transact(answer, {
-      nested: true,
-      skipSaveIfUnchanged: true,
-      cloneResult: false,
-      lazyReadSnapshot: true,
+    store.serviceTransact(() => {
+      const simulator = (store.state.simulator ??= {});
+      simulator.azureQueues ??= {};
+      simulator.azureQueueMetadata ??= {};
+      return fn(simulator.azureQueues, simulator.azureQueueMetadata);
     });
-  };
+  const stateOf = (section) => store.state.simulator?.[section] ?? {};
+  // Whether a request has anything to write: in order with the writes of the services, and no commit.
+  const look = (fn) => store.serviceRead(() => fn(stateOf('azureQueues'), stateOf('azureQueueMetadata')));
   const withMessages = (key, fn) =>
     change((queues) => {
       const now = store.clock.now();

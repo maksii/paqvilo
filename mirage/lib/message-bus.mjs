@@ -2,7 +2,8 @@
 // internal table paqvilo_queuemessage so restart, snapshot and reset follow the store's persistence mode.
 // The Service Bus emulator bus (createServiceBusEmulatorBus) speaks AMQP 1.0 to the emulator on loopback through the core
 // client amqp-client.mjs; serviceBusEmulatorPreflight probes its health endpoint. Nothing here contacts a non-loopback host.
-// Callers already inside a store transaction pass `{ nested: true }` so send, receive, complete, abandon and deadLetter join it.
+// A write commits on its own, also while a store transaction runs (DataStore#serviceTransact). A caller whose message
+// belongs to its transaction passes `{ nested: true }`, so send, receive, complete, abandon and deadLetter join it.
 import { randomUUID } from 'node:crypto';
 import dns from 'node:dns';
 import { DataError } from './data-error.mjs';
@@ -19,9 +20,9 @@ import { createRuleOverrides, createSessionLocks } from './message-bus-sessions.
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from './service-state.mjs';
 
-export const QUEUE_MESSAGE_TABLE = 'paqvilo_queuemessage';
-export const DEAD_LETTER_SUFFIX = '/$deadletterqueue';
+export { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from './service-state.mjs';
 const ID = 'paqvilo_queuemessageid';
 export const QUEUE_MESSAGE_MAPPING = Object.freeze({
   logicalName: QUEUE_MESSAGE_TABLE,
@@ -42,7 +43,6 @@ export const QUEUE_MESSAGE_MAPPING = Object.freeze({
   relationships: {},
 });
 // One counter row per entity. It outlives the messages it numbered, so a sequence number is never issued twice.
-export const QUEUE_SEQUENCE_TABLE = 'paqvilo_queuesequence';
 const SEQUENCE_ID = 'paqvilo_queuesequenceid';
 export const QUEUE_SEQUENCE_MAPPING = Object.freeze({
   logicalName: QUEUE_SEQUENCE_TABLE,
@@ -321,16 +321,13 @@ export function createLocalMessageBus({
     for (const listener of listenersOf(store)) listener();
   };
   const write = (fn, nested) =>
-    store.transact(
+    store.serviceTransact(
       () => {
         store.onCommit(announce);
         return fn(seed());
       },
-      { incremental: true, nested },
+      { nested },
     );
-  // In order with the writes, but no commit.
-  const read = (fn, nested) =>
-    store.transact(fn, { nested, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true });
   const lockMsOf = (entity) => topology.policyOf(entity)?.lockDurationMs ?? lockDurationMs;
   const indexOf = (rows, rowId) => rows.findIndex((row) => row[ID] === rowId);
   // ponytail: every operation scans the table (O(messages)); index by entity if queues grow past a few thousand rows.
@@ -562,10 +559,9 @@ export function createLocalMessageBus({
       main = mainEntity(entity);
     return bus.ready(entity, { sessionId }) || rowsOf().some((row) => belongs(row, main) && sweepable(row, at));
   }
-  // Only a receive that changes something is a commit: a waiting one looks many times. While a transaction is queued or
-  // running the answer can still change, so the look takes its place behind it.
+  // Only a receive that changes something is a commit: a waiting one looks many times, in order with the writes.
   const finds = (entity, nested, sessionId = null) =>
-    store.transactionPending() ? read(() => receivable(entity, sessionId), nested) : receivable(entity, sessionId);
+    store.serviceRead(() => receivable(entity, sessionId), { nested });
   // amend(row) returns column values a settlement changes with it (an AMQP client's propertiesToModify).
   function amended(rows, row, amend) {
     if (!amend) return row;

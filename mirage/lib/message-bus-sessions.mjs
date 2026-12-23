@@ -1,8 +1,9 @@
 // What the local message bus keeps beside its messages: the locks and states of message sessions, and the rules that a
 // client gave a topic subscription. Both are rows of internal tables, so restart, snapshot and reset follow the store.
 import { DataError } from './data-error.mjs';
+import { QUEUE_RULE_TABLE, QUEUE_SESSION_TABLE } from './service-state.mjs';
 
-export const QUEUE_SESSION_TABLE = 'paqvilo_queuesession';
+export { QUEUE_RULE_TABLE, QUEUE_SESSION_TABLE } from './service-state.mjs';
 const SESSION_ID = 'paqvilo_queuesessionid';
 export const QUEUE_SESSION_MAPPING = Object.freeze({
   logicalName: QUEUE_SESSION_TABLE,
@@ -19,7 +20,6 @@ export const QUEUE_SESSION_MAPPING = Object.freeze({
   },
   relationships: {},
 });
-export const QUEUE_RULE_TABLE = 'paqvilo_queuerule';
 const RULE_ID = 'paqvilo_queueruleid';
 export const QUEUE_RULE_MAPPING = Object.freeze({
   logicalName: QUEUE_RULE_TABLE,

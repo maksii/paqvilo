@@ -103,12 +103,9 @@ export function createMessagingRoutes({ api, csrf }) {
         if (deletion.response) return deletion.response;
         let purged = 0;
         // ponytail: purge edits the local bus table directly; a pack bus without rows in this store needs its own purge operation.
-        await api.store.transact(
-          () => {
-            purged = removeMessageRows(api, deletion.entity, messaging.bus.nameOf);
-          },
-          { incremental: true },
-        );
+        await api.store.serviceTransact(() => {
+          purged = removeMessageRows(api, deletion.entity, messaging.bus.nameOf);
+        });
         return send(res, 200, { entity: deletion.entity, purged });
       }
       return fail(

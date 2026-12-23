@@ -366,6 +366,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   their own proxy setting; remove it from a mapped request.
 - When a service called by a synchronous step changes the row that step is writing, also through a `$batch`, the write
   fails with HTTP 409.
+- Flow actions for Azure Queues, Azure Tables and Service Bus no longer roll back with the flow's transaction, as in
+  Azure. Correct tests that expect no message or row after a failed write.
 - A companion with `managedIdentity` cannot also set `IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, `IMDS_ENDPOINT`,
   `AZURE_POD_IDENTITY_AUTHORITY_HOST` or `AZURE_CLIENT_ID` in `env` or `passEnv`. Remove your own token setup.
 - A companion that refuses calls to other hosts gets no proxy settings, not even for a proxy on loopback.
@@ -615,6 +617,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `paqvilo mirage functions-host` runs a built [Azure Functions](../mirage/docs/azure-functions.md) .NET isolated-worker
   project with HTTP, timer and Service Bus triggers and bindings.
 - The flow Service Bus connector reads exported `message/...` parameters and session IDs, and sends files as bytes.
+- A service that a synchronous plug-in step waits for can write to the Blob, Queue and Table endpoints and send to the
+  Service Bus. These writes commit at once and stay when the step fails.
 - Blob downloads and uploads, tag searches, queue polling and Arc managed identity are more reliable.
 
 #### Model-driven and canvas apps

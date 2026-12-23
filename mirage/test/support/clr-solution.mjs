@@ -86,14 +86,18 @@ export async function clrProject(t, { source, types, steps, files = {} }) {
 /**
  * `source` is C# with one class per name in `types`, each extending Step and overriding Run(ctx, svc); `steps` register them
  * (stepXml above); `files` are more files by path relative to the fixture folder (`solution/...`, `portal/...`,
- * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, call, soap }`, where
+ * `pack.mjs`, a data pack when present); `options` add to the simulator options. Answers `{ app, dir, start, call, soap }`, where
  * `call(method, suffix, body)` is a Web API request of the signed-in application and `soap(action, envelope)` one to the
- * Organization service.
+ * Organization service; `start()` starts the same project again after `app.close()`.
  */
 export async function clrSolution(t, { options = {}, ...project }) {
   const { dir, options: defaults } = await clrProject(t, project);
-  const app = await createSimulator({ ...defaults, ...options });
-  ownedFixture(t).add(() => app.close());
+  const start = async () => {
+    const host = await createSimulator({ ...defaults, ...options });
+    ownedFixture(t).add(() => host.close());
+    return host;
+  };
+  const app = await start();
   const appId = clrId(100);
   const created = await fetch(app.url + '/_sim/api/dataverse/applications', {
     method: 'POST',
@@ -103,7 +107,7 @@ export async function clrSolution(t, { options = {}, ...project }) {
   if (created.status !== 201) throw new Error('Application not created: ' + (await created.text()));
   const { secret } = await created.json();
   const call = await clientCredentialsCall(app.dataverse, appId, secret);
-  return { app, dir, call, soap: await clientCredentialsSoap(app.dataverse, appId, secret) };
+  return { app, dir, start, call, soap: await clientCredentialsSoap(app.dataverse, appId, secret) };
 }
 
 /** A `pack.mjs` whose only preset, `contoso`, holds `body` (JSON data). */

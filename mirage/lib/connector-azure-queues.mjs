@@ -129,18 +129,13 @@ export function azureQueueConnectors(connections, store) {
         if (!store?.transact) throw new DataError('A local store is required.', 503, 'ProviderUnavailable');
         const name = actionName(binding, operationId, parameters);
         signal?.throwIfAborted();
-        const run = (work, options) =>
-          store.transact(
-            () => {
-              signal?.throwIfAborted();
-              return work(store, binding, name, parameters);
-            },
-            { nested: true, ...options },
-          );
-        const unchanged = READS.has(name)
-          ? await run(look, { skipSaveIfUnchanged: true, lazyReadSnapshot: true })
-          : null;
-        return unchanged ?? run(act);
+        const call = (work) => () => {
+          signal?.throwIfAborted();
+          return work(store, binding, name, parameters);
+        };
+        // Queue Storage takes no part in the transaction of the flow's Dataverse rows.
+        const unchanged = READS.has(name) ? await store.serviceRead(call(look)) : null;
+        return unchanged ?? store.serviceTransact(call(act));
       },
     },
   ];
