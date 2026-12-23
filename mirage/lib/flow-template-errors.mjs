@@ -47,6 +47,34 @@ export function controlResultFailure(kind, action, expression, value) {
   return new DataError(message, 400, code);
 }
 
+/** The error of an action that its runAfter skipped: `dependency` ended with a status that `accepted` does not name. */
+export const skippedByCondition = (action, dependency, accepted, status) => ({
+  code: 'ActionConditionFailed',
+  message: `The execution of template action '${action}' is skipped: the 'runAfter' condition for action '${dependency}' is not satisfied. Expected status values '${accepted.join(', ')}' and actual value '${status}'.`,
+});
+/** The error of an action inside `parent`, a scope, condition or loop that was skipped or whose own expression failed. */
+export const skippedByParent = (action, parent, status, code) => ({
+  code: 'ActionDependencyFailed',
+  message: `The execution of template action '${action}' is skipped: dependant action '${parent}' completed with status '${status}' and code '${code}'.`,
+});
+/** A Select or a Table whose `from` is no array. */
+export const fromFailure = (kind, value) =>
+  new DataError(
+    `The 'from' property value in the '${kind}' action inputs is of type '${flowTypeName(value)}'. The value must be ${kind === 'table' ? "of type 'Array'" : 'an array'}.`,
+    400,
+    'BadRequest',
+  );
+/** A Join whose `from` is no array. */
+export const joinFailure = (action, value) =>
+  new DataError(
+    inputsFailureText(
+      action,
+      `Deserialized JSON type 'Newtonsoft.Json.Linq.${flowTypeName(value) === 'Object' ? 'JObject' : 'JValue'}' is not compatible with expected type 'Newtonsoft.Json.Linq.JArray'. Path 'from'.`,
+    ),
+    400,
+    'InvalidTemplate',
+  );
+
 /** A function that the language does not have. */
 export const unknownFunctionFailure = (name) => failure(`The template function '${name}' is not defined or not valid.`);
 

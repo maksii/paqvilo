@@ -114,7 +114,7 @@ for (const [where, actions] of bodies)
     for (let step = 0; step < 5; step++) await scheduler.advance(20 * MINUTE);
     // Three waits of 20 minutes use up the hour.
     assert.equal(runs.get(runId).status, 'Succeeded', runs.get(runId).errorMessage);
-    assert.deepEqual(noted, [{ status: 'TimedOut', n: 3 }]);
+    assert.deepEqual(noted, [{ status: 'Succeeded', n: 3 }]);
   });
 
 test('an Until timeout inside a Foreach starts again for each item', async (t) => {
@@ -140,8 +140,8 @@ test('an Until timeout inside a Foreach starts again for each item', async (t) =
   for (let step = 0; step < 6; step++) await scheduler.advance(20 * MINUTE);
   assert.equal(runs.get(runId).status, 'Succeeded', runs.get(runId).errorMessage);
   assert.deepEqual(noted, [
-    { item: 'a', status: 'TimedOut', n: 2 },
-    { item: 'b', status: 'TimedOut', n: 4 },
+    { item: 'a', status: 'Succeeded', n: 2 },
+    { item: 'b', status: 'Succeeded', n: 4 },
   ]);
 });
 
@@ -173,7 +173,7 @@ test('an Until that waits on a child flow counts the time of the child', async (
   const { runId } = await begin();
   for (let step = 0; step < 3; step++) await scheduler.advance(40 * MINUTE);
   assert.equal(runs.get(runId).status, 'Succeeded', runs.get(runId).errorMessage);
-  assert.deepEqual(noted, [{ status: 'TimedOut', n: 2 }]);
+  assert.deepEqual(noted, [{ status: 'Succeeded', n: 2 }]);
 });
 
 // Fails while n is below `fails`, in each iteration of the loop.

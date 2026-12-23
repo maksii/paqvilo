@@ -45,8 +45,9 @@ export function knownPropertyFailure(name, object) {
   return Object.assign(failure(message(quotedJson(object))), { sealed: message('(hidden)') });
 }
 
-/** The failure of a Select whose map could not be evaluated for an item, with the `reason` of the expression. */
-export const selectFailure = (action, select, reason) =>
+/** The failure of a Select whose map, or of a Filter array whose condition, could not be evaluated for an item, with the
+ * `reason` of the expression. Both have this text (recorded 2026-12-22 and 2026-12-23). */
+export const itemFailure = (action, select, reason) =>
   new DataError(
     `The execution of template action '${action}' failed: The evaluation of 'query' action 'where' expression '${typeof select === 'string' ? select : quotedJson(select)}' failed: '${reason}'.`,
     400,

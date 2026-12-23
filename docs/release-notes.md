@@ -610,7 +610,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A timestamp without a zone gives a result without `Z`. `float()` reads a text as .NET does: `float('1,234.5')` works and
   `float('0x10')` fails.
 - `concat` reads `null` as empty text, not as the word `null`.
-- An Until loop takes the status of its last iteration, and its timeout counts the waits inside it.
+- An Until loop takes the status of its last iteration, also when its time limit ends it: it is then no longer `TimedOut`. The
+  limit counts the waits inside it. Check a branch that runs after `TimedOut`; compare the loop's condition instead.
+- `result('Scope')` has the codes of Power Automate: `NotFound` instead of `ActionFailed` for a call that answered 404, and no
+  `error` for it; read the status from `outputs`. Skipped actions have an `error` and no `outputs`, so filter on `status`, not on
+  the presence of `error`.
+- A `ParseJson` that does not match its schema has the details in `outputs('...')?['errors']`, not in its error message.
 - Expressions match property names in any letter case, and `addProperty` fails for a name that exists in another case.
   Check flows that relied on the difference.
 - An action that fails before it calls anything has its error on the action and no outputs. Read `actions('X')?['error']`

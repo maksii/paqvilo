@@ -39,6 +39,8 @@ import {
   integerFailure,
   parameterFailure,
   selectionFailure,
+  skippedByCondition,
+  skippedByParent,
   startsWithFailure,
   triggerFailureText,
   unknownFunctionFailure,
@@ -46,7 +48,7 @@ import {
 import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
 import { MAX_TIMER_DELAY, systemClock, systemIds } from './runtime-clock.mjs';
 import { inspectSchema, validateFlowInput } from './flow-input-schema.mjs';
-import { missingPropertyFailure, propertyKey, selectFailure } from './flow-property-names.mjs';
+import { itemFailure, missingPropertyFailure, propertyKey } from './flow-property-names.mjs';
 export { validateFlowInput } from './flow-input-schema.mjs';
 import { WINDOWS_TIME_ZONES } from './windows-time-zones.mjs';
 import { effectiveEnvironmentVariables } from './secret-resolver.mjs';
@@ -2017,6 +2019,8 @@ function flowIdentity(definition, context, store, correlationId) {
     turns: reportsResults ? new WeakMap() : null,
   };
 }
+// What a run and a Scope with a failed action say (recorded 2026-12-23, two runs).
+const FAILED_INSIDE = 'An action failed. No dependent actions succeeded.';
 // How the own expression of an If, Switch or Foreach fails its action, before an action inside it starts.
 const CONTROL_EXPRESSION_CODES = new Set(['InvalidTemplate', 'ExpressionEvaluationFailed']);
 // The run's failed action as its failure reports it: the action's path, and its iteration path inside a loop.
@@ -2028,33 +2032,45 @@ const failedActionOf = ({ key, at, action, status, error }) => ({
   code: error?.code ?? null,
   message: error?.message ?? null,
 });
-// The code of one action result: its error code, the reason phrase of its statusCode, or OK / ActionSkipped.
-function resultCode(entry) {
-  const error = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null);
-  if (error?.code) return error.code;
-  if (Number.isInteger(entry.outputs?.statusCode) && STATUS_CODES[entry.outputs.statusCode])
-    return STATUS_CODES[entry.outputs.statusCode].replace(/[^A-Za-z]/g, '');
-  if (entry.status === 'Skipped') return 'ActionSkipped';
-  return entry.status === 'Succeeded' ? 'OK' : entry.status;
-}
-// The error of a result() entry that its runAfter skipped: the first dependency whose status the action does not accept.
-// An action skipped for another reason (its whole scope or branch was skipped) reports no error.
-function skippedResultError(name, action, results) {
+// The error of an action that its runAfter skips: the first dependency whose status the action does not accept.
+function runAfterError(name, action, results) {
   const [dependency, accepted] =
     Object.entries(action.runAfter ?? {}).find(
       ([key, statuses]) => hasResult(results, key) && !statuses.includes(results[key].status),
     ) ?? [];
-  if (!dependency) return null;
-  return {
-    code: 'ActionConditionFailed',
-    message: `The execution of template action '${name}' is skipped: the 'runAfter' condition for action '${dependency}' is not satisfied. Expected status values '${accepted.join(', ')}' and actual value '${results[dependency].status}'.`,
-  };
+  return dependency ? skippedByCondition(name, dependency, accepted, results[dependency].status) : null;
+}
+const TEMPLATE_CODES = new Set(['LocalFlowExpression', 'InvalidTemplate']);
+// The code of an action whose answer has an error status. An Http action has no name for 429 (recorded 2026-12-23).
+const answerCodeName = (action, status) =>
+  (action.type === 'Http' && status === 429 ? null : STATUS_CODES[status]?.replace(/[^A-Za-z]/g, '')) ?? String(status);
+// The code of a failed action whose expression failed: a Select and a Filter array report the error code itself.
+const templateCode = (action, code) =>
+  TEMPLATE_CODES.has(code) && !['Select', 'Query'].includes(action.type) ? 'BadRequest' : code;
+// { outputs?, code?, error? } of one action result as result() reports it (recorded 2026-12-22 and 2026-12-23, two runs).
+function reported(action, entry) {
+  if (entry.status === 'Skipped') return { code: 'ActionSkipped', error: entry.error };
+  // A succeeded Until has neither a code nor outputs.
+  if (entry.status === 'Succeeded') return action.type === 'Until' ? {} : { outputs: entry.outputs, code: 'OK' };
+  const status = entry.outputs?.statusCode;
+  if (Number.isInteger(status) && status >= 400)
+    return { outputs: entry.outputs, code: answerCodeName(action, status) };
+  const error = entry.error ?? entry.outputs?.error;
+  if (TEMPLATE_CODES.has(error?.code))
+    return {
+      code: templateCode(action, 'InvalidTemplate'),
+      error: { code: 'InvalidTemplate', message: error.message },
+    };
+  if (error) return { outputs: entry.outputs, code: error.code ?? entry.status, error };
+  // Recorded for a Scope with a failed action; a condition and a loop follow it.
+  if (['Scope', 'If', 'Switch', 'Foreach', 'Until'].includes(action.type))
+    return { code: 'ActionFailed', error: { code: 'ActionFailed', message: FAILED_INSIDE } };
+  return { outputs: entry.outputs, code: entry.status };
 }
 // result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
 // { name, outputs?, startTime, endTime, clientTrackingId, code, status, error? }. clientTrackingId is the run's id
-// (workflow().run.name). An action whose expression failed (LocalFlowExpression) reports code BadRequest and the error code
-// InvalidTemplate with the local message, and no outputs, as a hosted flow does; a skipped action reports no outputs either.
-// Inputs are not kept locally, and a secureData action reports no outputs.
+// (workflow().run.name). reported() gives the code, the error and the outputs. Inputs are not kept locally, and a secureData
+// action reports no outputs.
 // result(loop) of a Foreach: { name, outputs } for each action directly in it, where outputs are the results of that action in
 // the order of the turns (recorded 2026-12-22 for one turn). A loop that took no turn and an Until are not recorded and refused.
 function evaluateScopeResult(name, state) {
@@ -2082,20 +2098,15 @@ function evaluateScopeResult(name, state) {
 function actionResult(name, action, results, flow) {
   const entry = results[name],
     times = flow.timings.get(entry) ?? {},
-    skipped = entry.status === 'Skipped',
-    failure = entry.error ?? (['Failed', 'TimedOut'].includes(entry.status) ? entry.outputs?.error : null),
-    template = ['LocalFlowExpression', 'InvalidTemplate'].includes(failure?.code),
-    local = skipped ? skippedResultError(name, action, results) : failure,
-    error = template ? { code: 'InvalidTemplate', message: failure.message } : local,
-    secure = action.runtimeConfiguration?.secureData?.properties?.includes('outputs');
+    secure = action.runtimeConfiguration?.secureData?.properties?.includes('outputs'),
+    { outputs, code, error } = reported(action, entry);
   return {
     name,
-    ...(secure || skipped || template || entry.outputs === undefined ? {} : { outputs: clone(entry.outputs) }),
+    ...(secure || outputs === undefined ? {} : { outputs: clone(outputs) }),
     startTime: times.startTime ?? null,
     endTime: times.endTime ?? null,
     clientTrackingId: flow.runId,
-    // A Select reports the error code itself (recorded 2026-12-22).
-    code: template && action.type !== 'Select' ? 'BadRequest' : resultCode(entry),
+    ...(code === undefined ? {} : { code }),
     status: entry.status,
     ...(error ? { error: clone(error) } : {}),
   };
@@ -2254,9 +2265,7 @@ const missingRowAnswer = ({ code, message, details }) =>
 // How the run history names the end of a run that a failed action failed (recorded 2026-12-23, two runs). The caller and the
 // diagnostics receive the local error, which names the action.
 const recordedFailure = ({ code = 'LocalFlowFailed', message, action }) =>
-  code === 'LocalFlowFailed' && action
-    ? { code: 'ActionFailed', message: 'An action failed. No dependent actions succeeded.' }
-    : { code, message };
+  code === 'LocalFlowFailed' && action ? { code: 'ActionFailed', message: FAILED_INSIDE } : { code, message };
 function flowFailure(failed, text = 'Local triggered flow actions failed') {
   return named(
     new DataError(
@@ -2387,10 +2396,8 @@ function* executeUntilAction({ action, span, key, iteration, run, stopped, condi
       met = true;
       break;
     }
-    if (now(i) - started >= timeout) {
-      status = 'TimedOut';
-      break;
-    }
+    // Over its time limit the loop ends as it does at its count limit (recorded 2026-12-23).
+    if (now(i) - started >= timeout) break;
   }
   return { status, outputs: { conditionMet: met } };
 }
@@ -2600,16 +2607,17 @@ export function executeFlowDefinition({
   const dataContext = (name, frame, draws) => {
     const sc = { ...scope(frame), draws };
     return {
+      name,
       resolve: (v) => evaluated(name, () => resolveFlowValue(v, sc)),
       maxIterations,
       validate: validateFlowInput,
-      // The map of a Select for the current item: an expression that fails is reported with the whole map.
-      resolveMap(select) {
+      // The map of a Select or the condition of a Query for the current item: a failure is reported with the whole of it.
+      resolveItem(expression) {
         try {
-          return resolveFlowValue(select, sc);
+          return resolveFlowValue(expression, sc);
         } catch (error) {
           if (error?.code !== 'LocalFlowExpression') throw error;
-          throw selectFailure(name, select, (sealedRun() && error.sealed) || error.message);
+          throw itemFailure(name, expression, (sealedRun() && error.sealed) || error.message);
         }
       },
       each: (values, fn) =>
@@ -2701,19 +2709,24 @@ export function executeFlowDefinition({
     if (frame.results !== state.results) state.results[name] = result;
     meter.set('results', name, result);
   };
-  const skip = (map, prefix, frame) => {
+  // because(name): the error of an action without a runAfter of its own that explains it; none for a branch not taken.
+  const skip = (map, prefix, frame, because = () => null) => {
     for (const [name, action] of Object.entries(map ?? {})) {
-      record(frame, name, { status: 'Skipped', outputs: {} }, undefined, atOf(prefix + name, frame));
-      trace(prefix + name, action, 'Skipped');
-      skipInside(action, prefix + name, frame);
+      skipOne(name, action, prefix + name, frame, runAfterError(name, action, frame.results) ?? because(name));
+      skipInside(action, prefix + name, frame, (inner) => skippedByParent(inner, name, 'Skipped', 'ActionSkipped'));
     }
   };
+  const skipOne = (name, action, key, frame, error, local) => {
+    record(frame, name, { status: 'Skipped', ...(error ? { error } : {}) }, local, atOf(key, frame));
+    trace(key, action, 'Skipped');
+  };
   // The actions inside a skipped action, or inside a condition or a loop whose own expression failed.
-  const skipInside = (action, key, frame) => {
-    skip(action.actions, key + '/', frame);
-    skip(action.else?.actions, key + '/else/', frame);
-    for (const [branch, c] of Object.entries(action.cases ?? {})) skip(c.actions, key + '/case:' + branch + '/', frame);
-    skip(action.default?.actions, key + '/default/', frame);
+  const skipInside = (action, key, frame, because) => {
+    skip(action.actions, key + '/', frame, because);
+    skip(action.else?.actions, key + '/else/', frame, because);
+    for (const [branch, c] of Object.entries(action.cases ?? {}))
+      skip(c.actions, key + '/case:' + branch + '/', frame, because);
+    skip(action.default?.actions, key + '/default/', frame, because);
   };
   // Runs a set of generators (loop iterations) with at most `degree` in flight; answers false when one failed. After a
   // suspension no further iteration starts (the resume continues there); errors other than a suspension stop the run.
@@ -2842,9 +2855,8 @@ export function executeFlowDefinition({
       fail('Local flow execution limit exceeded.', 504, 'LocalFlowTimeout');
     const statuses = action.runAfter ?? {};
     if (Object.entries(statuses).some(([dep, allowed]) => !allowed.includes(ctl.local[dep]?.status))) {
-      record(frame, name, { status: 'Skipped', outputs: {} }, ctl.local, atOf(key, frame));
-      trace(key, action, 'Skipped');
-      skipInside(action, key, frame);
+      skipOne(name, action, key, frame, runAfterError(name, action, ctl.local), ctl.local);
+      skipInside(action, key, frame, (inner) => skippedByParent(inner, name, 'Skipped', 'ActionSkipped'));
       return;
     }
     if (suspension && mayWait(action)) {
@@ -3161,13 +3173,16 @@ export function executeFlowDefinition({
       if (signal?.aborted && called) status = 'Cancelled';
       else if (cause.status === 504) status = 'TimedOut';
       else status = 'Failed';
-      // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22). A failed call
+      // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22), except for a
+      // ParseJson that does not match its schema. A failed call
       // keeps its error in the outputs too: what a hosted action answers then is recorded for a missing row only.
       failure = { code: cause.code ?? 'LocalFlowError', message: cause.message };
       // An Until reads its condition after a turn, so its actions have run.
       if (['If', 'Switch', 'Foreach'].includes(action.type) && CONTROL_EXPRESSION_CODES.has(cause.code))
-        skipInside(action, key, frame);
-      outputs = called ? { ...missingRowAnswer(cause), error: failure } : undefined;
+        skipInside(action, key, frame, (inner) =>
+          skippedByParent(inner, name, 'Failed', templateCode(action, cause.code)),
+        );
+      outputs = called ? { ...missingRowAnswer(cause), error: failure } : cause.actionOutputs;
     }
     finishStep({ name, key, at, action, frame, ctl, span, outputs, status, error, failure, called, started, turns });
   };
@@ -3363,11 +3378,7 @@ export function executeFlowDefinition({
       return { status: 'Succeeded', actions: clone(state.results), unanswered: true };
     // That run ends with the hosted run error of its failed Response (hosted session F8, flow-run rows of the delay and
     // envelope groups); every other run without a Response keeps LocalFlowFailed.
-    if (responseClosedFailed)
-      throw named(
-        new DataError('An action failed. No dependent actions succeeded.', 400, 'ActionFailed'),
-        failedAction(),
-      );
+    if (responseClosedFailed) throw named(new DataError(FAILED_INSIDE, 400, 'ActionFailed'), failedAction());
     fail('Local flow completed without a Response.', 400, 'LocalFlowFailed');
   };
   return drive(

@@ -363,7 +363,7 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
 | Executed actions per run (`maxActions`) | default 2,000, at most 10,000                                                                                                                  |
 | Run time                                | none, unless the caller passes `limits.timeoutMs` (store clock; the next action after it fails 504 `LocalFlowTimeout`)                         |
 | Loop items (`maxIterations`)            | `Foreach` items and `Until` iterations: default 100, at most 1,000                                                                             |
-| `Until`                                 | `limit.count` default 60, at most 5,000 and `maxIterations`; `limit.timeout` default `PT1H` (then `TimedOut`)                                  |
+| `Until`                                 | `limit.count` default 60, at most 5,000 and `maxIterations`; `limit.timeout` default `PT1H`; either ends it `Succeeded`                        |
 | Concurrent `Foreach`                    | a top-level `Foreach` with `runtimeConfiguration.concurrency.repetitions` 1–50; others run sequentially                                        |
 | Child flow depth                        | 16 (`FLOW_MAX_DEPTH`, `ChildFlowDepthExceeded`, 400)                                                                                           |
 | Request and ParseJson schema            | depth 32; 10,000 schema traversal checks; 10,000 evaluation checks and 1,000 more for each object or array inside the value, at most 1,000,000 |
@@ -524,16 +524,25 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   and are not set.
 - **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
   `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped, `error`.
-  `clientTrackingId` is the run's id (`workflow().run.name`). Measured on a hosted flow: a succeeded Compose has code
-  `OK`; an action whose expression failed has code `BadRequest`, the error code `InvalidTemplate` and no `outputs`
-  (its message is described under [failed actions](#failed-actions-and-expressions)); an action skipped by `runAfter` has code `ActionSkipped`, the error code
-  `ActionConditionFailed` with the platform's message for one accepted status (several are joined with `, `, which
-  is not measured) and no `outputs`. Other failures were not measured: `code` is the error
-  code or the status code's reason phrase (`BadRequest`), with the action's own `error` and `outputs`; an action skipped
-  with its whole scope has no `error`. `inputs`, `trackingId`, `billableCount`, `failureCause` and
-  `error.messageTemplate` of a hosted entry are not set, and a `secureData` outputs action has no `outputs`. A tracked run keeps
-  the times on its volatile tape, so a resume reports the first run's times. An unknown or unfinished scope fails
-  the expression.
+  `clientTrackingId` is the run's id (`workflow().run.name`). Hosted flows answer so (recorded 2026-12-22 and 2026-12-23):
+  - A succeeded action has the code `OK`; a succeeded `Until` has neither a code nor `outputs`.
+  - An action whose expression failed has the code `BadRequest`, a `Select` or `Filter array` with a failing item
+    `InvalidTemplate`. Its error is described under [failed actions](#failed-actions-and-expressions).
+  - An `Http` action or a child flow that answered an error status has the reason phrase as its code (`NotFound`,
+    `InternalServerError`), the answer as its `outputs` and no `error`. Status 429 is `429` for `Http` and `TooManyRequests` for a
+    child flow. A connector action follows the child flow here (not recorded).
+  - A `ParseJson` that does not match its schema has the code `ValidationFailed` and `{ "errors": [...] }` as its `outputs`.
+    Mirage lists the first mismatch, and only the text of a wrong type is the one of the service.
+  - A `Scope` with a failed action has the code and the error code `ActionFailed`. A condition or a loop with one follows it here
+    (not recorded).
+  - A skipped action has the code `ActionSkipped`, no `outputs` and an `error`: `ActionConditionFailed` when its own `runAfter`
+    does not fit (several statuses are joined with `, `), and `ActionDependencyFailed` for the first action inside a skipped
+    scope. An action of a branch that a condition did not take has no `error` here (not recorded).
+
+  `inputs`, `trackingId`, `billableCount`, `failureCause` and `error.messageTemplate` of a hosted entry are not set, and a
+  `secureData` outputs action has no `outputs`. A tracked run keeps the times on its volatile tape, so a resume reports the
+  first run's times. An unknown or unfinished scope fails the expression.
+
 - **`result(loop)`** of a completed `Foreach` answers `{ name, outputs }` for each action directly in it; `outputs` lists the
   results of that action, one per turn in the order of the items, each with the fields above. The shape is recorded for a loop
   of one turn. A loop without a turn and an `Until` are not recorded and refused (`LocalFlowUnsupported`).
@@ -571,8 +580,10 @@ column '0': '<reason>'.` An `Until` names line `1` and, on the service, a column
   anything but an array fail with `ExpressionEvaluationFailed`, and an `Until` with a text with `ActionUntilConditionFailed`;
   the message names the expression and the type of its value. The actions inside an `If`, `Switch` or `Foreach` that failed so
   are `Skipped`. An `Until` runs its actions once before it reads its condition.
-- **Other failures before a call**, such as a `ParseJson` that does not match its schema or a `Wait` until a time without
-  `Z` (`BadRequest`, recorded), have their `error` and no `outputs` too.
+- **Other failures before a call**, such as a `Wait` until a time without `Z` or a `Select` or `Table` from a text
+  (`BadRequest`, recorded), have their `error` and no `outputs` too. Only a `ParseJson` that does not match its schema
+  (`ValidationFailed`) has the errors in its `outputs`.
+- **A skipped action** has its reason as `error`, and no `outputs`.
 - **A failed call** of a connector, `Http` or child flow has the `error` `ActionFailed` and keeps the answer, or the local
   error, in its `outputs`. What a hosted action without an answer has there is not recorded. The `error` is the same after a
   wait or a restart of the runtime. An action mocked as `Failed` takes it from the mock's `outputs`: from `error`

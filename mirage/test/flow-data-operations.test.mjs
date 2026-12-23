@@ -113,7 +113,8 @@ test('Table renders CSV and HTML with automatic or explicit columns', async () =
   );
 });
 
-test('Until stops on the expression, on limit.count and on the timeout (TimedOut)', async () => {
+// The end at the time limit is Succeeded: recorded on hosted flows, 2026-12-23, two runs.
+test('Until stops on the expression, on limit.count and on the timeout', async () => {
   const counter = {
     Init: { type: 'InitializeVariable', inputs: { variables: [{ name: 'n', type: 'integer', value: 0 }] } },
   };
@@ -142,7 +143,7 @@ test('Until stops on the expression, on limit.count and on the timeout (TimedOut
   const timedOut = await run(flow(until("@equals(variables('n'), 99)", { count: 50, timeout: 'PT0S' }), 'Count'));
   assert.deepEqual(
     [timedOut.body.body.status, String(timedOut.body.body.n.value ?? timedOut.body.body.n)],
-    ['TimedOut', '1'],
+    ['Succeeded', '1'],
   );
   assert.match(inspectFlowDefinition(flow(until('@true', { count: 0 }), 'Count')).errors.join(' '), /Until limit/);
   // A count above the local iteration limit is refused instead of stopping early as Succeeded.

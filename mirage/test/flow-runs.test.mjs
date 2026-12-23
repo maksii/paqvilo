@@ -618,6 +618,6 @@ test('an Until limit follows the run clock, not the wall clock', async () => {
   };
   const result = await executeFlowDefinition({ definition, input: {}, store });
   const iterations = Number(String(result.body.n.value ?? result.body.n));
-  assert.equal(result.body.status, 'TimedOut');
+  assert.equal(result.body.status, 'Succeeded');
   assert.ok(iterations < 60, `the injected clock ended the loop after ${iterations} iterations`);
 });

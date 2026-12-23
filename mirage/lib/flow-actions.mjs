@@ -1,6 +1,6 @@
 // Built-in data operations of the flow interpreter (flow-runtime.mjs) and the pack `flowActions` seam.
 // Each FLOW_ACTIONS entry is (action, ctx) => outputs, run synchronously with
-//   ctx = { resolve(value), resolveMap(select), each(values, fn), maxIterations, validate(value, schema, name) }.
+//   ctx = { name, resolve(value), resolveItem(expression), each(values, fn), maxIterations, validate(value, schema, name) }.
 // Native definitions: https://learn.microsoft.com/azure/logic-apps/logic-apps-workflow-actions-triggers#action-types-list
 // (ParseJson, Select, Query, Join, Table) and https://learn.microsoft.com/azure/logic-apps/logic-apps-perform-data-operations.
 // A pack `flowActions` export maps an action type to async (request: { type, inputs }, context) => outputs; the inputs are
@@ -8,6 +8,8 @@
 // Pack actions are a contract seam: the interpreter does not know their native semantics.
 import { DataError } from './data-error.mjs';
 import { parseExactJson, stringifyExactJson, isExactNumeric } from './exact-numeric.mjs';
+import { schemaErrors } from './flow-input-schema.mjs';
+import { fromFailure, joinFailure } from './flow-template-errors.mjs';
 import { registerPackExport } from './pack-exports.mjs';
 
 const fail = (message, status = 400, code = 'LocalFlowExpression') => {
@@ -21,7 +23,11 @@ export const flowValueText = (value) => {
   return stringifyExactJson(value);
 };
 const array = (value, ctx, type) => {
-  if (!Array.isArray(value)) fail(`${type} requires a 'from' array.`);
+  if (!Array.isArray(value)) {
+    if (type === 'Join') throw joinFailure(ctx.name, value);
+    if (type === 'Query') fail("Query requires a 'from' array.");
+    throw fromFailure(type.toLowerCase(), value);
+  }
   if (value.length > ctx.maxIterations)
     fail(`${type} 'from' exceeds the local iteration limit.`, 501, 'LocalFlowUnsupported');
   return value;
@@ -70,7 +76,7 @@ const RESERVED = new Set([
 ]);
 
 export const FLOW_ACTIONS = Object.freeze({
-  // The native error code and message of a schema mismatch are not known; ValidationFailed is local.
+  // A content that does not match its schema has the errors as its outputs (recorded 2026-12-23).
   ParseJson(action, ctx) {
     const inputs = action.inputs ?? {},
       content = ctx.resolve(inputs.content);
@@ -88,7 +94,9 @@ export const FLOW_ACTIONS = Object.freeze({
         ctx.validate(body, inputs.schema, 'content');
       } catch (error) {
         if (error.code === 'LocalFlowUnsupported') throw error;
-        fail('The schema validation failed: ' + error.message, 400, 'ValidationFailed');
+        throw Object.assign(new DataError('The schema validation failed.', 400, 'ValidationFailed'), {
+          actionOutputs: { errors: schemaErrors(error, inputs.schema) },
+        });
       }
     }
     return { body };
@@ -96,13 +104,13 @@ export const FLOW_ACTIONS = Object.freeze({
   Select(action, ctx) {
     const inputs = action.inputs ?? {};
     if (inputs.select === undefined) fail("Select requires a 'select' map or expression.");
-    return { body: ctx.each(array(ctx.resolve(inputs.from), ctx, 'Select'), () => ctx.resolveMap(inputs.select)) };
+    return { body: ctx.each(array(ctx.resolve(inputs.from), ctx, 'Select'), () => ctx.resolveItem(inputs.select)) };
   },
   Query(action, ctx) {
     const inputs = action.inputs ?? {},
       from = array(ctx.resolve(inputs.from), ctx, 'Query');
     const keep = ctx.each(from, () => {
-      const test = ctx.resolve(inputs.where);
+      const test = ctx.resolveItem(inputs.where);
       if (typeof test !== 'boolean') fail("Query 'where' must be a boolean expression.");
       return test;
     });
