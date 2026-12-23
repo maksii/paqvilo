@@ -220,6 +220,9 @@ export function label(node, lcid = 1033) {
 }
 
 export const pickLabel = (labels, lcid = 1033) => labels?.[String(lcid)] ?? Object.values(labels ?? {})[0];
+/** The label with its stored translations: the one of this language wins, another language only fills a missing label. */
+export const translatedLabel = (label, translations, lcid = 1033) =>
+  translations?.[String(lcid)] ?? label ?? pickLabel(translations, lcid);
 
 const attributeText = (attrs) =>
   Object.entries(attrs)

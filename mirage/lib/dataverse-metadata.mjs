@@ -11,7 +11,7 @@ import { isDateOnlyField } from './dataverse-values.mjs';
 import { decimalParts, decimalText } from './exact-numeric.mjs';
 import { createHash } from 'node:crypto';
 import { mappedODataPropertyOrder } from './odata-property-order.mjs';
-import { parseSolutionXml } from './solution-xml.mjs';
+import { parseSolutionXml, pickLabel } from './solution-xml.mjs';
 import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
@@ -1925,14 +1925,15 @@ export function createMetadataService({
       IsValidForAdvancedFind: true,
       IsPrivate: false,
       HasChanged: null,
+      // A translated label replaces the one of its language that a Solution or the platform gives the table.
       // Labels the table writer (dataverse-metadata-tables.mjs) stores are dataverseMetadata.labels = { DisplayName, DisplayCollectionName, Description } of lcid maps.
       DisplayName: labelBlock(
-        src.s?.labels ?? src.def?.labels ?? dm.labels?.DisplayName,
+        { ...(src.s?.labels ?? src.def?.labels), ...dm.labels?.DisplayName },
         src.m?.label ?? capitalize(src.logical),
         lcid,
       ),
       DisplayCollectionName: labelBlock(
-        src.s?.collectionLabels ?? src.def?.collectionLabels ?? dm.labels?.DisplayCollectionName,
+        { ...(src.s?.collectionLabels ?? src.def?.collectionLabels), ...dm.labels?.DisplayCollectionName },
         src.m?.collectionLabel ?? capitalize(src.entitySet),
         lcid,
       ),
@@ -2288,7 +2289,8 @@ export function createMetadataService({
     const table = {
       idColumn: src.idColumn,
       schemaName: entity.SchemaName,
-      label: entity.DisplayName?.UserLocalizedLabel?.Label ?? null,
+      // The texts of the platform's columns name the table as its Solution does. Assumed: a later translation leaves them.
+      label: pickLabel(src.s?.labels, lcid) ?? entity.DisplayName?.UserLocalizedLabel?.Label ?? null,
       ownership: src.ownership,
     };
     // A lookup's name column is as long as its target's primary name column.

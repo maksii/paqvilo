@@ -6,7 +6,7 @@ import { isProjectedColumn } from './model-driven-storage.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifySolutionPath, parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
-import { parseSolutionXml, descendants, pickLabel } from './solution-xml.mjs';
+import { parseSolutionXml, descendants, pickLabel, translatedLabel } from './solution-xml.mjs';
 
 const id = (value) =>
   String(value ?? '')
@@ -526,8 +526,8 @@ export function createSolutionMetadataOverlay({
       const dm = mapping?.dataverseMetadata;
       if (dm)
         Object.assign(entities[name], {
-          label: pickLabel(dm.labels?.DisplayName, base.lcid) ?? entities[name].label,
-          collectionLabel: pickLabel(dm.labels?.DisplayCollectionName, base.lcid) ?? entities[name].collectionLabel,
+          label: translatedLabel(entities[name].label, dm.labels?.DisplayName, base.lcid),
+          collectionLabel: translatedLabel(entities[name].collectionLabel, dm.labels?.DisplayCollectionName, base.lcid),
         });
     }
     const choices = editedChoices(state);
@@ -554,9 +554,9 @@ export function createSolutionMetadataOverlay({
         const edited = withEditedOptions(mapping, attribute, field, choices);
         if (edited !== field) next.fields[attribute] = { ...edited, sourceOriginVerified: false };
       }
-      next.label = pickLabel(mapping.dataverseMetadata?.labels?.DisplayName, base.lcid) ?? next.label;
-      next.collectionLabel =
-        pickLabel(mapping.dataverseMetadata?.labels?.DisplayCollectionName, base.lcid) ?? next.collectionLabel;
+      const translations = mapping.dataverseMetadata?.labels;
+      next.label = translatedLabel(next.label, translations?.DisplayName, base.lcid);
+      next.collectionLabel = translatedLabel(next.collectionLabel, translations?.DisplayCollectionName, base.lcid);
       const original = base.entities?.[name];
       if (
         original &&

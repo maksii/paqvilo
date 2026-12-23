@@ -16,7 +16,7 @@ const MINUTE = 60_000;
 const attribute = (name, type) =>
   `<attribute PhysicalName="${name}"><Type>${type}</Type><Name>${name}</Name><LogicalName>${name}</LogicalName></attribute>`;
 const table = (name, attributes, keys = '') =>
-  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><attributes>${attributes}</attributes><EntitySetName>${name}s</EntitySetName>${keys}</entity></EntityInfo></Entity>`;
+  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><LocalizedNames><LocalizedName description="Source name" languagecode="1033"/><LocalizedName description="Quellname" languagecode="1031"/></LocalizedNames><attributes>${attributes}</attributes><EntitySetName>${name}s</EntitySetName>${keys}</entity></EntityInfo></Entity>`;
 const nameKey = (column) =>
   `<EntityKeys><EntityKey Name="new_NameKey"><LogicalName>new_namekey</LogicalName><EntityKeyAttributes><AttributeName>${column}</AttributeName></EntityKeyAttributes></EntityKey></EntityKeys>`;
 const itemColumns = (...names) =>
@@ -77,12 +77,12 @@ const flagColumn = {
   DisplayName: label('Flag'),
   OptionSet: { TrueOption: { Value: 1, Label: label('Yes') }, FalseOption: { Value: 0, Label: label('No') } },
 };
-const tableLabelFile = (name, text) =>
+const tableLabelFile = (name, text, { property = 'DisplayName', language = 1033 } = {}) =>
   zipOf([
     {
       name: 'CrmFieldTranslations.xml',
       data: Buffer.from(
-        `<CrmFieldTranslations><LocLabels><LocLabel ObjectType="table" Name="${name}" Property="DisplayName" languagecode="1033" description="${text}" /></LocLabels></CrmFieldTranslations>`,
+        `<CrmFieldTranslations><LocLabels><LocLabel ObjectType="table" Name="${name}" Property="${property}" languagecode="${language}" description="${text}" /></LocLabels></CrmFieldTranslations>`,
       ),
     },
   ]).toString('base64');
@@ -297,6 +297,44 @@ for (const [standalone, steps] of [
     const after = await definitions(sim, SOURCE_TABLES);
     for (const name of SOURCE_TABLES) assert.deepEqual(after[name].Attributes, before[name].Attributes);
     assert.deepEqual(after.new_item.Keys, before.new_item.Keys);
+  });
+
+  test(`${host}: a translated table label replaces the source's one of its language`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone);
+    const translate = (...file) =>
+      organization(sim, 'POST', 'ImportFieldTranslation', { TranslationFile: tableLabelFile(...file) });
+    const id = '33333333-3333-4333-8333-333333333333';
+    await organization(sim, 'POST', 'accounts', { name: 'Contoso', accountid: id });
+    await organization(sim, 'POST', 'annotations', {
+      annotationid: id,
+      'objectid_account@odata.bind': `/accounts(${id})`,
+    });
+    const labelsOf = async (name) => {
+      const { DisplayName, DisplayCollectionName } = await organization(sim, 'GET', definition(name));
+      return {
+        names: Object.fromEntries(DisplayName.LocalizedLabels.map(({ LanguageCode, Label }) => [LanguageCode, Label])),
+        name: DisplayName.UserLocalizedLabel.Label,
+        collection: DisplayCollectionName.UserLocalizedLabel.Label,
+      };
+    };
+    const names = { 1031: 'Quellname', 1033: 'Source name' };
+    for (const name of SOURCE_TABLES) {
+      const { collection } = await labelsOf(name);
+      // Another language adds a label and leaves the others.
+      await translate(name, 'Nom', { language: 1036 });
+      assert.deepEqual(await labelsOf(name), { names: { ...names, 1036: 'Nom' }, name: 'Source name', collection });
+      await translate(name, 'Article');
+      await translate(name, 'Articles', { property: 'DisplayCollectionName' });
+      const translated = { names: { ...names, 1033: 'Article', 1036: 'Nom' }, name: 'Article', collection: 'Articles' };
+      assert.deepEqual(await labelsOf(name), translated);
+      await sim.reload();
+      assert.deepEqual(await labelsOf(name), translated);
+    }
+    const note = await organization(sim, 'GET', `annotations(${id})?$select=objecttypecode`, undefined, {
+      prefer: 'odata.include-annotations="*"',
+    });
+    assert.equal(note['objecttypecode@OData.Community.Display.V1.FormattedValue'], 'Article');
   });
 
   test(`${host}: a key that is active again, or that the source changes, does not stay deactivated`, async (t) => {

@@ -8,7 +8,7 @@ import { fiscalGroupLabel } from './fiscal-calendar.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
-import { pickLabel } from './solution-xml.mjs';
+import { pickLabel, translatedLabel } from './solution-xml.mjs';
 import { standardFields, standardTableDef, unnamedLookup, unnavigatedLookup } from './dataverse-standard.mjs';
 import {
   fieldKind,
@@ -119,8 +119,8 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     } catch (error) {
       if (error.status !== 404 && error.code !== 'UnknownEntity') throw error;
     }
-    const labels = standardTableDef(logical)?.labels ?? mapping?.dataverseMetadata?.labels?.DisplayName;
-    return (labels ? pickLabel(labels) : null) ?? mapping?.label ?? undefined;
+    const label = pickLabel(standardTableDef(logical)?.labels) ?? mapping?.label ?? undefined;
+    return translatedLabel(label, mapping?.dataverseMetadata?.labels?.DisplayName);
   };
   const storedRows = new Map();
   // An elastic partition is case sensitive, even when the GUID is not.

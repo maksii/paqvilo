@@ -64,7 +64,7 @@ export async function admin(sim, method, route, body) {
 }
 
 /** A call to the organization's Web API as the application: { status, json }. */
-export async function organization(sim, method, route, body) {
+export async function organization(sim, method, route, body, headers = {}) {
   const { origin, authority } = sim.dataverse;
   const token = await fetch(`${authority}/oauth2/v2.0/token`, {
     method: 'POST',
@@ -77,7 +77,7 @@ export async function organization(sim, method, route, body) {
   }).then((response) => response.json());
   const response = await fetch(`${origin}/api/data/v9.2/${route}`, {
     method,
-    headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
