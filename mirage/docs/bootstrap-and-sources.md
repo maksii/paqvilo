@@ -196,6 +196,8 @@ Solution layers, tables, relationships, environment variables, plug-in assemblie
   `mode` and the reason: `PLUGIN_STEP_PLACEHOLDER`, `PLUGIN_STEP_SIMULATED` (a JSON mock), `PLUGIN_STEP_DISABLED`
   (information), `PLUGIN_STEP_UNSUPPORTED` or `PLUGIN_TYPE_NOT_IN_ASSEMBLY`. The text of a portal report prints them;
   when every step runs it has no plug-in line.
+- `PLUGIN_STEP_UPSERT_NOT_RUN` (warning) names a step on Upsert or UpsertMultiple
+  ([steps on Upsert](dataverse-plugins.md#steps-on-upsert)).
 - `pluginSteps` lists each registered step with the status and message [preflight](capabilities-and-preflight.md) gives
   it; the text names every step that does not run. The verdict takes uploaded assemblies, data-pack handlers, web
   hooks and the default modes of the `operations` setting and the packs into account. `--profile ID` adds those of a
