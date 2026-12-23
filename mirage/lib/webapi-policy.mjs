@@ -675,9 +675,9 @@ export function webApiPolicy(
     if (!generated) return assert(name);
     if (!allowedFetch(name, generated)) notEnabled(name, deniedTable(name));
   };
-  // A lookup that FetchXML returns needs its own name in the list: _x_board_value alone does not enable x_board (recorded
-  // live 2026-12-23, two runs).
-  const assertFetchAttribute = (name) => {
+  // A lookup that FetchXML names needs its own name in the list: _x_board_value alone does not enable x_board, returned or
+  // in a condition (recorded live 2026-12-23, two runs).
+  const assertFetchNamed = (name) => {
     assertFetch(name);
     if (
       !everyColumn &&
@@ -1177,7 +1177,7 @@ export function webApiPolicy(
     readable,
     assert,
     assertFetch,
-    assertFetchAttribute,
+    assertFetchNamed,
     assertSelectLess,
     selectLessColumns,
     singleValuedLookup,
@@ -1321,14 +1321,14 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       );
     return policy;
   };
+  const assertNamed = (policy, name) => (policy.assertFetchNamed ?? policy.assertFetch)(name);
   const assertCondition = (node, owner) => {
-    const policy = policyFor(node.attrs.entityname, owner);
-    policy.assertFetch(node.attrs.attribute);
+    assertNamed(policyFor(node.attrs.entityname, owner), node.attrs.attribute);
     if (node.name === 'condition' && node.attrs.valueof) {
       const [other, column] = node.attrs.valueof.includes('.')
         ? node.attrs.valueof.split('.', 2)
         : [node.attrs.entityname, node.attrs.valueof];
-      policyFor(other, owner).assertFetch(column);
+      assertNamed(policyFor(other, owner), column);
     }
   };
   // observed.webApiFetchAllAttributes: refused. <all-attributes/> reads the table as All Columns, which a column list does
@@ -1347,7 +1347,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         child.attrs.aggregate &&
         !(ignoredNames && policy.virtualName?.(child.attrs.name))
       )
-        policy.assertFetch(child.attrs.name);
+        assertNamed(policy, child.attrs.name);
   }
   const refusesAllColumns = (policy) =>
     policy.disabled || (allAttributesRefused && policy.fields && !policy.fields.includes('*'));
@@ -1359,8 +1359,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   const readsAllColumns = (node) =>
     node.name === 'entity' && allAttributesRefused && !plan.aggregate && !namesAttribute(node);
   function assertAttribute(child, node, policy) {
-    if (!(ignoredNames && policy.virtualName?.(child.attrs.name)))
-      (policy.assertFetchAttribute ?? policy.assertFetch)(child.attrs.name);
+    if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) assertNamed(policy, child.attrs.name);
     else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
   }
   function walkEntityChildren(node, policy) {

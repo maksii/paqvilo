@@ -2472,7 +2472,8 @@ function collectionPage(t, url, predicate) {
 
 // A column the request orders by is read with the selected ones, as the platform's query adds each order attribute to
 // its columns (dec17-portal spare-more orderby-unlisted-column listed-desc, runs a and b: $select=<a>&$orderby=<b> desc
-// answered <b> and its formatted value on every row; the context URL names <a> only).
+// answered <b> and its formatted value on every row; the context URL names <a> only). A lookup is not added, also when the
+// first row has one (recorded live 2026-12-23, two runs: $select=<a>&$orderby=_<lookup>_value answered <a> only).
 // The paging cursor keeps the request's own parameters; the read gets a copy.
 function withOrderedColumns(params) {
   const select = params.get('$select');
@@ -2481,7 +2482,7 @@ function withOrderedColumns(params) {
   const columns = select.split(',').map((item) => item.trim());
   for (const part of orderby.split(',')) {
     const name = part.trim().split(/\s+/)[0];
-    if (/^[A-Za-z_]\w*$/.test(name) && !columns.includes(name)) columns.push(name);
+    if (/^[A-Za-z_]\w*$/.test(name) && !/^_.+_value$/.test(name) && !columns.includes(name)) columns.push(name);
   }
   if (columns.length === select.split(',').length) return params;
   const read = new URLSearchParams(params);

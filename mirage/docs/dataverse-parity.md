@@ -1036,11 +1036,23 @@ throwing:
   A portal write, policy edit or site reload invalidates these entries. Collection queries and expansions still
   follow the data revision. This option does not cache the Liquid `user` object.
 
-A request that names the primary key needs it in `Webapi/<table>/fields`, like any other column. `$select`, `$filter`, a
-`$select` inside `$expand` and an aggregate on an unlisted key answer 403 `90040101` "Attribute `<key>` in table `<table>`
-is not enabled for Web Api."; a missing table permission is reported first. Mirage applies the same rule to `$orderby`,
-lambdas, lookup paths and FetchXML attributes, conditions and orders, which are not recorded. Every row still carries its
-key when the request does not name it, so a page can read the ID without listing it.
+A request that names a column needs that column in `Webapi/<table>/fields`, the primary key included. An unlisted one
+answers 403 `90040101` "Attribute `<column>` in table `<table>` is not enabled for Web Api.", with the table the column
+belongs to (recorded 2026-12-23, two runs). A missing table permission is reported first. For the primary key:
+
+- **Refused:** `$select`, `$filter` and `$orderby`, a lambda, a path through a lookup and the options of an `$expand`; a
+  FetchXML attribute, condition, order or aggregate, also in a `link-entity`; `/<key>/$value`; a POST body with the key.
+- **Not checked:** `from` and `to` of a `link-entity`. Every row still carries its key when the request does not name it,
+  so a page can read the ID without listing it.
+- `/_api/<set>(<id>)/<column>` and `/_api/<set>(<id>)/<children>` ask for All Columns, so they are refused whatever the
+  list names. Use `$select` or `$expand` instead, or `/<column>/$value`.
+
+A lookup has two names, and the list treats them as two columns. OData requests need `_x_parent_value`. FetchXML needs
+`x_parent` in an attribute and a condition; Mirage applies the same to an order, an aggregate and `valueof`, which are not
+recorded. List both names when both kinds of request read the lookup.
+
+A column that a request only orders by is part of the row, except a lookup: `$select=x_name&$orderby=_x_parent_value`
+answers no lookup and no annotations of one. Add it to `$select` to read it.
 
 A `*` in `Webapi/<table>/fields` is a wildcard only as the whole value. Beside a comma it is ignored: `x_name,*` and
 `*,x_name` answer every request as `x_name` does, and `*,` lists no column. A list that is only `*` refuses each read with 403 `90040122` ("You are unauthorized to process this request."),
