@@ -1,3 +1,4 @@
+// @test-kind unproven: values typed into native form controls keep their text, validation and order through save, reload, lists and search; modelled on the platform's controls without a capture in this file
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -382,6 +383,7 @@ test('native format and range errors post to the server, preserve input and reje
   assert.deepEqual(external, []);
 });
 
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): a posted time with seven decimals and Z saves that instant; the store holds it as Dataverse writes it, without decimals
 test('native date companions parse AM/PM and submit UserLocal dates as UTC in the browser timezone', async (t) => {
   for (const [timezoneId, offset] of [
     ['Europe/Kiev', 3],
@@ -417,7 +419,9 @@ test('native date companions parse AM/PM and submit UserLocal dates as UTC in th
         ],
         { timezoneId },
       );
-      const utc = (hour) => new Date(Date.UTC(2026, 9, 10, hour - offset)).toISOString().replace('.000Z', '.0000000Z');
+      const instant = (hour) => new Date(Date.UTC(2026, 9, 10, hour - offset)).toISOString();
+      const utc = (hour) => instant(hour).replace('.000Z', '.0000000Z');
+      const stored = (hour) => instant(hour).replace('.000Z', 'Z');
       await page.goto(app.url);
       assert.equal(await page.locator('#date_datepicker_description').getAttribute('data-date-format'), 'M/D/YYYY');
       assert.equal(
@@ -445,8 +449,8 @@ test('native date companions parse AM/PM and submit UserLocal dates as UTC in th
       assert.equal(await page.locator('#instant').inputValue(), utc(12));
       await save(page, 'Dates', '', 201);
       const row = app.store.snapshot().tables.sample[0];
-      assert.equal(row.date, utc(0));
-      assert.equal(row.instant, utc(12));
+      assert.equal(row.date, stored(0));
+      assert.equal(row.instant, stored(12));
       await page.goto(`${app.url}/?id=${row.sampleid}`);
       assert.equal(await page.locator('#date_datepicker_description').inputValue(), '10/10/2026');
       assert.equal(await page.locator('#instant_datepicker_description').inputValue(), '10/10/2026 12:00 PM');
@@ -454,13 +458,14 @@ test('native date companions parse AM/PM and submit UserLocal dates as UTC in th
       await page.locator('#instant_datepicker_description').press('Tab');
       assert.equal(await page.locator('#instant').inputValue(), utc(0));
       await save(page, 'Edited dates', '', 200);
-      assert.equal(app.store.snapshot().tables.sample[0].instant, utc(0));
+      assert.equal(app.store.snapshot().tables.sample[0].instant, stored(0));
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
     });
   }
 });
 
+// @test-kind observation: hosted Power Pages captures (2026-12-22 and 2026-12-23, two equal runs each): a posted date needs seven decimals; without a Z it is local time of the visitor's zone
 test('native hidden dates require the native round-trip representation while Dataverse accepts ISO values', async (t) => {
   const { app, page, errors, external } = await fixture(
     t,
@@ -478,15 +483,12 @@ test('native hidden dates require the native round-trip representation while Dat
   );
   await page.goto(app.url);
   await page.locator('#title').fill('Date syntax');
-  for (const value of [
-    '2026-10-10',
-    '2026-10-10T12:00:00Z',
-    '2026-10-10T12:00:00.000Z',
-    '2026-10-10T12:00:00.0000000',
-  ]) {
-    await page.locator('#at').evaluate((input, value) => {
+  const post = (value) =>
+    page.locator('#at').evaluate((input, value) => {
       input.value = value;
     }, value);
+  for (const value of ['2026-10-10', '2026-10-10T12:00:00Z', '2026-10-10T12:00:00.000Z']) {
+    await post(value);
     // Each rejection replaces the summary's children; mark the previous link so only a new one is awaited.
     await page
       .locator('.validation-summary li a')
@@ -501,6 +503,9 @@ test('native hidden dates require the native round-trip representation while Dat
     assert.equal(await link.textContent(), 'Appointment must have a valid date format. Example: {1} ');
     assert.equal(app.store.snapshot().tables.sample.length, 0);
   }
+  await post('2026-10-10T12:00:00.0000000');
+  await save(page, 'Local time', '', 201);
+  assert.equal(app.store.snapshot().tables.sample[0].at, '2026-10-10T09:00:00Z');
   const identity = { id: 'fixture-editor', roles: ['Editor'] };
   const row = await app.store.create('sample', { title: 'API ISO date', at: '2026-10-10T12:00:00Z' }, identity);
   assert.ok(row, 'the underlying Dataverse store retains its ISO contract');
@@ -512,7 +517,8 @@ test('native hidden dates require the native round-trip representation while Dat
   );
   assert.equal(await page.locator('#at_datepicker_description').inputValue(), '10/10/2026 3:00 PM');
   await save(page, 'Native unchanged date edit', '', 200);
-  assert.equal(app.store.snapshot().tables.sample[0].at, '2026-10-10T12:00:00.0000000Z');
+  const edited = app.store.snapshot().tables.sample.find(({ sampleid }) => sampleid === row.sampleid);
+  assert.equal(edited.at, '2026-10-10T12:00:00Z');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
 });
