@@ -33,6 +33,9 @@ Then check the lists below for what your project uses.
   `{ allowUnreadableRoots: true }` to import the other roots.
 - A damaged `solutioncomponents.yml` makes its Solution invalid, and a reload or export is refused. Before, every
   component of the repository was imported. Repair the file.
+- The default `solutionOrder: derived` now keeps the listed order for Solutions that do not depend on each other, where
+  it used the folder name. Check the order of `solutionRoots`, `solutions` or `--solution-root`, and list the Solution
+  that should win last.
 - An empty or damaged export file of a page access rule, column permission, publishing state or website language refuses
   the start or reload and names the file. Repair it, because the portal would otherwise open what the file protects.
 - A portal file that is listed but cannot be read refuses the import with `PORTAL_SOURCE_READ_FAILED`. A running portal
@@ -63,6 +66,8 @@ Then check the lists below for what your project uses.
   the data of the preset changes.
 - `--state` and `stateFile` do not overwrite other JSON than a state. Name a file that does not exist; `{}` stays an empty
   state.
+- A state file with a section of another shape (such as `tables` as text) is now refused with `StateFileInvalid` by
+  `copyState`, `readStateFile` and a start alike. Correct or remove that section in a hand-written state file.
 
 #### Commands and scripts
 
@@ -96,10 +101,28 @@ Then check the lists below for what your project uses.
   project: pass `--source` to inspect one export. Beside `--source` or `--project` it refuses an unknown `--env` or
   `--site`, and a `--source` folder that is no portal export fails with `source_not_portal_extract`. Both forms refuse
   `--portal` without `--project`, and `--source` or `--solution-root` beside `--project`.
+- `mirage inspect --source` no longer reads the catalogue in the working directory (its Solutions, preset, personal file
+  or `.env`) unless `--site`, `--config`, `--env`, `--source-profile`, `PAQVILO_SITE` or `PAQVILO_ENV` selects a site.
+  Add `--site` to a script that relies on the catalogue's settings.
+- `mirage inspect` now fails with `configuration_error` when a startup profile names a `defaultPersona` that no pack,
+  saved state, preset or dataset declares: correct that key. It warns `STARTUP_PERSONA_UNCHECKED` when that cannot be
+  told offline. In a project it fails only when no selected portal declares the persona, and warns
+  `STARTUP_PERSONA_UNKNOWN_IN_PORTAL` for a portal that lacks it.
+- `--json` without `--help` on `acceptance`, `parity-suite`, `baseline-suite`, `enrich-reference`, `reference-parity`,
+  `verify`, `functions-host` and `demo` answers
+  `--json applies only with --help, where mirage <name> prints its help as JSON.` on stderr. A script that parsed the
+  JSON error of `functions-host --json` reads stderr.
+- Update scripts that match old error texts. Unknown-site errors of `analyze`, `mirage capture-shell` and project files
+  now name the value and the configured sites; a broken personal project file is named once, not twice; errors about a
+  `--session` discovery file of `lense agent` name the option, the path and `lense agent sessions`; and a missing or
+  wrong `--project`, `--resource-map` or `--pack-module` file is reported with the option and path instead of a raw file
+  system error.
 - `mirage demo` refuses a repeated option, and the `mirage capture-*` commands refuse `--preset` also with `--help`. Give
   each option once and pass `--preset` to `mirage serve`.
 - `analyze` has new Azure checks: `PP-AI-001` to `PP-AI-003`, `PP-SEC-005`, more headers in `FLOW-SEC-002` and Logic Apps
   in ARM templates. Finding counts can change, and a CI run with `--fail-on warning` can start to fail.
+- `analyze` now reports `content.fetchxml-unbounded` for a portal query whose only bound is `top`, also in portal
+  scripts, so a gate that runs `analyze --fail-on hint` can newly fail. Use `count` in such a query.
 - `bootstrap-report` lists each finding once. Update a script that counts findings.
 - `mirage bootstrap-report` does not report an unknown startup preset. Check it with `mirage inspect` or
   `mirage preflight`.
@@ -144,6 +167,12 @@ Then check the lists below for what your project uses.
   or less for records and audit.
 - Every `/_sim/api` route refuses a query parameter it does not declare with 400 `InvalidQueryParameter`. Remove
   parameters that the route table does not list.
+- An administration write that takes no body (such as `/reset`, `/shutdown` or a `DELETE`) now refuses a body that is
+  not a JSON object with 400 `InvalidRequest`, or 413 over 8 MiB, before it acts. Send no body or a JSON object to these
+  routes.
+- `store.create`, `store.upsert` and `POST /_sim/api/records/<table>` refuse a value that is not a GUID for a
+  `uniqueidentifier` primary key (400), and store a braced GUID without braces. Code that names its own ID for such a
+  table must pass a GUID, or no ID.
 - In a record list, use `$orderby`, `$top` and `$skip` with OData options or FetchXML; `sort`, `order`, `page`, `pageSize`
   and `search` are refused beside them, even when empty. Send `order` only with `sort`, and `focus` and `partitionid` only
   with `search`.
@@ -223,35 +252,69 @@ Then check the lists below for what your project uses.
   drop-down value that was not offered, answers the 500 error page. Correct tests that expect another result.
 - A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
   client check. Check both on the server, for example in a plug-in.
-- Update tests that compare the old date format message.
+- Basic and multistep forms accept a posted date only as a time with seven decimals, such as
+  `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset, in every kind of date column, and save the date or time
+  that a hosted form saves. Change tests that post another form, and update tests that compare the old date format
+  message.
+- A test that posts user-local times without `Z` for a visitor in another zone must send `timeZoneCode`:
+  `settings.timeZoneOffsetMinutes` and `observed.portalQueryTimeZone` do not apply to posted dates.
 
 #### Queries and Web API
 
 Test portal and Dataverse clients separately. For a write, check the stored row as well as the response.
 
+- A page's `{% fetchxml %}` and the portal `/_api?fetchXml=` now ignore `top` and return every matching row, as a hosted
+  site does. Replace `top` with `count` in portal FetchXML that must limit its rows, or use OData `$top` on `/_api`, and
+  correct tests that expect fewer rows. `observed.liquidFetchTop` is still accepted and changes nothing, so it can be
+  removed.
 - Literal FetchXML `ne` and `neq` match stored nulls in numeric, money, Boolean and choice columns. `not-like`,
   `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where a
   page or plug-in must not get them.
 - A condition on a column that column security hides matches no row, also with `null` and `not-null`. This applies to
-  `fetchXml` and `$filter` in the Dataverse Web API, plug-in queries and portal reads under enhanced authorization.
-- `$orderby` in the Dataverse Web API ignores a column that column security hides, and `DoesNotContain` in a
+  `fetchXml` and `$filter` in the Dataverse Web API, plug-in queries and portal reads under enhanced authorization. One
+  exception is a negative `$filter` condition through a lookup on such a column in the Dataverse Web API
+  (`parent/column ne 'x'`, `not contains(...)`): it returns every row, as Dataverse does, instead of none.
+- A top-level `$orderby` in the Dataverse Web API ignores a column that column security hides, and `DoesNotContain` in a
   `QueryExpression` answers `0x80041120`.
+- In a Dataverse Web API collection read, `$expand=children($orderby=column)`, one-to-many or many-to-many, returns the
+  related rows in the true order of a hidden column, as Dataverse does; the values stay null. Do not rely on column
+  security to keep the order of values secret.
+- The base amount (`<column>_base`) of a hidden money column is hidden with it, in every read that applies column
+  security. Grant Read on the money column where a caller needs its base amount.
+- A one-row Dataverse Web API read with a one-to-many `$expand` inside another one-to-many `$expand` returns the inner
+  collections empty, as Dataverse does, and accepts `$orderby` there. Read the inner rows with a second request or a
+  collection read.
 - FetchXML that is not well-formed is refused, such as a `<` in an attribute value. Write `&lt;`.
 - A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count them.
   The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.
 - A Liquid `fetchxml` query with a join under a Global permission can return a row once per joined row. Add
   `distinct="true"` where needed. In tests that compare `q.xml`, expect `count="5000"` and `page="1"` for a query that a
   permission grants without them, `neq` written as `ne`, and Contact permissions, also through a Parent permission, as a
-  filter in their `link-entity`. Such a join returns only the visitor's rows of that table.
+  filter in their `link-entity`. Such a join returns only the visitor's rows of that table. The Account, Self, Custom
+  Access and combined permissions of a joined table show as a filter in the join too, before nested joins.
+- With `tablePermissionQueryPipeline: native-classic`, a Liquid `fetchxml` join now returns only the joined rows that
+  Account, Self, Parent or several combined permissions allow; before, a join could return rows of other accounts. Check
+  pages that relied on the extra rows, and add the table permission they need.
+- An aggregate Liquid `fetchxml` query that orders by `attribute` now fails, as on a hosted site. Order aggregate
+  queries by `alias`.
+- When the table permissions of the visitor need more than 15 joins, the reads below now fail as on the hosted site. A
+  portal Web API read by ID answers 500 `9004010A` for every row of the table, where Mirage returned the row. A Liquid
+  `fetchxml` query keeps its `q.xml`, each use of `q.results` prints "Liquid error: Exception has been thrown by the
+  target of an invocation.", and `entities['<table>'][id]` gives nothing. The data request of an entity list answers 500
+  with Dataverse's text. If a read now fails, the finding `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions:
+  replace Parent permissions through the same lookup by one permission, or read the row with an OData list and
+  `$filter`.
 - A Parent permission shows its child rows although its parent permission grants no Read. Check each such permission: to
   hide the rows, turn off Read on the child permission.
 - When a query has its own join to the parent table, the join that a permission adds is named
   `generated_alias_<table>_1`. Update tests that compare `q.xml`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.
 - A plug-in step on the read of a one-to-many subgrid receives the parent row as a `link-entity`, not as a condition on
-  the lookup. The link counts as one join; raise `QueryLinkEntityLimit` if the view and permissions already use all 15.
+  the lookup. The link counts as one join. If the view and permissions already use all 15, raise the join limit: an
+  organization with a raised join limit sets both `QueryLinkEntityLimit` and `FetchLinkAndFilterLimit` under `platform`.
 - A portal FetchXML query that uses a column of a table without the Web API enabled answers 403 `90040101`, not 404.
-- A portal FetchXML answer also contains a column that the query uses only for ordering. Correct tests that compare whole
+- A portal FetchXML answer also contains a column that the query uses only for ordering, now in Liquid `fetchxml` as in
+  the portal Web API; a `distinct` query and an order inside a `link-entity` add none. Correct tests that compare whole
   rows.
 - `startswith`, `endswith` and `contains` in a portal Web API `$filter` ignore `eq false` and `ne true`. Write
   `not startswith(...)`, and add `<column> ne null` where empty rows must stay out. Check `$filter` in cloud flows,
@@ -268,8 +331,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   column that the list does not enable. Correct tests that expect `90040101`.
 - A read without `$select` answers 403 `90040101` when `Webapi/<table>/fields` names no column of the table. Correct
   misspelled names in the list.
-- A FetchXML `<attribute>` for a lookup needs the lookup's own name in `Webapi/<table>/fields`. `_x_board_value` alone
-  enables it for `$select` only; add `x_board` for FetchXML.
+- A lookup has two names in `Webapi/<table>/fields`. FetchXML needs the lookup's own name (`x_board`), and `$select`,
+  `$filter` and `$orderby` need `_x_board_value`: list both when FetchXML and OData requests both read it. The portal
+  Web API now answers 403 `90040101` to a FetchXML condition, order, aggregate or `valueof` on a lookup when only the
+  `_x_board_value` name is listed; before, only a returned attribute was checked this way.
+- A portal Web API request that names the primary key now answers 403 `90040101` when `Webapi/<table>/fields` does not
+  list it. Add the key to the list for pages that name it in `$select`, `$filter`, `$orderby`, a lambda, a lookup path,
+  an `$expand` option, FetchXML, `/$value` or the body of a POST. `from` and `to` of a `link-entity` need no listing,
+  and rows still carry the key when the request does not name it.
+- Replace reads of `/_api/<set>(<id>)/<column>` and `/_api/<set>(<id>)/<children>` with `$select` or `$expand`. They
+  answer 403 `90040101` "All Columns", also when the column is listed.
+- The portal Web API no longer returns a lookup that an OData request names only in `$orderby`. Add `_x_parent_value` to
+  `$select` where a page reads it.
 - To set `ownerid@odata.bind` on the portal, give the web role a table permission with Append on the user or team table,
   and Append To on the written table.
 - The portal Web API accepts a lookup bind or a lookup's `$ref` that names another existing entity set. Correct tests
@@ -281,8 +354,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Read `seriesid` and `stageid` instead of `_seriesid_value` and `_stageid_value`, also in `$select` and
   `Webapi/<table>/fields`.
 - Code that reads the formatted value of a date grouped by fiscal year as a number reads the value itself.
-- A test that expects 400 for `$orderby`, `groupby`, `sum` or `max` over a masked column gets 200 with masked values, in
-  the order of the stored values.
+- A test that expects 400 for `$orderby` or `groupby` over a masked column, or for `sum` or `max` of a masked whole
+  number, gets 200 with masked values, in the order of the stored values.
 - Set `canread` to 4 in the update that sets `canreadunmasked` on a field permission, after the column has its masking
   rule. Otherwise the update answers 400, or 404 `0x80040217` without a rule.
 - Remove masking links to money, decimal and float columns from your data. Dataverse refuses them.
@@ -317,6 +390,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   column, an alternate key or `@odata.id`.
 - A custom API step or handler that tests whether an optional parameter was sent compares its value with the default or
   `null`. A check for a missing parameter does not tell.
+- A custom API whose plug-in type has nothing local to run now answers 501 instead of 200 with empty outputs. Add the
+  assembly's `.dll` (or `pluginAssemblyBuilds`), or a `customApis` or `pluginTypes` handler.
+- `ImportSolution` and `ImportSolutionAsync` now refuse a custom API whose plug-in type is neither in the organization
+  nor in an imported zip, with the status, code and text of Dataverse (400, 404 or 500). Add the assembly to the zip or
+  register it first.
 - The designer steps of a [custom process action](../mirage/docs/dataverse-plugins.md#custom-apis-and-dataverse-functions)
   run, writes included, also Assign Value steps. Remove a pack rule that models the same steps, or its changes are made
   twice. A `customApis` handler for the action replaces the steps.
@@ -338,6 +416,20 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Security, team, role, queue, work queue and scheduling messages check the caller's own rights, and a caller below an
   administrator gives only privileges it holds. An impersonated request reaches a shared row only when both users reach
   it. Grant the missing rights or shares.
+- Manager hierarchy now needs the privilege of the operation on the manager's own roles. Give the role Write where a
+  role test relied on a manager updating a report's row with Read alone.
+- `RetrievePrincipalAccess` for a disabled user and the first request of a plug-in service for one are refused with 400
+  `0x80040225`. Enable the user that such a plug-in names, or name another one.
+- A create is tested against the owner of the new row: a member whose Create comes only from a Basic team role with team
+  privileges only is refused (403 `0x80048306`) without an owner or as its own owner, on every write path, and nothing
+  is stored. Name the team in `ownerid`, give the role member inheritance (`isinherited` 1) or assign it to the user.
+- A user or team that cannot read a table is refused as the owner of its rows (403 `0x80040299`, 400 `0x80042f0a` for a
+  team without a role), also when a plug-in names it. Give the owners in your data a role with Read on the table.
+- A refused row answers with the platform's text: "user with id ... does not have ...Access right(s) for record with id
+  ...", the Access Checker link and the details. Change tests that match the earlier "Principal with ID" text.
+- A move to another business unit removes the user's direct roles and replaces its default team; a system job (operation
+  type 95) then moves the rows to the new unit without changing `modifiedon`. After a move, assign a role that was
+  created in the new unit; a role of another unit is refused with `0x80041409`.
 - Run `GenerateSharedLink` again for links made before the upgrade or taken from a state export.
 - Business units, accounts, contacts and users refuse a parent that makes a loop. Correct such data.
 - `SendEmailFromTemplate` refuses an email that is completed, canceled or sent (405 `0x8004023b`), and the subject and
@@ -370,13 +462,32 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   their own proxy setting; remove it from a mapped request.
 - When a service called by a synchronous step changes the row that step is writing, also through a `$batch`, the write
   fails with HTTP 409.
-- Flow actions for Azure Queues, Azure Tables and Service Bus no longer roll back with the flow's transaction, as in
-  Azure. Correct tests that expect no message or row after a failed write.
+- Each Dataverse action of a cloud flow is now committed when it answers, as recorded online, and the actions of Azure
+  Queues, Azure Tables and Service Bus no longer roll back with the flow's transaction, as in Azure. Do not rely on a
+  flow run hiding its rows until it ends, or on a change made meanwhile waiting for it. Use a `ChangeSet` for rows that
+  belong together, and correct tests that expect no message or row after a failed write.
 - A companion with `managedIdentity` cannot also set `IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, `IMDS_ENDPOINT`,
   `AZURE_POD_IDENTITY_AUTHORITY_HOST` or `AZURE_CLIENT_ID` in `env` or `passEnv`. Remove your own token setup.
 - A companion that refuses calls to other hosts gets no proxy settings, not even for a proxy on loopback.
   `COMPANION_PROXY_IGNORED` names the variables. Let such a service connect to its local endpoints directly. The guard
   also refuses .NET sockets, name lookups and Node.js datagrams.
+- An unknown placeholder of a companion service, such as `${dataverseorigin}`, now fails the start and names the
+  service, the setting and the known placeholders. Write `$${name}` where the text `${name}` itself is meant, for
+  example `$${longdate}`; a `$${...}` that you already use now loses its first `$`. A name in capitals, such as
+  `${HOME}`, still reaches the service unchanged and is reported as `COMPANION_VARIABLE_NOT_REPLACED`.
+- Plug-in steps and custom activities below a classic workflow now report the workflow's `Depth`: a step below a
+  workflow that a request started sees Depth 2 instead of 1, and 3 below a child workflow. A step that ends with
+  `if (context.Depth > 1) return` no longer runs below a workflow; check local data and tests that relied on it.
+- A loop of classic workflows and plug-ins now ends as on the platform: a real-time loop is refused after Depth 12 with
+  400 `0x80040265`, and a background loop runs to Depth 16, where its last job ends Failed (3/31, -2147204734). Tests
+  that expected `0x80044182` for the request, or a canceled job, need the new values.
+- The exception of a plug-in in a background workflow step now ends the job Failed (3/31, -2147220891) instead of
+  leaving it Waiting (1/10). Only a step that the platform itself refuses, such as a text longer than its column, leaves
+  the job Waiting with the error on it. A test that waits for a failed job must look for 3/31 after a plug-in exception,
+  and for 1/10 with an `errorcode` after a refused step.
+- An active classic workflow definition can no longer be deleted (400 `0x8004500f`). Deactivate it first.
+- Each activation of a workflow now creates an activation record of its own, and a deactivated one stays as Draft (0/1).
+  Code that reads the rows of type 2 must filter for `statecode` 1.
 - `POST /_sim/api/flow-runs` answers 403 `LocalBackendPermissionDenied` with the run ID when the grants of a flow refuse
   an action. Update a script that checks for 400 `LocalFlowFailed`.
 - A flow with an invalid `If` or `Until` condition, also on a branch that never ran, is unsupported before it runs. Fix
@@ -439,6 +550,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   over it. New projects ignore it in Git.
 - The package contains JSON Schemas for catalogues and project files in `schemas/`, so editors complete settings and mark
   unknown keys.
+- The configuration schemas mark more values that the reader refuses: `logFile` paths, `operations` keys and modes, and
+  the names, IDs and environment references in companion services, startup profiles and `providers`. A value that an
+  editor now marks failed to load before too.
 - `mirage.startupTimeout`, `mirage.preStart` and `mirage.nodeHeapMb` set the
   [start-up limit, commands before a start and the heap](configuration.md#start-commands-and-limits); `--startup-timeout`,
   `--no-pre-start` and `--node-heap <MB>` override them.
@@ -459,6 +573,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   and say when a restart is needed. `status` lists a runtime that is shutting down as `stopping`.
 - The printed stop command keeps working after you edit or rename the site. `mirage status` and `stop` also find the
   runtime of a project file with a mistake, and `stop` ends several runtimes at once.
+- `mirage stop --timeout <seconds>` limits how long stop waits; a runtime that still runs then is not ended, and stop
+  names it and exits 2.
+- `mirage status` and `mirage stop` with `--site` now find a runtime started with `--project` and no `--site` when that
+  site alone maps the project with `mirage.project`, and name it by that site (or by the project file when several sites
+  map it) instead of the default site.
+- `mirage demo` answers an argument error beside `--help --json` with the JSON failure document on stdout.
 - `--browser-profile` selects the browser profile in every command. `lense list` prints the ports of Mirage-only sites and
   linked project files, and `mirage whoami` asks port 8787 for a site without a `port`.
 - `paqvilo mirage` passes Node options such as `--import` to the program it starts. JSON files and `.env` may start with a
@@ -466,7 +586,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Ctrl+C, a closed terminal or a killed command ends the runtime cleanly with its companion services and dev servers. A
   slow stop says what it waits for, and the next start cleans up after a killed runtime.
 - On macOS and Linux, companion services, `preStart` commands and Code App dev servers end within a few seconds when the
-  runtime itself is killed.
+  runtime itself is killed. A `preStart` command, companion service, Code App dev server or bounded stage also ends when
+  its owner is killed at the moment it starts it; before, it could keep running unnoticed.
 - A runtime that runs out of heap memory at start reports advice and its log file.
 - Printed commands can be pasted into Command Prompt, PowerShell, Git Bash and POSIX shells, whatever characters a folder
   or file name has.
@@ -497,7 +618,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A template that includes itself reports `Nesting too deep` instead of ending the runtime, and scripts after large tables
   keep their nonce or hash.
 - Repeated or simultaneous sign-ins create one contact. Sign-in pages, search filters, shortcuts, snippets and access
-  messages use the page's language, and dates without a time zone are read as UTC.
+  messages use the page's language, and dates without a time zone are read as UTC (for times that a form posts, see
+  Forms below).
 - Sign-in under a nonce Content-Security-Policy works for more page copies, and a private site without Microsoft Entra
   sign-in reports `PRIVATE_SITE_ADMISSION_NO_PROVIDER`.
 - Grids, charts, header notifications, site search and portal chart views handle more real data without failing.
@@ -517,6 +639,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Refused values show the form again with the message and the entered values. Associations of several rows are all or
   nothing, and subgrid records keep their parent.
 - A lookup value that a form cannot bind names the column, the table and the candidate relationships.
+- A user-local column reads a posted time without `Z` in the visitor's time zone: pages write the cookies
+  `timezoneoffset`, `isDSTSupport` and `isDSTObserved`, and the server answers them with `timeZoneCode`, as a hosted
+  site does. A client without these cookies gets UTC. With a `timeZoneCode` that names no zone, the form refuses the
+  dates and saves nothing.
+- After a post a form keeps the date text that was posted, also a refused one; a new page shows the saved date.
 
 #### Portal Web API and queries
 
@@ -533,6 +660,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   with `$select` answers `null` there for a row without a file.
 - A Liquid query can join a child table to the parent that grants it no Read, `comparePermissionModels` follows this, and
   the guide states how aggregates count under permissions.
+- The portal Web API answers 500 `9004010A` to `top` beside `count`, `page` or `returntotalrecordcount`, and now accepts
+  `count="0"`. Liquid ignores any whole number in `top`, and prints "Input string was not in a correct format." for
+  another text in `top` or `count`.
+- A grouped Liquid `fetchxml` query without an order now returns its groups sorted by their value, as the portal Web API
+  does.
+- The portal Web API answer to a `fetchXml` read names the joins that table permissions add
+  (`@generated_alias_<table>_<n>.OData.Community.Display.V1.CurrentEntityField`), as the hosted site does.
+- Plug-in steps see the query of a portal OData list under several table permissions without `$filter` in the hosted
+  form, without an extra outer filter.
+- `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
+  that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
+  stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.
 
 #### Dataverse Web API, SDK and SOAP
 
@@ -560,11 +699,38 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Desktop flow outputs, retained data exports, tracking tokens, email safe descriptions, elastic reads and upserts,
   reference outputs and SOAP transaction faults answer as Dataverse does.
 - A `PreOperation` step cannot give a row the file of another row.
+- In the Dataverse Web API, `not children/any(...)` and `children/all(...)` on a column that column security hides from
+  the caller answer the rows Dataverse answers. `not children/all(...)` leaves out rows without related rows, for every
+  caller.
+- In the Dataverse Web API, groups and aggregates over a hidden column, in `$apply` and FetchXML, answer 200 with the
+  column read as null instead of 403 `0x8004f508`: 0 for a whole number, no property for a decimal or money column.
+  Groups and counts of a hidden column in a `link-entity` do too. A field share counts in its row in groups and
+  aggregates, and every other row counts as null, instead of 403.
+- In a Dataverse Web API collection read with `$expand=children($orderby=column)`, the related rows also carry a secured
+  `$orderby` column that `$select` leaves out, for a caller who can read it.
+- In the Dataverse Web API, aggregates that Dataverse refuses for every caller answer its errors: `min` and `max` of
+  text 400 `0x8004112f`, counts of a money column 400 `0x80060888`.
+- A user reaches rows that it or one of its teams owns with a role of any depth, and with a Basic role held through a
+  team with member inheritance. A role with team privileges only (`isinherited` 0) at Global depth covers every row;
+  only its Basic privileges keep to the team's rows.
+- Manager hierarchy reads the platform's organization columns (`ishierarchicalsecuritymodelenabled`,
+  `maxdepthforhierarchicalsecuritymodel`, `usepositionhierarchy`), and covers rows of the reports' teams and rows shared
+  with them.
+- An assignment is checked for the Assign privilege, for access to the row before the change and for Read on the table
+  of the new owner; the caller may lose the row by it. SOAP Assign now needs the Assign privilege and Read on the row
+  too.
+- `RetrievePrincipalAccess` lists CreateAccess only for a row the user reaches, and the caller needs Read on the row.
+  `RetrieveUserPrivileges` leaves out team roles with team privileges only, and the four functions for named privileges
+  honour `ExcludeTeamBasic`.
+- Data imports, notes uploaded in blocks, `Book`, series, emails from a template and the Power Fx create permission work
+  for a member who may create rows only for its team.
 
 #### SQL endpoint
 
 - `UNION`, `CASE`, `COALESCE`, `ISNULL`, `DATEADD`-style functions, typed parameters, `SELECT @v = ...`, `GROUP BY` and
   large joins behave as expected.
+- An open SQL connection follows a user's move to another business unit and is refused (18456) once the user is
+  disabled.
 
 #### Plug-ins
 
@@ -589,6 +755,30 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - When the plug-in host or its compiler does not start, for example because a policy blocks it, the error says so, and
   `PLUGIN_CLR_HOST_REFUSED` or `PLUGIN_CLR_LOAD_FAILED` records the path.
 - While one plug-in step is debugged, other steps of the same assembly no longer end its host after two minutes.
+- A custom API from Solution files now runs the plug-in type that `<plugintypeid>` names as its main operation, by
+  `plugintypeexportkey` (the id of the type) or by id; an id wins over a key. A custom API that names a plug-in type no
+  selected Solution holds is reported as `CUSTOM_API_PLUGIN_TYPE_UNKNOWN` in `inspect`, the bootstrap report and the
+  runtime's diagnostics.
+- `plugintypes.plugintypeexportkey` now equals the id of the type, except for a type in a plug-in package, and ignores a
+  value sent on create or update.
+- A synchronous step on Create may set `ownerid`: the owner is checked after PreValidation and after PreOperation, and
+  the owning user, team and business unit follow it.
+- In `dry-run` and `simulation`, a write whose synchronous plug-in step calls a service that writes meanwhile (Web API,
+  local Blob, Queue, Table or Service Bus) is saved again instead of failing with 403 "Schema changes require deep
+  simulation"; in `deep` it no longer fails with 409 without a `schemaPath`, and no longer writes an unchanged schema to
+  the pack DATA file with one. Such a write no longer changes the global metadata version that the Web API reports.
+- A failing step of a background workflow now undoes what it wrote itself; what the steps before it wrote stays. Traces
+  and the console show the run of a failed, refused or canceled background workflow job as an error or as canceled.
+- The job of a succeeded background workflow with "Automatically delete completed workflow jobs" is removed with its
+  logs; failed, canceled and waiting jobs stay.
+- A waiting background workflow job continues with the steps its run started with when the workflow is edited,
+  deactivated, deleted or made real-time meanwhile; new runs use the edited steps. Jobs that an earlier version left
+  waiting continue in the current definition and are canceled when it was deleted.
+- Background workflow jobs now have `depth`, `correlationid` and `retrycount`; one CorrelationId goes through jobs,
+  child workflows and nested steps, and `MessageName` in custom activities is the message that started the run.
+- `ExecuteWorkflow` of a real-time workflow now answers 204 without a body instead of 200 with an empty id.
+- Canceling a waiting workflow job by hand sets its `friendlymessage`, and the `workflowlog` rows of a wait now show
+  running (1), waiting (5) and canceled (4).
 
 #### Flows and connectors
 
@@ -599,7 +789,20 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   answers and pass files. A Response keeps text, files and its content type.
 - HTTP triggers keep the caller waiting for a Response after a wait, read their authentication settings, and the local
   authority issues tokens for the flow service.
-- Waits, loops, approvals, child flows and restarts behave correctly; an interrupted run ends `FlowRunInterrupted`.
+- Waits, loops, approvals, child flows and restarts behave correctly; an interrupted run ends `FlowRunInterrupted`. A
+  run that a row or a performed action starts is listed as `Running` while it runs and can be cancelled; if the runtime
+  stops meanwhile, it ends `Failed` (`FlowRunInterrupted`) and is not run again.
+- Others see the row of a Dataverse action at once, the run sees what others change meanwhile, and the last write to a
+  column stays. A service that a cloud flow calls can read and change the organization's rows before it answers, also
+  the row that the run just created; until now its write waited until the flow run ended.
+- Other requests no longer wait while a flow run waits for a service, a pack handler, a script or a retry; a reset or a
+  preset does not wait either, and ends the run.
+- A run that a failed action failed has `ActionFailed` "An action failed. No dependent actions succeeded." in its run
+  record, as online; the answer and the diagnostics still name the action with `LocalFlowFailed`. A Dataverse action on
+  a missing row now also answers status 404 and the error code `0x80040217` in its outputs.
+- A child run no longer stays `Running` when its parent fails, and `CancelAllCloudFlowRuns` also ends a child run that
+  waits for a service. A file action or a Dataverse action in a flow no longer stops the run for good, and an OAuth
+  token that a flow run refreshed stays when the run fails.
 - Child flows with an HTTP Request trigger run, and a child's answer names its content type. That trigger accepts secured
   outputs, `result()` reads an Apply to each, and an `Http` action keeps the header spelling of the server.
 - An unknown function fails only the action that calls it, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
@@ -618,8 +821,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   dead-lettering, duplicate detection, lock renewal, scheduling and time to live.
 - The `@azure/service-bus` and `@azure/data-tables` clients for Node.js work against the local endpoints, and an oversized
   message is refused at once.
+- Listing subscription rules now works with the official Service Bus clients for .NET and Node.js: a correlation filter
+  without custom properties is sent with an empty map of them.
+- **Reset** removes blobs of the local Blob endpoint also while the endpoints are off, for example after a start with
+  another startup profile.
 - `paqvilo mirage functions-host` runs a built [Azure Functions](../mirage/docs/azure-functions.md) .NET isolated-worker
   project with HTTP, timer and Service Bus triggers and bindings.
+- `mirage functions-host` now shows what `Program.cs` writes to the console while it starts, once the start of the
+  worker succeeds. It now stops on `SIGTERM` or Ctrl+C, and reports a failed start or an ended worker, while a process
+  started by a function still runs.
 - The flow Service Bus connector reads exported `message/...` parameters and session IDs, and sends files as bytes.
 - A service that a synchronous plug-in step waits for can write to the Blob, Queue and Table endpoints and send to the
   Service Bus. These writes commit at once and stay when the step fails.
@@ -647,6 +857,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   large bodies 413. Every diagnostic has a severity.
 - Record lists sort the complete list too, and a state import without a `dataverse` or other section keeps the
   administration working.
+- `POST /_sim/api/state/import` now also refuses `datasetPermissions` or `provenance` that is not an object with 400
+  `InvalidRequest` (before: 500 or accepted).
+- `PUT /_sim/api/environment/profiles` now answers 400 `InvalidRequest` for a body that is neither a JSON object nor
+  `null`, also on a host that cannot switch profiles.
 - The administration keeps large numbers exact, edits and deletes entries reliably, searches text with quotes and
   backslashes, and no longer fails or loses changes under concurrent jobs or slow requests.
 - Traces, exports, the audit and logs mask more credentials, and a malformed local sign-in request or token answer no
@@ -663,6 +877,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the types of `vite` and `@microsoft/power-apps`. The [guide](public-api.md#the-simulator-object) lists every member of the
   simulator object.
 - `connectRuntime` reads and changes operations and plug-in rules, and `runtime.logs({ before })` reads earlier lines.
+- `store.upsert` accepts a key text such as `x_code='K1'`: it updates the row that holds the alternate key, or creates
+  one with the key columns and a new primary key, instead of a row whose ID is the key text. With `ifMatch` it no longer
+  creates a missing row of an elastic table; it answers 404.
+- Importing a state whose tables or columns are only listed in another order is no longer refused as a schema change in
+  `dry-run` and `simulation`.
 - `observeContext`, `assertLocalRuntime`, `assertReportOutput` and `runBoundedStage` help your own acceptance runners.
   `allowQuickViewReloads` accepts quick views that reload, and a crashed page ends the run.
 - Test sessions handle large cookies, downloads and non-JSON answers, and overrides of settings and snippets work in any
@@ -672,6 +891,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) apply each dataset once across portals, can build on
   another with `extends`, and accept plug-in rules. Catalogue files accept YAML merge keys.
+- A startup profile accepts `providers`. It merges over the site's `providers`, so one team can open the Azure SDK
+  endpoints or declare queues. `azureEndpoints: true` opens the endpoints with the settings of the site, and `false`
+  closes them for one profile.
 - The `operations` setting and packs give flows, plug-in steps and server logic
   [default modes](../mirage/docs/operations.md#default-modes); `operationGroups` names sets of them. Wrong keys, modes and
   personas are refused with close matches.
@@ -688,6 +910,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   a standard input that closes with the runtime and an [outbound guard](../mirage/docs/data-packs.md#outbound-guard).
   Their settings accept `${dataverseOrigin}`, the address of the running Dataverse API. Logs keep numbers and plain words
   readable; name a secret so that its name says so.
+- Companion logs, captured error output, Code App dev server output and the Functions host mask values under password
+  names with `pw`, `psw`, `pswd` or `passwd` in any case and joined form, such as `SMTP_PW`, `smtpPw` and `DBPSW`. `0`,
+  `yes` and `no` are no longer masked in process output, like `true` and `false` before.
+- `plainEnv` of a companion service lists names of `env` and `passEnv` whose values stay readable in its log and error
+  output; a listed name that looks like a secret is reported as `COMPANION_PLAIN_SECRET`.
+- Start errors of a companion service call it a companion service, name `companionServices[].timeoutMs` and say where
+  its output is. `COMPANION_SERVICE_EXITED` names the service, its exit code or signal and its log file.
 - Background jobs, restarts and uploads append to the
   [state journal](../mirage/docs/state-storage.md#how-the-journal-stays-small) instead of rewriting the state file.
   `persistence.compactionIdleMs` sets when it is compacted.
@@ -719,6 +948,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `mirage bootstrap-report` and `lense doctor` each print the same report on every run over the same sources.
 - `mirage bootstrap-report` accepts API and model-driven projects, lists plug-in assemblies and steps and sizes the local
   tables.
+- `mirage inspect` warns `PORTAL_FETCHXML_TOP_IGNORED`, with file and line, for FetchXML `top` in a portal's Liquid
+  sources and scripts: the portal never applies it, so use `count`, or OData `$top` on `/_api`. It warns
+  `PORTAL_FETCHXML_CHECK_INCOMPLETE` when the site's analysis budget left sources out of that check.
 - `mirage render-sweep` takes
   [expected cases and a baseline of known failures](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline), and
   `--published-only`. One baseline entry can cover several pages, and `renderSweep` from `paqvilo/mirage/acceptance` runs
