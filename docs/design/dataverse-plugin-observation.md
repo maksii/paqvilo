@@ -57,7 +57,8 @@ the code; _assumed_ means not qualified.
   and purged after about 24 hours
   ([tracing](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/logging-tracing)). Hence the durable
   collector design.
-- _Documented._ `RetrieveEnvironmentVariableSecretValue` runs only from flows; secure step configuration is not
+- _Observed._ `RetrieveEnvironmentVariableSecretValue` answers a plug-in with `Access Denied.`; only flows can call it.
+- _Documented._ Secure step configuration is not
   exported; filtering attributes mean "sent", not "changed"; plug-ins cannot call private Custom API messages, and a
   Custom API plug-in gets no step configuration
   ([registration](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-plug-in), [Custom

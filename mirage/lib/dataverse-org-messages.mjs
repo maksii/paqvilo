@@ -670,10 +670,13 @@ function operations(api) {
       name: 'RetrieveEnvironmentVariableSecretValue',
       kind: 'action',
       binding: 'unbound',
-      // Natively callable from a Power Automate flow only. Key Vault is never called: the value row holds the Key Vault reference
+      // Only the Dataverse connector of a flow gets a value. Every other call is refused, whoever calls and whatever the variable
+      // is, also from a plug-in (recorded 2026-12-23, two runs). Key Vault is never called: the value row holds the Key Vault reference
       // and api.secrets (secret-resolver.mjs, from the project `secrets` config) resolves it for the caller. Without a
       // `secrets` config the secret is refused with the not-simulated code the other messages use.
       handle: async (c) => {
+        if (!c.connectorCall)
+          throw new DataError('Access Denied.', 403, 'PrivilegeDenied', { innerCode: '0x80040256' });
         const name = requiredText(argsOf(c).EnvironmentVariableName, 'EnvironmentVariableName');
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, name);

@@ -656,6 +656,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   a valid token (401 or 403). Its callback URL has no `sp`, `sv` and `sig` any more. Send a token, or call `POST /_sim/api/flow-triggers/<flowId>` as administrator.
 - The callback URL of an HTTP trigger that anyone may call refuses a request that also has a bearer token (401). Send one of
   the two. Refused calls have the codes of Power Automate, and a malformed token gets a text instead of JSON.
+- `RetrieveEnvironmentVariableSecretValue` called directly, or from a plug-in, answers 403 `Access Denied.` as Dataverse does.
+  Only a flow gets the secret. Move the call to a flow, or give local code the secret from its own configuration.
 - A flow that reads Service Bus `ContentData` as plain text needs `base64ToString()`. Text that is itself valid base64
   needs `base64()` when it is sent.
 

@@ -2191,6 +2191,8 @@ function tracedMessage(api, spec, run) {
 
 async function executeMessageInternal(api, request) {
   const { op, context, span } = internalMessageContext(api, request);
+  // A message can take the call of a connector and refuse any other (RetrieveEnvironmentVariableSecretValue).
+  context.connectorCall = true;
   context.bypassStepIds = request.bypassStepIds;
   context.bypassCustomPlugins = request.bypassCustomPlugins === true;
   context.bypassCustomAsync = request.bypassCustomAsync === true;

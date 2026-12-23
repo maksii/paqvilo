@@ -274,9 +274,12 @@ secrets:
   values and defaults for Secret variables. The simulator administration table hides malformed imported references.
   Local version matching follows [Key Vault's case-insensitive identifiers](https://learn.microsoft.com/en-us/azure/key-vault/general/about-keys-secrets-certificates#object-identifiers).
   Mirage models one current version per entry and permits short fixture versions such as `v2`.
-- `RetrieveEnvironmentVariableSecretValue` resolves the reference for the caller when a `secrets` map exists: 200
-  resolved, 403 principal not in `allow`, 404 unbound or missing, 400 expired, disabled or not a Key Vault Secret; 501
-  without a `secrets` map. These refusal statuses are local choices, not captured native responses.
+- `RetrieveEnvironmentVariableSecretValue` works only in a flow, as an action of the Dataverse connector. A direct call to
+  the Web API or from a plug-in is refused for every caller and variable: 403 `0x80040256` `Access Denied.` (recorded
+  2026-12-23). Read the secret in a flow, or from the project's own configuration.
+- In a flow the action resolves the reference for the flow's user when a `secrets` map exists: 200 resolved, 403 principal
+  not in `allow`, 404 unbound or missing, 400 expired, disabled or not a Key Vault Secret; 501 without a `secrets` map. These
+  refusal statuses are local choices, not captured native responses.
   `NotifyEnvironmentVariableSecretChange` only validates its arguments.
 - `RetrieveEnvironmentVariables`, OData reads of `environmentvariablevalues` and `/_sim/api/environment` return the
   reference only. The environment table omits `value` and `effectiveValue` for secret definitions, reports `defaultValue` as

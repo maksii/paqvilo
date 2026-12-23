@@ -77,12 +77,17 @@ async function setup() {
 
 // Calls a registered operation the way the router does: parameters for functions, the body for actions, the target when bound.
 // Async, so a refusal the handler throws synchronously arrives as a rejection, as it does through the router.
-async function invoke(api, name, { kind = 'function', binding = 'unbound', entity, user, target, params, body } = {}) {
+async function invoke(
+  api,
+  name,
+  { kind = 'function', binding = 'unbound', entity, user, target, params, body, connectorCall } = {},
+) {
   const op = api.registry.find({ name, kind, binding, entity });
   assert.ok(op, `${name} is registered`);
   return op.handle({
     user,
     caller: null,
+    connectorCall,
     target,
     params,
     body,
@@ -295,6 +300,7 @@ test('RetrieveEnvironmentVariableSecretValue refuses an unknown name and answers
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.admin,
+      connectorCall: true,
       body: { EnvironmentVariableName: 'new_Vault' },
     }),
     (e) => e.status === 501 && e.details?.innerCode === '0x80040216',
@@ -302,6 +308,7 @@ test('RetrieveEnvironmentVariableSecretValue refuses an unknown name and answers
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.admin,
+      connectorCall: true,
       body: { EnvironmentVariableName: UNKNOWN },
     }),
     notFound,
@@ -320,9 +327,11 @@ test('RetrieveEnvironmentVariableSecretValue refuses a caller that reads the def
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.basic,
+      connectorCall: true,
       body: { EnvironmentVariableName: 'new_Kv' },
     }),
-    (e) => e.status === 403,
+    // Not the refusal that every direct call gets.
+    (e) => e.status === 403 && e.details?.innerCode !== '0x80040256',
   );
 });
 

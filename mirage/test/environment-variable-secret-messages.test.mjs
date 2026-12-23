@@ -62,12 +62,13 @@ async function setup() {
   api.runAtomic = (fn) => runAtomic(api, fn);
   install(api);
   const admin = principals.byObjectId(ADMIN_OID);
-  const call = (name, { kind = 'action', params, body } = {}) => {
+  const call = (name, { kind = 'action', params, body, connectorCall = false } = {}) => {
     const op = api.registry.find({ name, kind, binding: 'unbound' });
     return Promise.resolve().then(() =>
       op.handle({
         user: admin,
         caller: null,
+        connectorCall,
         params,
         body,
         identity: { admin: true },
@@ -90,8 +91,23 @@ async function setup() {
     });
   return { api, store, admin, call, secrets };
 }
-const secretValue = (t, name = 'fx_Key') =>
-  t.call('RetrieveEnvironmentVariableSecretValue', { body: { EnvironmentVariableName: name } });
+// The call of a flow's Dataverse connector, the only one that gets a value.
+const secretValue = (t, name = 'fx_Key', connectorCall = true) =>
+  t.call('RetrieveEnvironmentVariableSecretValue', { body: { EnvironmentVariableName: name }, connectorCall });
+
+// @test-kind observation: recorded on hosted Dataverse, 2026-12-23, two runs: a direct call is refused for every caller and variable, also one that a flow could read
+test('a direct call for a secret value is refused, whatever the variable is', async () => {
+  const t = await setup();
+  for (const secrets of [undefined, t.secrets({ allow: [t.admin.systemuserid] })]) {
+    t.api.secrets = secrets;
+    for (const name of ['fx_Key', 'fx_Plain', 'fx_Missing', ''])
+      await assert.rejects(
+        secretValue(t, name, false),
+        (e) => e.status === 403 && e.details?.innerCode === '0x80040256' && e.message === 'Access Denied.',
+        name,
+      );
+  }
+});
 
 test('without a secrets configuration the secret value stays not simulated (501)', async () => {
   const t = await setup();
