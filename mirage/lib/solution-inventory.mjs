@@ -219,18 +219,19 @@ export const INVENTORY_FOLDERS = Object.freeze(
       code: 'SOLUTION_COMPONENT_INVENTORY',
       reason: 'PLUGIN_PACKAGE_NOT_LOADED',
     },
-    // Masking rules and their links to columns. Assumed: they are exported as other solution-aware tables are, one folder per
-    // row under the table's collection name. Not imported: the diagnostic says that a column reads unmasked here.
+    // Masking rules and their links to columns, imported into the security tables (dataverse-security.mjs
+    // importSolutionSecurity). A link lies in the folder of its rule, the only place that names the rule (maskingRuleOf).
+    // A top-level attributemaskingrules folder, which no export has, is read too: its links have no rule.
     ...['maskingrule', 'attributemaskingrule'].map((component) => ({
       component,
       componentType: null,
       folders: [`${component}s`],
       files: DATA,
       name: 'folder',
-      level: 'inventory',
+      level: 'behaviour',
       code: 'SOLUTION_MASKING_RULE_INVENTORY',
-      reason: 'MASKING_RULE_NOT_IMPORTED',
-      note: 'A column with such a masking rule reads its stored value here until the rows are added as data',
+      reason: null,
+      note: 'A column linked to such a masking rule reads null here',
     })),
     // The SolutionPackager folder name of mobile offline profiles (component type 161) is a guess.
     // Mobile offline profiles drive the model-driven host's offline sessions (model-driven/offline.mjs).
@@ -281,10 +282,22 @@ const stem = (file) =>
     );
 
 /**
+ * The rule whose folder holds the file of a masking rule link, or null for any other file. Recorded in two exports, one
+ * unmanaged and one managed (2026-12-23): `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`,
+ * and the file does not name the rule.
+ */
+export const maskingRuleOf = (file) =>
+  /(?:^|\/)maskingrules\/([^/]+)\/attributemaskingrules\/[^/]+\/[^/]+$/i.exec(file)?.[1] ?? null;
+
+/**
  * `{ kind: 'inventory', component, componentName }` for a file inside an inventory folder, else null. `parts` are the
  * path segments; `lower` the same segments in lower case. Charts sit below `Entities/<table>/Visualizations/`.
  */
 export function classifyInventoryPath(parts, lower) {
+  if (maskingRuleOf(parts.join('/')) !== null)
+    return BY_COMPONENT.get('attributemaskingrule').files.test(parts.at(-1))
+      ? { kind: 'inventory', component: 'attributemaskingrule', componentName: parts.at(-2) }
+      : null;
   for (let index = 0; index < lower.length - 1; index++) {
     const row = BY_FOLDER.get(lower[index]);
     if (!row || (row.component === 'chart' && lower[index - 2] !== 'entities')) continue;
@@ -299,7 +312,13 @@ export function classifyInventoryPath(parts, lower) {
 
 // Learn solution-source-control-yaml-format: security roles and field security profiles are stored as XML internally and
 // converted to YAML, so a YAML role or profile file is read through yamlNode into the same element the XML parser reads.
-const SECURITY_YAML_ROOTS = { role: 'Role', fieldsecurityprofile: 'FieldSecurityProfile' };
+// No YAML repository with a masking rule was recorded; its file is read by the same rule.
+const SECURITY_YAML_ROOTS = {
+  role: 'Role',
+  fieldsecurityprofile: 'FieldSecurityProfile',
+  maskingrule: 'maskingrule',
+  attributemaskingrule: 'attributemaskingrule',
+};
 const UNREAD_SECURITY = {
   role: { field: 'privileges', reason: 'ROLE_NOT_IMPORTED' },
   fieldsecurityprofile: { field: 'permissions', reason: 'FIELD_SECURITY_NOT_IMPORTED' },
@@ -379,6 +398,9 @@ function chartDefinition(node) {
     },
   };
 }
+// The text of <displayname default="..."> and its like, or null.
+const defaultText = (node, name) =>
+  node.children?.find((item) => item.name.toLowerCase() === name)?.attrs.default || null;
 const labelOf = (node) => {
   const stack = [...(node.children ?? [])];
   while (stack.length) {
@@ -539,6 +561,28 @@ const ELEMENTS = {
         privileges: rolePrivilegesOf(node),
       }),
   },
+  maskingrule: {
+    containers: ['maskingrules'],
+    record: (node) =>
+      inventoryRecord({
+        component: 'maskingrule',
+        name: value(node, 'name'),
+        displayName: defaultText(node, 'displayname'),
+        description: defaultText(node, 'description'),
+        regularExpression: value(node, 'regularexpression') ?? null,
+        maskedCharacter: value(node, 'maskedcharacter') ?? null,
+      }),
+  },
+  attributemaskingrule: {
+    containers: ['attributemaskingrules'],
+    record: (node) =>
+      inventoryRecord({
+        component: 'attributemaskingrule',
+        name: value(node, 'uniquename'),
+        entity: value(node, 'entityname')?.toLowerCase() ?? null,
+        attribute: value(node, 'attributelogicalname')?.toLowerCase() ?? null,
+      }),
+  },
   report: {
     containers: ['reports'],
     record: (node) =>
@@ -620,16 +664,22 @@ function fieldPermissionsOf(node) {
     .filter((item) => item.entity && item.attribute);
 }
 
+const isLinkOfColumn = (record) => Boolean(record.entity && record.attribute);
+
 /**
  * The security definitions of a Solution source: `{ securityRoles: [{ id, name, solution, managed, privileges }],
- * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }] }` from inventory records (role and
- * fieldsecurityprofile). A later layer replaces a role's privilege set and a profile's permissions (Learn
- * how-managed-solutions-merged, "Replace behavior for custom security roles"), also under another name of the same id.
+ * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }], maskingRules, maskingRuleLinks }` from inventory
+ * records (role, fieldsecurityprofile, maskingrule and attributemaskingrule). A later layer replaces a role's privilege set
+ * and a profile's permissions (Learn how-managed-solutions-merged, "Replace behavior for custom security roles"), also under
+ * another name of the same id.
+ * A rule without its expression and a link without its rule replace no complete one of an earlier layer.
  * `managed` names the managed layers (a Set of solution unique names, lower case) when the caller knows them.
  */
 export function securityDefinitions(records = [], { managed = new Set() } = {}) {
   const roles = new Map(),
-    profiles = new Map();
+    profiles = new Map(),
+    maskingRules = new Map(),
+    maskingRuleLinks = new Map();
   const ordered = [...records].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
   const define = (definitions, definition) => {
     for (const [name, earlier] of definitions)
@@ -647,8 +697,21 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
       define(roles, { ...base, privileges: record.privileges });
     if (record.component === 'fieldsecurityprofile' && Array.isArray(record.permissions))
       define(profiles, { ...base, permissions: record.permissions });
+    const key = record.name.toLowerCase();
+    if (record.component === 'maskingrule' && (record.regularExpression || !maskingRules.has(key))) {
+      const { displayName, description, regularExpression, maskedCharacter } = record;
+      define(maskingRules, { ...base, displayName, description, regularExpression, maskedCharacter });
+    }
+    if (record.component === 'attributemaskingrule' && isLinkOfColumn(record))
+      if (record.rule || !maskingRuleLinks.has(key))
+        define(maskingRuleLinks, { ...base, entity: record.entity, attribute: record.attribute, rule: record.rule });
   }
-  return { securityRoles: [...roles.values()], fieldSecurityProfiles: [...profiles.values()] };
+  return {
+    securityRoles: [...roles.values()],
+    fieldSecurityProfiles: [...profiles.values()],
+    maskingRules: [...maskingRules.values()],
+    maskingRuleLinks: [...maskingRuleLinks.values()],
+  };
 }
 
 // View and chart ids a dashboard's FormXml references, once each.
@@ -871,7 +934,10 @@ function parsedInventoryEntry(file, text, component, name, size) {
   const records = inventoryFacts(root, { component, componentName: name }).filter(
     (record) => record.component === component,
   );
-  for (const record of records) record.name ||= name;
+  for (const record of records) {
+    record.name ||= name;
+    if (component === 'attributemaskingrule') record.rule = maskingRuleOf(file);
+  }
   if (component === 'customcontrol') return [customControlInventoryRecord(root, component, name)];
   return records.length ? records : [inventoryRecord({ component, name })];
 }
@@ -1022,7 +1088,31 @@ function upgradeConnectorRecords(merged) {
   for (const record of merged.values()) upgradeConnectorRecord(record);
 }
 
+// A link without its rule, or a rule without its expression, hides the column. A link that names no column masks nothing.
+function reportMaskingRecords(merged) {
+  for (const record of merged) {
+    if (record.component === 'maskingrule' && !record.regularExpression)
+      Object.assign(record, { level: 'inventory', reason: 'MASKING_RULE_NOT_IMPORTED' });
+    if (record.component !== 'attributemaskingrule' || (record.rule && isLinkOfColumn(record))) continue;
+    Object.assign(record, { level: 'inventory', reason: 'MASKING_RULE_NOT_IMPORTED' });
+    record.diagnostics = [
+      isLinkOfColumn(record)
+        ? {
+            code: 'SOLUTION_MASKING_RULE_FOLDER',
+            severity: 'warning',
+            message: `The masking rule link ${record.name} lies outside the folder of its rule, and its file does not name the rule. Move its folder to maskingrules/<name of the rule>/attributemaskingrules/${record.name}/. Until then ${record.entity}.${record.attribute} reads null.`,
+          }
+        : {
+            code: 'SOLUTION_MASKING_RULE_UNREADABLE',
+            severity: 'error',
+            message: `The masking rule link ${record.name} names no table and column, so no column is masked by it. Export the Solution again.`,
+          },
+    ];
+  }
+}
+
 function upgradeMergedInventory(merged) {
+  reportMaskingRecords(merged);
   upgradeModernFlowRecords(merged);
   upgradeConnectorRecords(merged);
 }

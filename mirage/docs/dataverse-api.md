@@ -254,7 +254,8 @@ roles and profiles the same way. Roles and profiles share one layer table: a man
 managed import replaces it unless the role or profile was changed after its last import (`AddPrivilegesRole`,
 `ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits), which stays on top. Uninstalling a managed solution
 restores the layer below; uninstalling the last solution that carries a role or profile removes it with its privileges
-or field permissions and its user and team associations.
+or field permissions and its user and team associations. Masking rules and their links share this layer table
+([masking rules of a Solution](#security-messages-and-field-security)).
 
 **Caller resolution.** A delegated token (`idtyp` `user` or an `scp` claim: authorization code, device code, password,
 on-behalf-of and refresh grants) resolves the user whose `azureactivedirectoryobjectid` is the token's `oid`, never the
@@ -1291,8 +1292,12 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     masked and is reported as `MASKING_RULE_COLUMN_TYPE`. In Dataverse, masking needs a
     [managed environment](https://learn.microsoft.com/power-platform/admin/managed-environment-overview); any other
     environment refuses every link with 400 `0x80048076`. Mirage does not simulate whether an environment is managed, so
-    check that before you deploy. Mirage does not import the masking rules of a Solution: it reports them as
-    `SOLUTION_MASKING_RULE_INVENTORY`. Add the `maskingrule` and `attributemaskingrule` rows as data.
+    check that before you deploy.
+  - **Masking rules of a Solution.** Mirage imports them from a folder, a ZIP and `ImportSolution`, in the layout two
+    exports had (2026-12-23, one unmanaged and one managed): `maskingrules/<rule>/maskingrule.xml` and, for each column
+    of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
+    rule a link belongs to. A rule changed after its import stays as it is, as a changed role does. An export writes the files in the same folders, with the text they were imported with and without the rules and links deleted since. The next start reads a deleted rule or link from the source again. It does not write a rule or a link that was
+    created through the Web API. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
     `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
   - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`

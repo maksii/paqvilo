@@ -430,6 +430,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Set `canread` to 4 in the update that sets `canreadunmasked` on a field permission, after the column has its masking
   rule. Otherwise the update answers 400, or 404 `0x80040217` without a rule.
 - Remove masking links to money, decimal and float columns from your data. Dataverse refuses them.
+- Expect masked values in the columns that a masking rule of your Solution covers. Rows you added as data for the same
+  rules can go. Move a link that `SOLUTION_MASKING_RULE_FOLDER` names to the folder of its rule: until then its column
+  reads null.
 - FetchXML, dataset and column checks on a Power Pages runtime find unknown columns of Solution tables whose portal Web
   API is off. Correct the names they report.
 
@@ -813,8 +816,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - Distinct queries can page by cookie when the row keys are unambiguous, and paging by an empty text no longer repeats
   rows.
-- Masked columns answer as Dataverse answers them, and the knowledge searches do not reveal their values. Masking rules in
-  a Solution are reported as `SOLUTION_MASKING_RULE_INVENTORY` and are not imported.
+- Masked columns answer as Dataverse answers them, and the knowledge searches do not reveal their values. The masking
+  rules of a Solution are [imported](../mirage/docs/dataverse-api.md#security-messages-and-field-security), with their
+  links read from the folder of their rule, as Dataverse exports them.
 - The error of a FetchXML join over the local row limit names the link and `FetchJoinRowLimit`, which a project can set.
   Other `platform` link and condition limits apply too.
 - `analyze` reports `PP-API-005` when a Web API field list names a navigation property only in another letter case.

@@ -882,16 +882,48 @@ function removeProfile(store, profileId) {
   removeWhere(rowsOf(store, 'fieldsecurityprofile'), (p) => sameId(p.fieldsecurityprofileid, profileId));
 }
 
+const rowNamed = (store, table, column, name) => rowsOf(store, table).find((row) => key(row[column]) === key(name));
+const maskingRuleId = (store, org, name) =>
+  rowNamed(store, 'maskingrule', 'name', name)?.maskingruleid ?? uuidV5(org, `maskingrule:${key(name)}`);
+const upsertRow = (store, table, idColumn, id, values) => {
+  const rows = rowsOf(store, table);
+  if (!rows.some((row) => sameId(row[idColumn], id))) rows.push({ [idColumn]: id });
+  Object.assign(
+    rows.find((row) => sameId(row[idColumn], id)),
+    values,
+  );
+};
+const rowSecurity = (table, idColumn, columns) => {
+  const found = (store, id) => rowsOf(store, table).find((row) => sameId(row[idColumn], id));
+  const signature = (store, id) => JSON.stringify(columns.map((name) => refId(found(store, id)?.[name]) ?? null));
+  return {
+    signature,
+    // A row that is gone comes back with the next import, as a role does: its column must not read clear.
+    missing: (store, id) => !found(store, id),
+    apply(store, id, body) {
+      upsertRow(store, table, idColumn, id, body);
+      return signature(store, id);
+    },
+    remove: (store, id) => removeWhere(rowsOf(store, table), (row) => sameId(row[idColumn], id)),
+  };
+};
+
 /** The one security-layer table: how popLayers restores a lower layer's body ([apply]) or removes the component ([remove]). */
 export const SECURITY_LAYERS = Object.freeze({
   securityrole: { apply: applyRoleGrants, remove: removeRoleGrants, signature: grantSignature },
   fieldsecurityprofile: { apply: applyProfilePermissions, remove: removeProfile, signature: permissionSignature },
+  maskingrule: rowSecurity('maskingrule', 'maskingruleid', ['regularexpression', 'maskedcharacter']),
+  attributemaskingrule: rowSecurity('attributemaskingrule', 'attributemaskingruleid', [
+    'entityname',
+    'attributelogicalname',
+    'maskingruleid',
+  ]),
 });
 
 // A managed definition is a layer on the component's stack; it is applied unless the component was changed after its last
 // import (an unmanaged layer on top, activeOnTop), which stays. An unmanaged definition is applied the same way but adds no layer.
 function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body }) {
-  const { apply, signature } = SECURITY_LAYERS[kind];
+  const { apply, signature, missing } = SECURITY_LAYERS[kind];
   let dataverse = store.state.dataverse;
   if (dataverse == null) {
     dataverse = {};
@@ -910,7 +942,7 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     activeOnTop: false,
     seq: 0,
   });
-  const customized = record.applied != null && signature(store, id) !== record.applied;
+  const customized = record.applied != null && !missing?.(store, id) && signature(store, id) !== record.applied;
   if (!customized) record.applied = apply(store, id, body);
   record.activeOnTop = customized;
   const entry = { solutionid, version: null, body, seq: 0 };
@@ -921,11 +953,16 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
   }
 }
 
+/** Whether a Solution source defines anything that importSolutionSecurity imports. */
+export const hasSolutionSecurity = (source) =>
+  ['securityRoles', 'fieldSecurityProfiles', 'maskingRules', 'maskingRuleLinks'].some((name) => source?.[name]?.length);
+
 /**
  * Imports Solution security definitions (solution-inventory.mjs securityDefinitions) into the security tables:
  * - a role row under the root business unit, keeping the Solution's role id, with its roleprivileges resolved by privilege name;
  *   an unknown privilege name is skipped and reported (SOLUTION_ROLE_PRIVILEGE_UNKNOWN), never granted;
- * - a field security profile row, keeping its Solution id, with its fieldpermission rows.
+ * - a field security profile row, keeping its Solution id, with its fieldpermission rows;
+ * - a masking rule row and the row of each link to a column. Their files have no ids: a row is found by its name.
  * Users and teams get the roles and profiles from project data (settings users' roles, /_sim/, the Web API associations).
  * A managed definition is a layer on the role's stack (state.dataverse.managedLayers, kind securityrole): a new definition
  * replaces the privilege set (the platform's replace behavior for custom security roles) unless the
@@ -935,7 +972,7 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
 export function importSolutionSecurity(
   store,
   organizationId,
-  { securityRoles = [], fieldSecurityProfiles = [] } = {},
+  { securityRoles = [], fieldSecurityProfiles = [], maskingRules = [], maskingRuleLinks = [] } = {},
   { solutionId = null } = {},
 ) {
   const org = organizationId,
@@ -945,7 +982,45 @@ export function importSolutionSecurity(
   for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
   const profileRows = rowsOf(store, 'fieldsecurityprofile');
   for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profileRows, profile);
+  for (const rule of maskingRules) importMaskingRule(store, org, solutionId, rule);
+  for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);
   return diagnostics;
+}
+function importMaskingRule(store, org, solutionId, rule) {
+  pushSecurityLayer(store, org, 'maskingrule', maskingRuleId(store, org, rule.name), rule.name, rule.managed === true, {
+    solutionid: solutionId ?? rule.solution ?? null,
+    body: {
+      name: rule.name,
+      displayname: rule.displayName ?? rule.name,
+      description: rule.description,
+      regularexpression: rule.regularExpression,
+      maskedcharacter: rule.maskedCharacter,
+      ismanaged: rule.managed === true,
+      ...(solutionId ? { solutionid: solutionId } : {}),
+    },
+  });
+}
+// A link whose rule is not known keeps its row, so the column reads null (dataverse-fls.mjs ruleOf) and never clear. It
+// replaces no link that the column has.
+function importMaskingRuleLink(store, org, solutionId, link) {
+  const ofColumn = (row) => key(row.entityname) === link.entity && key(row.attributelogicalname) === link.attribute;
+  if (!link.rule && rowsOf(store, 'attributemaskingrule').some(ofColumn)) return;
+  const id =
+    rowNamed(store, 'attributemaskingrule', 'uniquename', link.name)?.attributemaskingruleid ??
+    uuidV5(org, `attributemaskingrule:${key(link.name)}`);
+  pushSecurityLayer(store, org, 'attributemaskingrule', id, link.name, link.managed === true, {
+    solutionid: solutionId ?? link.solution ?? null,
+    body: {
+      uniquename: link.name,
+      entityname: link.entity,
+      attributelogicalname: link.attribute,
+      maskingruleid: link.rule
+        ? { id: maskingRuleId(store, org, link.rule), logical_name: 'maskingrule', name: link.rule }
+        : null,
+      ismanaged: link.managed === true,
+      ...(solutionId ? { solutionid: solutionId } : {}),
+    },
+  });
 }
 function importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics) {
   const roleid = key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
@@ -1235,9 +1310,9 @@ function seedSecurity(store, settings, schema) {
   const privileges = GLOBAL_PRIVILEGES.map((name) => ({ right: null, name, own: null }));
   for (const table of tableInfo(store, schema)) privileges.push(...tablePrivilegesOf(table));
   grantPrivileges(store, org, privileges, { seeding: true });
-  // Solution roles and field security profiles (buildSolutionSchema securityRoles/fieldSecurityProfiles), before any user names them.
+  // Solution roles, field security profiles and masking rules (buildSolutionSchema), before any user names them.
   const source = typeof schema === 'function' ? schema() : schema;
-  if (source?.securityRoles?.length || source?.fieldSecurityProfiles?.length) {
+  if (hasSolutionSecurity(source)) {
     let dataverse = store.state.dataverse;
     if (dataverse == null) {
       dataverse = {};

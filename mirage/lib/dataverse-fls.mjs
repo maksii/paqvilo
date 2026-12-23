@@ -458,8 +458,14 @@ function createFieldSecurity({
     if (!rules.byColumn.has(id)) rules.byColumn.set(id, ruleOf(entity, column));
     return rules.byColumn.get(id);
   }
-  const linkOf = (entity, column) =>
-    rows('attributemaskingrule').find((r) => same(r.entityname, entity) && same(r.attributelogicalname, column));
+  const ruleRowOf = (link) => rows('maskingrule').find((r) => same(r.maskingruleid, refId(link.maskingruleid)));
+  // A link of a Solution whose rule is not known comes after one with its rule.
+  function linkOf(entity, column) {
+    const links = rows('attributemaskingrule').filter(
+      (r) => same(r.entityname, entity) && same(r.attributelogicalname, column),
+    );
+    return links.find(ruleRowOf) ?? links[0];
+  }
   const maskable = (field) => MASKABLE_KINDS.has(fieldKind(field) ?? 'string');
   function ruleOf(entity, column) {
     const link = linkOf(entity, column);
@@ -473,8 +479,9 @@ function createFieldSecurity({
         column,
         message: `${cannotMask(entity, column, field)}. Dataverse refuses this link; the column reads masked here.`,
       });
-    const rule = rows('maskingrule').find((r) => same(r.maskingruleid, refId(link.maskingruleid)));
-    if (!rule?.regularexpression) return { error: 'The masking rule has no regular expression.' };
+    const rule = ruleRowOf(link);
+    if (!rule) return { error: 'The link has no masking rule.' };
+    if (!rule.regularexpression) return { error: 'The masking rule has no regular expression.' };
     const pattern = String(rule.regularexpression);
     if (!compiled.has(pattern)) {
       try {

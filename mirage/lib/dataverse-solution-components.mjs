@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { classifyInventoryPath, maskingRuleOf } from './solution-inventory.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const guid = (value) => lower(value).replace(/[{}]/g, '');
@@ -665,6 +666,13 @@ const SECURITY_ROWS = { 20: ['role', 'roleid'], 70: ['fieldsecurityprofile', 'fi
 export function isDeletedSecurity(state, type, id) {
   const [table, idColumn] = SECURITY_ROWS[type] ?? [];
   return Boolean(table && id) && !state.tables?.[table]?.some((row) => guid(row[idColumn]) === guid(id));
+}
+/** Whether the file is one of a masking rule, or of a link in the folder of its rule, whose row was deleted since. */
+export function isDeletedMaskingRule(state, name) {
+  const { component, componentName } = classifyInventoryPath(name.split('/'), lower(name).split('/')) ?? {};
+  const gone = (table, column, value) => !state.tables?.[table]?.some((row) => lower(row[column]) === lower(value));
+  if (component === 'maskingrule') return gone('maskingrule', 'name', componentName);
+  return maskingRuleOf(name) !== null && gone('attributemaskingrule', 'uniquename', componentName);
 }
 function dropDeletedSecurity(root, state) {
   for (const list of root.children)

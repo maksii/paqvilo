@@ -239,7 +239,7 @@ Rows for what a host detects but does not run (`resolution.level` in brackets). 
 | `model-driven:custom-page/<app>/<subarea>` | `CANVAS_NOT_RENDERED` (`behaviour`, `placeholder`: the canvas app runs headless); `MD_NAV_CUSTOM_PAGE` (`inventory`) when it does not resolve |
 | `model-driven:offline/<profile>`           | `MD_OFFLINE_FILTER_UNSUPPORTED` (`contract`), or `MD_OFFLINE_PROFILE_MISSING` keyed by the app (`inventory`)                                  |
 | `connector:<name>`                         | a custom connector with a blocking compilation diagnostic (that code)                                                                         |
-| other                                      | `SOLUTION_YAML_COMPONENT_NOT_IMPORTED`, `ROLE_NOT_IMPORTED`, `FIELD_SECURITY_NOT_IMPORTED`                                                    |
+| other                                      | `SOLUTION_YAML_COMPONENT_NOT_IMPORTED`, `ROLE_NOT_IMPORTED`, `FIELD_SECURITY_NOT_IMPORTED`, `MASKING_RULE_NOT_IMPORTED`                       |
 
 `portal:enhanced-authorization` (`ENHANCED_AUTHORIZATION`, site states 1, 2 and 3) is `satisfied` at `behaviour`. Each
 canvas app is a `canvas:app/<name>` row, `satisfied` at `behaviour` or `unsupported` (`CANVAS_CONTROL_UNSUPPORTED`, or

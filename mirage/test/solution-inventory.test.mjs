@@ -234,7 +234,7 @@ test('inventory folders are classified, existing kinds keep precedence and web r
     assert.ok(row.componentType === null || Number.isInteger(row.componentType), row.component);
 });
 
-test('masking rules of a Solution, also a link to a money column, are reported as not imported', async (t) => {
+test('a masking rule link outside the folder of its rule is reported, also one to a money column', async (t) => {
   const root = await tempDir(t);
   await writeTree(root, {
     ...CLASSIC,
@@ -245,12 +245,17 @@ test('masking rules of a Solution, also a link to a money column, are reported a
   });
   const scan = await scanSolutionSources([root]);
   const found = scan.diagnostics.filter((item) => item.code === 'SOLUTION_MASKING_RULE_INVENTORY');
-  assert.deepEqual(found.map(({ component, names }) => [component, names]).sort(), [
-    ['attributemaskingrule', ['x_amountrule']],
-    ['maskingrule', ['x_Digits']],
-  ]);
-  for (const { message } of found)
-    assert.match(message, /reads its stored value here until the rows are added as data\.$/);
+  assert.deepEqual(
+    found.map(({ component, names }) => [component, names]),
+    [['attributemaskingrule', ['x_amountrule']]],
+  );
+  assert.match(found[0].message, /reads null here\.$/);
+  const folder = scan.diagnostics.filter((item) => item.code === 'SOLUTION_MASKING_RULE_FOLDER');
+  assert.deepEqual(
+    folder.map(({ name }) => name),
+    ['x_amountrule'],
+  );
+  assert.match(folder[0].message, /attributemaskingrules\/x_amountrule\//);
   const data = await importSolutionData([root], { scan });
   assert.equal(Object.hasOwn(data.mappings, 'attributemaskingrule'), false);
 });

@@ -45,6 +45,7 @@ import {
   applySolutionPayloads,
   mergeSolutionXml,
   mergeSolutionCustomizationEntries,
+  isDeletedMaskingRule,
   isDeletedSecurity,
 } from './dataverse-solution-components.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
@@ -66,7 +67,7 @@ import {
 import { markStagedUpgrades } from './state-migration.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { securityDefinitions, mergeInventory } from './solution-inventory.mjs';
-import { importSolutionSecurity, ownerColumns } from './dataverse-security.mjs';
+import { hasSolutionSecurity, importSolutionSecurity, ownerColumns } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
@@ -953,7 +954,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const files = [
     ...(source?.files ?? []).filter(({ name }) => !payload.some((entry) => lower(entry.name) === lower(name))),
     ...mergeSolutionCustomizationEntries(payload, customizations, state, source?.root),
-  ];
+  ].filter(({ name }) => !isDeletedMaskingRule(state, name));
   for (const formula of formulas.values())
     if (!files.some(({ name }) => lower(name) === lower(formula.name))) files.push(formula);
   return zipOf([
@@ -1041,8 +1042,8 @@ function readArchiveParts(base64) {
     archive.relationships.push(...(facts.relationships ?? []));
     archive.optionSets.push(...(facts.optionSets ?? []));
     archive.inventory.push(
-      ...(facts.inventory ?? []).filter(
-        (record) => record.component === 'role' || record.component === 'fieldsecurityprofile',
+      ...(facts.inventory ?? []).filter((record) =>
+        ['role', 'fieldsecurityprofile', 'maskingrule', 'attributemaskingrule'].includes(record.component),
       ),
     );
   }
@@ -1845,20 +1846,20 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
           created = members.filter((member) => member.kind === 'key' && member.created);
           const solution = recordSolution(api, archive, members);
           appendSolutionAssetLayer(api.store.state, solution.solutionid, archive.assetEntries ?? [], archive.solution);
-          // Security roles and field security profiles: the same import as the Solution source seed (dataverse-security.mjs).
+          // Security roles, field security profiles and masking rules: the same import as the Solution source seed (dataverse-security.mjs).
           const name = archive.solution.uniqueName;
-          const security = securityDefinitions(
-            mergeInventory((archive.inventory ?? []).map((record) => ({ ...record, solution: name }))),
-            { managed: archive.solution.managed === true ? new Set([lower(name)]) : new Set() },
-          );
-          if (security.securityRoles.length || security.fieldSecurityProfiles.length) {
+          const inventory = mergeInventory((archive.inventory ?? []).map((record) => ({ ...record, solution: name })));
+          const security = securityDefinitions(inventory, {
+            managed: archive.solution.managed === true ? new Set([lower(name)]) : new Set(),
+          });
+          if (hasSolutionSecurity(security)) {
             api.store.state.dataverse ??= {};
-            api.store.state.dataverse.securityDiagnostics = importSolutionSecurity(
-              api.store,
-              api.settings.organizationId,
-              security,
-              { solutionId: solution.solutionid },
-            );
+            api.store.state.dataverse.securityDiagnostics = [
+              ...importSolutionSecurity(api.store, api.settings.organizationId, security, {
+                solutionId: solution.solutionid,
+              }),
+              ...inventory.flatMap((record) => record.diagnostics ?? []),
+            ];
           }
           applySolutionPayloads(api.store.state, solution.solutionid, archive.payloadComponents ?? [], {
             overwrite,
