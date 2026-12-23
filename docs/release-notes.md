@@ -654,7 +654,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   map it) instead of the default site. The default site no longer selects such a runtime unless it maps the project: stop
   it with `--site` of the site that maps it, or with `--project`. The setup page shows it under that site too.
 - A start of a linked project without `--site` names the site that maps it, not the default site: in its progress lines,
-  `launch.scope` of `--json` and the browser target of `mirage dev`.
+  `launch.scope` of `--json` and the browser target of `mirage dev`. A start without `--config` for a project that no
+  site maps is named by its project file.
+- `mirage stop --port` for a site no longer ends the runtime of a project that another site maps. `mirage status` and
+  `stop` with `--project` work under `portals: all` and `PAQVILO_PORTALS=all` too.
 - `mirage status` and `mirage stop` with `--project` and no `--site` now also find a runtime that was started for a site
   other than the default.
 - `mirage demo` answers an argument error beside `--help --json` with the JSON failure document on stdout.

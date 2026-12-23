@@ -388,6 +388,21 @@ test('a named site and an unmapped project keep their names', async (t) => {
   assert.equal(await named('--config', config), 'fabrikam');
 });
 
+// @test-kind contract: a --project start without --config for a project no site maps names the project file in its progress, its setup page and its dev target, not the default site.
+test('a start of a project no site maps names its project file, not the default site', async (t) => {
+  const { work, config, file } = await linkedProject(t, { linked: [] });
+  const startup = startupProgress({ write: () => {} });
+  const argv = ['mirage', 'start', '--project', file, '--port', '0', '--json'];
+  const result = await runMirage(argv, { cwd: work.cwd, host: work.host, startup });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const named = startup.events.map((event) => event.detail?.split(';')[0]);
+  assert.ok(named.includes('contoso.json'), named.join());
+  assert.ok(!named.includes('fabrikam'), named.join());
+  assert.equal(JSON.parse(work.host.launches[0].environment.MIRAGE_SETUP_RUNTIME).site, undefined);
+  const names = devTargetNames(await loadConfig({ config }), { project: file }, {});
+  assert.deepEqual([names.siteName, names.chosen.site], ['contoso.json Mirage', '--project']);
+});
+
 // @test-kind contract: mirage dev names its browser targets by the site that maps the project, not the default site.
 test('dev names the browser targets of a linked project by the mapping site', async (t) => {
   const { file, config } = await linkedProject(t);
@@ -410,4 +425,112 @@ test('dev names the browser targets of a linked project by the mapping site', as
   ];
   const { selection } = await portalSelection(cfg, { config }, running);
   assert.deepEqual([selection.initial.siteName, selection.initial.catalogueSite], ['first Mirage', 'contoso']);
+});
+
+// Every value of each selector. `port` is the port of one of the two runtimes, `env` a .env file beside the catalogue.
+const SELECTORS = {
+  config: [false, true],
+  project: [false, true],
+  site: [null, 'fabrikam', 'contoso', 'northwind'],
+  env: [
+    {},
+    { PAQVILO_SITE: 'fabrikam' },
+    { PAQVILO_SITE: 'contoso' },
+    { PAQVILO_PORTALS: 'all' },
+    { PAQVILO_SITE: 'fabrikam', PAQVILO_PORTALS: 'all' },
+    { PAQVILO_SITE: 'contoso', PAQVILO_PORTALS: 'all' },
+  ],
+};
+const STOP_SELECTORS = { ...SELECTORS, port: [null, 'linked', 'own'], portals: [null, 'selected', 'all'] };
+const combinations = (values) =>
+  Object.entries(values).reduce(
+    (rows, [name, choices]) => rows.flatMap((row) => choices.map((choice) => ({ ...row, [name]: choice }))),
+    [{}],
+  );
+
+/**
+ * The guide's selection rule. `linked` is the runtime a --project start left for the project that contoso maps, `own`
+ * the runtime of the default site fabrikam. 'refused': --portals all takes no option of a single runtime.
+ */
+function selectedBy({ project, site, env, port = null, portals = null }) {
+  // --project names the runtimes itself; only --portals on the command line adds the other sites to it.
+  const all = portals ? portals === 'all' : env.PAQVILO_PORTALS === 'all' && !site && !project;
+  if (all && (project || port)) return 'refused';
+  const sites = all ? ['fabrikam', 'contoso'] : [site ?? env.PAQVILO_SITE ?? 'fabrikam'];
+  let selected;
+  if (project) selected = !site || site === 'contoso' ? ['linked'] : [];
+  else selected = ['own', 'linked'].filter((kind) => sites.includes(kind === 'own' ? 'fabrikam' : 'contoso'));
+  return selected.filter((kind) => !port || kind === port).sort();
+}
+
+// @test-kind contract: the selection table of mirage stop and status: every combination of --config, --project, --site, --port, --portals, PAQVILO_SITE and PAQVILO_PORTALS selects by owner, so the default site never selects the linked runtime.
+test('stop and status select by owner in every combination of their selectors', async (t) => {
+  const { work, config, file } = await linkedProject(t);
+  const dotenv = path.join(work.cwd, '.env');
+  const starts = {
+    linked: ['--project', file, '--port', '0'],
+    own: ['--config', config, '--site', 'fabrikam', '--port', '0'],
+  };
+  const running = {};
+  const restart = async () => {
+    for (const [kind, args] of Object.entries(starts)) running[kind] ??= await work.start(args);
+  };
+  const select = async (action, row) => {
+    const args = [
+      ...(row.config ? ['--config', config] : []),
+      ...(row.project ? ['--project', file] : []),
+      ...(row.site ? ['--site', row.site] : []),
+      ...(row.port ? ['--port', new URL(running[row.port].url).port] : []),
+      ...(row.portals ? ['--portals', row.portals] : []),
+    ];
+    const lines = Object.entries(row.env).map(([name, value]) => `${name}=${value}\n`);
+    await fs.writeFile(dotenv, lines.join(''));
+    const result = await work.run(['mirage', action, ...args, '--json']);
+    await fs.rm(dotenv);
+    const report = JSON.parse(result.stdout);
+    if (result.status !== 0)
+      return /applies to a single runtime/.test(result.stdout) ? 'refused' : report.errors[0].message;
+    const listed = (action === 'stop' ? report.stopped : report.sessions).map((item) => item.pid);
+    return Object.keys(running)
+      .filter((kind) => listed.includes(running[kind].pid))
+      .sort();
+  };
+  const wrong = [];
+  for (const [action, values] of [
+    ['status', SELECTORS],
+    ['stop', STOP_SELECTORS],
+  ])
+    for (const row of combinations(values)) {
+      await restart();
+      const expected = selectedBy(row);
+      const actual = await select(action, row);
+      if (String(actual) !== String(expected))
+        wrong.push(`${action} ${JSON.stringify(row)}: ${actual}, not ${expected}`);
+      if (action === 'stop' && Array.isArray(actual)) for (const kind of actual) delete running[kind];
+    }
+  assert.deepEqual(wrong, []);
+
+  // Neither action takes --all, and status takes neither --port nor --portals.
+  for (const args of [
+    ['stop', '--all'],
+    ['status', '--all'],
+    ['status', '--port', '8787'],
+    ['status', '--portals', 'all'],
+  ]) {
+    const result = await work.run(['mirage', ...args, '--json']);
+    assert.notEqual(result.status, 0, args.join(' '));
+    assert.equal(JSON.parse(result.stdout).errors[0].code, 'unsupported_option', args.join(' '));
+  }
+});
+
+// @test-kind contract: the stop command a start of a linked project printed stops it also when the catalogue environment selects every site.
+test('the printed stop command of a linked start stops it under PAQVILO_PORTALS=all', async (t) => {
+  const { work, config, file } = await linkedProject(t);
+  for (const selectors of [[], ['--config', config]]) {
+    const session = await work.start([...selectors, '--project', file, '--port', '0']);
+    await fs.writeFile(path.join(work.cwd, '.env'), 'PAQVILO_PORTALS=all\n');
+    await work.replay(session.stop);
+    await stopped(session);
+    await fs.rm(path.join(work.cwd, '.env'));
+  }
 });

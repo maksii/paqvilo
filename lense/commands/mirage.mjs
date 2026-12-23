@@ -2323,13 +2323,33 @@ function startedSite(cfg, args) {
   }
 }
 
-/** How `mirage dev` names its browser target of one Mirage: the portal it serves, else the site of the start. */
+/** Whether a --project start belongs to its project file alone (projectOnlyLaunch), asked before the project is read. */
+function startsWithoutSite(cfg, args) {
+  try {
+    return Boolean(args.project) && projectOnlyLaunch(cfg, args, { configFile: path.resolve(args.project) });
+  } catch {
+    // Several sites map the project: the start refuses that itself, further on.
+    return false;
+  }
+}
+
+/** What the progress lines call a start: its portal, its site, or the project file of a start that belongs to none. */
+function startLabel(cfg, args) {
+  // A portal of a project with several portals is named by its own id (catalogueSite then holds the site).
+  if (cfg.catalogueSite) return cfg.siteName;
+  return startsWithoutSite(cfg, args) ? path.basename(args.project) : startedSite(cfg, args);
+}
+
+/** How `mirage dev` names its browser target of one Mirage: the portal it serves, else what the start belongs to. */
 export function devTargetNames(cfg, args, session) {
   const site = startedSite(cfg, args);
+  const alone = startsWithoutSite(cfg, args);
+  let from = site === cfg.siteName ? null : 'mirage.project';
+  if (alone) from = '--project';
   return {
-    siteName: `${session.id ?? site} Mirage`,
+    siteName: `${session.id ?? (alone ? path.basename(args.project) : site)} Mirage`,
     mirageSite: site,
-    ...(cfg.chosen && site !== cfg.siteName ? { chosen: { ...cfg.chosen, site: 'mirage.project' } } : {}),
+    ...(cfg.chosen && from ? { chosen: { ...cfg.chosen, site: from } } : {}),
   };
 }
 
@@ -3047,8 +3067,7 @@ export async function start(
 /* NOSONAR */ async function startRuntime(cfg, args, paths, startup) {
   // The preStart commands are not part of the start-up that the time limits bound.
   const started = startup.now() - (args.startup?.elapsedMs ?? 0) + (args.preStartMs ?? 0);
-  // A portal of a project with several portals is named by its own id (catalogueSite then holds the site).
-  const label = cfg.catalogueSite ? cfg.siteName : startedSite(cfg, args);
+  const label = startLabel(cfg, args);
   args.startup?.phase('source discovery', label);
   const port = String(runtimePort(args.port, DEFAULT_PORT));
   const timeout = args['startup-timeout'] === undefined ? DEFAULT_STARTUP_TIMEOUT : Number(args['startup-timeout']);
@@ -3195,7 +3214,7 @@ export async function start(
           }
         : {}),
       ...(args['source-profile'] ? { explicitSourceProfile: args['source-profile'] } : {}),
-      ...(cfg.configFile ? { site: cfg.catalogueSite ?? cfg.siteName } : {}),
+      ...(cfg.configFile && !startsWithoutSite(cfg, args) ? { site: cfg.catalogueSite ?? cfg.siteName } : {}),
     });
     // On the command line, where it wins over NODE_OPTIONS.
     const heap = identity.nodeHeapMb ? [`--max-old-space-size=${identity.nodeHeapMb}`] : [];
@@ -4366,13 +4385,14 @@ const pick = (args, options) =>
 /**
  * True when the command manages every catalogue site: `--portals all`, or the catalogue's
  * `portals: all` for dev and start (where --site picks the first portal); init and stop with an
- * explicit --site stay with that site.
+ * explicit --site stay with that site, and stop --project with the runtimes of that project.
  */
 export function severalPortals(cfg, args, action) {
   if (!['init', 'start', 'dev', 'stop'].includes(action)) return false;
   if (args.portals !== undefined) return args.portals === 'all';
   if (cfg.portals !== 'all') return false;
-  return ['start', 'dev'].includes(action) || args.site === undefined;
+  if (['start', 'dev'].includes(action)) return true;
+  return args.site === undefined && (action !== 'stop' || args.project === undefined);
 }
 
 /** Catalogue sites with their resolved portal source folders (for labelling sessions). */
@@ -4928,7 +4948,12 @@ async function configuredStopSelection(cfg, args, paths) {
 function recordedOnPort(recorded, cfg, args) {
   const site = args.site || (args.config && !args.project) ? catalogueIdentity(cfg) : null;
   if (args.port === undefined || String(args.port) === '0' || !(site || args.project)) return [];
-  const named = (entry) => (site ? recordedForSite(entry, site) : samePath(entry.project, path.resolve(args.project)));
+  const named = (entry) => {
+    if (!site) return samePath(entry.project, path.resolve(args.project));
+    // A start that named no site is its owner's, not that of the default site its record holds.
+    const owner = linkedOwner(entry, site.configFile, cfg.sourceRoot);
+    return owner ? owner.site === site.siteName : recordedForSite(entry, site);
+  };
   const onPort = (entry) => selectedPortMatches(entry, args.port, listenerPort(entry.url));
   return recorded
     .filter((entry) => named(entry) && onPort(memberRecord(entry, site?.siteName)))
