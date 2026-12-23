@@ -94,6 +94,8 @@ join, `$expand`, both columns in `$select`, the name column of one row, and read
 
 `upstream-fields-star` comes from there too; its two runs were made on two sites of the organization, each with a table of its own, and with `Webapi/error/innererror` on. Of the 926 answers of a run 467 are cases; the others repeat one, but for two: every column of a row read through `$expand` under a wildcard, which names users of the organization, and a delete under `A,L,*`, which one run answered with a temporary failure of the service. Not recorded: columns that come from a system view (`UseFieldsFromView`), and writes by a visitor without a permission. A wildcard alone with spaces around it was recorded before and answers the same; it has no case.
 
+`upstream-global-joins`, `upstream-order-only-columns` and `upstream-date-values` come from `online-behaviour-parity` too, and `upstream-hidden-lambdas` from the reads of a hidden column there. No case yet: a `UserLocal` column posted with an offset, which the site stored two hours before the posted instant.
+
 Before a template runs, the site writes `| encode` into its text, line by line: into every output that starts with
 `request.`, `params.` or `user.` and has no `escape`, and for each of the three into the last assign of the line that starts with it. When that
 assign has a filter, the words go before the first bar after the first assign of the line. The answer to one expression

@@ -144,6 +144,14 @@ const NAMED = {
 };
 const ORDERS_OF_CUSTOMER = 'ctso_customer_ctso_upcustomer_ctso_uporder';
 const CHILDREN_OF_PARENT = 'ctso_parent_ctso_upparent_ctso_upchild';
+const PARTS_OF_ITEM = 'ctso_item_ctso_uphitem_ctso_uphpart';
+// [column, label, format, behaviour]
+const DATE_COLUMNS = [
+  ['ctso_day', 'Day', 'DateOnly', 'DateOnly'],
+  ['ctso_daylocal', 'Day local', 'DateOnly', 'UserLocal'],
+  ['ctso_moment', 'Moment', 'DateAndTime', 'UserLocal'],
+  ['ctso_fixed', 'Fixed', 'DateAndTime', 'TimeZoneIndependent'],
+];
 
 const mappings = () => ({
   contact: {
@@ -341,6 +349,50 @@ const mappings = () => ({
     ),
     schemaComplete: true,
   },
+  // The tables of the join, order and date recordings (paqvilo-developer online-behaviour-parity/list-f-portal): items every
+  // visitor reads, lines of an item, cases with a visitor, steps of a case, and rows a form with date columns inserts.
+  ctso_upgitem: table('ctso_upgitem', 'ctso_upgitems', { ctso_code: text, ctso_num: { dataverseType: 'int' } }),
+  ctso_upgline: table(
+    'ctso_upgline',
+    'ctso_upglines',
+    { ctso_code: text, ctso_num: { dataverseType: 'int' }, ctso_item: lookup('ctso_upgitem') },
+    one('ctso_item', 'ctso_upgitem'),
+  ),
+  ctso_upgcase: table(
+    'ctso_upgcase',
+    'ctso_upgcases',
+    { ctso_item: lookup('ctso_upgitem'), ctso_visitor: lookup('contact') },
+    { ...one('ctso_item', 'ctso_upgitem'), ...one('ctso_visitor', 'contact') },
+  ),
+  ctso_upgstep: table(
+    'ctso_upgstep',
+    'ctso_upgsteps',
+    { ctso_item: lookup('ctso_upgitem'), ctso_case: lookup('ctso_upgcase') },
+    { ...one('ctso_item', 'ctso_upgitem'), ...one('ctso_case', 'ctso_upgcase') },
+  ),
+  ctso_upgdate: table(
+    'ctso_upgdate',
+    'ctso_upgdates',
+    Object.fromEntries(
+      DATE_COLUMNS.map(([name, , format, dateTimeBehavior]) => [
+        name,
+        { dataverseType: 'datetime', format, dateTimeBehavior },
+      ]),
+    ),
+  ),
+  // The tables of the hidden column recording (list-g-data): parts of an item with a secured text column.
+  ctso_uphitem: table(
+    'ctso_uphitem',
+    'ctso_uphitems',
+    {},
+    { [PARTS_OF_ITEM]: { entity: 'ctso_uphpart', from: 'ctso_uphitemid', to: 'ctso_item', many: true } },
+  ),
+  ctso_uphpart: table(
+    'ctso_uphpart',
+    'ctso_uphparts',
+    { ctso_secret: { ...text, columnMetadata: { isSecured: true } }, ctso_item: lookup('ctso_uphitem') },
+    one('ctso_item', 'ctso_uphitem'),
+  ),
 });
 
 const ref = (n, logicalName, name) => ({ id: upstreamId(n), logical_name: logicalName, name });
@@ -485,6 +537,84 @@ const tables = () => ({
     }),
     row('ctso_upbadge', 602, { ctso_name: 'second', ctso_shown: 'two', ctso_other: 'y', ctso_shape: null }),
   ],
+  // C1 and C4 are the visitor's, and through C1 the steps S1 and S3.
+  ctso_upgitem: [
+    ['alpha', 1],
+    ['beta', 2],
+    ['gamma', 3],
+    [null, null],
+    ['P2', 9],
+    ['delta', 4],
+  ].map(([code, number], index) =>
+    row('ctso_upgitem', 701 + index, { ctso_name: `I${index + 1}`, ctso_code: code, ctso_num: number }),
+  ),
+  ctso_upgline: [
+    ['alpha', 1, 1],
+    ['zeta', 3, 2],
+    ['BETA', null, 1],
+    ['gamma', 7, null],
+  ].map(([code, number, item], index) =>
+    row('ctso_upgline', 721 + index, {
+      ctso_name: `L${index + 1}`,
+      ctso_code: code,
+      ctso_num: number,
+      ctso_item: item && ref(700 + item, 'ctso_upgitem', `I${item}`),
+    }),
+  ),
+  ctso_upgcase: [
+    [1, true],
+    [1, false],
+    [2, false],
+    [3, true],
+  ].map(([item, own], index) =>
+    row('ctso_upgcase', 731 + index, {
+      ctso_name: `C${index + 1}`,
+      ctso_item: ref(700 + item, 'ctso_upgitem', `I${item}`),
+      ctso_visitor: own ? ref(9001, 'contact', 'Invented visitor') : null,
+    }),
+  ),
+  ctso_upgstep: [
+    [1, 1],
+    [2, 3],
+    [3, 1],
+    [1, 2],
+  ].map(([item, parent], index) =>
+    row('ctso_upgstep', 741 + index, {
+      ctso_name: `S${index + 1}`,
+      ctso_item: ref(700 + item, 'ctso_upgitem', `I${item}`),
+      ctso_case: ref(730 + parent, 'ctso_upgcase', `C${parent}`),
+    }),
+  ),
+  ctso_upgdate: [],
+  ...hiddenRows(),
+});
+
+// The items and parts of the hidden column recording. The fourth item has no part.
+const hiddenRows = () => ({
+  ctso_uphitem: [1, 2, 3, 4].map((n) => row('ctso_uphitem', 750 + n, { ctso_name: `I${n}` })),
+  ctso_uphpart: [
+    ['Alpha', 1],
+    [null, 1],
+    [null, 2],
+    ['Beta', 3],
+  ].map(([secret, item], index) =>
+    row('ctso_uphpart', 761 + index, {
+      ctso_name: `K${index + 1}`,
+      ctso_secret: secret,
+      ctso_item: ref(750 + item, 'ctso_uphitem', `I${item}`),
+    }),
+  ),
+});
+// The later one: the parts of one item, whose hidden values are in another order than their names and ids.
+const hiddenOrderRows = () => ({
+  ctso_uphitem: [row('ctso_uphitem', 770, { ctso_name: 'V' })],
+  ctso_uphpart: ['Delta', 'Alpha', 'Gamma', 'Beta'].map((secret, index) =>
+    row('ctso_uphpart', 771 + index, {
+      ctso_name: `V${index + 1}`,
+      ctso_secret: secret,
+      ctso_item: ref(770, 'ctso_uphitem', 'V'),
+    }),
+  ),
 });
 
 const READ = ['read'],
@@ -534,6 +664,10 @@ const FAMILY = {
   'bills-write-read': bills(['update', 'read']),
   'bills-create': bills(['create']),
   'bills-nothing': bills([]),
+  // No case names the visitor (siteTables clears them).
+  'cases-unowned': () => FAMILY.global(),
+  // The parts of one item (hiddenOrderRows).
+  'hidden-order': () => FAMILY.global(),
 };
 const permissions = (family) => [
   permission(101, 'ctso_upitem', READ),
@@ -574,6 +708,15 @@ const permissions = (family) => [
   permission(262, 'ctso_uppaper', EDIT),
   permission(263, 'ctso_upshape', [...EDIT, 'delete']),
   permission(264, 'ctso_upbadge', [...EDIT, 'delete']),
+  permission(301, 'ctso_upgitem', READ),
+  permission(303, 'ctso_upgline', READ),
+  permission(305, 'ctso_upgdate', EDIT),
+  permission(306, 'ctso_upgcase', READ, { scope: 'contact', field: 'ctso_visitor' }),
+  permission(307, 'ctso_upgstep', READ, {
+    scope: 'parent',
+    parentPermissionId: upstreamId(306),
+    relationship: { entity: 'ctso_upgcase', from: 'ctso_case', to: 'ctso_upgcaseid' },
+  }),
   ...FAMILY[family](),
 ];
 
@@ -595,6 +738,10 @@ const SETTINGS = {
   ...web('ctso_uppaper', 'ctso_uppaperid,ctso_name,ctso_folder,ctso_file,ctso_file_name,createdon'),
   ...web('ctso_upshape', 'ctso_upshapeid,ctso_name'),
   ...web('ctso_upbadge', 'ctso_shown'),
+  ...web('ctso_upgitem', 'ctso_upgitemid,ctso_name,ctso_code,ctso_num'),
+  ...web('ctso_upgline', 'ctso_upglineid,ctso_name,ctso_code,ctso_num,ctso_item'),
+  ...web('ctso_upgcase', 'ctso_upgcaseid,ctso_name,ctso_item,ctso_visitor'),
+  ...web('ctso_upgstep', 'ctso_upgstepid,ctso_name,ctso_item,ctso_case'),
 };
 
 // ---- The forms
@@ -652,6 +799,13 @@ const KIND = [
     target: 'ctso_upparent',
     required: true,
   }),
+];
+// One optional column per kind of date.
+const DATES = [
+  field('ctso_name', 'Name', { maxLength: 200 }),
+  ...DATE_COLUMNS.map(([name, label, format, dateTimeBehavior]) =>
+    field(name, label, { type: 'date', dataverseType: 'datetime', format, dateTimeBehavior }),
+  ),
 ];
 // A child and its parent, whose lookup uses a view of the parents that start with P.
 const CHILD = [
@@ -721,6 +875,7 @@ const componentSchemas = () => ({
   parentinsert: { entity: 'ctso_upparent', fields: [field('ctso_name', 'Name', { maxLength: 200 })] },
   kindinsert: { entity: 'ctso_upkind', fields: structuredClone(KIND) },
   kinddropdown: { entity: 'ctso_upkind', fields: structuredClone(KIND) },
+  dateinsert: { entity: 'ctso_upgdate', fields: structuredClone(DATES) },
   ...Object.fromEntries(CHILD_FORMS.map(([id]) => [id, { entity: 'ctso_upchild', fields: structuredClone(CHILD) }])),
   kindsteps: {
     initialStepId: upstreamId(175),
@@ -764,6 +919,7 @@ const FORM_PAGES = [
   ['ctso-up-markup', "{% entityform name: 'ctso up Parent Insert' %}"],
   ['ctso-up-kinds', "{% entityform name: 'ctso up Kind Insert' %}"],
   ['ctso-up-kind-dropdown', "{% entityform name: 'ctso up Kind Dropdown' %}"],
+  ['ctso-up-dates', "{% entityform name: 'ctso up Date Insert' %}"],
   ['ctso-up-kind-steps', "{% webform name: 'ctso up Kind Steps' %}"],
   ...CHILD_FORMS.map(([, name, page]) => [page, `{% entityform name: '${name}' %}`]),
 ];
@@ -860,6 +1016,7 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
     ...basicForm('parentinsert', 'ctso up Parent Insert', 'ctso_upparent'),
     ...basicForm('kindinsert', 'ctso up Kind Insert', 'ctso_upkind'),
     ...basicForm('kinddropdown', 'ctso up Kind Dropdown', 'ctso_upkind'),
+    ...basicForm('dateinsert', 'ctso up Date Insert', 'ctso_upgdate'),
     ...dropdown('kinddropdown', 'ctso_parent'),
     ...childForms(),
     ...steppedForm('reqsteps', 'ctso up Request Steps'),
@@ -893,6 +1050,8 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
 function siteTables(family, named) {
   const all = named ? namedTables() : tables();
   if (family === 'unowned') for (const parent of all.ctso_upparent) parent.ctso_owner = null;
+  if (family === 'cases-unowned') for (const own of all.ctso_upgcase) own.ctso_visitor = null;
+  if (family === 'hidden-order') Object.assign(all, hiddenOrderRows());
   if (family === 'piped') all.ctso_upttext = [...TEXT_ROWS, ...PIPED_ROWS].map(textRow);
   if (family === 'lookup') {
     const visitor = ref(9001, 'contact', 'Invented visitor');

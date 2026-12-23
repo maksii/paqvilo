@@ -248,9 +248,11 @@ export function projectAttachments(notes) {
     }));
 }
 
+// A stored time as the Web API writes it: without a fraction of zeros.
+const readable = (value) => (typeof value === 'string' ? value.replace(/(T\d\d:\d\d:\d\d)\.0+Z$/, '$1Z') : value);
 /** The recorded columns of the rows a post left, with a lookup as the id of its row. */
 function readRows(app, { table, match, columns }) {
-  const value = (row, column) => row[column]?.id ?? row[column] ?? null;
+  const value = (row, column) => row[column]?.id ?? readable(row[column]) ?? null;
   return app.store
     .tableRows(table)
     .filter((row) => Object.entries(match).every(([column, wanted]) => row[column] === wanted))
