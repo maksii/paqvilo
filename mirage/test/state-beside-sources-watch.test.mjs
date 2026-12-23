@@ -115,6 +115,7 @@ for (const [name, host] of Object.entries(HOSTS))
         await fs.mkdir(path.join(root, 'pack'));
         await fs.writeFile(inPack('pack.mjs'), PACK(dataFiles));
         await fs.writeFile(inPack('data.json'), JSON.stringify({ records: records('Before') }));
+        passFileTimes(root);
         const sim = await createSimulator({
           ...host.options(root),
           ...options,
