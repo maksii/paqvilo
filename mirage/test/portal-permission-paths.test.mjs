@@ -356,7 +356,7 @@ test('the fields setting must name the lookup property that $select reads', asyn
   }
 });
 
-// @test-kind security: the scope, the role and the state of a parent permission without Read still decide which child rows a visitor sees; a row of another visitor's parent, or of none, stays hidden in every lane
+// @test-kind security+observation: the scope, the role and the state of a parent permission without Read still decide which child rows a visitor sees; a row of another visitor's parent, or of none, stays hidden in every lane; a parent table that the visitor may not read is not filtered where Liquid joins it (recorded 2026-12-23, two runs, replayed by portal-dataverse-query/upstream-scoped-joins noread)
 test('a parent permission without Read still hides the rows outside its scope', async (t) => {
   const x_second = lookup('x_order');
   const stray = { x_lineid: id(6, 3), x_name: 'L3' };
@@ -371,7 +371,7 @@ test('a parent permission without Read still hides the rows outside its scope', 
       const label = `${state}, parent rights: ${rights.join(', ') || 'none'}`;
       const initial = orderLines(rights, { order });
       initial.mappings.x_line.fields.x_second = x_second;
-      // L1 also names an order of somebody else, which a join must not show.
+      // L1 also names an order of somebody else. The hosted site shows it where Liquid joins a table without Read.
       initial.tables.x_line[0].x_second = O2;
       initial.tables.x_line.push(stray);
       const second = joinOrder.replace('to="x_order"', 'to="x_second"');
@@ -402,8 +402,8 @@ test('a parent permission without Read still hides the rows outside its scope', 
         assert.deepEqual(await site.read(`x_lines(${key})?$select=x_name`), unreadable('x_line'), label);
       assert.equal(await site.page('line'), '', label);
       assert.deepEqual(await site.liquid('joined'), seen.length ? ['L1|O1'] : [], label);
-      assert.deepEqual(await site.liquid('second'), [], label);
-      assert.deepEqual(await site.liquid('secondOuter'), seen.length ? ['L1|'] : [], label);
+      assert.deepEqual(await site.liquid('second'), seen.length ? ['L1|O2'] : [], label);
+      assert.deepEqual(await site.liquid('secondOuter'), seen.length ? ['L1|O2'] : [], label);
       assert.equal(await site.page('shared'), `0;${seen.length};0;`, label);
       assert.deepEqual(await site.read('x_lines?$select=x_name', ['x_name'], {}), unreadable('x_line'), label);
     }

@@ -1453,7 +1453,21 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   const policy = webApiPolicy(portal, store, rootEntity);
   // `info` (the columns the evaluator answered with) names the link of a column returned without its link alias, as
   // matchfirstrowusingcrossapply does.
-  return (row, info) => {
+  // The executed query numbers a link without an alias after the links that table permissions add (linkOrdinals: the
+  // position of each link of this query in the executed one).
+  const authoredAliases = new Map(aliases);
+  const useExecutedAliases = (linkOrdinals) => {
+    aliases.clear();
+    aliases.set(null, authoredAliases.get(null));
+    plan.links.forEach((link, index) =>
+      aliases.set(
+        link.attrs.alias ?? `${link.attrs.name}${linkOrdinals[index] + 1}`,
+        authoredAliases.get(plan.aliasOf.get(link)),
+      ),
+    );
+  };
+  return (row, info, linkOrdinals) => {
+    if (linkOrdinals) useExecutedAliases(linkOrdinals);
     const out = policy.projectFetch(row);
     // The name the platform answers beside a file needs no listing of its own: the file's, and both column permissions.
     const fileNames = new Map((info?.columns ?? []).filter((item) => item.fileNameOf).map((item) => [item.key, item]));

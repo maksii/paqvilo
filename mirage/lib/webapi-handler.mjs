@@ -27,7 +27,7 @@ import {
   webApiPagingCookie,
   xmlEscapeAttribute,
 } from './fetchxml-engine.mjs';
-import { compilePermissionFetchXml } from './permission-query.mjs';
+import { anyFilterLinks, compilePermissionFetchXml } from './permission-query.mjs';
 import { permissionGrantColumn } from './odata-permission-query.mjs';
 import { prepareODataPage } from './odata-paging.mjs';
 import {
@@ -37,6 +37,7 @@ import {
   parseApply,
   parseExpand,
   parseODataExpression,
+  parseOrderBy,
   parseSelect,
 } from './odata-query.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
@@ -1485,7 +1486,7 @@ function assertMemberRead(t) {
  * navigation segments only. A collection-valued hop counts only as the collection of a lambda: the query engine refuses
  * it anywhere else, and a refused query reads no provider.
  */
-function portalQueryPaths(store, mapping, params) {
+function portalQueryPaths(store, mapping, params, onLambda) {
   const aliases = Object.fromEntries([...params].filter(([key]) => key.startsWith('@')));
   const parse = (expression) => parseODataExpression(expression, { dialect: 'dataverse', aliases });
   const paths = [];
@@ -1518,6 +1519,7 @@ function portalQueryPaths(store, mapping, params) {
     if (!target) return;
     const qualified = [...from.prefix, ...hops];
     if (hops.length) paths.push(qualified);
+    if (lambda) onLambda?.(node, target);
     if (lambda && node.body)
       visit(node.body, base, new Map([...scope, [node.variable, { mapping: target, prefix: qualified }]]));
   };
@@ -2064,6 +2066,8 @@ const queryOptions = (t, extra = {}) => ({
   portalRequest: true,
   metadata: t.deps.metadata,
   includeKeys: true,
+  portalWebApiQuery: true,
+  reportUncheckedRead: t.deps.reportUncheckedRead,
   ...extra,
 });
 const entityLocation = (t, mapping, id) => {
@@ -2327,6 +2331,40 @@ function assertListedQuery(t, mapping, policy, params) {
   }
 }
 
+/** The tables that a path of navigations reaches, in order. */
+function pathTables(store, mapping, path) {
+  const tables = [];
+  let current = mapping;
+  for (const name of path) {
+    const rel = ownRelationship(current, name);
+    if (!rel) break;
+    current = store.resolveMapping(rel.entity);
+    tables.push(current.logicalName);
+  }
+  return tables;
+}
+
+// A visitor needs a permission to read every table that $filter or $orderby reaches, and an any without a condition reads
+// its table as All Columns (recorded 2026-12-23, two runs).
+function assertNavigationTables(t, mapping, params) {
+  const { store, deps } = t;
+  if (deps.identity?.admin || store.state.settings?.permissionMode === 'permissive') return;
+  const conditionless = [];
+  const filter = new URLSearchParams([...params].filter(([key]) => key === '$filter' || key.startsWith('@')));
+  const paths = portalQueryPaths(store, mapping, filter, (node, target) => {
+    if (!node.body) conditionless.push(target.logicalName);
+  });
+  const orders = parseOrderBy(params.get('$orderby'), { relatedOrder: true }).map(({ path }) => path.slice(0, -1));
+  for (const table of [...paths, ...orders].flatMap((path) => pathTables(store, mapping, path))) {
+    if (store.rules(table, 'read', deps.identity).length) continue;
+    // A condition on a column of a virtual table keeps its own refusal.
+    if (store.recordPipeline?.virtualProviders?.status(table).virtual) assertQueryBackend(t, mapping, params);
+    throw readDenied(store, table);
+  }
+  for (const table of conditionless)
+    if (!webApiPolicy(policyPortal(store, deps), store, table).fields.includes('*')) throw allColumnsDenied(table);
+}
+
 function assertCollectionQuery(t, mapping, policy, params) {
   // A table with no listed column checks its read permission before the $select columns (dec17-portal
   // enabled-false-and-denied after.a and after.b: enabled, no fields setting, no permission answered 403 90040120).
@@ -2341,6 +2379,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   policy.assertWildcard();
   assertChainQueryable(t, mapping);
   if (!apply) assertReadExpansion(t, mapping, params.get('$expand'), false);
+  if (!apply) assertNavigationTables(t, mapping, params);
   if (!apply && !params.has('$select')) assertSelectLessRead(policy);
   // An $apply query has no $select: the portal refuses it as a select-less read (hosted session F1, API-02c, two runs:
   // groupby, aggregate and filter/aggregate named the first listed lookup's _x_value).
@@ -2490,6 +2529,25 @@ function withOrderedColumns(params) {
   return read;
 }
 
+/**
+ * The portal sends an order through a lookup without the lookup: $orderby=<lookup>/<column> sorts by the column of that
+ * name of the table itself (recorded 2026-12-23, two runs, for a listed column that both tables have). Any other one keeps
+ * the related row's value.
+ */
+function withOwnOrder(params, mapping, policy) {
+  const orderby = params.get('$orderby');
+  if (!orderby?.includes('/')) return params;
+  const own = orderby.split(',').map((part) => {
+    const [path, ...direction] = part.trim().split(/\s+/);
+    const [navigation, column, ...rest] = path.split('/');
+    const sorts = column && !rest.length && ownRelationship(mapping, navigation) && policy.readable(column);
+    return sorts ? [column, ...direction].join(' ') : part;
+  });
+  const read = new URLSearchParams(params);
+  read.set('$orderby', own.join(','));
+  return read;
+}
+
 async function getCollection(t, options) {
   return send(t, 200, await collectionPayload(t, options));
 }
@@ -2534,7 +2592,7 @@ async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, id
   }
   const result = await store.query(
     mapping.logicalName,
-    withOrderedColumns(paging.params),
+    withOrderedColumns(withOwnOrder(paging.params, mapping, policy)),
     deps.identity,
     paging,
     queryOptions(t, ids ? { ids } : {}),
@@ -2614,32 +2672,71 @@ async function parentReference(t, mapping, target, rel, parentId) {
 }
 
 /**
+ * The permission filter that the portal adds to the $filter of an expanded collection, as its next link shows it (recorded
+ * 2026-12-23, two runs: Contact, Account and both, and Parent over Account through one lookup; a contact is compared after
+ * two spaces). Null under a Global permission and for a scope whose text is not recorded.
+ */
+function permissionFilterText({ store, deps }, target) {
+  const permissions = store.portalPermissions ?? store.state.permissions;
+  const { identity } = deps;
+  const same = (left, right) => String(left).toLowerCase() === String(right).toLowerCase();
+  const owned = (grant, mapping) => {
+    const id = grant.scope === 'account' ? identity.accountId : (identity.contactId ?? identity.id);
+    if (!['contact', 'account'].includes(grant.scope) || grant.identityRelationship || !id) return null;
+    return `_${permissionGrantColumn(grant, mapping.idColumn)}_value${grant.scope === 'contact' ? '  ' : ' '}eq ${id}`;
+  };
+  const text = (grant) => {
+    if (grant.scope !== 'parent') return owned(grant, target);
+    const lookup = grant.relationship;
+    const parent = permissions.find((item) => same(item.id, grant.parentPermissionId ?? grant.parentId));
+    if (parent?.scope !== 'account' || !lookup || lookup.many || lookup.intersect) return null;
+    const navigation = Object.entries(target.relationships ?? {}).find(
+      ([, rel]) => rel.many === false && rel.entity === lookup.entity && rel.from === lookup.from,
+    )?.[0];
+    const condition = owned(parent, store.resolveMapping(parent.entity));
+    return navigation && condition && `_${lookup.from}_value  ne null and ${navigation}/${condition}`;
+  };
+  if (!identity || identity.admin || store.state.settings?.permissionMode === 'permissive') return null;
+  const texts = store.rules(target.logicalName, 'read', identity).map(text);
+  return texts.length && texts.every(Boolean) ? texts.map((item) => `(${item})`).join(' or ') : null;
+}
+
+const linkedFilter = (authored, permission) =>
+  authored && permission ? `(${authored}) and (${permission})` : authored || permission;
+
+async function addParentReference(t, mapping, target, rel, parentId, children) {
+  const { name, values } = await parentReference(t, mapping, target, rel, parentId);
+  for (const [index, child] of children.entries()) {
+    if (!child || typeof child !== 'object') continue;
+    delete child[name];
+    Object.assign(child, values);
+    children[index] = t.formatter.orderEntity(child, target);
+  }
+}
+
+/**
  * A collection read's expanded collection-valued navigation, as Dataverse answers it: each child row carries the parent
  * lookup with its formatted value, navigation and table annotations, and the expansion carries
  * <navigation>@odata.nextLink to the navigation of that parent (hosted session F1, API-02b, two runs, with and without
  * nested options; a keyed read's expansion carries neither). The lookup is the platform's, outside the column list.
+ * A many-to-many expansion carries the link only (recorded 2026-12-23, two runs).
  */
 const NEXT_LINK_OPTIONS = ['select', 'filter', 'orderby', 'top'];
 async function linkExpandedCollections(t, mapping, row, specs) {
   for (const spec of specs) {
     const rel = ownRelationship(mapping, spec.navigation);
     const children = row[spec.navigation];
-    if (!rel || rel.many === false || rel.intersect || !rel.to || !Array.isArray(children)) continue;
+    if (!rel || rel.many === false || !(rel.to || rel.intersect) || !Array.isArray(children)) continue;
     const target = t.store.resolveMapping(rel.entity);
     const parentId = row[mapping.idColumn];
-    const { name, values } = await parentReference(t, mapping, target, rel, parentId);
-    for (const [index, child] of children.entries()) {
-      if (!child || typeof child !== 'object') continue;
-      delete child[name];
-      Object.assign(child, values);
-      children[index] = t.formatter.orderEntity(child, target);
-    }
+    if (!rel.intersect) await addParentReference(t, mapping, target, rel, parentId, children);
+    const linked = { ...spec, filter: linkedFilter(spec.filter, permissionFilterText(t, target)) };
     // In the request's order (dec17-portal r10-spare-expand-ab-1797681411644 and r10-spare-expand-enabled-ab-1797681833660
     // expand-single-and-collection-top:collection-top: ($select=…;$top=1;$orderby=…) linked ?$select=…&$top=1&$orderby=…).
     const written = (spec.optionOrder ?? []).filter((key) => NEXT_LINK_OPTIONS.includes(key));
     const options = [...written, ...NEXT_LINK_OPTIONS.filter((key) => !written.includes(key))]
-      .filter((key) => spec[key] != null && spec[key] !== '')
-      .map((key) => `$${key}=${encodeURIComponent(spec[key])}`);
+      .filter((key) => linked[key] != null && linked[key] !== '')
+      .map((key) => `$${key}=${encodeURIComponent(linked[key])}`);
     const query = options.length ? `?${options.join('&')}` : '';
     const suffix =
       t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' ? query.replaceAll('%2C', ',') : query;
@@ -2655,6 +2752,7 @@ async function linkExpandedCollections(t, mapping, row, specs) {
  * (structuralIntersects) reads no intersect table of its own; the tables it joins are
  * still checked, as the engine checks them.
  */
+const PORTAL_FETCH = { authoredPortalFetchXml: true };
 function fetchTables(store, xml) {
   const plan = planFetch(parseXmlDocument(xml, { root: 'fetch' }), {
     profile: 'webapi',
@@ -2664,7 +2762,10 @@ function fetchTables(store, xml) {
   const mappingOf = new Map([[plan.root, store.resolveMapping(plan.root.attrs.name)]]);
   for (const link of plan.links) mappingOf.set(link, store.resolveMapping(link.attrs.name));
   const structural = structuralIntersects(plan, mappingOf);
-  const read = [plan.root, ...plan.links.filter((link) => !structural.has(link))];
+  // The portal asks for no permission on the table of a link with link-type="any" in a filter (recorded 2026-12-23, two
+  // runs).
+  const unchecked = new Set(store.opensUncheckedReads(PORTAL_FETCH) ? anyFilterLinks(plan.fetch) : []);
+  const read = [plan.root, ...plan.links.filter((link) => !structural.has(link) && !unchecked.has(link))];
   return [...new Set(read.map((node) => mappingOf.get(node).logicalName))];
 }
 
@@ -2787,8 +2888,16 @@ async function getFetch(t) {
   );
   const authoredXml = preferPagedFetchXml(url.searchParams.get('fetchXml'), t.req.headers.prefer);
   assertPortalFetchConvertible(store, authoredXml, deps.metadata);
-  const xml = deps.identity?.admin ? authoredXml : authorPortalFetch(store, authoredXml);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';
+  let xml = authoredXml;
+  try {
+    if (!deps.identity?.admin) xml = authorPortalFetch(store, authoredXml);
+  } catch (error) {
+    // Dataverse refuses the link type, so the portal's own check of the columns comes first.
+    if (error.details?.innerCode === '0x8004111c')
+      assertFetchColumns(t, deps, store, authoredXml, mapping, nativePolicy);
+    throw error;
+  }
   // Return 403 90040120 when any table the query reads (root or link-entity) has no read permission for the caller,
   // instead of silently empty joins, before the Web API settings of those tables (dec17-portal spare-more
   // fetchxml-link-entity-no-permission, runs a and b: a link to a table without settings or permission answered 403).
@@ -2796,6 +2905,9 @@ async function getFetch(t) {
   let project, refusal;
   try {
     project = prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy);
+    // A link type that the portal does not send opens no table that is not enabled: that such a link counts as the inner one
+    // it becomes is not recorded.
+    if (xml !== authoredXml) assertFetchColumns(t, deps, store, authoredXml, mapping, nativePolicy);
   } catch (error) {
     if (error?.code === 'WebApiFetchXmlUnreadable') throw error;
     refusal = error;
@@ -2813,6 +2925,7 @@ async function getFetch(t) {
       authoredPortalFetchXml: true,
       metadata: deps.metadata,
       returnTotal: counted,
+      reportUncheckedRead: deps.reportUncheckedRead,
     });
   const fetched =
     typeof store.withPortalReadSources === 'function'
@@ -2825,6 +2938,7 @@ async function getFetch(t) {
 export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, counted, project }) {
   const { store, mapping } = t;
   const info = fetched.columns;
+  const linkOrdinals = fetched.permissionQuery?.authoredLinkOrdinals;
   const body = { '@odata.context': fetchContext(t, mapping, info, fetched.entities) };
   if (
     counted ||
@@ -2837,7 +2951,7 @@ export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, co
   body['@Microsoft.Dynamics.CRM.globalmetadataversion'] = globalMetadataVersion(store);
   addFetchResponseAnnotations(body, fetched, info, xml, store);
   body.value = fetched.entities.map((row) => {
-    const value = project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info);
+    const value = project(t.formatter.formatFetchRow(row, info, { authoredPortalFetchXml: true }), info, linkOrdinals);
     return info.aggregate ? value : t.formatter.orderEntity(value, mapping);
   });
   return body;
@@ -2874,7 +2988,7 @@ function unreadableFetch(cause) {
 function authorPortalFetch(store, xml) {
   try {
     return preparePortalFetchXml(xml, {
-      linkTypes: store.observed?.webApiFetchXmlLinkTypes,
+      linkTypes: store.observed?.webApiFetchXmlLinkTypes ?? 'portal-classic',
       dropsTop: true,
       authoring: store.observed?.portalFetchXmlAuthoring,
     });
@@ -2920,6 +3034,15 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
     });
   } catch (cause) {
     throw fetchReadFailure(store, deps, cause);
+  }
+}
+
+/** Refuses a query that uses a column which is not enabled for the Web API; any other fault of it is left to the caller. */
+function assertFetchColumns(...query) {
+  try {
+    prepareFetchProjection(...query);
+  } catch (error) {
+    if (error.code === 'WebApiFieldNotEnabled') throw error;
   }
 }
 

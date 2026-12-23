@@ -18,7 +18,8 @@ function dropTop({ attrs }) {
 
 /**
  * Site-qualified portal authoring conversion, separate from Dataverse execution.
- * linkTypes "portal-classic": the observed link-type fallbacks (webApiFetchXmlLinkTypes, liquidFetchXmlLinkTypes).
+ * linkTypes "portal-classic": the recorded link-type fallbacks (webApiFetchXmlLinkTypes, liquidFetchXmlLinkTypes), the
+ * default for a query that a page or a client authors (recorded 2026-12-23, two runs).
  * dropsTop: a query that a page or a client authors loses its top (dropTop).
  * authoring "portal-classic" (observed portalFetchXmlAuthoring): the portal re-serialises authored FetchXML through its own
  * object model before Dataverse sees it, on Liquid and on the Web API alike. Hosted session F1 (DATA-02b, two runs, the

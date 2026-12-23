@@ -166,6 +166,11 @@ function state(permissions, { withoutPeople = false } = {}) {
 const visitor = { id: me, contactId: me, accountId: mine, roles: ['Member'] };
 const native = { tablePermissionQueryPipeline: 'native-classic', evidence: 'Invented joins of scoped tables' };
 const pipelines = { default: undefined, 'native-classic': native };
+const documentedLinkTypes = {
+  webApiFetchXmlLinkTypes: 'dataverse',
+  liquidFetchXmlLinkTypes: 'dataverse',
+  evidence: 'Invented site with the documented link types',
+};
 const lanes = { Liquid: { liquidTag: true }, 'Web API': { profile: 'webapi', authoredPortalFetchXml: true } };
 function open(permissions, observed, options) {
   const store = new DataStore({ state: state(permissions, options) });
@@ -196,7 +201,7 @@ const part = (attributes, body = name) =>
 const items = (body, attributes = '') => `<fetch${attributes}><entity name="x_item">${body}</entity></fetch>`;
 const joined = (result) => result.entities.map((row) => [row.x_name, row['p.x_name'] ?? null]);
 
-// @test-kind security+unproven: no row outside the scope appears; only the contact scope and the parent of a contact are recorded, the filter of account, self, custom and combined scopes is inferred
+// @test-kind security+unproven: no joined row outside the scope appears; the contact and account scopes, both together, a parent of either and a Global permission beside another are recorded, a parent of the visitor or of a Global table and custom access are inferred
 for (const [scope, [permissions, visible]] of Object.entries(scopes))
   test(`a join from a Global table returns only rows in the scope of the joined table: ${scope}`, () => {
     const pairs = names.map((row) => [`Item ${row}`, visible.includes(row) ? row : null]);
@@ -208,7 +213,16 @@ for (const [scope, [permissions, visible]] of Object.entries(scopes))
       assert.deepEqual(rows(items(name + part('alias="p" link-type="outer"'))), pairs, `${label}: outer`);
       const alone = matched.map(([item]) => [item, null]);
       assert.deepEqual(rows(items(name + part('alias="p" link-type="exists"', ''))), alone, `${label}: exists`);
-      assert.deepEqual(rows(items(`${name}<filter>${part('link-type="any"', '')}</filter>`)), alone, `${label}: any`);
+      // The portal checks no permission on a link with link-type="any" in a filter (recorded 2026-12-23, two runs, for
+      // the standard permission model): each item has a part, whoever may read it.
+      const custom = permissions.some(({ scope: held }) => held === 'custom');
+      assert.deepEqual(
+        rows(items(`${name}<filter>${part('link-type="any"', '')}</filter>`)),
+        custom ? alone : pairs.map(([item]) => [item, null]),
+        `${label}: any`,
+      );
+      // Only a site that keeps the documented link types answers the next two.
+      store.setObserved({ ...observed, ...documentedLinkTypes });
       assert.deepEqual(
         rows(items(`${name}<filter>${part('link-type="not any"', '')}</filter>`)),
         pairs.filter(([, row]) => !row),
@@ -227,7 +241,7 @@ for (const [scope, [permissions, visible]] of Object.entries(scopes))
     });
   });
 
-// @test-kind security+unproven: no row of another account appears; the filter of an account scope in a join is inferred
+// @test-kind security: no row of another account appears; the filter of an account scope in a join is recorded, also through a many-to-many table (2026-12-23, two runs, portal-dataverse-query/upstream-scoped-joins)
 test('each of several nested links keeps its own scope, also through a many-to-many table', () => {
   const nested = (type) =>
     part(
@@ -283,7 +297,7 @@ test('a visitor who meets no permission of the joined table gets none of its row
       });
 });
 
-// @test-kind security+unproven: the entity set name opens no table; the filter of an account scope in a join is inferred
+// @test-kind security: the entity set name opens no table
 test('a joined table named by its entity set keeps its permissions', () => {
   for (const observed of Object.values(pipelines)) {
     const store = open([account], observed);
@@ -311,8 +325,8 @@ test('a scope selects the same rows when the local data has no row for the visit
     });
 });
 
-// @test-kind contract: the links that permissions add inside the author's links change no name that the page or the client reads
-test('permissions of a joined table rename no link without an alias', () => {
+// @test-kind observation: recorded 2026-12-23, two runs: a link without an alias is numbered by its position in the query that the site sends, where the links of the table permissions count too
+test('a link without an alias is numbered with the links that permissions add', () => {
   const box = `<link-entity name="x_box" from="x_boxid" to="x_box">${name}</link-entity>`;
   const twice = items(name + part('') + part(''));
   const named = items(
@@ -323,7 +337,7 @@ test('permissions of a joined table rename no link without an alias', () => {
     const [row] = read(store, twice, options).entities;
     assert.deepEqual(
       Object.keys(row).filter((key) => key.includes('.')),
-      ['x_part1.x_name', 'x_part2.x_name'],
+      ['x_part1.x_name', 'x_part4.x_name'],
       label,
     );
     assert.deepEqual(joined(read(store, named, options)), [['Item Mine', 'Mine']], label);
@@ -375,7 +389,7 @@ test('the query holds the permissions of every joined table inside its link', ()
   });
 });
 
-// @test-kind security+unproven: no row of another account appears; the filter of an account scope in a join is inferred
+// @test-kind security: no row of another account appears, as recorded (2026-12-23, two runs, portal-dataverse-query/upstream-scoped-joins)
 test('a page and the portal Web API hide the rows of another account', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'joined-scopes-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -445,7 +459,7 @@ test('a page and the portal Web API hide the rows of another account', async (t)
       );
       assert.deepEqual(
         Object.keys(unnamed).filter((key) => key.endsWith('.CurrentEntityField')),
-        ['x_part1', 'x_part2'].map((alias) => `@${alias}.OData.Community.Display.V1.CurrentEntityField`),
+        ['x_part1', 'x_part3'].map((alias) => `@${alias}.OData.Community.Display.V1.CurrentEntityField`),
         pipeline,
       );
       const expanded = JSON.parse(await get('/_api/x_items?$select=x_name&$expand=x_part($select=x_name)')).value;

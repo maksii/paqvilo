@@ -99,10 +99,20 @@ const things = () => ({
 
 // @test-kind security: a FetchXML alias inside a semi-join link must not admit a column the site did not enable
 test('an alias inside a semi-join link admits no column of the root table', async (t) => {
-  const { fetchXml } = await portal(t, things());
+  const { fetchXml: portalFetch } = await portal(t, things());
+  // Only a site that keeps the documented link types answers all and not any.
+  const { fetchXml: documentedFetch } = await portal(t, {
+    ...things(),
+    observed: { webApiFetchXmlLinkTypes: 'dataverse' },
+  });
   const link = (type) =>
     `<link-entity name="other" from="thingid" to="thingid" link-type="${type}"><attribute name="name" alias="secret"/></link-entity>`;
-  for (const type of ['any', 'all', 'not any']) {
+  for (const [type, fetchXml] of [
+    ['any', portalFetch],
+    ['any', documentedFetch],
+    ['all', documentedFetch],
+    ['not any', documentedFetch],
+  ]) {
     const condition = `<filter type="or"><condition attribute="title" operator="not-null"/>${link(type)}</filter>`;
     const { status, body } = await fetchXml(
       'things',
@@ -116,7 +126,7 @@ test('an alias inside a semi-join link admits no column of the root table', asyn
 });
 
 test('an enabled column of a matchfirstrowusingcrossapply link is returned', async (t) => {
-  const { fetchXml } = await portal(t, things());
+  const { fetchXml } = await portal(t, { ...things(), observed: { webApiFetchXmlLinkTypes: 'dataverse' } });
   const { body } = await fetchXml(
     'things',
     '<fetch><entity name="thing"><attribute name="title"/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="name"/></link-entity></entity></fetch>',
@@ -127,14 +137,16 @@ test('an enabled column of a matchfirstrowusingcrossapply link is returned', asy
 
 // @test-kind security: a link column that shares its name with a column the site did not enable must not admit that column
 test('an empty matchfirstrowusingcrossapply column does not uncover the root column of the same name', async (t) => {
-  const { fetchXml } = await portal(t, things());
-  const { status, body } = await fetchXml(
-    'things',
-    '<fetch><entity name="thing"><all-attributes/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="secret"/></link-entity></entity></fetch>',
-  );
-  assert.equal(status, 200);
-  assert.equal(body.value[0].title, 'A');
-  assert.equal(Object.hasOwn(body.value[0], 'secret'), false);
+  for (const observed of [undefined, { webApiFetchXmlLinkTypes: 'dataverse' }]) {
+    const { fetchXml } = await portal(t, { ...things(), observed });
+    const { status, body } = await fetchXml(
+      'things',
+      '<fetch><entity name="thing"><all-attributes/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="secret"/></link-entity></entity></fetch>',
+    );
+    assert.equal(status, 200);
+    assert.equal(body.value[0].title, 'A');
+    assert.equal(Object.hasOwn(body.value[0], 'secret'), false);
+  }
 });
 
 // 60 doubled quotes: an ambiguous key pattern needs 2^60 steps here and never returns, so the runner stops the file.

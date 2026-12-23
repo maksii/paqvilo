@@ -544,15 +544,41 @@ function countLinks(node, counts) {
 }
 
 /**
- * Refuses a query over a limit of links. Dataverse counts the joins first, wherever they stand in the query, so the limit
- * of joins is the one that was passed when both are (recorded 2026-12-23, two runs).
+ * The limit of links that Dataverse meets first, and the joins it has counted then: first the joins outside every filter,
+ * nested ones included, then the links in filters and the joins inside them in the order of the query (recorded
+ * 2026-12-23, two runs; joins inside a filter link measured twice in one session).
  */
+function metLinkLimit(fetch, limits) {
+  const inFilters = [];
+  let joins = 0,
+    filterLinks = 0;
+  const visit = (node, filtered) => {
+    for (const child of node.children) {
+      if (!FETCH_SCHEMA[child.name]) continue;
+      const link = child.name === 'link-entity';
+      const inFilter = filtered || (link && node.name === 'filter');
+      if (link && inFilter) inFilters.push(node.name === 'filter');
+      else if (link) joins++;
+      visit(child, inFilter);
+    }
+  };
+  visit(fetch, false);
+  for (const isFilterLink of inFilters) {
+    if (joins > limits.links || joins + filterLinks > limits.linksAndFilters) break;
+    if (isFilterLink) filterLinks++;
+    else joins++;
+  }
+  return { passesJoins: joins > limits.links, countedJoins: joins };
+}
+
+/** Refuses a query over a limit of links. */
 function refuseLinkBudget({ fetch, limits, linkBudgetError }) {
   const counts = countLinks(fetch, { ordinaryLinks: 0, filterLinks: 0 });
-  const joins = counts.ordinaryLinks > limits.links;
+  const { passesJoins: joins, countedJoins } = metLinkLimit(fetch, limits);
   const details = {
     innerCode: '0x8004430d',
     ...counts,
+    countedJoins,
     totalLinks: counts.ordinaryLinks + counts.filterLinks,
     limit: joins ? limits.links : limits.linksAndFilters,
     setting: joins ? 'QueryLinkEntityLimit' : 'FetchLinkAndFilterLimit',
@@ -573,6 +599,7 @@ function validateLinkNode(node, parent, linkDepth, state) {
       `A link-entity inside a filter must use link-type any, not any, all or not all (found ${type}).`,
       400,
       'InvalidFetchXml',
+      { filterLinkType: type },
     );
   if (['exists', 'in', 'matchfirstrowusingcrossapply'].includes(type)) {
     const label = { exists: 'Exists', in: 'In', matchfirstrowusingcrossapply: 'MatchFirstRowUsingCrossApply' }[type];
@@ -746,24 +773,17 @@ function generatedAnyAllFilters(fetch, generatedAnyAllAliases) {
 }
 
 /**
- * Names the links. One without an alias gets its table and position. Links that table permissions add inside the author's
- * links are counted after them and avoid their aliases, so no permission renames a result column or takes a name.
+ * Names the links. One without an alias gets its table and its position among all links in document order, those that table
+ * permissions add included (recorded 2026-12-23, two runs). The name of an added link avoids the author's aliases.
  */
 function nameLinks(links, generated) {
   const aliasOf = new Map(),
     byAlias = new Map(),
     byName = new Map();
   const taken = new Set(links.map((link) => link.attrs.alias));
-  let authored = 0,
-    added = links.length - generated.size;
-  const automatic = (link, index) => {
-    if (!generated.has(index)) return `${link.attrs.name}${++authored}`;
-    let name = `${link.attrs.name}${++added}`;
-    while (taken.has(name)) name += '_';
-    return name;
-  };
   links.forEach((link, index) => {
-    const name = automatic(link, index);
+    let name = `${link.attrs.name}${index + 1}`;
+    while (generated.has(index) && taken.has(name)) name += '_';
     const alias = link.attrs.alias ?? name;
     if (byAlias.has(alias))
       fail(
@@ -1461,14 +1481,18 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       const { relation, columns } = structural.get(link);
       const endpoint = ctx.mapping(relation.entity);
       // Structural validation proves every authored child is this exact endpoint.
-      // Classic Liquid may use that node's backend context. A bare intersect
-      // has no authored endpoint context, and the API still checks row grants.
-      const endpointLink = ctx.nativeLiquidStructuralEndpoints ? children(link, 'link-entity')[0] : undefined;
+      // Classic Liquid may use that node's backend context, and the standard permission model leaves the check to the
+      // endpoint's own link. A bare intersect has no authored endpoint context: its row grants are checked here.
+      const authored = children(link, 'link-entity')[0];
+      const endpointLink = ctx.nativeLiquidStructuralEndpoints ? authored : undefined;
+      const open = ctx.openStructuralEdges && authored !== undefined;
       const readable = new Set(
-        ctx.readableRows(endpoint.logicalName, endpointLink).map((row) => joinKey(fieldValue(row, relation.to))),
+        open
+          ? []
+          : ctx.readableRows(endpoint.logicalName, endpointLink).map((row) => joinKey(fieldValue(row, relation.to))),
       );
       rows = (ctx.tableRows(lm.logicalName) ?? [])
-        .filter((edge) => readable.has(joinKey(fieldValue(edge, relation.intersect.to))))
+        .filter((edge) => open || readable.has(joinKey(fieldValue(edge, relation.intersect.to))))
         .map((edge) => Object.fromEntries([...columns].filter((key) => own(edge, key)).map((key) => [key, edge[key]])));
       const far = peerOrderColumn(link);
       if (far) rows = pkSort(rows, far);
@@ -2675,6 +2699,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   }
 
   function sortAggregateRows(out, groups) {
+    // A query that is not sent has no order to check.
+    if (ctx.noBackendAdmission) return;
     const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;
       const column =
@@ -2934,10 +2960,10 @@ function aggregatePagingCookie(page, orderSpecs, columns) {
  * The text of the backend for a refused query, from the details of its error. The backend stops counting at the first link
  * over the limit, so the text says the limit and one, not the size of the query.
  */
-export function reportedLinkBudget({ ordinaryLinks, setting, limit }) {
+export function reportedLinkBudget({ countedJoins, setting, limit }) {
   if (setting === 'QueryLinkEntityLimit')
     return `Number of link entity: ${limit + 1} exceed limit ${limit}. isReport=False.`;
-  return `Number of link entity: ${ordinaryLinks}, Number of link filter: ${limit + 1 - ordinaryLinks} exceed limit ${limit}. isReport=False.`;
+  return `Number of link entity: ${countedJoins}, Number of link filter: ${limit + 1 - countedJoins} exceed limit ${limit}. isReport=False.`;
 }
 // Equality key of a value under the collation: groupby, distinct and countcolumn distinct agree with filter equality.
 function canonical(value, collation = 'CI_AI') {

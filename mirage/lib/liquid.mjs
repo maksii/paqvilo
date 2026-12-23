@@ -1125,6 +1125,8 @@ function fetchDiagnostics(context, value) {
 /** Whether table permissions pushed a read over the join budget of Dataverse. */
 const exceedsPermissionJoins = (error) =>
   error?.details?.permissionDiagnostic?.code === 'PERMISSION_LINK_BUDGET_EXCEEDED';
+/** Whether the portal reports a failed query where a page reads its results; the query itself stays readable. */
+const failsAtResults = (error) => exceedsPermissionJoins(error) || error?.details?.filterLinkType != null;
 const invocationError = (cause) =>
   new LiquidError('Exception has been thrown by the target of an invocation.', { cause });
 class LazyFetchXmlQueryDrop extends LiquidDrop {
@@ -1178,7 +1180,7 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
       if (isInfrastructureError(error)) throw error;
       if (Number(error?.status) === 403)
         result = { entities: [], permission_granted: false, global_permission_granted: false };
-      else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation' || exceedsPermissionJoins(error))
+      else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation' || failsAtResults(error))
         throw invocationError(error);
       else throw error;
     }
@@ -1199,11 +1201,11 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
   }
 }
 /**
- * The result of a query over the join budget, null after any other failure: the query stays readable and its results print
- * the error of the portal (recorded 2026-12-23, two runs).
+ * The result of a query over the join budget, or with a link type that a filter does not take, null after any other failure:
+ * the query stays readable and its results print the error of the portal (recorded 2026-12-23, two runs each).
  */
 async function failedQueryDrop({ xml, host, context, right }, failure) {
-  if (!exceedsPermissionJoins(failure) || !host.previewFetchXml) return null;
+  if (!failsAtResults(failure) || !host.previewFetchXml) return null;
   const options = { right, liquidTag: true };
   const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), options);
   return new LazyFetchXmlQueryDrop({ xml, preview, host, context, right, failure });

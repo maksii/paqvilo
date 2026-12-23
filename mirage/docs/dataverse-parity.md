@@ -217,14 +217,48 @@ The join then returns only rows in the scope of a permission: an inner join drop
 their columns empty. A visitor who meets no permission, for example an Account permission without an account, gets no row
 of the joined table. The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
 
-The portal Web API applies the same scopes to joins and to `$expand`. The hosted site sends the same filters there.
-Mirage writes them into a Web API query in the [native-classic profile](#native-classic-profile) only; without it, Mirage
-checks the rows and leaves the query as written.
+The portal Web API applies the same scopes to joins and to `$expand`, and writes the same filters into a `fetchXml` query.
+Through a many-to-many relationship the filter stands in the link of the target table; the link of the intersect table has
+none, so an outer join keeps the row of a pair whose target the visitor may not read. The `@odata.nextLink` of an expanded
+collection has the filter of the permissions too, for example `$filter=(_x_visitor_value  eq <contact id>)`.
 
 The filter ends at the visitor's contact or account row. When the local data has no such row, the default profile leaves the
 filter out of `q.xml` and checks the rows; the native-classic profile compares the column with the ID.
 
-A joined table that no permission covers has no rows by default. The native-classic profile reads it without a filter.
+#### Reads that no table permission checks
+
+The hosted site leaves some reads open (recorded 2026-12-23, two runs, standard permission model). Mirage does the same and
+warns with one finding for each query, because a visitor then sees or can test rows that they may not read:
+
+| Query                                                                                                            | Answer                                                                                                                                                                                                                                    | Finding                         |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| A Liquid `fetchxml` join to a table that no permission lets the visitor read                                     | All rows of the joined table. The portal Web API refuses the join with 403 `90040120`                                                                                                                                                     | `PERMISSION_JOIN_WITHOUT_READ`  |
+| A link with `link-type="any"` in a `<filter>`, and the links in it, in Liquid and in a Web API `fetchXml`        | The condition is tested on all rows of the linked table, also without a permission                                                                                                                                                        | `PERMISSION_ANY_LINK_UNCHECKED` |
+| `any` or `all` in the `$filter` of a portal Web API list, alone or joined with `and`, for a table that is scoped | The permission and the condition are tested on separate rows: `x_cases/any(o:o/x_name eq 'X3')` finds an item with the foreign X3 when the visitor may read any other case of the item. Without a permission the answer is 403 `90040120` | `PERMISSION_LAMBDA_UNCHECKED`   |
+
+Do not put a secret into a table that a page joins this way, and give the joined table a permission. With enhanced
+authorization, Mirage keeps every check, because these reads were not recorded there. It also keeps checking a lambda inside
+`or`, `not` or another lambda and a lambda in the `$filter` of an `$expand`.
+
+The other link types do not work as in Dataverse. `exists`, `in` and `matchfirstrowusingcrossapply` lose their link type and
+become inner joins: a row comes once for each joined row, and a count counts each. Add `distinct="true"` where a page needs
+each row once. `not any`, `all` and `not all` lose their link type inside the filter, which Dataverse then refuses: the Web
+API answers 400 `9004010D` with `cdscode` `0x8004111c`, and Liquid prints `Liquid error: Exception has been thrown by the
+target of an invocation.` where the page uses `q.results`. For a site that keeps the documented link types, set
+[`webApiFetchXmlLinkTypes` and `liquidFetchXmlLinkTypes`](#observed-query-settings) to `dataverse`.
+
+A `$filter`, `$orderby` or lambda through a relationship needs a permission to read the table it reaches (403 `90040120`).
+`any()` without a condition needs the field setting `*` on that table (403 `90040101`, "Attribute All Columns"). An
+`$orderby=x_parent/x_name` sorts by the own `x_name` of the listed table when it has a listed column of that name.
+
+#### Column names of a join without an alias
+
+A joined column gets the name of the table and the number of the link in the query that the site sends, in document order.
+The links that permissions add count too. With a join to `x_case`, whose Contact permission adds one link, and then a join to
+`x_part`, the columns are `x_case1.x_name` and `x_part3.x_name` (recorded 2026-12-23, two runs). A change of permissions can so rename
+the columns: give each join an alias.
+
+#### Joins that permissions add
 
 When the child is the root table of the query, `q.xml` has a condition on `generated_alias_<parent>_0` in a filter with
 `hint="union"`, and an outer link to the parent at the end.
@@ -263,35 +297,44 @@ A scoped read (every grant that applies is something other than Global) returns 
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no
 duplicate rows. The row count, the page count and `MoreRecords` follow. A query that says `distinct="false"` reports
 `PERMISSION_QUERY_DISTINCT_FORCED`. Aggregates get the attribute too, but still count every
-joined row and one row per permission path: a row that two of the visitor's teams reach counts twice in `count`,
+joined row and one row per combination of permission paths: a row that two of the visitor's teams reach counts twice in `count`,
 `countcolumn`, `sum`, `avg` and each group, although the list shows it once. Only `countcolumn` with `distinct="true"`
 counts it once. `$count=true` of a portal OData read counts each row once. A Web API read under a Global
 grant keeps the authored value, and omission there means false, so an authored join can return the root row once per
 joined row.
 
-| Case                                                                               | Basis                          |
-| ---------------------------------------------------------------------------------- | ------------------------------ |
-| Parent scope through a many-to-many relationship, with a contact scope above it    | Recorded 2026-12-22, two runs  |
-| Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API   | Recorded 2026-10-16            |
-| `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate    | Recorded 2026-12-22, two runs  |
-| `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query             | Recorded 2026-12-22, two runs  |
-| A join under Global, Contact and Parent permissions, with and without `distinct`   | Recorded 2026-12-22, two runs  |
-| The Parent permission of a joined table or of the root table in `q.xml`            | Recorded 2026-12-22            |
-| The Contact permission of a table joined to its child table in `q.xml`             | Recorded 2026-12-22, two runs  |
-| The same Contact permission in any other join                                      | Inferred                       |
-| A join from a Global table to a table with a Contact permission                    | Recorded 2026-12-22, two runs  |
-| A join from a Global table to a table with a Parent permission under a Contact one | Recorded 2026-12-22, two runs  |
-| A join to a table with an Account or Self permission, or a Parent one under them   | Inferred: the same filter      |
-| A join to a table with several permissions, one of them Global                     | Inferred: no filter            |
-| A join to a table with several permissions, none of them Global                    | Inferred: the filters, by `or` |
-| A join to a table with a Custom Access permission                                  | Inferred: the same filter      |
-| A join by a visitor who meets no permission of the joined table                    | Inferred: no rows              |
-| An aggregate over rows that two many-to-many permission paths reach                | Recorded 2026-12-22, two runs  |
-| Contact, account and self scopes without a parent                                  | Inferred: no join adds a row   |
-| Two Parent permissions that add the same join, in Liquid and the Web API           | Recorded 2026-12-23, two runs  |
-| Four Parent permissions, two of them with the same join, in Liquid                 | Seen once, 2026-12-23          |
-| 15 and 16 Parent permissions through one lookup, in every read above               | Recorded 2026-12-23, two runs  |
-| Two Parent permissions through a relationship with many parents, rows and counts   | Seen once, 2026-12-23          |
+| Case                                                                               | Basis                         |
+| ---------------------------------------------------------------------------------- | ----------------------------- |
+| Parent scope through a many-to-many relationship, with a contact scope above it    | Recorded 2026-12-22, two runs |
+| Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API   | Recorded 2026-10-16           |
+| `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate    | Recorded 2026-12-22, two runs |
+| `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query             | Recorded 2026-12-22, two runs |
+| A join under Global, Contact and Parent permissions, with and without `distinct`   | Recorded 2026-12-22, two runs |
+| The Parent permission of a joined table or of the root table in `q.xml`            | Recorded 2026-12-22           |
+| The Contact permission of a table joined to its child table in `q.xml`             | Recorded 2026-12-22, two runs |
+| The same Contact permission in any other join                                      | Inferred                      |
+| A join from a Global table to a table with a Contact permission                    | Recorded 2026-12-22, two runs |
+| A join from a Global table to a table with a Parent permission under a Contact one | Recorded 2026-12-22, two runs |
+| A join to a table with an Account permission, or a Parent one under it             | Recorded 2026-12-23, two runs |
+| A join to a table with a Contact and an Account permission                         | Recorded 2026-12-23, two runs |
+| A join through a many-to-many relationship to a table with a Contact permission    | Recorded 2026-12-23, two runs |
+| A join to a table with a Self permission, or a Parent one under it                 | Inferred: the same filter     |
+| A join to a table with several permissions, one of them Global                     | Recorded 2026-12-23, two runs |
+| A join to a table with a Custom Access permission                                  | Inferred: the same filter     |
+| A join to a table without a permission, or without Read on it                      | Recorded 2026-12-23, two runs |
+| A join by a visitor whose permission of the joined table reaches no row            | Inferred: no rows             |
+| Link types and lambdas, as described above                                         | Recorded 2026-12-23, two runs |
+| Column names of joins without an alias                                             | Recorded 2026-12-23, two runs |
+| An aggregate ordered by a column, over a table that the visitor may not read       | Recorded 2026-12-23, two runs |
+| An aggregate over rows that two many-to-many permission paths reach                | Recorded 2026-12-22, two runs |
+| Contact, account and self scopes without a parent                                  | Inferred: no join adds a row  |
+| Two Parent permissions that add the same join, in Liquid and the Web API           | Recorded 2026-12-23, two runs |
+| Four Parent permissions, two of them with the same join, in Liquid                 | Seen once, 2026-12-23         |
+| 15 and 16 Parent permissions through one lookup, in every read above               | Recorded 2026-12-23, two runs |
+| Two Parent permissions through a relationship with many parents, rows and counts   | Recorded 2026-12-23, two runs |
+| 16 Parent permissions through 16 lookups                                           | Seen once, 2026-12-23         |
+| Two Parent permissions whose paths begin with the same join                        | Seen once, 2026-12-23         |
+| Two Parent permissions over one many-to-many relationship, rows and counts         | Seen once, 2026-12-23         |
 
 The replay suites hold these recordings as case sets (`mirage/test/parity/cases/`):
 
@@ -394,7 +437,9 @@ while a sixteenth ordinary join or twenty-eighth combined node fails with CDS `0
 recorded; the combined number of an organization with a raised join limit is not. The default error text is the documented generic message
 "Number of link entities in query exceeded maximum limit."; `observed.fetchLinkBudgetError: "reported-counts"` selects
 the backend's count-specific text (`Number of link entity: 16 exceed limit 15. isReport=False.`). Its counts stop at the first
-link over the limit, joins first, so 20 joins and 20 filter links give the same text (recorded 2026-12-23, two runs); the
+link over the limit. The joins outside every filter come first, so 20 joins and 20 filter links give the same text (recorded
+2026-12-23, two runs). The filter links and the joins inside them follow in the order of the query: 14 `any` links with one
+join each stop at `Number of link entity: 14, Number of link filter: 14 exceed limit 27.` (measured twice in one session). The
 `details` of the error have the full counts. The setting applies on every path that
 checks the budget: portal Web API queries (including an authored query that exceeds the budget on its own, which is
 refused before permission expansion), Liquid `fetchxml` and plug-in query conversion. In the
@@ -432,8 +477,8 @@ confirm it on your own site before you select it.
 | `webApiFetchAllAttributes`                 | `refused`                                                                                 | A portal Web API FetchXML `<all-attributes/>`, or a query without any attribute, on a table enabled with a column list answers 403 `90040101` "Attribute All Columns in table <table> is not enabled for Web Api."; by default the answer keeps the listed columns only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | An `<all-attributes/>` query answering that 403 while the table has a column list.                                                                                                                                                                         |
 | `webApiUpdatePermissionQuery`              | `native-classic`                                                                          | A portal Web API Update builds its complete source-derived Update permission query before checking the addressed row. Above the Dataverse join budget it answers 500 `9004010A` before any record hook or write, also for a foreign row that would otherwise answer 403 `90040102`; an admitted query uses the ordinary row permissions. The compiler counts the actual Update grant paths; it does not select outcomes by table name. Independent of the read profile; no effect on SDK writes, Create or Delete.                                                                                                                                                                                                                                                                             | That the 500 comes from permission admission and not from a business plug-in.                                                                                                                                                                              |
 | `webApiMutationPermissionText`             | `table`                                                                                   | Update and Delete denials read "You don’t have permission to update contact table." (Unicode apostrophe, table terminology) instead of "You don't have permission to update contact entity."; codes and permission decisions are unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The site's Update/Delete denial text.                                                                                                                                                                                                                      |
-| `webApiFetchXmlLinkTypes`                  | `dataverse`, `portal-classic`                                                             | Portal Web API FetchXML turns authored `exists`, `in` and `matchfirstrowusingcrossapply` links into ordinary inner-join results (one row per joined row) and rejects `not any`, `all` and `not all` filter links with 400 `9004010D`, inner `0x8004111c` "Invalid link type in a FetchXML filter." The conversion runs before permission expansion; never rewrites compiler-generated permission subqueries, Liquid or SDK queries. With `dataverse` the documented Dataverse link semantics apply.                                                                                                                                                                                                                                                                                            | Queries on the site whose duplicate rows show the difference.                                                                                                                                                                                              |
-| `liquidFetchXmlLinkTypes`                  | `dataverse`, `portal-classic`                                                             | The same implicit-inner fallback for those three authored Liquid link types, keeping their projections and link-budget cost. Authored filter links using `not any`, `all` or `not all` also lose `link-type`; they stay visible in the rewritten XML and fail during backend execution, after PreOperation, unlike the Web API's earlier rejection. Deferred XML preview uses the same authoring conversion, DISTINCT rule and alias allocation as execution. Compiler-owned permission subqueries and SDK/backend reads are unchanged.                                                                                                                                                                                                                                                        | As above, through Liquid.                                                                                                                                                                                                                                  |
+| `webApiFetchXmlLinkTypes`                  | `portal-classic`, `dataverse`                                                             | Portal Web API FetchXML turns authored `exists`, `in` and `matchfirstrowusingcrossapply` links into ordinary inner-join results (one row per joined row) and rejects `not any`, `all` and `not all` filter links with 400 `9004010D`, inner `0x8004111c` "Invalid link type in a FetchXML filter." The conversion runs before permission expansion; never rewrites compiler-generated permission subqueries, Liquid or SDK queries. With `dataverse` the documented Dataverse link semantics apply.                                                                                                                                                                                                                                                                                            | Queries on the site whose duplicate rows show the difference.                                                                                                                                                                                              |
+| `liquidFetchXmlLinkTypes`                  | `portal-classic`, `dataverse`                                                             | The same implicit-inner fallback for those three authored Liquid link types, keeping their projections and link-budget cost. Authored filter links using `not any`, `all` or `not all` also lose `link-type`; they stay visible in the rewritten XML and fail during backend execution, after PreOperation, unlike the Web API's earlier rejection. Deferred XML preview uses the same authoring conversion, DISTINCT rule and alias allocation as execution. Compiler-owned permission subqueries and SDK/backend reads are unchanged.                                                                                                                                                                                                                                                        | As above, through Liquid.                                                                                                                                                                                                                                  |
 | `webApiFetchXmlTransport`                  | `{encoding: "double-rfc3986", maxHeaderXmlBytes, maxUrlXmlBytes, maxConstructedXmlBytes}` | Applies only with `tablePermissionQueryPipeline: "native-classic"`. Measures the double-escaped size of the complete permission-expanded portal Web API FetchXML: above `maxConstructedXmlBytes` the generic 500 `9004010A`; above `maxUrlXmlBytes` CDS 414; above `maxHeaderXmlBytes` CDS 400; the 414 and 400 carry the HTTP.sys error page as inner message. Precedes backend admission and observers and never removes links. Liquid and SDK reads keep their own execution contracts.                                                                                                                                                                                                                                                                                                     | Each limit measured on the site just below and just above its boundary: effective byte budgets after the deployment's fixed backend URI/header overhead, ordered integers from 1 to 4,000,000. No token or header values or per-table outcomes are inputs. |
 | `fetchAllWithoutFilter`                    | `modeled`, `sql-error`                                                                    | An `all` link with no own filter fails with the witnessed backend `0x80044150` execution failure (the portal Web API answers its generic 500). Filtered quantifiers keep their documented semantics.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | The witnessed backend failure.                                                                                                                                                                                                                             |
 | `fetchLinkBudgetError`                     | `documented`, `reported-counts`                                                           | The budget error text ([join budgets](#join-budgets)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | The backend's error text.                                                                                                                                                                                                                                  |

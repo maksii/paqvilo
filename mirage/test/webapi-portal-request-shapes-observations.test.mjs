@@ -112,13 +112,14 @@ test('expanding an unmapped lookup into a table the Web API does not enable is a
   assert.equal(error(refused).message, "You don't have permission to read the x_writer table.");
 });
 
-test('$orderby reads a column through a single-valued navigation the list does not name', async (t) => {
+// @test-kind observation: the 200 is dec17-portal spare-more2 expand-non-navigation:orderby-path; the order is recorded 2026-12-23, two runs: with a column of the same name in both tables, the list sorts by its own
+test('$orderby through a single-valued navigation the list does not name sorts by the own column', async (t) => {
   const call = await start(t);
   const ordered = await call('/_api/x_cards?$select=x_name&$filter=x_rank lt 3&$orderby=x_board/x_name desc');
   assert.equal(ordered.status, 200, JSON.stringify(ordered.json));
   assert.deepEqual(
     ordered.json.value.map((row) => row.x_name),
-    ['Card one', 'Card two'],
+    ['Card two', 'Card one'],
   );
 });
 

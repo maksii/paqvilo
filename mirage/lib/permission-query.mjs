@@ -111,6 +111,13 @@ export function permissionOrderGraphFingerprint(permissions) {
 }
 
 /**
+ * A link in a filter, and one inside it, gets no permission filter: any is sent as written, and a link that lost its
+ * link-type is refused (recorded 2026-12-23, two runs).
+ */
+const uncheckedFilterLinks = (tree) =>
+  withNestedLinks(filterLinks(tree).filter((link) => ['any', undefined].includes(link.attrs['link-type'])));
+
+/**
  * Compile the root table's effective grants into executable FetchXML. The shape
  * models captured Power Pages outer permission joins, rather than claiming a
  * version-independent native SQL/query rewrite. Authored linked tables are not
@@ -140,6 +147,7 @@ export function compilePermissionFetchXml(
     tableOf = (name) => name,
     holdsUnusableGrant = () => false,
     principalExists = () => true,
+    checksAnyLinks = true,
   } = {},
 ) {
   const tree = parseXmlDocument(xml, { root: 'fetch' });
@@ -166,6 +174,7 @@ export function compilePermissionFetchXml(
     tableOf,
     holdsUnusableGrant,
     principalExists,
+    checksAnyLinks,
     authoredLinkCount: [...walk(tree)].filter((element) => element.name === 'link-entity').length,
     authoredLinks: [...walk(tree)].filter((element) => element.name === 'link-entity'),
     generatedNodes: new Set(),
@@ -174,6 +183,7 @@ export function compilePermissionFetchXml(
     normalizeQuery: false,
   };
   if (bypass || identity.admin) return finishPermissionQuery(context, true);
+  context.uncheckedLinks = new Set(checksAnyLinks ? [] : uncheckedFilterLinks(tree));
   context.normalizeQuery = true;
   // Native scoped FetchExpression serialization supplies these defaults and
   // writes order nodes before filters. Explicit DISTINCT is retained unless
@@ -213,6 +223,7 @@ export function compilePermissionFetchXml(
   for (const ordinal of linkedPermissionOrdinals)
     compileLinkedPermission(context, ordinal, (entity, selected) => orderPermissionGrants(context, entity, selected));
   if (writeLinkedPermissions && grants.length) writeLinkFilters(context);
+  reportAnyLinks(context, grants);
   if (grants.some((grant) => (grant.scope ?? 'global') === 'global'))
     return finishPermissionQuery(context, true, grants);
   return compileScopedPermissionPaths(context, grants, rank);
@@ -227,6 +238,29 @@ function writeLiquidQueryDefaults(tree) {
     Object.assign(tree.attrs, { count: '5000', page: '1' });
   for (const element of walk(tree))
     if (element.name === 'condition' && element.attrs.operator === 'neq') element.attrs.operator = 'ne';
+}
+const filterLinks = (tree) =>
+  [...walk(tree)]
+    .filter((element) => element.name === 'filter')
+    .flatMap((filter) => filter.children.filter((child) => child.name === 'link-entity'));
+/** The links with link-type="any" that stand in a filter. */
+export const anyFilterLinks = (tree) => filterLinks(tree).filter((link) => link.attrs['link-type'] === 'any');
+/** These links and every link inside them. */
+export const withNestedLinks = (links) =>
+  links.flatMap((link) => [...walk(link)].filter((element) => element.name === 'link-entity'));
+/** Tells the developer which joined tables a visitor can test beyond the rows that table permissions let them read. */
+function reportAnyLinks(context, grants) {
+  if (!grants.length) return;
+  const links = withNestedLinks(anyFilterLinks(context.tree)).filter((link) => context.uncheckedLinks.has(link));
+  const tables = new Set(links.map((link) => context.tableOf(link.attrs.name)));
+  for (const table of tables)
+    if (!selectPermissionGrants(context, table, 'read').some((grant) => (grant.scope ?? 'global') === 'global'))
+      context.diagnostics.push({
+        code: 'PERMISSION_ANY_LINK_UNCHECKED',
+        severity: 'warning',
+        table,
+        message: `The query tests rows of ${table} with link-type="any" in a filter. The portal applies no table permission there, so the result can depend on rows that the visitor may not read.`,
+      });
 }
 /** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */
 function writeDistinct({ tree, diagnostics, forceScopedDistinct, defaultDistinct, defaultGlobalDistinct }, grantIds) {
@@ -268,6 +302,7 @@ function finishPermissionQuery(context, permissionGranted, grantIds = []) {
     permissionLinkCount,
     totalLinkCount: context.authoredLinkCount + permissionLinkCount,
     generatedLinkOrdinals: finalLinks.flatMap((element, index) => (context.generatedNodes.has(element) ? [index] : [])),
+    authoredLinkOrdinals: context.authoredLinks.map((link) => finalLinks.indexOf(link)),
     generatedLinkAliases: finalLinks
       .filter((element) => context.generatedNodes.has(element))
       .map((element) => element.attrs.alias)
@@ -330,6 +365,7 @@ function orderPermissionGrants(context, entity, selectedGrants) {
 }
 
 function compileLinkedPermission(context, ordinal, orderedGrants) {
+  if (context.uncheckedLinks.has(context.authoredLinks[ordinal])) return;
   const link = context.authoredLinks[ordinal];
   if (!link) throw new DataError('Authored permission link ordinal is invalid.', 400, 'InvalidPermission');
   const linkedGrants = orderedGrants(link.attrs.name, selectPermissionGrants(context, link.attrs.name, 'read'));
@@ -343,20 +379,34 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
 
 /**
  * Writes the permissions of a joined table into its link, unless one of them is Global or the visitor holds none
- * (Contact and Parent permissions recorded 2026-12-22, two runs; Account, Self and Custom ones follow the same shape).
+ * (Contact, Account and Parent permissions recorded 2026-12-22 and 2026-12-23, two runs each; Self and Custom ones follow
+ * the same shape). Without a permission to read the table, Liquid returns all its rows (recorded 2026-12-23, two runs).
  * When the visitor meets none of them, as an Account permission without an account, the link matches no row. A caller that
  * checks the rows itself gets the recorded shape only: local data may lack the contact or account row that shape needs.
  */
 function writeLinkFilters(context) {
+  const open = new Set();
   for (const link of context.authoredLinks) {
+    if (context.uncheckedLinks.has(link)) continue;
     const table = context.tableOf(link.attrs.name);
     const grants = selectPermissionGrants(context, table, 'read');
-    if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) continue;
-    if (context.rowsChecked && grants.some((grant) => principalMissing(context, grant))) continue;
-    if (!grants.length && (context.rowsChecked || !context.holdsUnusableGrant(table))) continue;
-    if (!addLinkedAlternatives(context, link, grants))
+    if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table)) open.add(table);
+    if (needsLinkFilter(context, table, grants) && !addLinkedAlternatives(context, link, grants))
       addLinkFilter(link, [node('condition', { attribute: primaryPermissionKey(context, table), operator: 'null' })]);
   }
+  for (const table of open)
+    context.diagnostics.push({
+      code: 'PERMISSION_JOIN_WITHOUT_READ',
+      severity: 'warning',
+      table,
+      message: `The query joins ${table}, which no table permission lets the visitor read. Liquid on the portal then returns all its rows.`,
+    });
+}
+
+function needsLinkFilter(context, table, grants) {
+  if (!grants.length) return !context.rowsChecked && context.holdsUnusableGrant(table);
+  if (grants.some((grant) => (grant.scope ?? 'global') === 'global')) return false;
+  return !(context.rowsChecked && grants.some((grant) => principalMissing(context, grant)));
 }
 
 /** The portal writes filters before links, in a link as in the entity: the filter precedes the author's nested links. */

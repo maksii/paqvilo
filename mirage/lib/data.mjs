@@ -130,7 +130,9 @@ import {
 } from './plugin-query.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
 import {
+  anyFilterLinks,
   compilePermissionFetchXml,
+  withNestedLinks,
   grantsRight,
   PARENT_OF_READ,
   parentRight,
@@ -203,6 +205,7 @@ import {
   parseOrderBy,
   parseSelect,
   sortRows,
+  separateLambdas,
 } from './odata-query.mjs';
 import {
   fieldKind,
@@ -6341,7 +6344,11 @@ export class DataStore {
     const sourceRows = (name) =>
       portalSource ? this.portalReadRows(name, { readOnly }) : this.tableRows(name, { readOnly });
     const readable =
-      options.fetchCache && !portalSource && !options.backendRowsFilter && !options.backendRowsMask
+      options.fetchCache &&
+      !portalSource &&
+      !options.backendRowsFilter &&
+      !options.backendRowsMask &&
+      !options.uncheckedRows
         ? options.fetchCache.readable(this, identity)
         : new Map();
     // Row filters are read-only (the security read filter, or a backend profile that copies the row
@@ -6434,7 +6441,11 @@ export class DataStore {
     };
     const readRows = (logical, node, subset) => {
       const name = this.resolveMapping(logical).logicalName;
-      if (options.permissionLinkNodes?.has(node) || options.rawQueryNodes?.has(node))
+      if (options.uncheckedRows && !subset) {
+        if (!readable.has(name)) readable.set(name, backend(name, readCopies(sourceRows(name))));
+        return readable.get(name);
+      }
+      if (options.uncheckedRows || options.permissionLinkNodes?.has(node) || options.rawQueryNodes?.has(node))
         return backend(name, readCopies(subset ?? sourceRows(name)));
       // Not kept in `readable`: another query of this render reads the table without the joined root's permission.
       const parentIds = options.joinedParentGrants?.get(node);
@@ -6456,6 +6467,11 @@ export class DataStore {
     const key = (value) => {
       const raw = scalar(value);
       return raw == null || raw === '' ? null : comparable(raw);
+    };
+    let uncheckedContext;
+    const navigateUnchecked = (...step) => {
+      uncheckedContext ??= this.queryContext(identity, { ...options, uncheckedRows: true });
+      return uncheckedContext.navigate(...step);
     };
     const indexes = new Map();
     const indexBy = (cacheKey, rows, column) => {
@@ -6579,6 +6595,7 @@ export class DataStore {
       unmaskedRow: (row) => unmasked?.get(row) ?? row,
       readRows,
       related,
+      navigateUnchecked,
       navigate: (mapping, row, name) => {
         const rel =
           this.relationshipsFor(mapping, identity)[name] ??
@@ -7413,9 +7430,31 @@ export class DataStore {
       rows = rows.filter((row) => wanted.has(comparable(row[mapping.idColumn])));
     }
     // The platform reads $apply instead of $filter when a request has both.
-    if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply))
-      rows = rows.filter(compileODataPredicate(parseODataExpression(p.$filter, queryOptions), mapping, ctx));
+    if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply)) {
+      const expression = parseODataExpression(p.$filter, queryOptions);
+      const separate = this.opensUncheckedReads(options) ? separateLambdas(expression) : new Set();
+      if (separate.size) this.reportLambdas(separate, mapping, ctx, options);
+      rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, separateLambdas: separate }));
+    }
     return rows;
+  }
+  /** Tells the developer which tables a visitor can test beyond the rows that table permissions let them read. */
+  reportLambdas(lambdas, mapping, ctx, options) {
+    const tables = new Set(
+      [...lambdas].map(
+        (node) =>
+          ctx.navigate(this.pathMapping(ctx, mapping, node.path.slice(0, -1)), null, node.path.at(-1))?.mapping
+            .logicalName,
+      ),
+    );
+    for (const table of tables)
+      if (table && !this.rules(table, 'read', ctx.identity).some((rule) => (rule.scope ?? 'global') === 'global'))
+        options.reportUncheckedRead?.({
+          code: 'PERMISSION_LAMBDA_UNCHECKED',
+          severity: 'warning',
+          table,
+          message: `The $filter tests rows of ${table} with any or all. The portal checks the table permission and the condition on separate rows, so the result can depend on rows that the visitor may not read.`,
+        });
   }
   queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options }) {
     if (options.portalRequest === true)
@@ -9978,7 +10017,10 @@ export class DataStore {
    */
   linkedPermissionOptions(identity, options) {
     return {
-      writeLinkedPermissions: options.liquidTag === true,
+      writeLinkedPermissions:
+        options.liquidTag === true ||
+        (options.authoredPortalFetchXml === true && this.observed?.tablePermissionQueryPipeline !== 'native-classic'),
+      checksAnyLinks: !this.opensUncheckedReads(options),
       rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
       tableOf: (name) => this.resolveMapping(name).logicalName,
       holdsUnusableGrant: (table) => this.rules(table, 'read', identity, { unusable: true }).length > 0,
@@ -9992,15 +10034,41 @@ export class DataStore {
       },
     };
   }
+  /**
+   * Whether a portal read reaches rows that table permissions do not cover, as recorded for the standard permission model
+   * (2026-12-23, two runs): in Liquid a joined table without a permission to read it, in Liquid and the Web API a link with
+   * link-type="any" in a filter and the condition of an any or all lambda. Enhanced authorization was not recorded.
+   */
+  opensUncheckedReads(options) {
+    return (
+      (options.liquidTag === true || options.authoredPortalFetchXml === true || options.portalWebApiQuery === true) &&
+      !this.portalAuthorization?.customAccessEnabled?.()
+    );
+  }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';
-    const linkTypes = webapi ? this.observed?.webApiFetchXmlLinkTypes : this.observed?.liquidFetchXmlLinkTypes;
+    const authored = options.liquidTag === true || options.authoredPortalFetchXml === true;
+    const linkTypes =
+      (webapi ? this.observed?.webApiFetchXmlLinkTypes : this.observed?.liquidFetchXmlLinkTypes) ??
+      (authored ? 'portal-classic' : undefined);
     return preparePortalFetchXml(xml, {
       linkTypes: identity.admin ? undefined : linkTypes,
       profile: webapi ? 'webapi' : 'liquid',
       dropsTop: options.authoredPortalFetchXml ? !identity.admin : options.liquidTag === true,
       authoring: identity.admin ? null : this.observed?.portalFetchXmlAuthoring,
     });
+  }
+  /** The author's links whose rows the portal reads without a table permission. */
+  uncheckedLinks(plan, permissionLinkNodes, identity, options) {
+    if (!options.permissionQuery?.permissionGranted || !this.opensUncheckedReads(options)) return [];
+    const any = new Set(withNestedLinks(anyFilterLinks(plan.fetch)));
+    const heldRules = (link) =>
+      this.rules(this.resolveMapping(link.attrs.name).logicalName, 'read', identity, { unusable: true });
+    return plan.links.filter(
+      (link) =>
+        !permissionLinkNodes.has(link) &&
+        (any.has(link) || (options.liquidTag === true && heldRules(link).length === 0)),
+    );
   }
   /** The finding for the developer when table permissions push a portal query over the join budget. */
   permissionJoinFinding(table, permissionQuery, error, note = '') {
@@ -10174,7 +10242,10 @@ export class DataStore {
         [authored.root, ...authored.links].map((node) => [node, this.resolveMapping(node.attrs.name)]),
       );
       const intersects = structuralIntersects(authored, mappingOf);
-      linkedPermissionOrdinals = authored.links.flatMap((link, index) => (intersects.has(link) ? [] : [index]));
+      const unchecked = new Set(this.opensUncheckedReads(options) ? anyFilterLinks(authored.fetch) : []);
+      linkedPermissionOrdinals = authored.links.flatMap((link, index) =>
+        intersects.has(link) || unchecked.has(link) ? [] : [index],
+      );
       const names = new Set([
         authored.root.attrs.name,
         ...linkedPermissionOrdinals.map((index) => authored.links[index].attrs.name),
@@ -10209,6 +10280,9 @@ export class DataStore {
     permissionQuery.authoredXml = authoredXml;
     const forced = permissionQuery.diagnostics.find((entry) => entry.code === 'PERMISSION_QUERY_DISTINCT_FORCED');
     if (forced) options.diagnostic?.({ ...forced, severity: 'info', table: entity });
+    // Liquid reports the diagnostics of its result itself.
+    for (const entry of permissionQuery.diagnostics)
+      if (entry.code === 'PERMISSION_ANY_LINK_UNCHECKED') options.reportUncheckedRead?.(entry);
     let result;
     try {
       result = yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
@@ -10233,7 +10307,8 @@ export class DataStore {
       : result;
   }
   executePermissionFetchXml(xml, identity, options, permissionQuery) {
-    const entity = parseFetchXml(xml).children.find((node) => node.name === 'entity')?.attrs.name;
+    const fetch = parseFetchXml(xml);
+    const entity = fetch.children.find((node) => node.name === 'entity')?.attrs.name;
     const nativeAdmission =
       options.portalRequest === true &&
       !identity.admin &&
@@ -10248,9 +10323,15 @@ export class DataStore {
         generatedLinkOrdinals: permissionQuery.generatedLinkOrdinals,
         linkBudgetError: this.observed?.fetchLinkBudgetError,
       });
-    if (nativeAdmission && options.profile !== 'webapi' && !permissionQuery.permissionGranted) {
+    const aggregate = /^(?:true|1)$/i.test(fetch.attrs.aggregate ?? '');
+    if (
+      (nativeAdmission || (options.liquidTag === true && !identity.admin && aggregate)) &&
+      options.profile !== 'webapi' &&
+      !permissionQuery.permissionGranted
+    ) {
       // A denied Liquid root returns its normalized authored XML and an empty
       // result, without a Dataverse invocation or a generated DISTINCT default.
+      // A count over no row would still be one row (recorded 2026-12-23, two runs: an aggregate returns none).
       executionOptions.noBackendAdmission = true;
       return Object.assign(this.fetchXmlCore(permissionQuery.xml, identity, executionOptions), {
         entities: [],
@@ -10285,6 +10366,7 @@ export class DataStore {
           authoredLinkCount: permissionQuery.authoredLinkCount,
           permissionLinkCount: permissionQuery.permissionLinkCount,
           totalLinkCount: permissionQuery.totalLinkCount,
+          authoredLinkOrdinals: permissionQuery.authoredLinkOrdinals,
           diagnostics: permissionQuery.diagnostics,
         },
       });
@@ -10309,6 +10391,7 @@ export class DataStore {
               authoredLinkCount: permissionQuery.authoredLinkCount,
               permissionLinkCount: permissionQuery.permissionLinkCount,
               totalLinkCount: permissionQuery.totalLinkCount,
+              authoredLinkOrdinals: permissionQuery.authoredLinkOrdinals,
               diagnostics: permissionQuery.diagnostics,
             },
           });
@@ -10398,7 +10481,13 @@ export class DataStore {
     const validated = options.fetchCache
       ? options.fetchCache.plan(JSON.stringify([xml, planOptions]), buildPlan)
       : buildPlan();
-    if (options.portalRequest === true && options.liquidTag === true) assertPortalAggregateOrders(validated);
+    // A visitor who may not read the table gets an empty result without that check (recorded 2026-12-23, two runs).
+    if (
+      options.portalRequest === true &&
+      options.liquidTag === true &&
+      options.permissionQuery?.permissionGranted !== false
+    )
+      assertPortalAggregateOrders(validated);
     // Syntax and admission errors precede table lookup, including an unmapped root. Specialize the validated
     // plan without mutating the render cache; the count attribute has already passed integer validation.
     const rootMapping = this.resolveMapping(validated.root.attrs.name);
@@ -10456,6 +10545,8 @@ export class DataStore {
           : nodes,
       );
     }
+    const unchecked = this.uncheckedLinks(plan, permissionLinkNodes, identity, options);
+    if (unchecked.length) rawQueryNodes = new Set([...(rawQueryNodes ?? []), ...unchecked]);
     // An OData filter beside the FetchXML names its columns outside the plan.
     const columnReads = () => (options.rootODataFilter ? null : fetchColumnReads(plan, rootMapping.logicalName));
     // The platform adds a subgrid's parent link itself, so its table needs no grant of the visitor.
@@ -10506,6 +10597,9 @@ export class DataStore {
       gridParent: options.gridParent,
       readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
       noBackendAdmission: options.noBackendAdmission === true,
+      // The portal writes the permission of a many-to-many target into the target's link and nothing into the link of the
+      // intersect table, so an outer join keeps the pair (recorded 2026-12-23, two runs).
+      openStructuralEdges: portalAuthoredFetch && this.opensUncheckedReads(options),
       nativeLiquidStructuralEndpoints:
         portalAuthoredFetch && nativeBackend && options.liquidTag === true && profile === 'portal',
       omitLookupDisplayProjection:

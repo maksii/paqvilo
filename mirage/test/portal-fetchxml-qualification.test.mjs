@@ -192,10 +192,13 @@ test('classic authored Liquid can traverse the mapped N:N edge for its authorize
   assert.equal(denied.status, 403, await denied.text());
 });
 
-test('ordinary row-filtered Liquid still requires a readable N:N endpoint', async (t) => {
+// @test-kind observation: recorded 2026-12-23, two runs: Liquid does not filter a joined table that the visitor may not read, and the Web API refuses it
+test('row-filtered Liquid joins an N:N endpoint without a read permission as classic Liquid does', async (t) => {
   const site = await staffSite(t);
-  assert.deepEqual(await page(site, 'self'), []);
-  assert.deepEqual(await page(site, 'projection'), []);
+  assert.deepEqual(await page(site, 'self'), [{ id: ownContact, label: '' }]);
+  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
+  for (const variant of ['foreign', 'filterMismatch', 'unattributed'])
+    assert.deepEqual(await page(site, variant), [], variant);
   const denied = await api(site, 'contacts', teamQuery());
   assert.equal(denied.status, 403, await denied.text());
 });

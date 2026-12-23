@@ -457,20 +457,9 @@ test('an entity list over the join limit renders and its data request answers th
   );
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: two Parent permissions through a relationship whose parent is on the many side
-test('two paths over a parent on the many side list a row once and count each combination of paths', async (t) => {
-  const { state } = open(t, [], []);
-  const team = (tail, child, ...leads) => ({
-    x_teamid: id(tail),
-    x_child: { id: id(child), logical_name: 'x_child' },
-    x_lead1: leads.includes(1) ? contact : null,
-    x_lead2: leads.includes(2) ? contact : null,
-  });
-  state.mappings.x_team = table('x_teams', 'x_teamid');
-  state.tables.x_child = ['b5', 'b6', 'b7', 'b8'].map((tail) => ({ x_childid: id(tail), x_name: `Row ${tail}` }));
-  // The first row has two teams that the visitor leads twice, the last one none.
-  state.tables.x_team = [team('f1', 'b5', 1, 2), team('f2', 'b5', 1, 2), team('f3', 'b6', 1), team('f4', 'b7', 2)];
-  state.permissions = [1, 2].flatMap((number) => [
+/** A Parent permission on the child for each lead column of its teams, over a Contact permission on the team. */
+const teamPermissions = (paths) =>
+  [1, 2].slice(0, paths).flatMap((number) => [
     {
       id: `team-${number}`,
       entity: 'x_team',
@@ -489,6 +478,21 @@ test('two paths over a parent on the many side list a row once and count each co
       relationship: { entity: 'x_team', from: 'x_childid', to: 'x_child', many: true },
     },
   ]);
+
+// @test-kind observation: recorded live 2026-12-23, two runs: two Parent permissions through a relationship whose parent is on the many side
+test('two paths over a parent on the many side list a row once and count each combination of paths', async (t) => {
+  const { state } = open(t, [], []);
+  const team = (tail, child, ...leads) => ({
+    x_teamid: id(tail),
+    x_child: { id: id(child), logical_name: 'x_child' },
+    x_lead1: leads.includes(1) ? contact : null,
+    x_lead2: leads.includes(2) ? contact : null,
+  });
+  state.mappings.x_team = table('x_teams', 'x_teamid');
+  state.tables.x_child = ['b5', 'b6', 'b7', 'b8'].map((tail) => ({ x_childid: id(tail), x_name: `Row ${tail}` }));
+  // The first row has two teams that the visitor leads twice, the last one none.
+  state.tables.x_team = [team('f1', 'b5', 1, 2), team('f2', 'b5', 1, 2), team('f3', 'b6', 1), team('f4', 'b7', 2)];
+  state.permissions = teamPermissions(2);
   const { read, page, list } = await openSite(t, state, null, limitFiles);
   const rows = ['Row b5', 'Row b6', 'Row b7'];
   const names = ({ body }) => body.value.map((row) => row.x_name);
@@ -502,6 +506,238 @@ test('two paths over a parent on the many side list a row once and count each co
   assert.match(html, /<fetch [^>]*distinct="true"/);
   assert.equal((await read(byFetch(authoredCount))).body.value[0].total, 6);
   assert.ok((await page('/count/')).startsWith('first[6]loop[row;]'));
+});
+
+// @test-kind observation: recorded live 2026-12-23, two runs: the count is the full product of the outer joins, filtered by the permissions, and a row query lists the child once
+test('the count of one child under paths over its teams is the product of the joins', (t) => {
+  const count =
+    '<fetch aggregate="true"><entity name="x_child"><attribute name="x_childid" alias="total" aggregate="count"/></entity></fetch>';
+  const webapi = { portalRequest: true, profile: 'webapi', authoredPortalFetchXml: true };
+  // Each team is written as the numbers of the leads that are the visitor.
+  for (const [paths, teams, expected] of [
+    [2, ['12'], 1],
+    [2, ['12', '12'], 4],
+    [2, ['12', '12', '12'], 9],
+    [2, ['1', ''], 2],
+    [2, ['1', '', ''], 3],
+    [2, ['1', '2'], 3],
+    [2, ['12', ''], 3],
+    [1, ['1'], 1],
+    [1, ['1', '1'], 2],
+    [1, ['1', '1', '1'], 3],
+    [1, ['1', '', ''], 1],
+  ]) {
+    const store = open(t, [], []);
+    const { state } = store;
+    state.mappings.x_team = table('x_teams', 'x_teamid');
+    state.tables.x_child = [{ x_childid: id('b5'), x_name: 'Row' }];
+    state.tables.x_team = teams.map((leads, index) => ({
+      x_teamid: id(`f${index}`),
+      x_child: { id: id('b5'), logical_name: 'x_child' },
+      x_lead1: leads.includes('1') ? contact : null,
+      x_lead2: leads.includes('2') ? contact : null,
+    }));
+    state.permissions = teamPermissions(paths);
+    const label = `${paths} permissions, teams ${JSON.stringify(teams)}`;
+    for (const lane of [liquid, webapi]) {
+      assert.equal(store.fetchXml(count, visitor, lane).entities[0].total, expected, label);
+      assert.equal(store.fetchXml(authoredList, visitor, lane).entities.length, 1, label);
+    }
+  }
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: sixteen Parent permissions through sixteen lookups answer as sixteen through one
+test('Parent permissions through different lookups count as those through one lookup', (t) => {
+  const across = (count) => {
+    const columns = Array.from({ length: count }, (_, index) => `x_c${index + 1}`);
+    return open(
+      t,
+      columns,
+      columns.map((column, index) => [column, `x_p${index + 1}`]),
+    );
+  };
+  const names = (rows) => rows.map((row) => row.x_name);
+  assert.deepEqual(names(across(15).fetchXml(authoredList, visitor, liquid).entities), ['Both', 'First', 'Second']);
+  const store = across(16);
+  assert.throws(
+    () => store.fetchXml(authoredList, visitor, liquid),
+    ({ details }) => details.innerCode === '0x8004430d' && details.ordinaryLinks === 16,
+  );
+  const list = store.portalODataQuery(
+    store.resolveMapping('x_child'),
+    { $select: 'x_name', $orderby: 'x_name' },
+    visitor,
+    { portalRequest: true },
+    { anyGrantOrder: true },
+  );
+  const lookups = [...list.xml.matchAll(/<link-entity name="x_parent" to="(\w+)"/g)].map(([, to]) => to);
+  assert.deepEqual(
+    lookups,
+    Array.from({ length: 16 }, (_, index) => `x_p${index + 1}`),
+  );
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: two Parent permissions whose paths begin with the same join
+test('two permission paths that begin with the same join do not share it', (t) => {
+  const store = open(
+    t,
+    ['x_c1', 'x_c2'],
+    [
+      ['x_c1', 'x_p1'],
+      ['x_c2', 'x_p2'],
+    ],
+  );
+  const { state } = store;
+  state.mappings.x_line = table('x_lines', 'x_lineid');
+  const line = (tail, child) => ({
+    x_lineid: id(tail),
+    x_name: `Line ${child}`,
+    x_child: { id: id(child), logical_name: 'x_child' },
+  });
+  state.tables.x_line = ['b1', 'b2', 'b3', 'b4'].map((child, index) => line(`e${index}`, child));
+  state.tables.x_child[0].x_p2 = parent('a1');
+  for (const index of [0, 1])
+    state.permissions.push({
+      ...state.permissions.find((permission) => permission.id === `child-${index}`),
+      id: `line-${index}`,
+      name: `Line ${index}`,
+      entity: 'x_line',
+      parentPermissionId: `child-${index}`,
+      relationship: { entity: 'x_child', from: 'x_child', to: 'x_childid', many: false },
+    });
+  const lines = (body) => `<fetch${body}</entity></fetch>`;
+  const list = store.fetchXml(
+    lines('><entity name="x_line"><attribute name="x_name"/><order attribute="x_name"/>'),
+    visitor,
+    liquid,
+  );
+  assert.deepEqual(
+    list.entities.map((row) => row.x_name),
+    ['Line b1', 'Line b2', 'Line b3'],
+  );
+  assert.deepEqual(
+    [...list.xml.matchAll(/<link-entity name="(\w+)"[^>]*alias="(\w+)"/g)].map(([, , alias]) => alias).sort(),
+    ['x_child_0', 'x_child_1', 'x_parent_0', 'x_parent_1'].map((name) => `generated_alias_${name}`),
+  );
+  const count = lines(
+    ' aggregate="true"><entity name="x_line"><attribute name="x_lineid" alias="total" aggregate="count"/>',
+  );
+  assert.equal(store.fetchXml(count, visitor, liquid).entities[0].total, 3);
+  // The join of the reader is not used for a path and keeps its own filter.
+  const joined = store.fetchXml(
+    lines(
+      '><entity name="x_line"><attribute name="x_name"/><link-entity name="x_child" from="x_childid" to="x_child" alias="o1"><attribute name="x_name"/></link-entity>',
+    ),
+    visitor,
+    liquid,
+  );
+  assert.equal(joined.entities.length, 3);
+  assert.match(joined.xml, /alias="o1"[^>]*>\s*<attribute name="x_name" \/>\s*<filter/);
+  assert.deepEqual(
+    [...joined.xml.matchAll(/alias="generated_alias_(x_child_\d)"/g)].map(([, alias]) => alias),
+    ['x_child_1', 'x_child_2'],
+  );
+});
+
+// @test-kind observation: recorded live 2026-12-23, seen once: two Parent permissions over the same many-to-many relationship, and two whose paths begin alike and end in different tables
+test('two permission paths over one many-to-many relationship, or with different ends, share no join', (t) => {
+  const { state } = open(t, ['x_c1'], []);
+  const team = (tail, ...leads) => ({
+    x_teamid: id(tail),
+    x_lead1: leads.includes(1) ? contact : null,
+    x_lead2: leads.includes(2) ? contact : null,
+  });
+  const teams = {
+    entity: 'x_team',
+    from: 'x_childid',
+    to: 'x_teamid',
+    many: true,
+    intersect: { entity: 'x_child_team', from: 'x_childid', to: 'x_teamid' },
+  };
+  const grant = (key, entity, scope, extra) => ({
+    id: key,
+    entity,
+    scope,
+    operations: ['read'],
+    roles: ['Member'],
+    ...extra,
+  });
+  Object.assign(state.mappings, {
+    x_team: table('x_teams', 'x_teamid'),
+    x_line: table('x_lines', 'x_lineid'),
+    x_child_team: { entitySet: 'x_child_teams', idColumn: 'x_child_teamid', isIntersect: true },
+  });
+  state.mappings.x_child.relationships = { x_teams: teams };
+  state.tables.x_team = [team('f1', 1), team('f2', 2), team('f3')];
+  // Both leads reach the first child, one lead each the next two and none the last.
+  state.tables.x_child_team = [
+    ['b1', 'f1'],
+    ['b1', 'f2'],
+    ['b2', 'f1'],
+    ['b3', 'f2'],
+    ['b4', 'f3'],
+  ].map(([child, member], index) => ({ x_child_teamid: id(`d${index}`), x_childid: id(child), x_teamid: id(member) }));
+  state.tables.x_child[1].x_team = { id: id('f1'), logical_name: 'x_team' };
+  state.tables.x_line = ['b1', 'b2', 'b4'].map((child, index) => ({
+    x_lineid: id(`e${index}`),
+    x_name: `Line ${child}`,
+    x_child: { id: id(child), logical_name: 'x_child' },
+  }));
+  const leads = [1, 2].map((number) => grant(`team-${number}`, 'x_team', 'contact', { field: `x_lead${number}` }));
+  const aliases = (xml) => [...xml.matchAll(/alias="generated_alias_(\w+)"/g)].map(([, alias]) => alias).sort();
+  const run = (permissions, root) => {
+    const store = new DataStore({ state: { ...state, permissions } });
+    t.after(() => store.close());
+    const list = store.fetchXml(
+      `<fetch><entity name="${root}"><attribute name="x_name"/><order attribute="x_name"/></entity></fetch>`,
+      visitor,
+      liquid,
+    );
+    const count = `<fetch aggregate="true"><entity name="${root}"><attribute name="${root}id" alias="total" aggregate="count"/></entity></fetch>`;
+    return {
+      names: list.entities.map((row) => row.x_name),
+      total: store.fetchXml(count, visitor, liquid).entities[0].total,
+      links: (list.xml.match(/<link-entity/g) ?? []).length,
+      aliases: aliases(list.xml),
+    };
+  };
+
+  const many = [1, 2].map((number) =>
+    grant(`row-${number}`, 'x_child', 'parent', { parentPermissionId: `team-${number}`, relationship: teams }),
+  );
+  assert.deepEqual(run([...leads, ...many], 'x_child'), {
+    names: ['Both', 'First', 'Second'],
+    // Two teams in two joins are four pairs, and three of them have a lead.
+    total: 5,
+    links: 4,
+    aliases: ['x_team_0', 'x_team_1'],
+  });
+
+  const up = (entity, from, to) => ({ entity, from, to, many: false });
+  const ends = [
+    grant('parent', 'x_parent', 'contact', { field: 'x_c1' }),
+    leads[0],
+    grant('child-parent', 'x_child', 'parent', {
+      parentPermissionId: 'parent',
+      relationship: up('x_parent', 'x_parent', 'x_parentid'),
+    }),
+    grant('child-team', 'x_child', 'parent', {
+      parentPermissionId: 'team-1',
+      relationship: up('x_team', 'x_team', 'x_teamid'),
+    }),
+    ...['child-parent', 'child-team'].map((parentPermissionId) =>
+      grant(`line-${parentPermissionId}`, 'x_line', 'parent', {
+        parentPermissionId,
+        relationship: up('x_child', 'x_child', 'x_childid'),
+      }),
+    ),
+  ];
+  assert.deepEqual(run(ends, 'x_line'), {
+    names: ['Line b1', 'Line b2'],
+    total: 2,
+    links: 4,
+    aliases: ['x_child_0', 'x_child_1', 'x_parent_0', 'x_team_0'],
+  });
 });
 
 // @test-kind contract: the details of the error hold the size of the whole query and the setting that was passed; the text stops at the limit

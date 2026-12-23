@@ -204,9 +204,9 @@ test('an aggregate that orders by a column fails', async (t) => {
   assert.deepEqual([status, json.error.code], [500, '9004010A']);
 });
 
-// @test-kind unproven: which check the hosted Liquid makes first is being recorded: the order that names a column, or the table permission
-test('an aggregate that orders by a column fails before the permission on its table is read', async (t) => {
+// @test-kind observation: recorded live 2026-12-23, two runs: Liquid reads the permission on the table before the order that names a column
+test('an aggregate over a table that the visitor may not read is empty, whatever its order names', async (t) => {
   const { failed, liquid } = await start(t);
-  assert.match(failed('denied'), /^Liquid error: /);
-  assert.deepEqual(liquid('deniedAlias'), []);
+  assert.equal(failed('denied'), '');
+  for (const name of ['denied', 'deniedAlias']) assert.deepEqual(liquid(name), [], name);
 });
