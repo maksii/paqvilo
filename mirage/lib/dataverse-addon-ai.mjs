@@ -1,22 +1,28 @@
 // Simulated Dataverse AI Builder, AI function, Copilot and process-mining messages.
 // MESSAGES holds the native signatures, copied by a script from the native $metadata (platform names and types only).
 // Every message is registered through registerAddon (dataverse-addon-common.mjs), so a trusted pack's dataverseMessages
-// handler replaces it. The defaults: a runtime call answers aiUnavailable() (403 0x80048d06; the code is known for Predict
-// only and a guess for the others); AIModelPublish is internal-only (registerInternalMessage).
-// Deterministic probes answer the capability flags with guessed values. AddToFeedbackLoop is store-backed.
+// handler replaces it. No model runs here. What the service answers without one is recorded (2026-12-23, two runs, an
+// organization with AI Builder): a model that was never published, an empty text, an empty model name. Every other call
+// answers aiUnavailable() (403 0x80048d06; the code is known for Predict only and a guess for the others), and a named
+// AIModelPublish is internal-only (registerInternalMessage).
+// organization.ispaienabled false is an organization without AI Builder. It was not recorded, and its answers are guesses.
+// AddToFeedbackLoop is store-backed.
 // ponytail: AddToFeedbackLoop does not write the prediction input and output file columns (upgrade via dataverse-files).
-// The probes ignore arguments when the corresponding cloud feature is unavailable.
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { DataError } from './data-error.mjs';
+import { organizationRecord } from './organization-context.mjs';
 import { aiUnavailable, argsOf, registerAddon, registerInternalMessage } from './dataverse-addon-common.mjs';
 
 // Documented as "This public message is for internal use only."
 const INTERNAL = new Set(['AIModelPublish']);
 
-// Capability probes: guessed answers for an organization without AI Builder or process mining.
+// The column is on unless a row says otherwise, as its default is.
+const aiBuilderOn = (api) => ![false, 0, '0'].includes(organizationRecord(api.store)?.ispaienabled);
+
+// Capability probes. Only ispaienabled and the two answers of IsPmEnabled and IsCDS3Ready are recorded; the rest is guessed.
 const PROBES = {
-  IsPaiEnabled: async () => ({
-    ispaienabled: false,
+  IsPaiEnabled: async (api) => ({
+    ispaienabled: aiBuilderOn(api),
     templates: '[]',
     arePreviewScenarioEnabled: false,
     paigastatus: false,
@@ -29,23 +35,87 @@ const PROBES = {
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const failure = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
-// The answers of the AI services before they are reached: rejected input, and the failed call of a service the organization
-// does not run. Valid input answers aiUnavailable().
+// The JSON text of a refusal by AI Builder.
+const aiError = (code, message) => ({ operationStatus: 'Invalid', error: { type: 'Error', code, message } });
+const invalidArgument = (message) => failure(JSON.stringify(aiError('InvalidArgument', message)), '0x80040265');
+
+// The refusals of a model that was never published: it has no active run configuration.
+const unpublished = (refusal) => (c) => (c.target.row.msdyn_activerunconfigurationid ? null : refusal(c.target.id));
+const notPublished = (ending) =>
+  unpublished((id) =>
+    failure(
+      JSON.stringify(aiError('UnPublishedModel', `AiModel ${id} has not been published${ending}.`)),
+      '0x80040265',
+    ),
+  );
+const noActiveConfiguration = unpublished((id) =>
+  failure(
+    JSON.stringify({
+      operationStatus: 'Error',
+      error: {
+        type: 'Error',
+        code: 'InvalidModelId',
+        message: 'Active running AiConfiguration not found',
+        properties: { msdyn_aimodelid: id },
+      },
+      predictionId: null,
+    }),
+    '0x80048d0b',
+  ),
+);
+// An AI function answers an empty text without a model; the text functions of AI Builder refuse it.
+const forEmptyText = (answer) => (c, args) => (args.Text === '' ? answer(args) : null);
+const emptyTextRefused = (c, { text }) => (text === '' ? invalidArgument('Text can not be empty') : null);
+
+// The recorded answers of an organization with AI Builder; null for a call that would reach a model. The sentences of AIReply
+// and AISummarize differ per call on the service.
+const RECORDED = {
+  Predict: notPublished(''),
+  PredictByReference: notPublished(''),
+  PredictionSchema: notPublished(', this is not a valid model'),
+  BatchPrediction: noActiveConfiguration,
+  SchedulePrediction: noActiveConfiguration,
+  UnschedulePrediction: noActiveConfiguration,
+  ScheduleRetrain: (c, { recurrence }) =>
+    recurrence === '' ? invalidArgument("Missing input parameter 'recurrence'") : null,
+  AIModelPublish: (c, { ModelName }) =>
+    ModelName === ''
+      ? failure(
+          JSON.stringify({
+            operationStatus: 'Error',
+            error: { type: 'Error', code: 'InvalidModelName', message: 'Model name is not expected to be empty.' },
+            predictionId: null,
+          }),
+          '0x80048d0b',
+        )
+      : null,
+  AIReply: forEmptyText(() => ({ PreparedResponse: 'Please provide the text that you would like a reply to.' })),
+  AISummarize: forEmptyText(() => ({ SummarizedText: 'Please provide the text that you would like summarized.' })),
+  AISentiment: forEmptyText(() => ({ AnalyzedSentiment: 'Neutral' })),
+  AIClassify: forEmptyText(({ Categories }) => (Categories?.length ? null : { Classification: 'unclear' })),
+  AIExtract: forEmptyText(({ Entity }) => (Entity ? null : { ExtractedData: [] })),
+  AITranslate: forEmptyText(() => ({ TranslatedText: '' })),
+  AnalyzeSentiment: emptyTextRefused,
+  CategorizeText: emptyTextRefused,
+  DetectLanguage: emptyTextRefused,
+  ExtractKeyPhrases: emptyTextRefused,
+  ExtractTextEntities: emptyTextRefused,
+};
+
+// The answers of the AI services before they are reached, with or without AI Builder: rejected input, and the failed call of a
+// service the organization does not run.
 const DEFAULTS = {
   GetJobStatus: (c, { correlationid }) =>
-    GUID.test(String(correlationid ?? ''))
-      ? null
-      : failure(
-          JSON.stringify({
-            operationStatus: 'Invalid',
-            error: { type: 'Error', code: 'InvalidArgument', message: `Failed to parse GUID: ${correlationid ?? ''}` },
-          }),
-          '0x80040265',
-        ),
+    GUID.test(String(correlationid ?? '')) ? null : invalidArgument(`Failed to parse GUID: ${correlationid ?? ''}`),
   GetWorkIQTaskStatus: () => failure('GetWorkIQTaskStatus failed', '0x80040265'),
   McpGetWorkIQTaskStatus: () => failure('McpGetWorkIQTaskStatus failed', '0x80040265'),
   QuestionAnalytics: (c, { botId }) =>
     GUID.test(String(botId ?? '')) ? null : failure('`botId` input is empty or an invalid Guid.', '0x80048d0b'),
+};
+// The answer a message gives without a model, or null.
+const answerWithoutModel = (api, name) => (c) => {
+  const args = argsOf(c);
+  return DEFAULTS[name]?.(c, args) ?? (aiBuilderOn(api) ? (RECORDED[name]?.(c, args) ?? null) : null);
 };
 
 // A feedback-loop row for the model, created through the record handlers as the caller, so plug-ins, audit and field security see it.
@@ -64,6 +134,9 @@ function feedbackLoop(api) {
     const row = { user: c.user, entity: mapping.logicalName, mapping };
     api.principals.authorize({ ...row, operation: 'create', privilegeOnly: true });
     api.principals.authorize({ ...row, operation: 'append' });
+    // The service fails on an expando input (recorded 2026-12-23, two runs).
+    if (aiBuilderOn(api) && /(?:^#?|\.)expando$/i.test(argsOf(c).predictionInput?.['@odata.type'] ?? ''))
+      throw failure('Object reference not set to an instance of an object.', '0x80040224');
     const url = new URL(`${c.origin}/api/data/${c.version}/${mapping.entitySet}`);
     await api.records.handle({
       ...c,
@@ -734,12 +807,11 @@ const MESSAGES = [
 function install(api) {
   for (const { params, response, returns, ...spec } of MESSAGES) {
     const signature = response ? { params, response } : { params, returns };
-    const check = DEFAULTS[spec.name];
-    const fallback = check ? (c) => check(c, argsOf(c)) ?? aiUnavailable() : aiUnavailable;
-    const base = { ...spec, signature, fallback };
-    if (INTERNAL.has(spec.name)) registerInternalMessage(api, base);
+    const answer = answerWithoutModel(api, spec.name);
+    const base = { ...spec, signature, fallback: (c) => answer(c) ?? aiUnavailable() };
+    if (INTERNAL.has(spec.name)) registerInternalMessage(api, { ...base, precheck: answer });
     else if (spec.name === 'AddToFeedbackLoop') registerAddon(api, { ...base, handle: feedbackLoop(api) });
-    else if (PROBES[spec.name]) registerAddon(api, { ...base, handle: PROBES[spec.name] });
+    else if (PROBES[spec.name]) registerAddon(api, { ...base, handle: () => PROBES[spec.name](api) });
     else registerAddon(api, base);
   }
 }
@@ -752,7 +824,7 @@ function describe() {
     kind: 'dataverse-extension',
     level: 'contract',
     reason:
-      'No model runs: the capability probes answer guessed values and the runtime messages answer the documented AI error unless a pack handler replaces them.',
+      'No model runs: a call that needs none answers as recorded, and every other one answers the documented AI error unless a pack handler replaces it.',
     operations: [
       {
         name: 'AddToFeedbackLoop',

@@ -450,6 +450,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The stored result of a custom API call with `Prefer: respond-async` holds a reference as `@odata.type` and the key
   column, without `id`, `logical_name` and `name`. Every output, also a lone entity, is under its own name and in the
   order of the outputs. Read the key column.
+- The AI Builder and AI function messages answer as an organization with AI Builder: `IsPaiEnabled` answers true, a model
+  without `msdyn_activerunconfigurationid` refuses `Predict` and the like with 400 instead of 403, and an empty text gets
+  [the platform's answer](../mirage/docs/service-fixtures.md). Set `ispaienabled` of the `organization` row to false for
+  the earlier answers.
 - A custom API or process action argument that names no key of its row is refused with 400 `0x80060888`. Pass the key
   column, an alternate key or `@odata.id`.
 - A custom API step or handler that tests whether an optional parameter was sent compares its value with the default or

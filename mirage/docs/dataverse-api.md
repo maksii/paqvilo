@@ -874,8 +874,8 @@ Messages of other Power Platform services are registered with their platform sig
 pack's `dataverseMessages` handler for the message name wins, then a local store-backed behaviour where one exists,
 else the default refusal. Several response shapes and error codes are local choices, not captured native answers.
 
-- AI Builder, AI functions and Copilot (`Predict` and others): refused with 403 `0x80048d06` unless a fixture answers;
-  see [service fixtures](service-fixtures.md).
+- AI Builder, AI functions and Copilot (`Predict` and others): no model runs. A call that needs none answers as recorded,
+  any other is refused with 403 `0x80048d06` unless a pack handler answers; see [service fixtures](service-fixtures.md).
 - Power Automate work queues (`EnqueueWorkQueueItem`, `Dequeue`, `ClearWorkQueue` and others): store-backed.
 - Git source control (`ConnectToGit`, `CommitToGit`, `PullChangesFromGit` and others): against the local directory in
   `gitRemoteDirectory`, without network or a git binary.

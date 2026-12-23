@@ -22,10 +22,33 @@ resolves the pack-only `captcha.challenge`: a fixture called with `{ surface }` 
 used only on a loopback runtime without live writes or live data. `aiBuilder.predict` and `copilot.ask` are listed but
 no host calls them. `ServiceDisabled` and the diagnostic codes are local names, not Power Platform codes.
 
-The Dataverse AI Builder, AI function and Copilot messages (`Predict` and others) are separate Web API messages. Unless
-a trusted pack's `dataverseMessages` handler replaces them ([data packs](data-packs.md)), a call answers 403
-`0x80048d06` (the documented `Predict` error, assumed for the others), capability probes such as `IsPaiEnabled` answer
-fixed "not enabled" values, and `AIModelPublish` answers 501 `0x80040216` as internal only.
+The Dataverse AI Builder, AI function and Copilot messages (`Predict` and others) are separate Web API messages. A
+trusted pack's `dataverseMessages` handler replaces them ([data packs](data-packs.md)). Without one, Mirage uses no model
+and answers what the platform answers before it needs one (recorded 2026-12-23, two runs, in an organization with AI
+Builder):
+
+| Call                                                                                                                  | Answer                                                                   |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `IsPaiEnabled`; `IsPmEnabled`; `IsCDS3Ready()`                                                                        | 200, `ispaienabled` true; `response` null; `IsReady` false               |
+| `Predict`, `PredictByReference`, `PredictionSchema` on a model that was never published                               | 400 `0x80040265`, `UnPublishedModel`                                     |
+| `BatchPrediction`, `SchedulePrediction`, `UnschedulePrediction` on such a model                                       | 400 `0x80048d0b`, "Active running AiConfiguration not found"             |
+| `ScheduleRetrain` with an empty `recurrence`                                                                          | 400 `0x80040265`, "Missing input parameter 'recurrence'"                 |
+| A message on an id without a row                                                                                      | 404 `0x80040217`                                                         |
+| `AIModelPublish` with an empty `ModelName`                                                                            | 400 `0x80048d0b`, `InvalidModelName`                                     |
+| `AddToFeedbackLoop` with an `expando` input                                                                           | 400 `0x80040224`                                                         |
+| `AIReply`, `AISummarize`, `AISentiment`, `AIClassify`, `AIExtract`, `AITranslate` with an empty text                  | 200: a sentence that asks for the text, `Neutral`, `unclear`, `[]`, `""` |
+| `AnalyzeSentiment`, `CategorizeText`, `DetectLanguage`, `ExtractKeyPhrases`, `ExtractTextEntities` with an empty text | 400 `0x80040265`, "Text can not be empty"                                |
+
+A model counts as published when its `msdyn_activerunconfigurationid` has a value. The sentence of `AIReply` and
+`AISummarize` differs per call on the platform; Mirage always answers the same one.
+
+Two things are not recorded, and there Mirage keeps its own answers:
+
+- A call that reaches a model, such as a real text or a published model, because it uses AI credits. It answers 403
+  `0x80048d06`, the documented `Predict` error. `AIModelPublish` with a name answers 501 `0x80040216`.
+- An organization without AI Builder, because the recorded one has it. Set `ispaienabled` of the `organization` row to
+  false for one: `IsPaiEnabled` answers false, and the calls of the table that need a row or a text answer 403
+  `0x80048d06`.
 
 Each service is a capability record `service:<name>` (kind `service`; level `inventory` while it has only the fallback),
 so it appears in the [capability registry and preflight](capabilities-and-preflight.md).
