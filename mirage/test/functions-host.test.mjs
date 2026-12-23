@@ -16,7 +16,7 @@ import { startFunctionsWorker } from '../lib/functions-worker.mjs';
 import { exitOnUnhandledTermination } from '../../lense/signal-forwarding.mjs';
 import { functionsHostOptions } from '../functions-host.mjs';
 import { stopOnSignals } from '../lib/functions-shutdown.mjs';
-import { fake, project, start } from './support/functions-host-fixture.mjs';
+import { fake, project, runsIn, start } from './support/functions-host-fixture.mjs';
 
 test('an HTTP function gets the request and its output binding runs the subscribed functions', async (t) => {
   const { call, log, drain } = await start(t, { filters: { 'topic/filtered': 'nobody' } });
@@ -364,7 +364,7 @@ test('a stopped worker is asked to end, and neither it nor its listener stays', 
     onLog() {},
     onExit() {},
   });
-  t.after(() => worker.close());
+  runsIn(directory, worker);
   await worker.close();
   assert.deepEqual(JSON.parse(await fs.readFile(asked, 'utf8')), { seconds: 2, nanos: 500_000_000 });
   gone(worker.pid);
@@ -581,7 +581,7 @@ async function plainWorker(t, env, directory) {
     onLog: (log) => lines.push(log.output),
     onExit: ended.resolve,
   });
-  t.after(() => worker.close());
+  runsIn(directory, worker);
   return { worker, lines, ended: ended.promise };
 }
 

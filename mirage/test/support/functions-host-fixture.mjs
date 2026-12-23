@@ -10,6 +10,8 @@ import { makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
 export const fake = fileURLToPath(new URL('./functions-fake-worker.mjs', import.meta.url));
 
 const running = new Map();
+/** Has the folder of `project` removed only after this host or worker, which runs in it, has closed. */
+export const runsIn = (directory, service) => running.set(directory, service);
 
 /** Writes a project folder; the host that runs in it closes before the folder is removed. */
 export async function project(t, files = {}) {
@@ -59,7 +61,7 @@ export async function start(t, { files, env, ...options } = {}) {
     log: (level, text) => lines.push(`${level} ${text}`),
     ...options,
   });
-  running.set(app, host);
+  runsIn(app, host);
   const call = async (method, at, body, headers) => {
     const response = await fetch(host.origin + at, { method, body, headers });
     const text = await response.text();
