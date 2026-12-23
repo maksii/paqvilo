@@ -942,6 +942,8 @@ const FAMILY = {
   'paths-16': paths(16, true),
   // The items and what belongs to them (itemRows).
   items: itemPermissions,
+  // The same with views that join those tables, their lists and the subgrids of an item (JOINED_VIEWS).
+  views: itemPermissions,
   // No case names the visitor (siteTables clears them).
   'cases-unowned': () => FAMILY.global(),
   // The parts of one item (hiddenOrderRows).
@@ -1156,6 +1158,146 @@ const CUSTOMER = {
     },
   ],
 };
+// ---- Views that join a table with other permissions (list-j-joins, block L): the `views` family is the items, whose refs
+// belong to an item and whose cases point at a row that no permission names, with a list per view and the item's subgrids.
+const VIEW_NAME = '<attribute name="ctso_name" />';
+const joinedTo = (name, column, type, inner = VIEW_NAME) =>
+  `<link-entity name="${upj(name)}" from="${upj(name)}id" to="${column}" link-type="${type}" alias="a_${name}">${inner}</link-entity>`;
+// [key, the listed table, its join, the joined column]
+const JOINED_VIEWS = [
+  ['itemouter', 'ref', joinedTo('item', 'ctso_item', 'outer'), 'a_item.ctso_name'],
+  ['caseouter', 'ref', joinedTo('case', 'ctso_rcase', 'outer'), 'a_case.ctso_name'],
+  ['caseinner', 'ref', joinedTo('case', 'ctso_rcase', 'inner'), 'a_case.ctso_name'],
+  ['acctouter', 'ref', joinedTo('acct', 'ctso_racct', 'outer'), 'a_acct.ctso_name'],
+  ['noneouter', 'ref', joinedTo('none', 'ctso_rnone', 'outer'), 'a_none.ctso_name'],
+  [
+    'casefilter',
+    'ref',
+    joinedTo(
+      'case',
+      'ctso_rcase',
+      'inner',
+      '<filter type="and"><condition attribute="ctso_name" operator="eq" value="X3" /></filter>',
+    ),
+  ],
+  [
+    'casechildren',
+    'item',
+    `<link-entity name="ctso_upjcase" from="ctso_item" to="ctso_upjitemid" link-type="outer" alias="a_case">${VIEW_NAME}</link-entity>`,
+    'a_case.ctso_name',
+  ],
+  ['caseroot', 'case', joinedTo('none', 'ctso_none', 'outer'), 'a_none.ctso_name'],
+].map(([key, name, join, joined], index) => ({
+  key,
+  id: upstreamId(5201 + index),
+  table: upj(name),
+  columns: ['ctso_name', ...(joined ? [joined] : [])],
+  fetchXml: `<fetch version="1.0" mapping="logical"><entity name="${upj(name)}">${VIEW_NAME}<attribute name="${upj(name)}id" /><order attribute="ctso_name" descending="false" />${join}</entity></fetch>`,
+}));
+const joinedView = (key) => JOINED_VIEWS.find((view) => view.key === key);
+const OF_AN_ITEM = 'ctso_upjitem_ref_item';
+const NONE_OF_CASE = 'ctso_none';
+/** A form of an item with a subgrid per view: [view, the relationship to the item]. */
+const itemForm = (grids) => ({
+  entity: 'ctso_upjitem',
+  fields: [field('ctso_name', 'Name', { maxLength: 200 })],
+  layout: [
+    {
+      name: 'general',
+      columns: [
+        {
+          sections: [
+            {
+              name: 'general',
+              rows: [
+                [{ name: 'ctso_name' }],
+                ...grids.map(([key, relationship]) => [
+                  {
+                    type: 'subgrid',
+                    id: key,
+                    entity: joinedView(key).table,
+                    relationship,
+                    viewId: joinedView(key).id,
+                    label: key,
+                    recordsPerPage: 10,
+                    fields: joinedView(key).columns.map((name) => ({ name, label: name })),
+                    fetchXml: joinedView(key).fetchXml,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+});
+const viewSchemas = () => ({
+  itemgrids: itemForm(['caseouter', 'acctouter', 'noneouter', 'caseinner'].map((key) => [key, OF_AN_ITEM])),
+  itemcases: itemForm([['caseroot', 'ctso_item_ctso_upjitem_ctso_upjcase']]),
+});
+function addViewTables(mappings, tables) {
+  const add = (table, column, target) => {
+    mappings[table].fields[column] = lookup(target);
+    Object.assign(mappings[table].relationships, one(column, target));
+  };
+  add('ctso_upjref', 'ctso_item', 'ctso_upjitem');
+  add('ctso_upjcase', NONE_OF_CASE, 'ctso_upjnone');
+  mappings.ctso_upjitem.relationships[OF_AN_ITEM] = {
+    entity: 'ctso_upjref',
+    from: 'ctso_upjitemid',
+    to: 'ctso_item',
+    many: true,
+  };
+  for (const own of tables.ctso_upjref) own.ctso_item = ref(2601, 'ctso_upjitem', 'I1');
+  tables.ctso_upjcase.forEach((own, index) => {
+    own[NONE_OF_CASE] = ref(ITEM_BASE.none + index + 1, 'ctso_upjnone', own.ctso_name);
+  });
+}
+const listed = (key, view, permissions) => ({
+  [`${key}.list.yml`]: yaml({
+    adx_entitylistid: key,
+    adx_name: `ctso up ${key}`,
+    adx_entityname: view.table,
+    adx_view: view.id,
+    adx_searchenabled: true,
+    adx_pagesize: 10,
+    adx_entitypermissionsenabled: permissions,
+  }),
+  ...page(`ctso-up-list-${key}`, `{% include 'entity_list' key: '${key}' %}`, false),
+});
+const viewFiles = () => ({
+  ...Object.assign({}, ...JOINED_VIEWS.map((view) => listed(view.key, view, true))),
+  ...listed('caseopen', joinedView('caseouter'), false),
+  ...basicForm('itemgrids', 'ctso up Item Grids', 'ctso_upjitem', READ_BY_ID),
+  ...basicForm('itemcases', 'ctso up Item Cases', 'ctso_upjitem', READ_BY_ID),
+  ...page('ctso-up-item-grids', "{% entityform name: 'ctso up Item Grids' %}", false),
+  ...page('ctso-up-item-cases', "{% entityform name: 'ctso up Item Cases' %}", false),
+});
+/** Writes the Solution that holds the saved views. */
+async function writeViewSolution(directory) {
+  const attribute = (name, type) =>
+    `<attribute PhysicalName="${name}"><Name>${name}</Name><LogicalName>${name}</LogicalName><Type>${type}</Type><displaynames><displayname description="${name}" languagecode="1033" /></displaynames></attribute>`;
+  const write = async (file, source) => {
+    await fs.mkdir(path.dirname(path.join(directory, file)), { recursive: true });
+    await fs.writeFile(path.join(directory, file), source);
+  };
+  await write(
+    'Other/Solution.xml',
+    '<ImportExportXml><SolutionManifest><UniqueName>InventedViews</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
+  );
+  for (const table of ['item', 'ref', 'case', 'acct', 'none'].map(upj))
+    await write(
+      `Entities/${table}/Entity.xml`,
+      `<Entity><Name>${table}</Name><EntityInfo><entity><attributes>${attribute(`${table}id`, 'primarykey')}${attribute('ctso_name', 'nvarchar')}</attributes></entity></EntityInfo></Entity>`,
+    );
+  for (const { key, id, table, columns, fetchXml } of JOINED_VIEWS)
+    await write(
+      `Entities/${table}/SavedQueries/${id}.xml`,
+      `<savedquery><savedqueryid>${id}</savedqueryid><querytype>0</querytype><LocalizedNames><LocalizedName description="ctso up ${key}" languagecode="1033" /></LocalizedNames><fetchxml>${fetchXml}</fetchxml><layoutxml><grid name="resultset" jump="ctso_name" select="1" icon="1" preview="1"><row name="result" id="${table}id">${columns.map((name) => `<cell name="${name}" width="200" />`).join('')}</row></grid></layoutxml></savedquery>`,
+    );
+}
+
 const INSERT = 100000000,
   EDIT_MODE = 100000001;
 const componentSchemas = () => ({
@@ -1236,6 +1378,7 @@ const EDIT_BY_ID = {
   adx_entitysourcetype: 756150001,
   adx_recordidquerystringparametername: 'id',
 };
+const READ_BY_ID = { ...EDIT_BY_ID, adx_mode: 100000002 };
 const basicForm = (id, name, entity, settings = { adx_mode: INSERT }) => ({
   [`${id}.basicform.yml`]: yaml({
     adx_entityformid: id,
@@ -1286,7 +1429,7 @@ export const UPSTREAM_QUERY_PART =
   '{% fetchxml r %}<fetch><entity name="ctso_upparent"><attribute name="ctso_name" /><order attribute="ctso_name" /><filter><condition attribute="ctso_name" operator="eq" value="{{ given }}" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]';
 
 /** Writes the site source into `directory`; `settings` go over the recorded site settings (null removes one). */
-export async function writeUpstreamFixtureSite(directory, { settings = {}, pages = {} } = {}) {
+export async function writeUpstreamFixtureSite(directory, { settings = {}, pages = {}, family } = {}) {
   const effective = Object.entries({ ...SETTINGS, ...settings }).filter(([, value]) => value !== null);
   const files = {
     'website.yml': yaml({ adx_websiteid: upstreamId(1000), adx_name: 'Invented upstream site' }),
@@ -1331,6 +1474,7 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
     'querypart.webtemplate.yml': yaml({ adx_webtemplateid: 'querypart', adx_name: 'ctso_up_fx' }),
     'querypart.webtemplate.source.html': UPSTREAM_QUERY_PART,
   };
+  if (family === 'views') Object.assign(files, viewFiles());
   for (const [name, source] of FORM_PAGES) Object.assign(files, page(name, source, true));
   for (const [name, source] of Object.entries(pages)) Object.assign(files, page(name, source, false));
   for (const [file, source] of Object.entries(files)) await fs.writeFile(path.join(directory, file), source);
@@ -1342,7 +1486,7 @@ function siteTables(family, named) {
   if (family === 'unowned') for (const parent of all.ctso_upparent) parent.ctso_owner = null;
   if (family === 'cases-unowned') for (const own of all.ctso_upgcase) own.ctso_visitor = null;
   if (family === 'hidden-order') Object.assign(all, hiddenOrderRows());
-  if (family === 'items') Object.assign(all, itemRows());
+  if (family === 'items' || family === 'views') Object.assign(all, itemRows());
   if (family === 'piped') all.ctso_upttext = [...TEXT_ROWS, ...PIPED_ROWS].map(textRow);
   if (family === 'lookup') {
     const visitor = ref(9001, 'contact', 'Invented visitor');
@@ -1462,15 +1606,23 @@ export async function openUpstreamSite({
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-'));
   const variable = `PAQVILO_UPSTREAM_REPLAY_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
   process.env[variable] = randomUUID();
-  let app;
+  let app, solution;
   const close = async () => {
     delete process.env[variable];
     await app?.close();
     await removeFixtureDirectory(directory);
+    if (solution) await removeFixtureDirectory(solution);
   };
   try {
-    await writeUpstreamFixtureSite(directory, { settings, pages });
+    await writeUpstreamFixtureSite(directory, { settings, pages, family });
     const options = upstreamFixtureOptions(directory, observed, family, named);
+    if (family === 'views') {
+      solution = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-views-'));
+      await writeViewSolution(solution);
+      options.solutionRoots = [solution];
+      addViewTables(options.initial.mappings, options.initial.tables);
+      Object.assign(options.initial.simulator.componentSchemas, viewSchemas());
+    }
     // Privileges are named after the schema names, which the recorded tables wrote like their logical names.
     if (principals)
       for (const name of ['ctso_upparent', 'ctso_upchild'])
@@ -1487,7 +1639,7 @@ export async function openUpstreamSite({
         applications: [
           [ADMINISTRATOR, 'Invented administrator', 'System Administrator'],
           [READER, 'Invented reader', 'System Customizer'],
-          // The member of a team in the lane `owner`, which gives them their roles.
+          // The member of a team in the lanes `owner` and `lookup`, which gives them their roles.
           ...(principals ? [[MEMBER, 'Invented member']] : []),
         ].map(([appId, displayName, ...roles]) => ({
           appId,

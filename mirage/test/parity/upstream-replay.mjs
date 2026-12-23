@@ -31,10 +31,17 @@
 //                                                  status, error, counts and the row or rows
 //   { lane: 'write', method, path, body, row }      one write through the portal Web API -> its answer, and whether that
 //                                                  row holds the sent text (PATCH) or exists (POST)
+//   { lane: 'grid', page, query, grid, request }    the data request of a page's list or of its subgrid number `grid`, with
+//                                                  the sort, search and paging of `request` -> counts and whole rows
 //   { lane: 'owner', privileges, method, body }     one create or, on a row of the member, update of the Dataverse Web API
 //                                                  by a member of a team who holds, like the team, one role with exactly
 //                                                  those privileges -> status, error with what is lacking, and the
 //                                                  owner and creator of the row
+//   { lane: 'lookup', via, privileges, message, before, sent, name } the same member creates a row or updates one whose
+//                                                  lookup holds the parent `before`, over the Web API or through the
+//                                                  organization service of a plug-in; `sent` is the parent, null, or
+//                                                  absent when only the name is sent -> error with what is lacking, and
+//                                                  the parent the row holds afterwards
 // A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
 // the later recording (`named`).
 import { randomUUID } from 'node:crypto';
@@ -77,16 +84,17 @@ export function projectRead(status, body) {
   };
 }
 
+/** A refusal of the member's write: its code, and the privilege or right its text names. */
+export function projectLack({ code, message }) {
+  const lacks = /is missing (prv\w+) privilege|does not have (\w+) right/.exec(message);
+  return { code, lacks: lacks?.[1] ?? lacks?.[2] ?? null };
+}
 /**
  * One write by the member of the `owner` lane; `names` holds the name of each principal's id. The texts of the refusals
  * count roles and privileges of the whole organization, so only the privilege or right they name is kept.
  */
 export function projectOwned(status, body, names) {
-  if (body?.error) {
-    const { code, message } = body.error;
-    const lacks = /is missing (prv\w+) privilege|does not have (\w+) right/.exec(message);
-    return { status, error: { code, lacks: lacks?.[1] ?? lacks?.[2] ?? null } };
-  }
+  if (body?.error) return { status, error: projectLack(body.error) };
   return { status, error: null, owner: names[body._ownerid_value], createdby: names[body._createdby_value] };
 }
 
@@ -136,6 +144,24 @@ export const projectGrid = (status, grid, ids) => ({
   moreRecords: grid?.MoreRecords ?? null,
 });
 
+/** The counts and rows of a grid's data request; a row's own id differs in every run, and its columns keep their order. */
+export const projectGridRows = (status, body) => ({
+  status,
+  itemCount: body?.ItemCount ?? null,
+  pageCount: body?.PageCount ?? null,
+  pageNumber: body?.PageNumber ?? null,
+  moreRecords: body?.MoreRecords ?? null,
+  rows:
+    body?.Records?.map((record) => ({
+      entity: record.EntityName,
+      columns: record.Attributes.map(({ Name, Type, DisplayValue }) => [
+        Name,
+        Type,
+        DisplayValue === record.Id ? '<id>' : DisplayValue,
+      ]),
+    })) ?? null,
+});
+
 // The probe plug-in answered each row as its code and name; a column the entity does not hold is absent.
 const sdkRow = ({ attributes }) => ({
   code: attributes.ctso_code ?? null,
@@ -178,6 +204,18 @@ const lanes = {
       entityId: attributeOf(grid, 'data-ref-id'),
     });
     return projectGrid(status, body, body?.Records?.map((record) => record.Id) ?? null);
+  },
+  async grid(site, input) {
+    const { text } = await site.page(input.page, input.query);
+    const holder = [...text.matchAll(/<div[^>]*\sdata-view-layouts="[^>]*>/g)][input.grid]?.[0] ?? '';
+    const [layout] = JSON.parse(Buffer.from(attributeOf(holder, 'data-view-layouts') ?? '', 'base64').toString());
+    const owner = attributeOf(holder, 'data-ref-entity');
+    const { status, body } = await site.portal('POST', attributeOf(holder, 'data-get-url'), {
+      base64SecureConfiguration: layout.Base64SecureConfiguration,
+      ...input.request,
+      ...(owner ? { entityName: owner, entityId: attributeOf(holder, 'data-ref-id') } : {}),
+    });
+    return projectGridRows(status, body);
   },
   async portal(site, input) {
     const { status, body } = await site.portal('GET', input.path);
@@ -528,6 +566,49 @@ Object.assign(lanes, {
       Object.fromEntries(Object.entries(ids).map(([name, id]) => [id, name])),
     );
   },
+  async lookup(site, input) {
+    const { member, team, holds } = await (site.principals ??= openPrincipals(site));
+    await holds('systemusers', member, 'systemuserroles_association', input.privileges.member);
+    await holds('teams', team, 'teamroles_association', input.privileges.team);
+    const asAdministrator = async (set, body) => {
+      const owned = { ...body, 'ownerid@odata.bind': `/systemusers(${member})` };
+      const { status, text } = await site.organization('POST', set, { body: owned });
+      if (status >= 400) throw new Error(`${set} answered HTTP ${status}: ${text}`);
+    };
+    const parents = { first: randomUUID(), second: randomUUID() };
+    const id = randomUUID();
+    const bound = (name) => ({ 'ctso_parent@odata.bind': name && `/ctso_upparents(${parents[name]})` });
+    for (const [name, parent] of Object.entries(parents))
+      await asAdministrator('ctso_upparents', { ctso_upparentid: parent, ctso_name: name });
+    if (input.message === 'Update')
+      await asAdministrator('ctso_upchildren', {
+        ctso_upchildid: id,
+        ctso_name: 'before',
+        ...(input.before ? bound(input.before) : {}),
+      });
+    const named = input.name ? { ctso_name: input.name } : {};
+    let error;
+    if (input.via === 'plugin') {
+      const parent = input.sent && { $type: 'EntityReference', logicalName: 'ctso_upparent', id: parents[input.sent] };
+      const attributes = { ...named, ...('sent' in input ? { ctso_parent: parent } : {}) };
+      const row = { $type: 'Entity', logicalName: 'ctso_upchild', id, attributes };
+      ({ error } = await site.sdk(input.message, [row], { user: 'member' }));
+    } else {
+      const created = input.message === 'Create';
+      const { body } = await site.organization(
+        created ? 'POST' : 'PATCH',
+        created ? 'ctso_upchildren' : `ctso_upchildren(${id})`,
+        {
+          user: 'member',
+          body: { ...(created ? { ctso_upchildid: id } : {}), ...named, ...('sent' in input ? bound(input.sent) : {}) },
+        },
+      );
+      error = body?.error;
+    }
+    const { status, body } = await site.organization('GET', `ctso_upchildren(${id})?$select=_ctso_parent_value`);
+    const held = Object.keys(parents).find((name) => parents[name] === body?._ctso_parent_value) ?? null;
+    return { error: error ? projectLack(error) : null, row: status === 404 ? null : { parent: held } };
+  },
   async access(site, input) {
     const { status, body } = await site.organization(
       'GET',
@@ -573,7 +654,10 @@ Object.assign(lanes, {
   },
 });
 
-/** The member and team of the `owner` lane; `holds` leaves a principal one role with exactly the named privileges. */
+/**
+ * The member and team of the lanes `owner` and `lookup`; `holds` leaves a principal one role with exactly the named
+ * privileges, or no role when none is named.
+ */
 async function openPrincipals(site) {
   const call = async (method, target, body) => {
     const headers = { prefer: 'return=representation' };
@@ -601,11 +685,11 @@ async function openPrincipals(site) {
   };
   const holds = async (set, id, association, privileges) => {
     const key = JSON.stringify([set, privileges]);
-    if (!made.has(key)) made.set(key, await roleWith(privileges));
+    if (privileges.length && !made.has(key)) made.set(key, await roleWith(privileges));
     const held = (await call('GET', `${set}(${id})/${association}?$select=roleid`)).value.map((role) => role.roleid);
     for (const role of held.filter((role) => role !== made.get(key)))
       await call('DELETE', `${set}(${id})/${association}(${role})/$ref`);
-    if (!held.includes(made.get(key)))
+    if (made.has(key) && !held.includes(made.get(key)))
       await call('POST', `${set}(${id})/${association}/$ref`, {
         '@odata.id': `${site.app.dataverse.origin}/api/data/v9.2/roles(${made.get(key)})`,
       });
@@ -620,7 +704,7 @@ export function openUpstreamReplay() {
     async run(input) {
       const { observed, settings = {}, family, roles, named } = input;
       const references = input.lane === 'reference';
-      const principals = input.lane === 'owner';
+      const principals = ['owner', 'lookup'].includes(input.lane);
       const key = JSON.stringify([observed, settings, family, roles, named, references, principals]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
@@ -636,6 +720,7 @@ export function openUpstreamReplay() {
   };
 }
 const RECORDED_PAGES = [
+  'ctso-up-view-liquid',
   'ctso-up-encoding',
   'ctso-up-condition',
   'ctso-up-filters',

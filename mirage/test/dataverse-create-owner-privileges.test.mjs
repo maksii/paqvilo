@@ -282,7 +282,7 @@ for (const [held, refusal] of [
       assert.equal(org.rows('x_line').length, count + (refusal ? 0 : 2));
     });
 
-    // @test-kind security: Learn "Security roles and privileges" asks for both privileges to associate a row; the recorded create gives the order, on every write path
+    // @test-kind security+observation: recorded live 2026-12-23, two equal runs: create, update and the service of a plug-in ask for AppendTo on the row that is named, then for Append (replayed by dataverse-webapi/upstream-lookup-privileges); the other write paths follow them
     test('gets the same answer on the other write paths', async () => {
       const Targets = [{ '@odata.type': `${CRM}.x_line`, x_name: 'line', ...bind }];
       const written = [
