@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
-import { releaseOutputAtExit } from './child-output.mjs';
+import { releaseOutputAtExit, runSync } from './child-output.mjs';
 
 /**
  * The host a process number belongs to: its operating system and machine name. Records of locks and runtimes carry it,
@@ -140,7 +140,7 @@ export function processIdentity(pid) {
     return rememberIdentity(
       pid,
       printedIdentity(
-        spawnSync(
+        runSync(
           WINDOWS_SHELL, // NOSONAR: fixed tool name resolved through PATH by developer tooling
           [...WINDOWS_SHELL_ARGUMENTS, windowsIdentityScript(pid)],
           { encoding: 'utf8', windowsHide: true },

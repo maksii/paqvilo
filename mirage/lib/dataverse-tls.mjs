@@ -1,8 +1,8 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { runSync } from '../../lense/child-output.mjs';
 import { restrictToCurrentUser } from './flow-vault.mjs';
 import { keepOriginal } from './start-writes.mjs';
 import { waitOutSharingHold } from './record-file-lease.mjs';
@@ -254,7 +254,7 @@ async function restrictKeyFile(file) {
 }
 
 const systemTool = (name, ...args) =>
-  spawnSync(join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', name), args, {
+  runSync(join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', name), args, {
     encoding: 'utf8',
     windowsHide: true,
   });

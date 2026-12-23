@@ -2,8 +2,8 @@
 // its host.json, and the startup hook compiled against its own assemblies.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runSync } from '../../lense/child-output.mjs';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
 import { buildEnvironment } from './clr-dotnet.mjs';
 import { maskingOf, valueMask } from './companion-redaction.mjs';
@@ -140,7 +140,7 @@ function hookReferences(app, frameworks) {
  * Compiles the startup hook for this project, or takes it from the compile cache, into `into`. Returns its `file`, the
  * `dotnet` that runs the worker and, when the project's .NET version is not installed, the `later` one that takes its place.
  */
-export function buildStartupHook(app, into, { toolchain = dotnetToolchain(), run = spawnSync } = {}) {
+export function buildStartupHook(app, into, { toolchain = dotnetToolchain(), run = runSync } = {}) {
   if (!toolchain)
     throw new Error('The local Functions host needs a .NET SDK, version 10 or later, to prepare the worker.');
   const frameworks = frameworksOf(app, toolchain.root);

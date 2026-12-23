@@ -5,13 +5,13 @@
 // is not created); the key is never written to
 // state, configuration, diagnostics or /_sim. Without a state directory (a memory-only runtime) the key lives in this process
 // only, so a value sealed before a restart cannot be opened after it.
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { keepOriginalSync } from './start-writes.mjs';
 import { promisify } from 'node:util';
-import { releaseOutputAtExit } from '../../lense/child-output.mjs';
+import { releaseOutputAtExit, runSync } from '../../lense/child-output.mjs';
 
 export const VAULT_KEY_FILE = 'mirage-vault.key';
 const vaults = new Map();
@@ -63,7 +63,7 @@ function restrictedEntry({ stdout, stderr, error }) {
 }
 /** Windows: replace all inherited and explicit entries with one verified current-user grant. */
 export function restrictToCurrentUser(file) {
-  const result = spawnSync(...restrictCall(file));
+  const result = runSync(...restrictCall(file));
   const failed = result.status !== 0 && new Error(`Windows PowerShell ended with ${result.status ?? result.signal}.`);
   return restrictedEntry({ ...result, error: result.error ?? failed });
 }

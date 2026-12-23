@@ -5,8 +5,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { isFolder } from './local-file.mjs';
 
-// Loaded by the first awaited read. Settings are resolved with synchronous reads only, and load few modules
-// (test/settings-contracts.test.mjs).
+// child-output.mjs is loaded by the first read: resolving settings that name no worktree reads nothing, and loads few
+// modules (test/settings-contracts.test.mjs).
 const require = createRequire(import.meta.url);
 
 const GIT_ARGS = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true'];
@@ -95,7 +95,12 @@ const FILTER_KEYS = ['config', '--includes', '--name-only', '--null', '--list'];
 const readsWorkingFiles = (args) => args[0] === 'status' || args[1] === 'diff';
 const git = (repo, args, options) => {
   const filters = repo.profiled && readsWorkingFiles(args) ? disableFilters(git(repo, FILTER_KEYS)) : [];
-  return execFileSync('git', [...repo.args, ...filters, ...args], gitOptions(repo, options)); // NOSONAR: fixed developer tool from PATH
+  const command = [...repo.args, ...filters, ...args];
+  const { result, stdout } = require('./child-output.mjs').withOutputFiles(
+    gitOptions(repo, options),
+    (given) => execFileSync('git', command, given), // NOSONAR: fixed developer tool from PATH
+  );
+  return result ?? stdout;
 };
 const gitAsync = (repo, args, options) => {
   if (repo.profiled && readsWorkingFiles(args))

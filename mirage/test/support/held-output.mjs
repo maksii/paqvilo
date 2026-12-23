@@ -12,7 +12,7 @@ const HOLDER = `setInterval(() => { try { process.kill(${process.pid}, 0); } cat
 /** JavaScript of a program that has started a holder: `folder` gets a file `holder-<pid>` for it. */
 const startHolder = (folder) => `{
   const holder = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(HOLDER)}],
-    { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true });
+    { stdio: ['ignore', 'inherit', 'inherit'], cwd: ${JSON.stringify(folder)}, detached: true, windowsHide: true });
   holder.unref();
   require('node:fs').writeFileSync(require('node:path').join(${JSON.stringify(folder)}, 'holder-' + holder.pid), '');
 }`;
@@ -36,7 +36,14 @@ public static class StandIn {
 const posixStandIn = (program, folder) => `#!${process.execPath}
 const { status } = require('node:child_process').spawnSync(${JSON.stringify(program)}, process.argv.slice(2), { stdio: 'inherit' });
 ${startHolder(folder)}
-process.exit(status);
+process.exit(status ?? 1);
+`;
+/** A Node program that runs the command given as its arguments, and leaves a holder of its output (and input) each time. */
+const leaveHolder = (folder) => `
+const [file, ...args] = process.argv.slice(2);
+const { status } = require('node:child_process').spawnSync(file, args, { stdio: 'inherit', windowsHide: true });
+${startHolder(folder)}
+process.exit(status ?? 1);
 `;
 
 /**
@@ -61,6 +68,11 @@ export async function heldOutput(t) {
     dir,
     holders,
     startHolder: startHolder(dir),
+    async leaveHolder() {
+      const file = path.join(dir, 'leave-holder.cjs');
+      await fs.writeFile(file, leaveHolder(dir));
+      return file;
+    },
     /** Puts a program `name` first on PATH: it runs `program` and leaves a holder of its output each time. */
     async standIn(name, program) {
       const folder = path.join(dir, 'bin');

@@ -4,8 +4,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runSync } from '../../lense/child-output.mjs';
 import { environmentValue, mergeEnvironments } from '../../lense/environment-names.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
 import { dotnetCompile } from './clr-dotnet.mjs';
@@ -87,7 +87,7 @@ const isDotnet = (command) => /^dotnet(?:\.exe)?$/i.test(path.basename(command.r
  * hooks and Node options that `env` already sets keep running, after the guard. Its proxy settings are left out; the caller
  * reports them (proxyVariables). `reported(text)` receives what the processes do that the guard cannot refuse. `close()` removes the compiled hook once the processes have ended.
  */
-export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = spawnSync } = {}) {
+export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = runSync } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-outbound-guard-'));
   const followed = [];
   const close = () => {

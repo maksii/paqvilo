@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { runSync } from '../../lense/child-output.mjs';
 import { buildFailure } from './clr-toolchain.mjs';
 import { compileCached, compileCacheKey } from './compile-cache.mjs';
 
@@ -169,7 +169,7 @@ const resolvedInputs = new WeakMap();
  */
 export function dotnetBuildInputs(
   toolchain,
-  { run = spawnSync, cacheRoot, timeout = RESTORE_GUARD_MS, platform = process.platform } = {},
+  { run = runSync, cacheRoot, timeout = RESTORE_GUARD_MS, platform = process.platform } = {},
 ) {
   const usable = (inputs) =>
     inputs && [inputs.csc, ...inputs.compile, ...inputs.runtime].every((file) => fs.existsSync(file));

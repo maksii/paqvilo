@@ -10,7 +10,6 @@ import syncFs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { DataError } from './data-error.mjs';
@@ -43,6 +42,7 @@ import {
   writeDotnetRuntimeConfig,
 } from './clr-dotnet.mjs';
 import { buildClrCompatAssemblies, CLR_COMPAT_ASSEMBLIES } from './clr-compat.mjs';
+import { runSync } from '../../lense/child-output.mjs';
 import { systemLink } from './system-link.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
 import { makeClrDirectory, releaseClrDirectory } from './clr-cache-owner.mjs';
@@ -762,7 +762,7 @@ function buildClrCompat(directory, toolchain, inputs, files, { compileGuardMs })
     fail('CLR dependency filenames must be unique.');
   const built = buildClrCompatAssemblies(toolchain, inputs, {
     into: directory,
-    run: spawnSync,
+    run: runSync,
     timeout: compileGuardMs,
   });
   for (const file of built) files.push({ path: file.path, sha256: sha(readClrFileSync(file.path)), toolchain: true });
@@ -953,10 +953,10 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
     kind = 'original-clr-assembly',
     securityModel,
     compileGuardMs = CLR_COMPILE_GUARD_MS,
-    run = spawnSync,
+    run = runSync,
     // The host executable depends only on its source, the SDK it binds and the compiler: one build serves every
     // snapshot of them (compile-cache.mjs). An injected compiler run is used as given unless it names a cache folder.
-    compileCache = run === spawnSync ? undefined : false,
+    compileCache = run === runSync ? undefined : false,
   } = options;
   const nameOf = (file) => file.name ?? path.basename(file.path);
   const sdkTypes = declaredTypes(sdk.bytes);

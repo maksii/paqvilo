@@ -2,11 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import net from 'node:net';
 import path from 'node:path';
 import { releaseOutputAtExit } from '../lense/child-output.mjs';
 
 const MARK = 'invented:end';
+/** Keeps this process busy: no event is handled for `ms`. */
+const block = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) === 'timed-out';
 // Writes `text` and exits with `code` while a program it started holds both output pipes; stderr names that program.
 const program = (text, code = 0) => `
   const { spawn } = require('node:child_process');
@@ -16,13 +19,15 @@ const program = (text, code = 0) => `
   process.stdout.write(${text}, () => process.exit(${code}));`;
 
 /** Runs the program as execFile does and answers once execFile has: `held` says whether the pipes were still held then. */
-async function run(t, text, { code, ...options } = {}) {
+async function run(t, text, { code, onData, ...options } = {}) {
   let holder = 0;
   t.after(() => holder && process.kill(holder));
   const answer = Promise.withResolvers();
-  const child = execFile(process.execPath, ['-e', program(text, code)], (error, stdout) =>
+  const limit = { maxBuffer: 64 * 1024 * 1024 };
+  const child = execFile(process.execPath, ['-e', program(text, code)], limit, (error, stdout) =>
     answer.resolve({ code: error?.code ?? 0, stdout }),
   );
+  if (onData) child.stdout.on('data', onData);
   child.stderr.on('data', (pid) => (holder = Number(pid)));
   assert.equal(releaseOutputAtExit(child, options), child);
   const { stdout, ...end } = await answer.promise;
@@ -37,6 +42,40 @@ test('execFile answers when the program has exited, with its whole output', asyn
   assert.equal(marked.code, 0);
   assert.equal(marked.stdout, 'x'.repeat(300000) + `\n${MARK}\n`);
   assert.deepEqual(await run(t, `'answer'`), { code: 0, stdout: 'answer' }, 'a program that prints no mark');
+});
+
+test('a large output is whole although this process is busy while the program ends', async (t) => {
+  for (const size of [1 << 20, 20 << 20]) {
+    let read = 0,
+      busy = false;
+    const onData = (part) => {
+      read += part.length;
+      // The program writes its last part and ends meanwhile.
+      if (!busy && read >= size - 100_000) busy = block(1000);
+    };
+    const { code, stdout } = await run(t, `'x'.repeat(${size})`, { onData });
+    assert.deepEqual([code, stdout.length, busy], [0, size, true]);
+  }
+});
+
+test('what is still unread at the exit is read, however long this process is busy then', async (t) => {
+  const server = net.createServer().listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const child = Object.assign(new EventEmitter(), { stdout: net.connect(server.address().port, '127.0.0.1') });
+  const [program] = await once(server, 'connection');
+  t.after(() => program.destroy());
+  await once(child.stdout, 'ready');
+  let read = 0;
+  child.stdout.on('data', (part) => (read += part.length));
+  releaseOutputAtExit(child);
+  // The connection stays open, as a pipe that another process holds.
+  program.write(Buffer.alloc(40_000));
+  child.emit('exit', 0, null);
+  assert.equal(read, 0);
+  block(1000);
+  await once(child.stdout, 'close');
+  assert.equal(read, 40_000);
 });
 
 test('a program that ends without its mark is answered too, and the mark is missing', async (t) => {

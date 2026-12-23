@@ -4,8 +4,8 @@
 // dependency manifest (clr-dotnet.mjs) lists each compatible assembly with its version, so one above the shared framework's
 // facade (System.Web) is chosen over it, and one named like a package assembly (ProtectedData) replaces the package's copy.
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runSync } from '../../lense/child-output.mjs';
 import { dotnetCompile } from './clr-dotnet.mjs';
 import { buildFailure } from './clr-toolchain.mjs';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
@@ -41,7 +41,7 @@ const compatSource = (name) =>
 export function buildClrCompatAssemblies(
   toolchain,
   inputs,
-  { into, run = spawnSync, timeout = COMPILE_GUARD_MS, cacheRoot } = {},
+  { into, run = runSync, timeout = COMPILE_GUARD_MS, cacheRoot } = {},
 ) {
   return CLR_COMPAT_ASSEMBLIES.map((name) => {
     const source = compatSource(name),

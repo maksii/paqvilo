@@ -20,7 +20,7 @@ import { stripCsprojSuffix } from './strip-csproj-suffix.mjs';
 // Microsoft.Extensions.Logging.Abstractions from nuget.org (or the user's NuGet configuration); offline it fails.
 // Assumption: the native host's split of request and response headers. System.Drawing is not referenced (it needs a
 // Windows-only package on current .NET).
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { buildEnvironment } from './clr-dotnet.mjs';
@@ -29,11 +29,11 @@ import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { headerValue, readContent } from './http-content.mjs';
-import { releaseOutputAtExit } from '../../lense/child-output.mjs';
+import { releaseOutputAtExit, runSync } from '../../lense/child-output.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
 import { keepOriginalSync } from './start-writes.mjs';
 
-// The probe answers of a command, kept per probe function: the default spawnSync has one entry, an injected probe its own.
+// The probe answers of a command, kept per probe function: the default runSync has one entry, an injected probe its own.
 const probeCaches = new WeakMap();
 const probeCacheOf = (spawnSyncImpl) => {
   if (!probeCaches.has(spawnSyncImpl)) probeCaches.set(spawnSyncImpl, { versions: new Map(), failures: new Map() });
@@ -67,7 +67,7 @@ const spawnFailureCode = (error, command, searchPath) =>
 // `dotnet --version` of a command: { version } when it reports an SDK version, else { version: null, code, reason }.
 function probeVersion(
   command,
-  spawnSyncImpl = spawnSync,
+  spawnSyncImpl = runSync,
   probeGuardMs = DOTNET_PROBE_GUARD_MS,
   searchPath = process.env.PATH,
 ) {
@@ -100,12 +100,7 @@ function probeVersion(
  */
 export function dotnetSdk(
   command = 'dotnet',
-  {
-    now = Date.now,
-    spawnSyncImpl = spawnSync,
-    probeGuardMs = DOTNET_PROBE_GUARD_MS,
-    searchPath = process.env.PATH,
-  } = {},
+  { now = Date.now, spawnSyncImpl = runSync, probeGuardMs = DOTNET_PROBE_GUARD_MS, searchPath = process.env.PATH } = {},
 ) {
   const cache = probeCacheOf(spawnSyncImpl);
   if (cache.versions.has(command)) return cache.versions.get(command);
@@ -303,7 +298,7 @@ export function createScriptHost({
   trusted = [],
   now = Date.now,
   spawnImpl = spawn,
-  spawnSyncImpl = spawnSync,
+  spawnSyncImpl = runSync,
   probeGuardMs = DOTNET_PROBE_GUARD_MS,
   platform = process.platform,
   killImpl = sendSignal,
@@ -578,7 +573,7 @@ function buildFailure(text, dir) {
 // The result is true when the tree was there to be ended and false when it had already exited.
 export function killProcessTree(
   child,
-  { platform = process.platform, spawnSyncImpl = spawnSync, killImpl = sendSignal, env = process.env } = {},
+  { platform = process.platform, spawnSyncImpl = runSync, killImpl = sendSignal, env = process.env } = {},
 ) {
   if (!isBuildPid(child.pid))
     throw new TypeError(`refusing to end the process tree of pid ${child.pid}: the pid must be an integer above 1`);
