@@ -139,6 +139,20 @@ test('a user-local column reads a time without a Z in the zone of the first time
   for (const [local, expected] of AROUND_CHANGES) await saves(`${local}:00.0000000`, ZONE, expected);
 });
 
+// @test-kind unproven: the recorded rule of code 130 for an hour that the clock skips, applied to a zone west of UTC, whose own skipped hour is not recorded
+test('a time in the skipped hour is read with the offset before the change, also west of UTC', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });
+  for (const [posted, expected] of [
+    ['2026-03-08T01:30', '2026-03-08T06:30'],
+    ['2026-03-08T02:30', '2026-03-08T07:30'],
+    ['2026-03-08T03:30', '2026-03-08T07:30'],
+    ['2026-11-01T01:30', '2026-11-01T05:30'],
+  ]) {
+    await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: `${posted}:00.0000000` }, 'timeZoneCode=35');
+    assert.equal(instant(orders().at(-1).x_when), `${expected}:00.000Z`, posted);
+  }
+});
+
 // @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): with zone cookies that give no code the time is saved as UTC
 test('a user-local column reads UTC when the zone cookies give no code', async (t) => {
   const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });

@@ -68,5 +68,6 @@ export function visitorTimeToUtc(wall, zone) {
   const ms = wallToUtc(wall, zone);
   const before = offsetAt(zone, ms - 2 * 3600000);
   const first = wall - before * 60000;
-  return first < ms && offsetAt(zone, first) === before ? first : ms;
+  const skipped = wall - offsetAt(zone, ms) * 60000 !== ms;
+  return skipped || (first < ms && offsetAt(zone, first) === before) ? first : ms;
 }

@@ -445,6 +445,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   is stored. Name the team in `ownerid`, give the role member inheritance (`isinherited` 1) or assign it to the user.
 - A user or team that cannot read a table is refused as the owner of its rows (403 `0x80040299`, 400 `0x80042f0a` for a
   team without a role), also when a plug-in names it. Give the owners in your data a role with Read on the table.
+- Naming `ownerid` no longer needs Append, or Append To on the user or team. A create needs a Create privilege that
+  reaches that owner, and an update needs Assign only when the owner changes. For a role that must not create rows for
+  others, set Create to Basic depth; leaving out Append or Assign no longer refuses such a create.
+- Any other lookup in a Dataverse write needs Append To on the table it points to, which a refusal names first, and Append
+  on the written table. This now also applies to a Web API update and to the service of a plug-in that runs as a user. Give
+  such roles both privileges.
 - A refused row answers with the platform's text: "user with id ... does not have ...Access right(s) for record with id
   ...", the Access Checker link and the details. Change tests that match the earlier "Principal with ID" text.
 - A move to another business unit removes the user's direct roles and replaces its default team; a system job (operation
