@@ -6,22 +6,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter, once } from 'node:events';
-import chokidar from 'chokidar';
-import { watchFiles } from '../lense/watch-files.mjs';
-import { watchLinkedFolders } from '../lense/watch-links.mjs';
+import { watchSources } from '../lense/commands/dev.mjs';
+import { watchFiles, watchPaths } from '../lense/watch-files.mjs';
 import { polls } from '../lense/watch-options.mjs';
 import { createSimulator } from '../mirage/server.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { recordedChokidar } from './helpers/recorded-chokidar.mjs';
 
-const links = { timeout: SCENARIO_HANG_GUARD_MS, skip: process.platform === 'win32' && 'links need a privilege here' };
-// Elsewhere chokidar watches every folder in any case, and follows the links itself.
-const macOnly = { ...links, skip: process.platform !== 'darwin' && 'only macOS has one watch for a folder tree' };
+const guarded = { timeout: SCENARIO_HANG_GUARD_MS };
+// The same logic runs on every system over a recorded chokidar, below; these tests use the real one and its events.
+const macOnly = { ...guarded, skip: process.platform !== 'darwin' && 'only macOS has one watch for a folder tree' };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A folder with `files` and `linked` (link: target); its path is the real one. */
 function workspace(t, files, linked = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'watch-links-')));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'watch-links-')));
   ownedFixture(t).remove(() => fs.rmSync(dir, { recursive: true, force: true }));
   const at = (name) => path.join(dir, name);
   const write = (name, text = 'x') => {
@@ -29,16 +29,18 @@ function workspace(t, files, linked = {}) {
     fs.writeFileSync(at(name), text);
   };
   for (const file of files) write(file);
-  for (const [link, target] of Object.entries(linked)) fs.symlinkSync(at(target), at(link));
-  return { dir, at, write, relink: (link, target) => relink(at(link), at(target)) };
-}
-/** Puts another link in place of `link`, in one step. */
-function relink(link, target) {
-  fs.symlinkSync(target, `${link}.next`);
-  fs.renameSync(`${link}.next`, link);
+  // Windows: a junction, which needs no privilege.
+  const link = (name, target) => fs.symlinkSync(at(target), at(name), 'junction');
+  for (const [name, target] of Object.entries(linked)) link(name, target);
+  const relink = (name, target) => {
+    fs.unlinkSync(at(name));
+    link(name, target);
+  };
+  return { dir, at, write, link, relink };
 }
 
-/** The watcher of `roots` without the comparison that finds unreported changes, and what it reported. */
+/** The watcher of `roots` and what it reported. The comparison that finds unreported changes runs once a second only while
+ * a test waits: macOS can drop a change made just after a watch opened or closed. */
 async function watching(t, { dir, at, write }, roots, options) {
   const watcher = watchFiles(roots.map(at), { ignoreInitial: true, ...options }, { checkDelay: 2 ** 30 });
   ownedFixture(t).add(() => watcher.close());
@@ -46,10 +48,13 @@ async function watching(t, { dir, at, write }, roots, options) {
   watcher.on('all', (event, file) => seen.push(`${event} ${path.relative(dir, file)}`));
   await once(watcher, 'ready');
   const until = async (...expected) => {
-    while (!t.signal.aborted && !expected.every((event) => seen.includes(event))) await pause(20);
+    for (let count = 1; !t.signal.aborted && !expected.every((event) => seen.includes(event)); count++) {
+      if (count % 50 === 0) await watcher.check();
+      await pause(20);
+    }
     return seen.splice(0);
   };
-  // macOS can drop a change made just after a watch opened or closed: it is written until it is reported.
+  // For the same reason an edit is written until it is reported.
   const edited = async (name, reported) => {
     for (let count = 0; !t.signal.aborted && !seen.includes(`change ${reported}`); count++) {
       if (count % 10 === 0) write(name, `edit ${count}`);
@@ -148,26 +153,26 @@ test('a link in a root that is replaced, removed or loses its target is followed
   await pause(200);
   assert.deepEqual(seen, [], 'the earlier target is not watched');
   fs.rmSync(space.at('two'), { recursive: true });
-  await until('unlink root/f/link/second.yml', 'unlinkDir root/f/link');
+  await until('unlink root/f/link/second.yml');
   space.write('two/again.yml');
   await until('add root/f/link/again.yml');
   // The folder with the link moves: the link is gone at one place and new at the other.
   fs.renameSync(space.at('root/f'), space.at('root/g'));
   await until('unlink root/f/link/again.yml', 'add root/g/link/again.yml');
   fs.rmSync(space.at('root/g/link'));
-  await until('unlink root/g/link/again.yml', 'unlinkDir root/g/link');
+  await until('unlink root/g/link/again.yml');
 });
 
 test('roots that share a folder report a change once for each name', macOnly, async (t) => {
+  // As Lense and Mirage do: a file that is seen while it is written changes twice.
+  const awaitWriteFinish = { stabilityThreshold: 60, pollInterval: 20 };
   const space = workspace(t, ['real/sub/one.yml'], { first: 'real', second: 'real', part: 'real/sub' });
-  const { seen, until, edited } = await watching(t, space, [
-    'first',
-    'second',
-    'part',
-    'real',
-    'real/sub',
-    'first/sub',
-  ]);
+  const { seen, until, edited } = await watching(
+    t,
+    space,
+    ['first', 'second', 'part', 'real', 'real/sub', 'first/sub'],
+    { awaitWriteFinish },
+  );
   const names = ['first/sub', 'second/sub', 'part', 'real/sub'];
   await edited('real/sub/one.yml', 'first/sub/one.yml');
   for (const [event, work] of [
@@ -192,6 +197,21 @@ test('a link to a missing folder is ready and reports the folder once it is ther
   await edited('later/real/a.yml', 'link/a.yml');
 });
 
+test('the files are compared after a watch opened or closed for a link', guarded, async (t) => {
+  const space = workspace(t, ['one/a.yml', 'root/z.yml'], { 'root/link': 'one' });
+  const recorder = recordedChokidar();
+  const create = (roots, options) => watchPaths(roots, options, { platform: 'darwin', watch: recorder.watch });
+  const watcher = watchFiles([space.at('root')], { ignoreInitial: true }, { create, checkDelay: 1 });
+  ownedFixture(t).add(() => watcher.close());
+  await once(watcher, 'compared');
+  // Dropped by the system: only the comparison finds it.
+  space.write('root/z.yml', 'longer');
+  fs.unlinkSync(space.at('root/link'));
+  const found = new Promise((resolve) => watcher.on('all', (_event, file) => file.endsWith('z.yml') && resolve()));
+  recorder.changed(space.at('root/link'));
+  await found;
+});
+
 test('polling stays with chokidar', () => {
   assert.equal(polls({}, {}), false);
   assert.equal(polls({ usePolling: true }, {}), true);
@@ -199,57 +219,170 @@ test('polling stays with chokidar', () => {
   assert.equal(polls({ usePolling: true }, { CHOKIDAR_USEPOLLING: 'False' }), false);
 });
 
-/** Chokidar watchers that report only what the test emits. */
-function silentChokidar(t) {
-  const watchers = [];
-  t.mock.method(chokidar, 'watch', (paths, options) => {
-    const watcher = Object.assign(new EventEmitter(), { paths, options, closes: 0, getWatched: () => watcher.content });
-    watcher.content = {};
-    watcher.close = async () => void watcher.closes++;
-    watchers.push(watcher);
-    return watcher;
+test(
+  'a link in a root whose target is missing at the start is followed once the target is there',
+  macOnly,
+  async (t) => {
+    const space = workspace(t, ['root/z.yml', 'kept/file.yml'], { 'root/link': 'later/real' });
+    fs.symlinkSync(space.at('later/file.yml'), space.at('root/file.yml'));
+    const { until, edited } = await watching(t, space, ['root']);
+    await edited('root/z.yml', 'root/z.yml');
+    space.write('later/real/a/one.yml');
+    await until('add root/link/a/one.yml');
+    await edited('later/real/a/one.yml', 'root/link/a/one.yml');
+    space.write('later/file.yml');
+    await until('add root/file.yml');
+    await edited('later/file.yml', 'root/file.yml');
+  },
+);
+
+test('Lense follows a linked source folder that leads elsewhere', guarded, async (t) => {
+  const space = workspace(t, ['one/a.yml', 'one/only.yml', 'two/a.yml', 'two/more.yml'], { source: 'one' });
+  const refreshed = new Set();
+  const session = Object.assign(new EventEmitter(), {
+    cfg: { sourceDir: space.at('source'), site: {} },
+    rewriter: { unsupported: [] },
+    refresh: () => {},
+    rel: (file) => path.relative(space.dir, file).split(path.sep).join('/'),
   });
-  return watchers;
+  session.on('refreshed', ({ files }) => files.forEach((file) => refreshed.add(session.rel(file))));
+  const watcher = watchSources(session, { pages: () => [] }, { reload: false, gitWatch: false, log: () => {} });
+  ownedFixture(t).add(() => watcher.close());
+  await watcher.ready;
+  await watcher.check();
+  space.relink('source', 'two');
+  const names = ['source/a.yml', 'source/only.yml', 'source/more.yml'];
+  while (!t.signal.aborted && !names.every((name) => refreshed.has(name))) await pause(20);
+  refreshed.clear();
+  // The new target is watched; a change just after a watch opened can be dropped.
+  for (let count = 0; !t.signal.aborted && !refreshed.has('source/a.yml'); count++) {
+    if (count % 25 === 0) space.write('two/a.yml', `edit ${count}`);
+    await pause(20);
+  }
+});
+
+/** The watcher of macOS over a recorded chokidar: `did(name)` reports a change as chokidar does there. */
+async function recorded(t, { dir, at }, roots, { platform = 'darwin', ignored } = {}) {
+  const recorder = recordedChokidar();
+  const options = { ignoreInitial: true, ignored };
+  const watcher = watchPaths(roots.map(at), options, { platform, watch: recorder.watch });
+  ownedFixture(t).add(() => watcher.close());
+  const seen = [];
+  const slashed = (file) => path.relative(dir, file).split(path.sep).join('/');
+  watcher.on('all', (event, file) => seen.push(`${event} ${slashed(file)}`));
+  watcher.on('raw', (_event, name, { watchedPath }) => seen.push(`raw ${slashed(path.resolve(watchedPath, name))}`));
+  await once(watcher, 'ready');
+  const did = async (name) => {
+    recorder.changed(at(name));
+    // The watcher of a link that is found now reads its folder first.
+    await new Promise((resolve) => setImmediate(resolve));
+    return seen.splice(0).filter((event) => !event.startsWith('raw'));
+  };
+  return { recorder, watcher, seen, did };
 }
 
-test('each linked folder has one watcher on its real path, and all its paths are translated', links, async (t) => {
-  const { at } = workspace(t, ['real/a.yml', 'root/z.yml', 'inner/b.yml'], { link: 'real', 'root/deep': 'inner' });
-  const watchers = silentChokidar(t);
-  const filtered = [];
-  const watcher = watchLinkedFolders([at('root'), at('link')], { ignored: (file) => void filtered.push(file) });
-  const seen = [];
-  for (const name of ['all', 'raw', 'ready']) watcher.on(name, (...args) => seen.push([name, ...args]));
-  assert.deepEqual(
-    watchers.map((item) => item.paths),
-    [[at('root')], [at('real')]],
+test(
+  'recorded: one watch for each linked folder, where chokidar opens one for each folder below it',
+  guarded,
+  async (t) => {
+    const parts = Array.from({ length: 60 }, (_, index) => `real/part-${index}/a.yml`);
+    const space = workspace(t, [...parts, 'root/a.yml'], { link: 'real', 'root/link': 'real' });
+    for (const [platform, root, expected] of [
+      ['darwin', 'real', 1],
+      ['darwin', 'link', 1],
+      ['darwin', 'root', 2],
+      // chokidar itself, as before: the target and its 60 folders.
+      ['other', 'link', 61],
+      ['other', 'root', 62],
+    ]) {
+      const { recorder, watcher } = await recorded(t, space, [root], { platform });
+      assert.equal(recorder.opened(), expected, `${platform} ${root}`);
+      await watcher.close();
+      assert.equal(recorder.closed(), expected, `${platform} ${root}`);
+    }
+  },
+);
+
+for (const [kind, root, name] of [
+  ['linked root', 'link', 'link'],
+  ['link in a root', 'root', 'root/sub/link'],
+])
+  test(
+    `recorded: work below a ${kind} has the configured path in events, notices and the filter`,
+    guarded,
+    async (t) => {
+      const space = workspace(t, ['real/a/one.yml', 'real/skip/one.yml', 'root/sub/z.yml'], {
+        link: 'real',
+        'root/sub/link': 'real',
+      });
+      const asked = new Set();
+      const ignored = (file) => {
+        asked.add(path.relative(space.dir, file).split(/[\\/]/)[0]);
+        return path.basename(file) === 'skip';
+      };
+      const { recorder, seen, did } = await recorded(t, space, [root], { ignored });
+      recorder.changed(space.at('real/a/one.yml'));
+      assert.deepEqual(seen.splice(0), [`raw ${name}/a/one.yml`, `change ${name}/a/one.yml`]);
+      space.write('real/a/two.yml');
+      assert.deepEqual(await did('real/a/two.yml'), [`add ${name}/a/two.yml`]);
+      fs.renameSync(space.at('real/a'), space.at('real/b'));
+      assert.deepEqual(await did('real/a'), [
+        `unlink ${name}/a/one.yml`,
+        `unlink ${name}/a/two.yml`,
+        `unlinkDir ${name}/a`,
+      ]);
+      assert.deepEqual(await did('real/b'), [`addDir ${name}/b`, `add ${name}/b/one.yml`, `add ${name}/b/two.yml`]);
+      assert.deepEqual(await did('real/skip/one.yml'), []);
+      assert.deepEqual([...asked], [root]);
+    },
   );
-  const [root, real] = watchers;
-  real.options.ignored(at('real/a.yml'));
-  assert.deepEqual(filtered, [at('link/a.yml')]);
-  // chokidar finds the link while it reads the root.
-  assert.equal(root.options.ignored(at('root/deep'), fs.lstatSync(at('root/deep'))), true);
-  assert.deepEqual(watchers[2].paths, [at('inner')]);
-  root.emit('ready');
-  real.emit('ready');
-  assert.deepEqual(seen, [], 'ready once all are');
-  watchers[2].emit('ready');
-  real.emit('raw', 'change', 'a.yml', { watchedPath: at('real') });
-  watchers[2].emit('all', 'change', at('inner/b.yml'));
-  assert.deepEqual(seen.splice(0), [
-    ['ready'],
-    ['raw', 'change', 'a.yml', { watchedPath: at('link') }],
-    ['all', 'change', at('root/deep/b.yml')],
+
+test(
+  'recorded: a link in a root that is replaced, moved or removed is followed, and its watch is closed',
+  guarded,
+  async (t) => {
+    const space = workspace(t, ['one/first.yml', 'two/second.yml', 'root/f/z.yml'], { 'root/f/link': 'one' });
+    const { recorder, did } = await recorded(t, space, ['root']);
+    const open = () => recorder.opened() - recorder.closed();
+    assert.equal(open(), 2);
+    space.relink('root/f/link', 'two');
+    assert.deepEqual(await did('root/f/link'), [
+      'unlink root/f/link/first.yml',
+      'unlinkDir root/f/link',
+      'addDir root/f/link',
+      'add root/f/link/second.yml',
+    ]);
+    assert.equal(open(), 2);
+    assert.deepEqual(await did('one/first.yml'), [], 'the earlier target is not watched');
+    fs.renameSync(space.at('root/f'), space.at('root/g'));
+    assert.deepEqual((await did('root/f')).slice(0, 2), ['unlink root/f/link/second.yml', 'unlinkDir root/f/link']);
+    assert.ok((await did('root/g')).includes('add root/g/link/second.yml'));
+    fs.unlinkSync(space.at('root/g/link'));
+    assert.deepEqual(await did('root/g/link'), ['unlink root/g/link/second.yml', 'unlinkDir root/g/link']);
+    assert.equal(open(), 1);
+  },
+);
+
+test('recorded: roots that share a folder report a change once for each name, and a loop ends', guarded, async (t) => {
+  const space = workspace(t, ['real/one.yml'], { first: 'real', second: 'real', 'real/loop': 'real' });
+  const { recorder, did } = await recorded(t, space, ['first', 'second', 'real', 'first/loop']);
+  space.write('real/one.yml', 'longer');
+  assert.deepEqual((await did('real/one.yml')).sort(), [
+    'change first/loop/one.yml',
+    'change first/one.yml',
+    'change real/one.yml',
+    'change second/one.yml',
   ]);
-  watchers[2].content = { [at('')]: ['inner'], [at('inner')]: ['b.yml'] };
-  fs.rmSync(at('root/deep'));
-  root.emit('raw', 'rename', 'deep', { watchedPath: at('root') });
-  assert.deepEqual(seen.slice(0, 2), [
-    ['all', 'unlink', at('root/deep/b.yml')],
-    ['all', 'unlinkDir', at('root/deep')],
-  ]);
-  assert.equal(watchers[2].closes, 1);
-  await watcher.close();
-  assert.deepEqual([root.closes, real.closes, watchers[2].closes], [1, 1, 1]);
+  assert.equal(recorder.opened(), 4, 'one for each root');
+});
+
+test('recorded: a link in a root is followed when its missing target appears', guarded, async (t) => {
+  const space = workspace(t, ['root/z.yml'], { 'root/link': 'later' });
+  const { recorder, seen } = await recorded(t, space, ['root']);
+  assert.equal(recorder.opened(), 1);
+  space.write('later/a.yml');
+  while (!t.signal.aborted && !seen.includes('add root/link/a.yml')) await pause(20);
+  assert.equal(recorder.opened(), 2);
 });
 
 test('a runtime with a linked source folder reloads for an edit and closes its few watches', macOnly, async (t) => {

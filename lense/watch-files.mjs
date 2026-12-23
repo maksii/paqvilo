@@ -97,11 +97,16 @@ function watchesChanged(except, sharedStream) {
 }
 
 /** The watcher underneath: chokidar. Only macOS has one watch for a whole folder tree, which a link must not divide into
- * one for each folder below it. chokidar does not use it with a `depth` or when it polls. */
-export function watchPaths(paths, options) {
-  if (process.platform === 'darwin' && options?.depth === undefined && !polls(options))
-    return watchLinkedFolders([paths].flat().filter(Boolean), options);
-  return chokidar.watch(paths, watchOptions(paths, options));
+ * one for each folder below it. chokidar does not use it with a `depth` or when it polls. `platform` and `watch`
+ * (chokidar.watch) are for tests. */
+export function watchPaths(
+  paths,
+  options,
+  { platform = process.platform, watch = (...watched) => chokidar.watch(...watched) } = {},
+) {
+  if (platform === 'darwin' && options?.depth === undefined && !polls(options))
+    return watchLinkedFolders([paths].flat().filter(Boolean), options, { watch });
+  return watch(paths, watchOptions(paths, options));
 }
 
 /**
@@ -139,6 +144,8 @@ export function watchFiles(
     timer = null,
     running = null,
     losses = 0,
+    // A file of a new root can be older than the reading of the sources, and unknown all the same.
+    replaced = false,
     burst = { events: 0, last: 0 };
   // The comparison after `ready` covers what happens before it.
   const later = () => {
@@ -159,6 +166,7 @@ export function watchFiles(
     burst = { events: now - burst.last > checkDelay ? 1 : burst.events + 1, last: now };
     if (burst.events >= BURST_EVENTS) later();
   };
+  const wasRead = (stamp, stat) => stamp === undefined && !replaced && stat.ctimeMs <= state.since + 1;
   const announce = (event, file, stat) => {
     if (stat) known.set(file, stampOf(stat));
     else known.delete(file);
@@ -176,7 +184,7 @@ export function watchFiles(
     if (!isWatched) return known.delete(file);
     if (stampOf(stat) === stamp) return true;
     // One millisecond: `since` is a whole number, file times are not.
-    if (stamp === undefined && stat.ctimeMs <= state.since + 1) {
+    if (wasRead(stamp, stat)) {
       known.set(file, stampOf(stat));
       return true;
     }
@@ -192,13 +200,16 @@ export function watchFiles(
     let settled = true;
     for (const [file, stat] of found) {
       const stamp = known.get(file);
-      if (stamp === undefined && stat.ctimeMs <= state.since + 1) known.set(file, stampOf(stat));
+      if (wasRead(stamp, stat)) known.set(file, stampOf(stat));
       else if (stamp !== stampOf(stat)) settled = compare(file, true) && settled;
     }
     for (const file of known.keys()) if (!found.has(file)) compare(file, false);
     state.checked = true;
     if (!settled) later();
-    else if (losses === lossesBefore) events.emit('compared');
+    else if (losses === lossesBefore) {
+      replaced = false;
+      events.emit('compared');
+    }
   };
   events.check = () => {
     if (running) return running;
@@ -247,7 +258,14 @@ export function watchFiles(
     lost();
     events.emit('error', error);
   });
-  inner.on('lost', lost);
+  inner.on('lost', (reason) => {
+    replaced ||= reason === 'replaced';
+    lost();
+  });
+  inner.on('rewatched', () => {
+    later();
+    watchesChanged(later, sharedStream);
+  });
   inner.on('ready', () => {
     if (closed) return;
     // The watcher underneath started again: what happened in between was not reported.

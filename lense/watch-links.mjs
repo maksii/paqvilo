@@ -5,7 +5,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import chokidar from 'chokidar';
+
+// How often a link inside a root is looked at whose target does not exist.
+const MISSING_INTERVAL_MS = 1000;
 
 export const isOrAbove = (folder, file) =>
   file === folder || file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
@@ -54,11 +56,14 @@ function contentOf(watcher, root) {
     ]);
 }
 
-/** chokidar.watch(roots, options) with one watch for each linked folder. Events: `all`, `raw`, `error`, `lost`, `ready`. */
-export function watchLinkedFolders(roots, options = {}) {
+/** chokidar.watch(roots, options) with one watch for each linked folder. Events: `all`, `raw`, `error`, `lost`, `ready`
+ * and `rewatched`: a watch opened or closed for a link that changed, which can lose an event where they share one stream.
+ * `watch`: chokidar.watch. */
+export function watchLinkedFolders(roots, options, { watch }) {
   const events = new EventEmitter();
   // Every chokidar watcher: `link` is the configured path of the linked folder `real`; the watcher of the other roots has
-  // neither. `links`: the links to folders found in it, by the path chokidar uses. `above`: the real folders on the way.
+  // neither. `links`: the links to folders found in it, by the path chokidar uses. `missing`: those without a target,
+  // with the timer that looks for it. `above`: the real folders on the way.
   const nodes = new Set();
   const starting = new Set();
   const names = new Set();
@@ -87,13 +92,35 @@ export function watchLinkedFolders(roots, options = {}) {
     ready = true;
     events.emit('ready');
   };
+  const forgetMissing = (node, at) => {
+    clearInterval(node.missing.get(at));
+    node.missing.delete(at);
+  };
+  /** Follows the link `at` as soon as its target exists. chokidar looks at a link only when the link itself changes. */
+  const awaitTarget = (node, at) => {
+    if (node.missing.has(at)) return;
+    const look = () => {
+      const stat = statOf(at);
+      if (!stat) return;
+      forgetMissing(node, at);
+      if (follow(node, at) || options.ignored?.(nameIn(node, at), stat)) return;
+      report(node, 'add', at, stat);
+      node.watcher.add(at);
+    };
+    // Not fs.watchFile(): it says nothing about a target that appears before its own first look.
+    node.missing.set(at, setInterval(look, MISSING_INTERVAL_MS).unref());
+  };
   const end = (node) => {
     nodes.delete(node);
+    for (const at of node.missing.keys()) forgetMissing(node, at);
     const done = node.watcher.close().catch((error) => {
       if (!closed) events.emit('error', error);
     });
     closing.add(done);
-    void done.finally(() => closing.delete(done));
+    void done.finally(() => {
+      closing.delete(done);
+      if (ready && !closed) events.emit('rewatched');
+    });
     started(node);
   };
   /** Reports the content of a link that is gone or leads elsewhere, as chokidar does, and ends its watcher. */
@@ -111,11 +138,16 @@ export function watchLinkedFolders(roots, options = {}) {
   const forgetChanged = (node, changed) => {
     for (const [at, { real }] of node.links)
       if ((!changed || isOrAbove(changed, at)) && !(isLink(at) && realPathOf(at) === real)) forget(node, at);
+    for (const at of node.missing.keys())
+      if ((!changed || isOrAbove(changed, at)) && !isLink(at)) forgetMissing(node, at);
   };
   /** Whether the entry `at` of a watched folder is a link to a folder, which then has its own watcher. */
   const follow = (node, at) => {
     const root = node.paths.find((item) => item !== at && isOrAbove(item, at));
-    if (closed || !root || !statOf(at)?.isDirectory()) return false;
+    if (closed || !root) return false;
+    const target = statOf(at);
+    if (!target) awaitTarget(node, at);
+    if (!target?.isDirectory()) return false;
     const folder = path.dirname(at);
     // A folder that a link replaced: chokidar first reports what is gone, and then asks again.
     if (node.ready && node.watcher.getWatched()[folder]?.includes(path.basename(at))) return false;
@@ -124,7 +156,7 @@ export function watchLinkedFolders(roots, options = {}) {
     // A link back to a folder on the way to it ends there.
     if (above.some(([top, bottom]) => isOrAbove(top, real) && isOrAbove(real, bottom))) {
       node.links.set(at, { real });
-      if (node.ready) report(node, 'addDir', at, statOf(at));
+      if (node.ready) report(node, 'addDir', at, target);
     } else {
       const ignoreInitial = node.ready ? false : node.ignoreInitial;
       node.links.set(at, open([real], { link: nameIn(node, at), real, above, ignoreInitial }));
@@ -132,14 +164,19 @@ export function watchLinkedFolders(roots, options = {}) {
     return true;
   };
   const open = (paths, { link, real, above = [], ignoreInitial = options.ignoreInitial } = {}) => {
-    const node = { paths, link, real, above, ignoreInitial, links: new Map(), ready: false };
-    const ignored = (file, stats) =>
-      Boolean(options.ignored?.(nameIn(node, file), stats)) ||
-      node.links.has(file) ||
-      Boolean(stats?.isSymbolicLink() && follow(node, file));
+    const node = { paths, link, real, above, ignoreInitial, links: new Map(), missing: new Map(), ready: false };
+    const ignored = (asked, stats) => {
+      // chokidar asks with slashes on Windows too.
+      const file = path.normalize(asked);
+      return (
+        Boolean(options.ignored?.(nameIn(node, file), stats)) ||
+        node.links.has(file) ||
+        Boolean(stats?.isSymbolicLink() && follow(node, file))
+      );
+    };
     nodes.add(node);
     starting.add(node);
-    node.watcher = chokidar.watch(paths, { ...options, ignoreInitial, ignored });
+    node.watcher = watch(paths, { ...options, ignoreInitial, ignored });
     const forward = (name, listener) =>
       node.watcher.on(name, (...args) => {
         if (!closed && nodes.has(node)) listener(...args);
@@ -154,6 +191,7 @@ export function watchLinkedFolders(roots, options = {}) {
     });
     forward('ready', () => {
       node.ready = true;
+      if (ready) events.emit('rewatched');
       started(node);
     });
     return node;
@@ -187,6 +225,7 @@ export function watchLinkedFolders(roots, options = {}) {
   // Closing again closes the watchers again: a failed close can be retried.
   events.close = async () => {
     closed = true;
+    for (const node of nodes) for (const at of node.missing.keys()) forgetMissing(node, at);
     await Promise.all([...[...nodes].map((node) => node.watcher.close()), ...closing]);
   };
   events.add(roots);

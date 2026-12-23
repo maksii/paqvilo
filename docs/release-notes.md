@@ -1091,6 +1091,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - On macOS, `mirage stop`, Ctrl+C and `simulator.close()` end as fast with source folders that are symbolic links as with
   ordinary ones; a large project took half a minute. The same holds for the source watchers of Lense. You need not
   change anything. Changes are reported with the paths you configured.
+- Lense notices within a second that a source folder was replaced, or that a linked one leads to another folder. Before,
+  it kept showing the earlier folder until a restart.
 
 #### Windows
 

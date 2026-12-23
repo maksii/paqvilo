@@ -35,10 +35,12 @@ function comparedFolders(roots) {
  * A watcher of `roots` that survives a replaced root: a checkout or an export tool that renames or deletes the folder (or
  * one above it, or retargets a link) and puts another one in its place. Watches made by `create` stay with the old folder.
  * Each folder's identity is read once a second. When it changed, or the folder came back, the watches are made again and
- * every root is reported, because a change elsewhere can fall between the two.
+ * every root is reported, because a change elsewhere can fall between the two; `replaced` follows.
  */
-export function watchReplacedRoots(roots, create, { interval = CHECK_INTERVAL_MS } = {}) {
-  const watched = [...new Set(roots.filter(Boolean).map((root) => path.resolve(root)))];
+export function watchReplacedRoots(initialRoots, create, { interval = CHECK_INTERVAL_MS } = {}) {
+  const roots = [...initialRoots];
+  const resolved = () => [...new Set(roots.filter(Boolean).map((root) => path.resolve(root)))];
+  let watched = resolved();
   const events = new EventEmitter();
   const identities = new Map([...comparedFolders(watched)].map((folder) => [folder, identityOf(folder)]));
   const missing = new Set();
@@ -58,7 +60,7 @@ export function watchReplacedRoots(roots, create, { interval = CHECK_INTERVAL_MS
           missing.add(path.resolve(args[1]));
         events.emit(name, ...args);
       });
-    for (const name of ['error', 'all', 'raw']) forward(name);
+    for (const name of ['error', 'all', 'raw', 'lost', 'rewatched']) forward(name);
     return current;
   };
   const replacedFolders = () => {
@@ -87,6 +89,7 @@ export function watchReplacedRoots(roots, create, { interval = CHECK_INTERVAL_MS
       const info = statOf(root);
       if (info) events.emit('all', info.isDirectory() ? 'addDir' : 'add', root);
     }
+    events.emit('replaced');
   };
   const check = () => {
     checking = checking.then(compare).catch((error) => {
@@ -100,7 +103,20 @@ export function watchReplacedRoots(roots, create, { interval = CHECK_INTERVAL_MS
     events.emit('ready');
     void check();
   });
-  for (const folder of identities.keys()) fs.watchFile(folder, { persistent: false, interval }, check);
+  const compareLater = (folder) => fs.watchFile(folder, { persistent: false, interval }, check);
+  for (const folder of identities.keys()) compareLater(folder);
+  events.add = (added) => {
+    const more = [added].flat();
+    roots.push(...more);
+    watched = resolved();
+    inner.add(more);
+    for (const folder of comparedFolders(watched))
+      if (!identities.has(folder)) {
+        identities.set(folder, identityOf(folder));
+        compareLater(folder);
+      }
+    return events;
+  };
   events.getWatched = () => inner.getWatched?.() ?? {};
   events.close = async () => {
     closed = true;

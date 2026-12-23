@@ -1,0 +1,101 @@
+// A stand-in for chokidar on macOS that works the same on every system. It reads real folders and counts the watches that
+// chokidar opens there: one for a folder tree, and one for each folder below a link that it follows itself. It reports a
+// change when the test names it.
+import fs from 'node:fs';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+
+const isInside = (folder, file) => file === folder || file.startsWith(folder + path.sep);
+const slashed = (file) => file.split(path.sep).join('/');
+
+export function recordedChokidar() {
+  const watchers = [];
+  let opened = 0,
+    closed = 0;
+
+  const watch = (roots, options) => {
+    const watcher = new EventEmitter();
+    const tree = new Map();
+    let watches = 0,
+      announce = !options.ignoreInitial;
+    const openWatch = () => {
+      watches++;
+      opened++;
+    };
+    const emit = (...event) => announce && watcher.emit('all', ...event);
+    const isIgnored = (file, stat) => Boolean(options.ignored?.(slashed(file), stat));
+    const readFolder = (folder, followed, targets) => {
+      if (followed) openWatch();
+      tree.set(folder, []);
+      emit('addDir', folder, fs.statSync(folder));
+      for (const name of fs.readdirSync(folder).sort()) read(path.join(folder, name), followed, targets);
+    };
+    const read = (file, followed = false, targets = []) => {
+      const entry = fs.lstatSync(file);
+      if (isIgnored(file, entry)) return;
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (!stat) return;
+      tree.get(path.dirname(file))?.push(path.basename(file));
+      if (!stat.isDirectory()) {
+        emit('add', file, stat);
+        return;
+      }
+      const target = fs.realpathSync.native(file);
+      if (!targets.includes(target)) readFolder(file, followed || entry.isSymbolicLink(), [...targets, target]);
+    };
+    const remove = (file) => {
+      const content = tree.get(file);
+      for (const name of content ?? []) remove(path.join(file, name));
+      tree.delete(file);
+      const folder = path.dirname(file);
+      if (tree.has(folder))
+        tree.set(
+          folder,
+          tree.get(folder).filter((name) => name !== path.basename(file)),
+        );
+      emit(content ? 'unlinkDir' : 'unlink', file);
+    };
+    // As chokidar: first the raw notice, then the filter with the name alone, then a look at the file.
+    watcher.changed = (file) => {
+      const root = roots.find((item) => isInside(item, file));
+      if (!root) return;
+      watcher.emit('raw', 'rename', path.relative(root, file), { watchedPath: root });
+      let above = root;
+      for (const name of path.relative(root, path.dirname(file)).split(path.sep).filter(Boolean)) {
+        above = path.join(above, name);
+        if (isIgnored(above)) return;
+      }
+      if (isIgnored(file)) return;
+      const known = tree.get(path.dirname(file))?.includes(path.basename(file));
+      const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!entry) {
+        if (known) remove(file);
+      } else if (!known) read(file);
+      else if (!isIgnored(file, entry)) emit('change', file, entry);
+    };
+    watcher.getWatched = () => Object.fromEntries([...tree].map(([folder, names]) => [folder, [...names]]));
+    watcher.close = async () => {
+      closed += watches;
+      watches = 0;
+    };
+    watchers.push(watcher);
+    queueMicrotask(() => {
+      for (const root of roots) {
+        if (!fs.lstatSync(root).isSymbolicLink()) openWatch();
+        read(root);
+      }
+      announce = true;
+      watcher.emit('ready');
+    });
+    return watcher;
+  };
+  return {
+    watch,
+    opened: () => opened,
+    closed: () => closed,
+    /** The system reports a change of the real path `file`. */
+    changed(file) {
+      for (const watcher of [...watchers]) watcher.changed(file);
+    },
+  };
+}

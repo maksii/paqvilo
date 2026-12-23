@@ -3,6 +3,7 @@ import { sourceSelectionText } from '../source-reports.mjs';
 import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
+import { watchRootFiles } from '../../mirage/lib/source-watcher.mjs';
 import { watchFiles } from '../watch-files.mjs';
 import { createSourceRetry, heldFileError, heldFilesSync } from '../source-retry.mjs';
 import { readLocalFileSync } from '../local-file.mjs';
@@ -422,21 +423,25 @@ export function watchSources(
     if (rule.file) dirs.push(path.resolve(cfg.sourceDir, rule.file));
   }
   const watchRoots = [...new Set(dirs.map((dir) => path.resolve(dir)))];
-  const watcher = watchFiles(watchRoots, {
-    ignoreInitial: true,
-    ignored: (p) => {
-      // An explicitly selected checkout/route can itself live below an ignored directory.
-      // Ignore generated children relative to watched roots, never their parent directories.
-      const relatives = watchRoots
-        .map((root) => path.relative(root, path.resolve(p)))
-        .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-      return (
-        relatives.length > 0 &&
-        relatives.every((rel) => /(?:^|[\\/])(?:\.git|node_modules|\.portalconfig|\.paqvilo)(?:[\\/]|$)/.test(rel))
-      );
+  const watcher = watchFiles(
+    watchRoots,
+    {
+      ignoreInitial: true,
+      ignored: (p) => {
+        // An explicitly selected checkout/route can itself live below an ignored directory.
+        // Ignore generated children relative to watched roots, never their parent directories.
+        const relatives = watchRoots
+          .map((root) => path.relative(root, path.resolve(p)))
+          .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+        return (
+          relatives.length > 0 &&
+          relatives.every((rel) => /(?:^|[\\/])(?:\.git|node_modules|\.portalconfig|\.paqvilo)(?:[\\/]|$)/.test(rel))
+        );
+      },
+      awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
     },
-    awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
-  });
+    { create: watchRootFiles },
+  );
   const pending = new Map();
   // Saves no refresh could read yet: they go out with the next save, or when `retry` asks for them.
   const unread = new Map();

@@ -317,6 +317,8 @@ The source watcher also finds a save whose file event the operating system lost,
 after it started and after a burst of events (a branch switch, for example). A saved file that another program still
 holds is read as soon as it is released; until then the pages keep its previous version, and the terminal and the event
 log of the panel say so.
+When the source folder is replaced, or is a link that you point at another folder, Lense notices it within about a
+second and refreshes for the files that differ.
 The source watcher also watches `powerpages.config.json` and the build folder it names, also before the first build
 creates it: a rebuild reloads the open tabs with the new build. A configuration Lense cannot use (a `compiledPath`
 outside the project, a missing landing page) is reported once as a session fault and the export alone is overlaid.

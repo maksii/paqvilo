@@ -6,8 +6,15 @@ import chokidar from 'chokidar';
 import { watchFiles, watchPaths } from '../../lense/watch-files.mjs';
 import { watchReplacedRoots } from './replaced-roots.mjs';
 
-// These watches stay with a folder that was replaced, so the roots are compared as well.
-const watchPortably = (roots, options) => watchReplacedRoots(roots, (paths) => watchPaths(paths, options));
+/** watchPaths() for source roots. Its watches stay with a folder that was replaced, or that a link does not lead to any
+ * more, so the roots are compared as well. After such a change every root is reported. */
+export const watchRoots = (roots, options) => watchReplacedRoots(roots, (paths) => watchPaths(paths, options));
+
+/** watchRoots() for a reader of the reported files alone: the comparison names the files that changed with a root. */
+export function watchRootFiles(roots, options) {
+  const watcher = watchRoots(roots, options);
+  return watcher.on('replaced', () => watcher.emit('lost', 'replaced'));
+}
 
 /** The source watcher of both hosts. `since` and `previous` as for watchFiles(), which finds the changes that were not
  * reported. `platform` and `watchFolder` (fs.watch) are for tests. */
@@ -16,7 +23,7 @@ export function watchSources(
   options = {},
   { since, previous, platform = process.platform, watchFolder = watch } = {},
 ) {
-  const create = platform === 'win32' ? (...watched) => watchWindowsSources(...watched, watchFolder) : watchPortably;
+  const create = platform === 'win32' ? (...watched) => watchWindowsSources(...watched, watchFolder) : watchRoots;
   return watchFiles(roots, options, { since, previous, create });
 }
 

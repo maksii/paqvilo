@@ -22,7 +22,9 @@ which store indexes keep large writes linear. State file formats and persistence
   watched sources and debounced until files settle; each folder above a root is also watched (without subfolders) to
   notice a replaced root. Other platforms use chokidar and compare the identity of each root once a second. On macOS a
   source folder that is a symbolic link, and a linked folder inside a source, is watched by its real path with one watch,
-  so a stop takes no longer than without links. Changes are still reported with the path as you configured it. The
+  so a stop takes no longer than without links. Changes are still reported with the path as you configured it.
+  When such a linked folder inside a source has no target yet, macOS notices the target within a second. Other systems
+  notice it at the next comparison (see below) or reload. The
   `watcher` timing below names the backend. An operating system can lose a file event: macOS does when any watch of
   the process opens or closes in the milliseconds around a save. So the names, sizes and times of the watched files
   are compared once shortly after the watcher started or was replaced, after another watch opened or closed (macOS),

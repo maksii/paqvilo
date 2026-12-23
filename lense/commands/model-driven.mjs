@@ -5,6 +5,7 @@ import { assertPathOptions } from '../../mirage/tool-options.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { watchRoots } from '../../mirage/lib/source-watcher.mjs';
 import { watchFiles } from '../watch-files.mjs';
 import { createSourceRetry, heldFileError, heldFiles } from '../source-retry.mjs';
 import { localStorageRoots } from '../../mirage/lib/storage-settings.mjs';
@@ -662,7 +663,7 @@ export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOu
               : ignoredSource(candidate, stats);
           },
         },
-        { since: sourcesReadAt },
+        { since: sourcesReadAt, create: watchRoots },
       );
       watcher.on('error', onError);
       await startupWait(waitForWatcherReady(watcher));
