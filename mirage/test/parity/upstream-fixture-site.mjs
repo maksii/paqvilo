@@ -380,6 +380,26 @@ const mappings = () => ({
       ]),
     ),
   ),
+  // The tables of the recording of a limited FetchXML query (list-j-joins): rows and details every visitor reads, and
+  // rows of the visitor.
+  ctso_upjrow: table('ctso_upjrow', 'ctso_upjrows', { ctso_code: text, ctso_num: { dataverseType: 'int' } }),
+  ctso_upjdet: table(
+    'ctso_upjdet',
+    'ctso_upjdets',
+    { ctso_code: text, ctso_num: { dataverseType: 'int' }, ctso_row: lookup('ctso_upjrow') },
+    one('ctso_row', 'ctso_upjrow'),
+  ),
+  ctso_upjown: table(
+    'ctso_upjown',
+    'ctso_upjowns',
+    {
+      ctso_code: text,
+      ctso_num: { dataverseType: 'int' },
+      ctso_row: lookup('ctso_upjrow'),
+      ctso_visitor: lookup('contact'),
+    },
+    { ...one('ctso_row', 'ctso_upjrow'), ...one('ctso_visitor', 'contact') },
+  ),
   // The tables of the hidden column recording (list-g-data): parts of an item with a secured text column.
   ctso_uphitem: table(
     'ctso_uphitem',
@@ -586,7 +606,54 @@ const tables = () => ({
     }),
   ),
   ctso_upgdate: [],
+  ...limitedRows(),
   ...hiddenRows(),
+});
+
+// The rows of the limited queries as [code, number, row, the visitor's]. The orders by name, code and number all differ.
+const numbered = (name, base, letter, rows) =>
+  rows.map(([code, number, of, own], index) =>
+    row(name, base + index + 1, {
+      ctso_name: `${letter}${index + 1}`,
+      ctso_code: code,
+      ctso_num: number,
+      ...(of ? { ctso_row: ref(800 + of, 'ctso_upjrow', `R${of}`) } : {}),
+      ...(own === undefined ? {} : { ctso_visitor: own ? ref(9001, 'contact', 'Invented visitor') : null }),
+    }),
+  );
+const limitedRows = () => ({
+  ctso_upjrow: numbered('ctso_upjrow', 800, 'R', [
+    ['c', 5],
+    ['h', 2],
+    ['a', 8],
+    ['f', 1],
+    ['e', 7],
+    ['b', 3],
+    ['g', 6],
+    ['d', 4],
+  ]),
+  // The last row has no detail.
+  ctso_upjdet: numbered('ctso_upjdet', 820, 'D', [
+    ['j', 4, 1],
+    ['a', 9, 1],
+    ['i', 1, 2],
+    ['b', 10, 3],
+    ['h', 3, 4],
+    ['c', 8, 5],
+    ['g', 2, 6],
+    ['d', 7, 7],
+  ]),
+  ctso_upjown: numbered('ctso_upjown', 840, 'O', [
+    ['c', 5, 1, true],
+    ['h', 2, 2, false],
+    ['a', 9, 3, true],
+    ['f', 1, 4, true],
+    ['e', 7, 5, true],
+    ['b', 3, 6, false],
+    ['g', 6, 7, true],
+    ['d', 4, 8, true],
+    ['i', 8, 1, true],
+  ]),
 });
 
 // The items and parts of the hidden column recording. The fourth item has no part.
@@ -717,6 +784,9 @@ const permissions = (family) => [
     parentPermissionId: upstreamId(306),
     relationship: { entity: 'ctso_upgcase', from: 'ctso_case', to: 'ctso_upgcaseid' },
   }),
+  permission(311, 'ctso_upjrow', READ),
+  permission(312, 'ctso_upjdet', READ),
+  permission(313, 'ctso_upjown', READ, { scope: 'contact', field: 'ctso_visitor' }),
   ...FAMILY[family](),
 ];
 
@@ -742,6 +812,9 @@ const SETTINGS = {
   ...web('ctso_upgline', 'ctso_upglineid,ctso_name,ctso_code,ctso_num,ctso_item'),
   ...web('ctso_upgcase', 'ctso_upgcaseid,ctso_name,ctso_item,ctso_visitor'),
   ...web('ctso_upgstep', 'ctso_upgstepid,ctso_name,ctso_item,ctso_case'),
+  ...web('ctso_upjrow', 'ctso_upjrowid,ctso_name,ctso_code,ctso_num'),
+  ...web('ctso_upjdet', 'ctso_upjdetid,ctso_name,ctso_code,ctso_num,ctso_row'),
+  ...web('ctso_upjown', 'ctso_upjownid,ctso_name,ctso_code,ctso_num,ctso_row,ctso_visitor'),
 };
 
 // ---- The forms

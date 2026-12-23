@@ -96,6 +96,8 @@ join, `$expand`, both columns in `$select`, the name column of one row, and read
 
 `upstream-global-joins`, `upstream-order-only-columns` and `upstream-date-values` come from `online-behaviour-parity` too, and `upstream-hidden-lambdas` from the reads of a hidden column there. No case yet: a `UserLocal` column posted with an offset, which the site stored two hours before the posted instant.
 
+`upstream-limited-queries` and `upstream-order-entityname` come from `online-behaviour-parity` as well (2026-12-23). No case: a query without attributes or with all of them, whose rows name users of the organization, page 2 with a paging cookie, whose text holds ids of the run, and reads with `Prefer: odata.maxpagesize`, which the two runs answered differently.
+
 Before a template runs, the site writes `| encode` into its text, line by line: into every output that starts with
 `request.`, `params.` or `user.` and has no `escape`, and for each of the three into the last assign of the line that starts with it. When that
 assign has a filter, the words go before the first bar after the first assign of the line. The answer to one expression
