@@ -1,30 +1,38 @@
 import { DataError } from './data-error.mjs';
-import { hasValidFetchTop, parseXmlDocument } from './fetchxml-engine.mjs';
+import { parseXmlDocument } from './fetchxml-engine.mjs';
+import { FORMAT_MESSAGE, isInt32Text } from './fetchxml-native.mjs';
 import { serializePermissionFetchXml } from './permission-query.mjs';
+
+/**
+ * The portal applies no top: every row returns, with or without an order, distinct, links, aggregates and paging, for any
+ * whole number (recorded live 2026-12-23, two runs; hosted session F1 liquid-top-2 and webapi-top-2). A top or count that is
+ * no number fails here. The Web API refuses more before this, every top that Dataverse refuses: portal-fetch-conversion.mjs.
+ */
+function dropTop({ attrs }) {
+  for (const value of [attrs.top, attrs.count])
+    if (value != null && !isInt32Text(value)) throw new DataError(FORMAT_MESSAGE, 400, 'InvalidFetchXml');
+  if (attrs.top == null) return false;
+  delete attrs.top;
+  return true;
+}
 
 /**
  * Site-qualified portal authoring conversion, separate from Dataverse execution.
  * linkTypes "portal-classic": the observed link-type fallbacks (webApiFetchXmlLinkTypes, liquidFetchXmlLinkTypes).
- * dropValidTop: a valid top is removed, as from every query a page or a client authors: no recording of three sites shows
- * one kept, on Liquid or on the Web API, with or without an order and distinct (hosted session F1 liquid-top-2 and
- * webapi-top-2; recorded live 2026-12-22, two runs). A malformed or out-of-range top still fails validation.
+ * dropsTop: a query that a page or a client authors loses its top (dropTop).
  * authoring "portal-classic" (observed portalFetchXmlAuthoring): the portal re-serialises authored FetchXML through its own
  * object model before Dataverse sees it, on Liquid and on the Web API alike. Hosted session F1 (DATA-02b, two runs, the
  * queries the recorder saw attributed by content markers) showed `rowaggregate` removed from its attribute (the attribute
  * stays with its alias) and `datasource` removed from fetch (`bin` read the ordinary rows).
  */
-export function preparePortalFetchXml(xml, { linkTypes, profile = 'webapi', dropValidTop = false, authoring } = {}) {
+export function preparePortalFetchXml(xml, { linkTypes, profile = 'webapi', dropsTop = false, authoring } = {}) {
   const rewriteLinks = linkTypes === 'portal-classic';
   const objectModel = authoring === 'portal-classic';
-  const mayDropTop = dropValidTop && /\btop\b/.test(xml);
-  if (!rewriteLinks && !mayDropTop && !objectModel) return xml;
+  const readsTop = dropsTop && /\b(?:top|count)\b/.test(xml);
+  if (!rewriteLinks && !readsTop && !objectModel) return xml;
   const tree = parseXmlDocument(xml, { root: 'fetch' });
-  let changed = false;
   // Before the paging of the query is compiled.
-  if ((mayDropTop || objectModel) && hasValidFetchTop(tree)) {
-    delete tree.attrs.top;
-    changed = true;
-  }
+  let changed = (readsTop || objectModel) && dropTop(tree);
   if (objectModel && tree.attrs.datasource != null) {
     delete tree.attrs.datasource;
     changed = true;

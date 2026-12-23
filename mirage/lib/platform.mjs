@@ -357,6 +357,9 @@ export function clientRuntime(token, revision, identity = {}, traceId = null, si
     // live never makes for a postback (lib/webforms-compat.js reads it before shell.getTokenDeferred).
     simulation.postbackToken=token;
     if(simulation.runtimeInstalled)return;simulation.runtimeInstalled=true;
+    // The zone cookies of the platform's page script; the server answers them with timeZoneCode (lib/portal-visitor-zone.mjs).
+    try{const now=new Date(),offset=now.getTimezoneOffset(),[january,july]=[0,6].map(month=>new Date(now.getFullYear(),month,1).getTimezoneOffset());
+      for(const [name,value] of Object.entries({timezoneoffset:offset,isDSTSupport:january!==july,isDSTObserved:january!==july&&offset===Math.min(january,july)}))document.cookie=name+'='+value+'; path=/';}catch{}
     ${clientLocalSelfOriginRuntime()}
     ${clientDateControlsRuntime()}
     const parentTrace=${scriptJson(traceId)};const rootTrace=${scriptJson(rootTraceId)};

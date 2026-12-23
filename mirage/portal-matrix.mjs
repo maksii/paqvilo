@@ -10,6 +10,7 @@ import {
   COMPONENT_TYPE_OF_KIND as TYPE_OF_KIND,
 } from './lib/portal-component-types.mjs';
 import { decodeXml } from './lib/xml-text.mjs';
+import { isLookupProperty } from './lib/dataverse-values.mjs';
 /**
  * Portal matrix: one offline validation report across every portal of a Mirage project
  * (or of catalogue sites), side by side.
@@ -1365,9 +1366,22 @@ async function signInAllRolesPersona(simulator) {
   return { roles: roles.map((role) => role.name), contactId, signedInRoles: session.payload.roles ?? [], cookie };
 }
 
+/** The column a probe may name: the primary key when Webapi/<table>/fields lists it or *, else the first listed one. */
+function probeColumn(settings, table, mapping) {
+  const { idColumn, fields } = mapping;
+  const name = Object.keys(settings).find((key) => key.toLowerCase() === `webapi/${table}/fields`);
+  const listed = String(settings[name] ?? '')
+    .split(',')
+    .map((column) => column.trim())
+    .filter(Boolean);
+  if (listed.some((column) => column === '*' || column === idColumn)) return idColumn;
+  // The Web API names a lookup by its _<name>_value property.
+  return listed.find((column) => !isLookupProperty(mapping, column, fields?.[column])) ?? idColumn;
+}
+
 /**
- * GET /_api/<entity set>?$select=<primary key>&$top=1 for every table whose Webapi/<table>/enabled
- * setting is true (a select-less read names a column outside Webapi/<table>/fields, 403 90040101),
+ * GET /_api/<entity set>?$select=<listed column>&$top=1 for every table whose Webapi/<table>/enabled
+ * setting is true (a column outside Webapi/<table>/fields, the primary key too, answers 403 90040101),
  * as a same-origin script request (webapi.safeAjax) of a browser, signed in when `cookie` is given.
  */
 async function probeWebApi(simulator, { cookie = null } = {}) {
@@ -1385,18 +1399,20 @@ async function probeWebApi(simulator, { cookie = null } = {}) {
   };
   const results = [];
   for (const table of new Set(tables)) {
-    let entitySet, idColumn;
+    let entitySet, column;
     try {
-      ({ entitySet, idColumn } = simulator.store.resolveMapping(table));
+      const mapping = simulator.store.resolveMapping(table);
+      ({ entitySet } = mapping);
+      column = probeColumn(settings, table, mapping);
     } catch (error) {
       results.push({ table, entitySet: null, status: null, error: `no mapping: ${error.code ?? error.message}` });
       continue;
     }
     try {
-      const response = await fetch(
-        `${simulator.url}/_api/${entitySet}?$select=${encodeURIComponent(idColumn)}&$top=1`,
-        { headers, signal: AbortSignal.timeout(60_000) },
-      );
+      const response = await fetch(`${simulator.url}/_api/${entitySet}?$select=${encodeURIComponent(column)}&$top=1`, {
+        headers,
+        signal: AbortSignal.timeout(60_000),
+      });
       const payload = await response.json().catch(() => null);
       results.push({
         table,

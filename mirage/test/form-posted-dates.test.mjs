@@ -1,6 +1,8 @@
-// @test-kind observation: hosted Power Pages captures (2026-12-22 and 2026-12-23, two equal runs each, basic forms that insert and edit, a server two hours east of UTC in winter): only a round-trip time with seven decimals is taken, and the answer to a post keeps the posted text; restated on invented tables
+// @test-kind observation: hosted Power Pages captures (2026-12-22 and 2026-12-23, two equal runs each, basic forms that insert and edit, zone cookie of UTC+2): only a round-trip time with seven decimals is taken, and the answer to a post keeps the posted text; restated on invented tables
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { clientRuntime } from '../lib/platform.mjs';
 import { requiredColumnsSite, submitOrder, SUMMARY } from './support/required-columns-site.mjs';
 import { basicForm, rowId, ticketSite } from './support/ticket-forms-site.mjs';
 
@@ -17,8 +19,8 @@ const FIXED = date('x_fixed', 'TimeZoneIndependent', 'DateAndTime');
 const WHEN = date('x_when', 'UserLocal', 'DateAndTime');
 
 const DAY_LOCAL = date('x_daylocal', 'UserLocal', 'DateOnly');
-// A zone with the offset of the recording: two hours in December, three in July.
-const observed = { portalQueryTimeZone: 'Europe/Kiev', evidence: 'Recorded two hours east of UTC in December.' };
+// The cookie the server gave the recorded browser: UTC+2, with summer time.
+const ZONE = 'timeZoneCode=130';
 
 // Posted text, stored date, stored time-zone independent time, stored user-local time.
 const RECORDED = [
@@ -48,15 +50,20 @@ function shown(html, name) {
 }
 
 test('a basic form saves a posted time with seven decimals as each kind of date column holds it', async (t) => {
-  const { app, orders } = await requiredColumnsSite(t, { fields: [DAY, FIXED, WHEN, DAY_LOCAL], observed });
+  const { app, orders } = await requiredColumnsSite(t, { fields: [DAY, FIXED, WHEN, DAY_LOCAL] });
   for (const [posted, day, fixed, local] of RECORDED) {
-    const { status, html } = await submitOrder(app, 'entityform', {
-      x_depotcode: 'N-7',
-      x_day: posted,
-      x_fixed: posted,
-      x_when: posted,
-      x_daylocal: posted,
-    });
+    const { status, html } = await submitOrder(
+      app,
+      'entityform',
+      {
+        x_depotcode: 'N-7',
+        x_day: posted,
+        x_fixed: posted,
+        x_when: posted,
+        x_daylocal: posted,
+      },
+      ZONE,
+    );
     assert.equal(status, 200);
     assert.match(html, /Order received/, posted);
     const row = orders().at(-1);
@@ -71,7 +78,7 @@ test('a basic form saves a posted time with seven decimals as each kind of date 
 
 test('a text without seven decimals is refused in every kind of date column, saves nothing and stays in the form', async (t) => {
   const columns = [DAY, FIXED, WHEN, DAY_LOCAL];
-  const { app, orders } = await requiredColumnsSite(t, { fields: columns, observed });
+  const { app, orders } = await requiredColumnsSite(t, { fields: columns });
   for (const posted of REFUSED) {
     const values = Object.fromEntries(columns.map(({ name }) => [name, posted]));
     const { status, html } = await submitOrder(app, 'entityform', { x_depotcode: 'N-7', ...values });
@@ -85,25 +92,148 @@ test('a text without seven decimals is refused in every kind of date column, sav
   assert.deepEqual(orders(), []);
 });
 
-// @test-kind unproven: recorded in one run only: a user-local column loses three hours in July and two in December
-test('a user-local column follows the summer time of the posted date, not of today', async (t) => {
-  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN], observed });
-  for (const [posted, saved] of [
-    ['2026-07-22T10:00:00.0000000', '2026-07-22T07:00:00.000Z'],
-    ['2026-07-22T10:00:00.0000000+02:00', '2026-07-22T05:00:00.000Z'],
-    ['2026-07-22T10:00:00.0000000Z', '2026-07-22T10:00:00.000Z'],
-    ['2026-12-22T10:00:00.0000000', '2026-12-22T08:00:00.000Z'],
+// Posted text, then what a user-local column stores with the zone codes 130, 35, 190, 92 and 85.
+const CODES = [130, 35, 190, 92, 85];
+const BY_ZONE = [
+  ['2026-12-22T10:00:00.0000000', ['08:00', '15:00', '04:30', '10:00', '10:00']],
+  ['2026-12-22T10:00:00.0000000+02:00', ['06:00', '13:00', '02:30', '08:00', '08:00']],
+  ['2026-12-22T10:00:00.0000000Z', ['10:00', '10:00', '10:00', '10:00', '10:00']],
+  ['2026-07-15T12:00:00.0000000', ['09:00', '16:00', '06:30', '12:00', '11:00']],
+  ['2026-07-15T12:00:00.0000000+02:00', ['07:00', '14:00', '04:30', '10:00', '09:00']],
+];
+// The local times around the two changes of the hour in code 130: one does not exist, one exists twice.
+const AROUND_CHANGES = [
+  ['2026-03-29T00:30', '2026-03-28T22:30'],
+  ['2026-03-29T03:30', '2026-03-29T01:30'],
+  ['2026-03-29T11:30', '2026-03-29T08:30'],
+  ['2026-10-25T00:30', '2026-10-24T21:30'],
+  ['2026-10-25T01:30', '2026-10-24T22:30'],
+  ['2026-10-25T03:30', '2026-10-25T00:30'],
+  ['2026-10-25T11:30', '2026-10-25T09:30'],
+];
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): a user-local column reads a time without a Z in the zone of the cookie timeZoneCode, with the summer time of the posted date, and in UTC with empty zone cookies; restated on an invented table
+test('a user-local column reads a time without a Z in the zone of the first timeZoneCode cookie', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN, DAY_LOCAL] });
+  const saves = async (posted, cookie, expected) => {
+    await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: posted, x_daylocal: posted }, cookie);
+    const { x_when, x_daylocal } = orders().at(-1);
+    const both = Array(2).fill(`${expected}:00.000Z`);
+    assert.deepEqual([x_when, x_daylocal].map(instant), both, `${posted} ${cookie}`);
+  };
+  for (const [posted, times] of BY_ZONE) {
+    const day = posted.slice(0, 11);
+    for (const [index, code] of CODES.entries()) await saves(posted, `timeZoneCode=${code}`, day + times[index]);
+    // The first cookie counts, the browser's own do not, and empty ones mean UTC as code 92 does.
+    await saves(posted, 'timeZoneCode=130; timeZoneCode=35', day + times[0]);
+    await saves(posted, 'timezoneoffset=-120; isDSTSupport=true; timeZoneCode=35', day + times[1]);
+    await saves(posted, 'timezoneoffset=; isDSTSupport=; isDSTObserved=; timeZoneCode=', day + times[3]);
+  }
+  for (const [local, expected] of AROUND_CHANGES) await saves(`${local}:00.0000000`, ZONE, expected);
+});
+
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): with zone cookies that give no code the time is saved as UTC
+test('a user-local column reads UTC when the zone cookies give no code', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });
+  const cookie = 'timeZoneCode=; timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false';
+  await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: '2026-12-22T10:00:00.0000000' }, cookie);
+  assert.equal(instant(orders()[0].x_when), '2026-12-22T10:00:00.000Z');
+});
+
+// @test-kind unproven: not recorded: a request without a code yet uses the code it is about to get, and a code outside Dataverse's zone list reads as UTC
+test('a user-local column uses the code a first request is about to get, and UTC for an unknown one', async (t) => {
+  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });
+  for (const [cookie, expected] of [
+    ['timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false', '2026-12-22T08:00:00.000Z'],
+    ['timeZoneCode=9999', '2026-12-22T10:00:00.000Z'],
+    ['timeZoneCode=abc; timezoneoffset=-120', '2026-12-22T10:00:00.000Z'],
+    ['', '2026-12-22T10:00:00.000Z'],
   ]) {
-    await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: posted });
-    assert.equal(instant(orders().at(-1).x_when), saved, posted);
+    await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: '2026-12-22T10:00:00.0000000' }, cookie);
+    assert.equal(instant(orders().at(-1).x_when), expected, cookie);
   }
 });
 
-// @test-kind unproven: the source of the hosted zone is not recorded; without portalQueryTimeZone the local model reads the time in settings.timeZoneOffsetMinutes, UTC by default
-test('a user-local column reads a time without a zone as UTC when the site names no zone', async (t) => {
-  const { app, orders } = await requiredColumnsSite(t, { fields: [WHEN] });
-  await submitOrder(app, 'entityform', { x_depotcode: 'N-7', x_when: '2026-12-22T10:00:00.0000000' });
-  assert.equal(instant(orders()[0].x_when), '2026-12-22T10:00:00.000Z');
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): the server answers timezoneoffset, isDSTSupport and isDSTObserved with the cookie timeZoneCode, once
+test('a page answers the zone cookies of the browser with timeZoneCode and never replaces one', async (t) => {
+  const { app } = await requiredColumnsSite(t);
+  const given = async (cookie) => {
+    const response = await fetch(app.url + '/', { headers: { cookie } });
+    return response.headers.getSetCookie().filter((value) => value.startsWith('timeZoneCode='));
+  };
+  const cookies = (offset, support, observed) =>
+    `timezoneoffset=${offset}; isDSTSupport=${support}; isDSTObserved=${observed}`;
+  const code = (value) => (value == null ? [] : [`timeZoneCode=${value}; path=/; secure; HttpOnly; SameSite=Lax`]);
+  for (const [offset, winter, summer, none] of [
+    [720, null, null, 0],
+    [480, 4, 3, 11],
+    [420, 10, 307, 15],
+    [300, 35, 308, 45],
+    [240, 50, 35, 55],
+    [60, 80, 73, 83],
+    [0, 84, 80, 92],
+    [-60, 110, 84, 113],
+    [-120, 130, 110, 140],
+    [-180, 129, 130, 150],
+    [-330, null, null, 190],
+    [-345, null, null, 193],
+    [-540, 241, 227, 235],
+    [-600, 255, 241, 260],
+    [-780, 300, 290, null],
+  ]) {
+    assert.deepEqual(await given(cookies(offset, true, false)), code(winter), `${offset} winter`);
+    assert.deepEqual(await given(cookies(offset, true, true)), code(summer), `${offset} summer`);
+    assert.deepEqual(await given(cookies(offset, false, false)), code(none), `${offset} without summer time`);
+  }
+  for (const cookie of ['', '; isDSTSupport=true', '; isDSTObserved=false', '; timeZoneCode='])
+    assert.deepEqual(await given(`timezoneoffset=-120${cookie}`), code(140), cookie);
+  // An offset outside the recording gets no code: how the server chooses is not recorded.
+  for (const cookie of [
+    '',
+    'timezoneoffset=',
+    'timezoneoffset=soon',
+    'timezoneoffset=-7',
+    'timezoneoffset=99999',
+    'timeZoneCode=9999',
+    'timeZoneCode=abc',
+    'timeZoneCode=35',
+  ])
+    assert.deepEqual(await given(cookie && `${cookie}; isDSTSupport=true; isDSTObserved=false`), [], cookie);
+  assert.deepEqual(await given('timeZoneCode=9999; ' + cookies(-120, true, false)), []);
+});
+
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): the page's own script writes the three zone cookies; which month has summer time is worked out here
+test("a page's script writes the zone cookies of the browser", () => {
+  const written = (now, january, july) => {
+    const cookies = [];
+    class BrowserDate extends Date {
+      constructor(...parts) {
+        super(...(parts.length ? parts : [now]));
+      }
+      getTimezoneOffset() {
+        const month = this.getUTCMonth();
+        return month > 2 && month < 10 ? july : january;
+      }
+    }
+    const document = {
+      set cookie(value) {
+        cookies.push(value);
+      },
+    };
+    try {
+      vm.runInNewContext(clientRuntime('token', 1), { window: {}, document, Date: BrowserDate });
+    } catch {
+      // The rest of the runtime needs a page.
+    }
+    return cookies;
+  };
+  const cookies = (offset, support, observed) =>
+    [`timezoneoffset=${offset}`, `isDSTSupport=${support}`, `isDSTObserved=${observed}`].map(
+      (text) => `${text}; path=/`,
+    );
+  assert.deepEqual(written('2026-12-23T12:00:00Z', -120, -180), cookies(-120, true, false));
+  assert.deepEqual(written('2026-07-15T12:00:00Z', -120, -180), cookies(-180, true, true));
+  assert.deepEqual(written('2026-12-23T12:00:00Z', -660, -600), cookies(-660, true, true));
+  assert.deepEqual(written('2026-07-15T12:00:00Z', -330, -330), cookies(-330, false, false));
 });
 
 // @test-kind unproven: only basic forms were recorded; a multistep form shares its server-side validation
@@ -137,8 +267,8 @@ async function editSite(t) {
       const row = tables.x_ticket.find((ticket) => ticket.x_ticketid === rowId('d', 1));
       Object.assign(row, { x_name: 'Dates', x_day: '2026-01-05', x_fixed: LOADED, x_when: LOADED, x_daylocal: LOADED });
     },
-    options: { observed },
   });
+  site.headers.cookie += `; ${ZONE}`;
   const route = `/?id=${rowId('d', 1)}`;
   return {
     page: () => site.page(route),

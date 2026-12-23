@@ -20,8 +20,38 @@ const QUERIES = {
   link: ['', NAME + LINK],
   alias: [' aggregate="true"', `${COUNTED}<order alias="code"/>`],
   attribute: [' aggregate="true"', COUNTED + ORDER],
+  grouped: [' top="1" aggregate="true"', COUNTED],
+  denied: [' aggregate="true"', COUNTED + ORDER, 'x_closed'],
+  deniedAlias: [' aggregate="true"', `${COUNTED}<order alias="code"/>`, 'x_closed'],
 };
-const query = (name) => `<fetch${QUERIES[name][0]}><entity name="x_item">${QUERIES[name][1]}</entity></fetch>`;
+// The attributes of a query, the Web API's answer and Liquid's (a number of rows, or the error), and the paging that Liquid
+// sends when the query has its own.
+const FAULT = '9004010A An unexpected error occurred while processing the request';
+const FORMAT = 'Liquid error: Input string was not in a correct format.';
+const PAGING = {
+  zero: ['top="0"', 3, 3],
+  highest: ['top="5000"', 3, 3],
+  negative: ['top="-1"', FAULT, 3],
+  over: ['top="5001"', FAULT, 3],
+  word: ['top="abc"', FAULT, FORMAT],
+  empty: ['top=""', FAULT, FORMAT],
+  fraction: ['top="2.5"', FAULT, FORMAT],
+  topCount: ['top="1" count="2"', FAULT, 2, 'count="2"'],
+  topPage: ['top="1" page="1"', FAULT, 3, 'page="1"'],
+  topSecondPage: ['top="1" page="2"', FAULT, 0, 'page="2"'],
+  topCountPage: ['top="1" count="2" page="1"', FAULT, 2, 'count="2" page="1"'],
+  topTotal: ['top="1" returntotalrecordcount="true"', FAULT, 3],
+  countOnly: ['count="2"', 2, 2, 'count="2"'],
+  countSecondPage: ['count="2" page="2"', 1, 1, 'count="2" page="2"'],
+  countZero: ['count="0"', 3, 3, 'count="0"'],
+  countOver: ['count="5001"', 3, 3, 'count="5001"'],
+  countWord: ['count="abc"', FAULT, FORMAT],
+};
+for (const [name, [attributes]] of Object.entries(PAGING)) QUERIES[name] = [` ${attributes}`, NAME + ORDER];
+const query = (name) => {
+  const [attributes, content, table = 'x_item'] = QUERIES[name];
+  return `<fetch${attributes}><entity name="${table}">${content}</entity></fetch>`;
+};
 
 const page = Object.keys(QUERIES)
   .map(
@@ -56,6 +86,14 @@ async function start(t) {
           nameColumn: 'x_name',
           fields: { x_name: text, x_code: text, x_groupref: { dataverseType: 'lookup', targets: ['x_group'] } },
           relationships: { x_groupref: { entity: 'x_group', from: 'x_groupref', to: 'x_groupid', many: false } },
+        },
+        // No permission reads it.
+        x_closed: {
+          entitySet: 'x_closeds',
+          idColumn: 'x_closedid',
+          nameColumn: 'x_name',
+          fields: { x_name: text, x_code: text },
+          relationships: {},
         },
         x_group: {
           entitySet: 'x_groups',
@@ -128,9 +166,47 @@ test('Liquid and the Web API answer every row of a query with top and the column
   }
 });
 
+// @test-kind observation: recorded live 2026-12-23, two equal runs: Liquid ignores every whole number in top and fails on another text, the Web API refuses each top that Dataverse refuses, and count, page and count="0" apply on both
+test('each value of top and count answers as recorded in Liquid and on the Web API', async (t) => {
+  const { liquid, sent, failed, api } = await start(t);
+  const rows = ['N2:A::', 'N1:B::', 'N3:C::'];
+  for (const [name, [attributes, webApi, template, paging = 'count="5000" page="1"']] of Object.entries(PAGING)) {
+    const skipped = attributes.includes('page="2"') ? 2 : 0;
+    const page = (count) => rows.slice(skipped, skipped + count);
+    const { status, json } = await api(name);
+    if (webApi === FAULT)
+      assert.equal(`${status} ${json.error.code} ${json.error.message}`, `500 ${FAULT}`, attributes);
+    else assert.deepEqual(json.value.map(cells), page(webApi), `Web API ${attributes}`);
+    if (template === FORMAT) {
+      assert.equal(failed(name), FORMAT, attributes);
+      assert.equal(sent(name), '', attributes);
+    } else {
+      assert.deepEqual(liquid(name), page(template), `Liquid ${attributes}`);
+      const tag = sent(name).replaceAll('&quot;', '"');
+      assert.ok(tag.startsWith(`&lt;fetch mapping="logical" ${paging}`), `${attributes}: ${tag}`);
+      assert.doesNotMatch(tag, /top=/);
+    }
+  }
+});
+
+// @test-kind observation: recorded live 2026-12-23, two equal runs: a grouping without an order returns every group, sorted by its value, in Liquid and on the Web API
+test('groups without an order come back sorted by their value', async (t) => {
+  const { liquid, api } = await start(t);
+  const groups = ['::A:1', '::B:1', '::C:1'];
+  assert.deepEqual(liquid('grouped'), groups);
+  assert.deepEqual((await api('grouped')).json.value.map(cells), groups);
+});
+
 test('an aggregate that orders by a column fails', async (t) => {
   const { failed, api } = await start(t);
   assert.match(failed('attribute'), /^Liquid error: /);
   const { status, json } = await api('attribute');
   assert.deepEqual([status, json.error.code], [500, '9004010A']);
+});
+
+// @test-kind unproven: which check the hosted Liquid makes first is being recorded: the order that names a column, or the table permission
+test('an aggregate that orders by a column fails before the permission on its table is read', async (t) => {
+  const { failed, liquid } = await start(t);
+  assert.match(failed('denied'), /^Liquid error: /);
+  assert.deepEqual(liquid('deniedAlias'), []);
 });

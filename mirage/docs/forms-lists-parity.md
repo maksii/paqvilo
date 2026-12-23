@@ -162,12 +162,18 @@ takes its marks from the locale data (uncaptured).
   `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset such as `+02:00`. `2026-12-22` alone, and a time without
   decimals or with three, are refused. Other numbers of decimals are not recorded and are refused too. An offset is
   turned into the UTC time first. A DateOnly column saves the date of that time, and a time-zone independent column the
-  time. A user-local column takes a time with `Z` as UTC and reads every other one, also after an offset, in the
-  portal's time zone, with the summer time of the posted date. Name that zone in `observed.portalQueryTimeZone`; without it
-  Mirage uses `settings.timeZoneOffsetMinutes`, which is UTC by default. Where the hosted portal takes its zone from is not
-  recorded. The answer to a post
-  keeps the posted text, saved or refused, and a new page shows the saved date: with a `Z` only in a user-local column.
-  This was recorded for basic forms that create and edit a row; multistep forms use the same rule.
+  time. A user-local column takes a time with `Z` as UTC and reads every other one, also after an offset, as
+  local time of the visitor's zone, with the summer time of the posted date.
+  The answer to a post keeps the posted text, saved or refused, and a new page shows the saved date: with a `Z` only in a
+  user-local column. This was recorded for basic forms that create and edit a row; multistep forms use the same rule.
+- **The visitor's zone.** A page's script writes the browser's zone to the cookies `timezoneoffset`, `isDSTSupport` and
+  `isDSTObserved`, and the server answers them once with `timeZoneCode`, a Dataverse time zone code such as 130. A form
+  post uses the zone of that cookie. A script that posts without these cookies gets UTC, so a time with an offset saves
+  the right instant. How the server chooses the code is not recorded. Mirage sets the recorded codes: for
+  the offsets 720, 480, 420, 300, 240, 60, 0, -60, -120, -180, -330, -345, -540, -600 and -780, of which 720, -330 and
+  -345 have a code only without summer time and -780 only with it. For a browser with another offset send `timeZoneCode`
+  yourself, or its dates are read as UTC. The code of a first request that has none yet, and UTC for an unknown code, are
+  local choices without a recording.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range

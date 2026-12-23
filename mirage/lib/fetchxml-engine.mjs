@@ -224,11 +224,6 @@ const unsignedInteger = (raw) => {
   return Number.isSafeInteger(value) ? value : null;
 };
 
-export function hasValidFetchTop(fetch) {
-  const value = unsignedInteger(fetch.attrs.top);
-  return value !== null && value >= 1 && value <= FETCH_LIMITS.top;
-}
-
 const integerAttribute = (fetch, name, { min = 1, max } = {}) => {
   const raw = fetch.attrs[name];
   if (raw == null) return null;
@@ -854,7 +849,8 @@ export function planFetch(
     generatedLinkOrdinals = [],
     linkBudgetError = 'documented',
     dataverseIdentity = false,
-    zeroCountUsesDefault = false,
+    // A Liquid fetchxml query.
+    liquid = false,
     dataverseWebApi = false,
     addsOrderColumns = dataverseWebApi,
     portalFileNames = false,
@@ -925,7 +921,11 @@ export function planFetch(
   const aggregate = dataverseWebApi ? isNativeAggregate(fetch) : bool(fetch.attrs.aggregate);
   // A direct Dataverse HTTP read answers top="0" with no rows.
   const top = integerAttribute(fetch, 'top', { min: dataverseWebApi ? 0 : 1, max: FETCH_LIMITS.top });
-  const count = fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault });
+  // A zero count asks for the default page (the portal Web API: recorded live 2026-12-23, two runs).
+  const count = fetchCount(fetch, top, {
+    dataverseWebApi,
+    zeroCountUsesDefault: liquid || profile === 'webapi',
+  });
   // Over the Web API a page number without a count is not read (live open6 linkOrder.*.zero).
   const unread = dataverseWebApi && count == null && Number(fetch.attrs.page) < 1;
   const page = unread ? null : integerAttribute(fetch, 'page', { min: 1 });
@@ -950,6 +950,7 @@ export function planFetch(
     parentOf,
     aggregate,
     profile,
+    liquid,
     diagnostics,
     distinct: bool(fetch.attrs.distinct),
     top,
@@ -2651,9 +2652,9 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   }
 
   function implicitAggregateOrder(groups) {
-    // The portal Web API hands the query to Dataverse, whose grouped order it keeps (dec17-portal spare-more
-    // fetchxml-aggregate, runs a and b: the null group first, then 1, 2, 3).
-    if (!(plan.dataverseWebApi || plan.profile === 'webapi') || !groups.length) return;
+    // The portal hands the query to Dataverse, whose grouped order it keeps: the Web API (dec17-portal spare-more
+    // fetchxml-aggregate, runs a and b: the null group first, then 1, 2, 3) and Liquid (recorded live 2026-12-23, two runs).
+    if (!(plan.dataverseWebApi || plan.profile === 'webapi' || plan.liquid) || !groups.length) return;
     // A direct query limited to the root key and primary name follows the
     // primary name when grouped by it. Never read an unprojected name here.
     const name = primaryNameColumn(rootMapping);

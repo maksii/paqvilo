@@ -153,16 +153,18 @@ const query = (message, innerCode, details = {}) =>
   new DataError(message, 400, 'InvalidFetchXml', { innerCode, ...details });
 
 const isTrue = (text) => /^(?:true|1)$/.test(text?.trim() ?? '');
-const isInt32Text = (text) =>
+export const isInt32Text = (text) =>
   /^[+-]?\d+$/.test(text.trim()) && Number(text) >= -2147483648 && Number(text) <= 2147483647;
-const FORMAT_MESSAGE = 'Input string was not in a correct format.';
+export const FORMAT_MESSAGE = 'Input string was not in a correct format.';
 // top is read as a number from 0 to 5000; a text that is no number fails the read itself (live cov-fetchxml attr.top-5001,
 // attr.top-negative, attr.top-text: 500 0x0).
-function assertTop(top) {
+function assertTop(top, page) {
   if (top == null) return;
   if (!isInt32Text(top)) throw new DataError(FORMAT_MESSAGE, 500, 'InvalidFetchXml', { innerCode: '0x0' });
   const value = Number(top);
   if (value < 0 || value > 5000) throw conversion('Expected value between 0 and 5000 inclusive.', '0x80040203');
+  // Before a count is looked at (recorded live 2026-12-23, two runs).
+  if (page != null) throw conversion("The top attribute can't be specified with paging attribute page", '0x80040203');
 }
 function assertSqlParameter(text) {
   if (!isInt32Text(text))
@@ -184,7 +186,7 @@ function assertAggregateLimit(limit) {
   if (value < 1 || value > 50000) throw conversion('Expected value between 1 and 50000 inclusive.', '0x80040203');
 }
 function assertFetchAttributes(fetch) {
-  const { distinct, datasource, count, top } = fetch.attrs;
+  const { distinct, datasource, count, top, page } = fetch.attrs;
   if (distinct != null && !/^(?:true|false|1|0)$/.test(distinct.trim()))
     throw conversion(`The value '${distinct}' is not a valid value. NodeXml: ${nativeNodeXml(fetch)}`, '0x80041115');
   if (datasource != null && !/^(?:retained|bin)$/i.test(datasource))
@@ -192,11 +194,11 @@ function assertFetchAttributes(fetch) {
       `The only valid value for datasource is 'retained' or 'bin' datasource value : ${datasource}`,
       '0x80041108',
     );
-  assertTop(top);
+  assertTop(top, page);
   if (count != null) {
     assertSqlParameter(count);
     if (top != null) throw conversion("The top attribute can't be specified with paging attribute count", '0x80040203');
-    assertPageText(fetch.attrs.page);
+    assertPageText(page);
   }
   if (top != null && isTrue(fetch.attrs.returntotalrecordcount))
     throw conversion("The top attribute can't be specified with paging attribute returntotalrecordcount", '0x80040203');

@@ -9998,7 +9998,7 @@ export class DataStore {
     return preparePortalFetchXml(xml, {
       linkTypes: identity.admin ? undefined : linkTypes,
       profile: webapi ? 'webapi' : 'liquid',
-      dropValidTop: options.authoredPortalFetchXml ? !identity.admin : options.liquidTag === true,
+      dropsTop: options.authoredPortalFetchXml ? !identity.admin : options.liquidTag === true,
       authoring: identity.admin ? null : this.observed?.portalFetchXmlAuthoring,
     });
   }
@@ -10360,7 +10360,7 @@ export class DataStore {
     else if (options.profile === 'webapi') profile = 'webapi';
     const planOptions = {
       profile,
-      zeroCountUsesDefault: options.portalRequest === true && options.liquidTag === true && profile !== 'webapi',
+      liquid: options.portalRequest === true && options.liquidTag === true && profile !== 'webapi',
       dataverseWebApi: options.dataverseWebApi === true && options.portalRequest !== true,
       addsOrderColumns:
         options.portalRequest === true

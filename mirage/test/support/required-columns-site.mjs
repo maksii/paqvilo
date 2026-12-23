@@ -81,14 +81,14 @@ export async function requiredColumnsSite(t, { fields = [], observed = {} } = {}
   return { app, orders: () => app.store.snapshot().tables.x_order };
 }
 
-/** Posts one form as its page would after the client validators are gone. */
-export async function submitOrder(app, kind, values) {
+/** Posts one form as its page would after the client validators are gone, with the browser's `cookie`s. */
+export async function submitOrder(app, kind, values, cookie = '') {
   const basic = kind === 'entityform';
   const ids = nativeFormControlIds(kind, basic ? 'order' : 'steps');
   const response = await fetch(app.url + (basic ? '/' : '/steps/'), {
     method: 'POST',
     redirect: 'manual',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie },
     body: new URLSearchParams([
       ['__EVENTTARGET', ids.buttons + (basic ? 'InsertButton' : 'NextButton')],
       ['__EVENTARGUMENT', ''],

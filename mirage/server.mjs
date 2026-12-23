@@ -567,6 +567,7 @@ import {
   decodeNativeViewState,
   nativeViewStateKey,
 } from './lib/native-postback.mjs';
+import { visitorZone, visitorZoneCookie } from './lib/portal-visitor-zone.mjs';
 import { readVisitor, newVisitor, visitorCookieName } from './lib/visitor-session.mjs';
 import { handleNativeService, antiForgeryCookie, portalNotes } from './lib/native-services.mjs';
 import { handlePublishingPreview } from './lib/publishing-preview.mjs';
@@ -3835,7 +3836,7 @@ async function startSimulator(options) {
     );
     return typeof answer === 'string' ? answer : JSON.stringify(answer ?? null);
   };
-  const formSubmissionOptions = (formIdentity, visitor, pageTarget) => {
+  const formSubmissionOptions = (formIdentity, visitor, pageTarget, req) => {
     const formLanguage = renderer.requestLanguage(pageTarget);
     const associateFormRecord = async (entity, id, navigation, targetId, _identity) => {
       const mapping = liveMapping(entity),
@@ -3865,6 +3866,7 @@ async function startSimulator(options) {
       store,
       identity: formIdentity,
       now: () => new Date(store.clock.now()),
+      timeZone: visitorZone(req.headers.cookie),
       // FileStorage/CloudStorageAccount: attachment bytes go to storage route portalCloudAttachments (lib/form-service.mjs).
       cloudAttachments: () => organizationHost.providers.storage.forRoute('portalCloudAttachments'),
       diagnostic: recordDiagnostic,
@@ -8720,7 +8722,7 @@ async function startSimulator(options) {
         ensureActionSource?.();
         const result = await submitStagedJson(body, (staged) =>
           submitPortalForm(formRoute[1], formRoute[2], body, {
-            ...formSubmissionOptions(formIdentity, visitor, pageTarget),
+            ...formSubmissionOptions(formIdentity, visitor, pageTarget, req),
             stagedAttachments: staged,
             ensureActionSource,
             runFormWorkflow: workflowAction ? runFormWorkflow : null,
@@ -9799,6 +9801,8 @@ async function startSimulator(options) {
     const originalPagePath = url.pathname;
     const language = languageRoute(portal, url, req.method);
     rememberLocale(req, res, language?.code);
+    const zoneCookie = visitorZoneCookie(req.headers.cookie);
+    if (zoneCookie) res.appendHeader('set-cookie', zoneCookie);
     if (language?.kind === 'redirect') {
       // The platform's language redirect carries its page caching headers (live 302 to /SignIn).
       const { vary: _languageVary, ...languageHeaders } = PAGE_HEADERS; // NOSONAR: binding is excluded from the rest object or is a placeholder
@@ -9915,7 +9919,7 @@ async function startSimulator(options) {
           if (context && !context.visitor && !webFormSessionOwner(currentIdentity())) {
             const started = newVisitor(visitorName());
             context.visitor = started.id;
-            res.setHeader('set-cookie', started.cookie);
+            res.appendHeader('set-cookie', started.cookie);
           }
         } else formParams = Object.fromEntries(controls);
       } else if (contentType === 'application/json') {
@@ -10096,7 +10100,7 @@ async function startSimulator(options) {
           const { result, context } = await submitStagedNativePostback(
             nativeEntries,
             collected,
-            formSubmissionOptions(formIdentity, trace.getStore()?.visitor, url),
+            formSubmissionOptions(formIdentity, trace.getStore()?.visitor, url, req),
             nativeFiles,
           );
           response = nativePostbackResponse({ result, context, values: submission.body.values });
@@ -10904,7 +10908,7 @@ async function startSimulator(options) {
         const { result, context } = await submitStagedNativePostback(
           nativeEntries,
           collected,
-          formSubmissionOptions(pageIdentity, nativeContext?.visitor, url),
+          formSubmissionOptions(pageIdentity, nativeContext?.visitor, url, req),
           nativeFiles,
         );
         response = nativePostbackResponse({ result, context, values: submission.body.values });

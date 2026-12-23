@@ -657,9 +657,9 @@ test(
 );
 
 /** A catalogue site over the standard export whose startup preset (empty-local) has the given presetMode. */
-async function presetSite(t, presetMode) {
+async function presetSite(t, presetMode, files = standardExport) {
   const root = await tree(t, {
-    ...Object.fromEntries(Object.entries(standardExport).map(([name, content]) => [`portal/${name}`, content])),
+    ...Object.fromEntries(Object.entries(files).map(([name, content]) => [`portal/${name}`, content])),
     ...solutionTree(),
     'paqvilo.config.yml': [
       'sourceRoot: .',
@@ -688,6 +688,17 @@ test('scaffold all-roles signs in the coverage contact on a site with a bootstra
   );
   assert.equal(portal.scaffold.runs[1].identity.authenticated, true);
   assert.deepEqual(portal.scaffold.runs[1].identity.roles, ['Authenticated Users']);
+});
+
+// @test-kind contract: the probe reads a column that Webapi/<table>/fields lists, as the key answers 403 when it is not listed
+test('the Web API probe reads a table whose field list leaves out the primary key', async (t) => {
+  const settings = standardExport['sitesetting.yml'].replace('contactid,fullname', 'parentcustomerid, fullname');
+  assert.notEqual(settings, standardExport['sitesetting.yml']);
+  const { config, out } = await presetSite(t, 'bootstrap', { ...standardExport, 'sitesetting.yml': settings });
+  const matrix = await portalMatrix({ config, sites: ['site'], out, only: ['scaffold'], log: () => {} });
+  const { webApiProbe, webApiProbeCoverage } = matrix.portals[0].scaffold;
+  assert.equal(webApiProbe.results[0].status, 403);
+  assert.deepEqual([webApiProbeCoverage.results[0].status, webApiProbeCoverage.results[0].rows], [200, 1]);
 });
 
 // @test-kind contract: a scaffold persona that cannot sign in names the persona, the reason and how to choose another

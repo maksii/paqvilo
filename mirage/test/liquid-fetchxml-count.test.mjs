@@ -167,23 +167,21 @@ test('observed Liquid top conversion drops the authored limit in eager and defer
   }
 });
 
-// @test-kind observation: hosted session F1 webapi-top-2 (two runs) and a second site answered every row for a valid top beside a selected order column on /_api; the Liquid diagnostics of an invalid top are Mirage's own
-test('Liquid keeps positive counts and the diagnostics of an invalid top, and the Web API drops a valid top', async (t) => {
+// @test-kind observation: hosted session F1 webapi-top-2 (two runs) and a second site answered every row for a valid top beside a selected order column on /_api; Liquid ignores a top above 5000 and fails on one that is no number (recorded live 2026-12-23, two equal runs)
+test('Liquid keeps positive counts and fails on a top that is no number, and the Web API drops a valid top', async (t) => {
   const { url: origin } = await startInventory(t, { observed: { ...lazyNative, liquidFetchTop: 'drop-valid' } });
   const one = JSON.parse(await liquidBody(origin, 'one'));
   assert.deepEqual([one.totalCount, one.moreRecords], [1, true]);
-  assert.match(
-    await liquidBody(origin, 'invalidTop'),
-    /Liquid error: The 'top' attribute value 'abc' is not a valid integer/,
-  );
-  assert.match(await liquidBody(origin, 'outOfRangeTop'), /Liquid error: The 'top' attribute can't exceed 5000/);
+  assert.match(await liquidBody(origin, 'invalidTop'), /Liquid error: Input string was not in a correct format\./);
+  const outOfRange = JSON.parse(await liquidBody(origin, 'outOfRangeTop'));
+  assert.deepEqual([outOfRange.totalCount, outOfRange.hasTop, outOfRange.hasZeroCount], [3, false, true]);
   const api = await fetch(`${origin}/_api/x_items?fetchXml=${encodeURIComponent(fetchXml(' top="1"'))}`);
   assert.equal(api.status, 200);
   assert.equal((await api.json()).value.length, 3);
 });
 
-// @test-kind contract: accepting count zero in Liquid preserves separate query validation on other inputs and surfaces.
-test('negative and malformed Liquid counts and the portal Web API zero still fail validation', async (t) => {
+// @test-kind contract+observation: a malformed count fails in Liquid and a zero count answers every row on the portal Web API (recorded live 2026-12-23, two equal runs); the text for a negative count is Mirage's own
+test('negative and malformed Liquid counts still fail validation and the portal Web API reads count zero', async (t) => {
   const { url: origin } = await startInventory(t);
   // A valid top is dropped without a setting too (the two developer fixture captures above, hosted session F1 liquid-top-2).
   // The count is the one of the same query without top.
@@ -195,11 +193,8 @@ test('negative and malformed Liquid counts and the portal Web API zero still fai
     await liquidBody(origin, 'negative'),
     /Liquid error: The 'count' attribute value '-1' is not a valid integer/,
   );
-  assert.match(
-    await liquidBody(origin, 'malformed'),
-    /Liquid error: The 'count' attribute value 'abc' is not a valid integer/,
-  );
+  assert.match(await liquidBody(origin, 'malformed'), /Liquid error: Input string was not in a correct format\./);
   const api = await fetch(`${origin}/_api/x_items?fetchXml=${encodeURIComponent(fetchXml(' count="0"'))}`);
-  assert.equal(api.status, 400);
-  assert.equal((await api.json()).error.code, '9004010D');
+  assert.equal(api.status, 200);
+  assert.equal((await api.json()).value.length, 3);
 });
