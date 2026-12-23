@@ -1,5 +1,5 @@
 import { DataError } from './data-error.mjs';
-import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
+import { parseXmlDocument, structuralIntersects, xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { createHash } from 'node:crypto';
 import { customTablePermissionFilter } from './custom-table-permission.mjs';
 
@@ -265,32 +265,106 @@ function reportAnyLinks(context, grants) {
         message: `The query tests rows of ${table} with link-type="any" in a filter. The portal applies no table permission there, so the result can depend on rows that the visitor may not read. Remove the condition, or join ${table} outside the filter under a table permission with Read.`,
       });
 }
+/** Every link below a table node, with the table node it joins and whether it stands in a filter or in a link of one. */
+function* linksBelow(node, owner = node, inFilter = false) {
+  for (const child of node.children) {
+    const isLink = child.name === 'link-entity';
+    if (isLink) yield { link: child, owner, inFilter };
+    yield* linksBelow(child, isLink ? child : owner, inFilter || child.name === 'filter');
+  }
+}
+/** The proven many-to-many joins of the query (structuralIntersects), and the table node that each link joins. */
+function manyToManyJoins({ root, mappings, tableOf }) {
+  const joins = [...linksBelow(root)];
+  const plan = {
+    links: joins.map(({ link }) => link),
+    parentOf: new Map(joins.map(({ link, owner }) => [link, owner])),
+  };
+  const mappingOf = (node) => {
+    const logicalName = tableOf(node.attrs.name);
+    return { ...mappings[logicalName], logicalName };
+  };
+  const intersects = structuralIntersects(plan, new Map([root, ...plan.links].map((node) => [node, mappingOf(node)])));
+  return { intersects, parentOf: plan.parentOf };
+}
 /**
- * The joins of a list, subgrid or entityview whose rows the portal reads without a table permission: the links of the
- * listed table itself to another table (recorded 2026-12-23). Links inside links, many-to-many joins, links in a filter and
- * a join back to the listed table are not recorded.
+ * Whether a link only leads through the intersect table of a proven many-to-many join, which needs no permission of its
+ * own: it goes on to the other table and returns no column.
  */
-export const openViewJoins = (root, tableOf) =>
-  root.children.filter(
-    (child) =>
-      child.name === 'link-entity' &&
-      !/^(?:true|1)$/i.test(child.attrs.intersect ?? '') &&
-      tableOf(child.attrs.name) !== tableOf(root.attrs.name),
-  );
-/** Tells the developer which joined tables of a view every visitor of the list can read. */
+function onlyLeadsOn({ intersects }, link) {
+  const has = (name) => link.children.some((child) => child.name === name);
+  return intersects.has(link) && has('link-entity') && !has('attribute');
+}
+/**
+ * Whether a link of a view belongs to a proven many-to-many join whose pairs are checked: the engine reads only the pairs
+ * whose far row the visitor may read (fetchxml-engine.mjs), so neither the pair nor the row behind it is open. A join of a
+ * table to itself that is entered from the far column has its near row checked instead.
+ */
+function hasCheckedPairs({ intersects, parentOf }, link) {
+  const checked = (node) => {
+    const proven = intersects.get(node);
+    return proven !== undefined && node.attrs.from === proven.relation.intersect.from;
+  };
+  const parent = parentOf.get(link);
+  return checked(link) || (checked(parent) && parent.children.includes(link));
+}
+/**
+ * What the portal does with the rows of a table that the view of a grid joins, by the kind of join: 'unchecked' reads them
+ * without a table permission, 'checked' keeps the permission. null is not recorded: the pipeline decides, so the default one
+ * checks the rows and native-classic does not.
+ */
+const VIEW_JOIN_READS = {
+  direct: 'unchecked', // from the listed table to another table (recorded 2026-12-23)
+  listedTable: null, // from the listed table back to itself
+  nested: null,
+  manyToMany: null, // to open it, the engine must read all pairs too (openStructuralEdges in data.mjs)
+  filter: null,
+};
+const isIntersectLink = (node) => /^(?:true|1)$/i.test(node.attrs.intersect ?? '');
+function viewJoinKind({ link, owner, inFilter }, root, tableOf) {
+  if (inFilter) return 'filter';
+  if (isIntersectLink(link) || isIntersectLink(owner)) return 'manyToMany';
+  if (owner !== root) return 'nested';
+  return tableOf(link.attrs.name) === tableOf(root.attrs.name) ? 'listedTable' : 'direct';
+}
+/**
+ * The links of a grid's view whose rows are read without a table permission, each with whether that is recorded. `grid` is
+ * what is recorded for the grid, in the words of VIEW_JOIN_READS. `opens` tells whether the pipeline reads a link without a
+ * check where nothing is recorded.
+ */
+export function openViewJoins(root, { tableOf, grid = null, opens = () => false }) {
+  const open = new Map();
+  for (const join of linksBelow(root)) {
+    const reads = [grid, VIEW_JOIN_READS[viewJoinKind(join, root, tableOf)]];
+    const recorded = reads.every((read) => read === 'unchecked');
+    if (recorded || (!reads.includes('checked') && opens(join.link))) open.set(join.link, recorded);
+  }
+  return open;
+}
+/** Tells the developer which joined tables of a view every visitor of the grid can read. */
 function reportViewJoins(context, grants) {
-  const { portalView, root, tableOf } = context;
+  const { portalView, root, authoredLinks, tableOf } = context;
   if (!portalView || !grants.length) return;
-  const joins = openViewJoins(root, tableOf).filter((link) => link.attrs.alias !== portalView.parentAlias);
-  for (const table of new Set(joins.map((link) => tableOf(link.attrs.name))))
-    if (!selectPermissionGrants(context, table, 'read').some((grant) => (grant.scope ?? 'global') === 'global'))
-      context.diagnostics.push({
-        code: 'PERMISSION_VIEW_JOIN_UNCHECKED',
-        severity: 'warning',
-        table,
-        view: portalView.name,
-        message: `The view "${portalView.name}" joins ${table}. The portal applies no table permission to a joined table of a list, subgrid or entityview, so every visitor of the list can see or test the rows of ${table} that it joins. To hide them, remove the join and its columns from the view.`,
-      });
+  const open = portalView.openLinks(root);
+  // The links that the grid adds itself, to its parent row for example, are no joins of the view.
+  const joins = [...open.keys()].filter((link) => !portalView.addedLinks?.includes(authoredLinks.indexOf(link)));
+  if (!joins.length) return;
+  const pairs = manyToManyJoins(context);
+  const reported = joins.filter((link) => !onlyLeadsOn(pairs, link) && !hasCheckedPairs(pairs, link));
+  for (const [table, links] of Map.groupBy(reported, (link) => tableOf(link.attrs.name))) {
+    if (selectPermissionGrants(context, table, 'read').some((grant) => (grant.scope ?? 'global') === 'global'))
+      continue;
+    const reason = links.some((link) => open.get(link))
+      ? 'The portal applies no table permission to a joined table of a list, subgrid or entityview'
+      : 'With tablePermissionQueryPipeline native-classic, Mirage applies no table permission to this join, and what a hosted site does here is not recorded';
+    context.diagnostics.push({
+      code: 'PERMISSION_VIEW_JOIN_UNCHECKED',
+      severity: 'warning',
+      table,
+      view: portalView.name,
+      message: `The view "${portalView.name}" joins ${table}. ${reason}, so every visitor of the list can see or test the rows of ${table} that it joins. To hide them, remove the join and its columns from the view.`,
+    });
+  }
 }
 /** The distinct attribute the portal sends: forced under scoped grants, else a default of the lane that asks for one. */
 function writeDistinct({ tree, diagnostics, forceScopedDistinct, defaultDistinct, defaultGlobalDistinct }, grantIds) {
@@ -415,16 +489,19 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
  * checks the rows itself gets the recorded shape only: local data may lack the contact or account row that shape needs.
  */
 function writeLinkFilters(context) {
-  const open = new Set();
+  const open = [];
   for (const link of context.authoredLinks) {
     if (context.uncheckedLinks.has(link)) continue;
     const table = context.tableOf(link.attrs.name);
     const grants = selectPermissionGrants(context, table, 'read');
-    if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table)) open.add(table);
+    if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table)) open.push(link);
     if (needsLinkFilter(context, table, grants) && !addLinkedAlternatives(context, link, grants))
       addLinkFilter(link, [node('condition', { attribute: primaryPermissionKey(context, table), operator: 'null' })]);
   }
-  for (const table of open)
+  if (!open.length) return;
+  const pairs = manyToManyJoins(context);
+  const reported = open.filter((link) => !onlyLeadsOn(pairs, link));
+  for (const table of new Set(reported.map((link) => context.tableOf(link.attrs.name))))
     context.diagnostics.push({
       code: 'PERMISSION_JOIN_WITHOUT_READ',
       severity: 'warning',

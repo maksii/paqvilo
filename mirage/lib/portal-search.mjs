@@ -605,7 +605,7 @@ function searchQueryTemplate(queryTemplate, search, legacyLucene, diagnostic) {
     ? await knowledgeArticleAccess({ portal, store, identity, config, readProvider, diagnostic })
     : null;
   const notes = tables.has('knowledgearticle') && indexesKnowledgeNotes(portal);
-  const context = { portal, store, readProvider, identity, metadata, config };
+  const context = { portal, store, readProvider, identity, metadata, config, reportUncheckedRead: diagnostic };
   const options = { search, template, portal, includeGrounding };
   for (const [logicalName, view] of tables) {
     const needed =

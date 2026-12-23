@@ -779,6 +779,9 @@ async function handleCalendarService(req, res, url, context, websiteId) {
   return true;
 }
 
+/** Records a finding about rows read without a table permission with the address of the service. */
+const uncheckedReadReport = (context, url) => (entry) => context.recordDiagnostic?.({ ...entry, path: url.pathname });
+
 /** The events of the calendar's rows in [from, to) (up to 5,000, by start), or null when the visitor may not read them. */
 async function calendarEventRows(model, route, url, context, { from, to }) {
   const events = [];
@@ -791,7 +794,7 @@ async function calendarEventRows(model, route, url, context, { from, to }) {
     const query = await executeGridQuery(
       model,
       { viewId: route.view, page, pageSize, allowLargePages: true, search: url.searchParams.get('search') ?? '' },
-      { ...context, calendarWindow: { from, to } },
+      { ...context, calendarWindow: { from, to }, reportUncheckedRead: uncheckedReadReport(context, url) },
     );
     if (query.accessDenied) return null;
     const matching = calendarEvents(query.rows, {
@@ -1145,17 +1148,47 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
 }
 
 /**
- * A grid whose view reads joined tables without a table permission (recorded 2026-12-23): its search and its sort name
- * columns of the listed table only. Lookup and associate dialogs, the portal search and the grid of a dataset code
- * component, which can send conditions of its own, are not recorded.
+ * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23). Lookup and associate dialogs,
+ * the portal search and the grid of a dataset code component are not recorded.
  */
 const isViewGrid = (model, context) => ['list', 'subgrid', 'entityview'].includes(model.kind) && !context.secure?.pcf;
 
-/** What the store must know about the view of such a grid. A calendar feed and a download are not recorded. */
-function portalViewOptions(model, request, context) {
-  if (!isViewGrid(model, context) || context.calendarWindow || request.download) return null;
-  return { portalView: { name: model.view.name }, reportUncheckedRead: context.reportUncheckedRead };
+/**
+ * What the portal does with the tables that the view of a grid joins: 'unchecked' reads their rows without a table
+ * permission, 'checked' keeps the permission. null is not recorded: the pipeline decides (VIEW_JOIN_READS in
+ * permission-query.mjs, which says the same by the kind of join).
+ */
+const JOINED_TABLE_READS = {
+  list: 'unchecked', // recorded 2026-12-23, as the next two
+  subgrid: 'unchecked',
+  entityview: 'unchecked',
+  lookup: null,
+  associate: null,
+  view: null, // the portal search
+  codeComponent: null, // a dataset code component, which can send conditions of its own
+  calendar: null,
+  download: null,
+};
+
+/** The kind of a grid read, as JOINED_TABLE_READS names it. */
+function gridReadKind(model, request, context) {
+  if (context.secure?.pcf) return 'codeComponent';
+  if (context.calendarWindow) return 'calendar';
+  return request.download ? 'download' : model.kind;
 }
+
+/** What the store must know about the view of a grid. `addedLinks` are the positions of the links that the grid added. */
+function viewOptionsOf(kind, view, addedLinks, context) {
+  const joinedTables = JOINED_TABLE_READS[kind] ?? null;
+  const known = { name: view.name, ...(addedLinks.length ? { addedLinks } : {}) };
+  return {
+    ...(joinedTables === 'unchecked' ? { portalView: known } : { gridView: { ...known, joinedTables } }),
+    reportUncheckedRead: context.reportUncheckedRead,
+  };
+}
+
+const linksBelow = (node) =>
+  node.children.flatMap((child) => [...(child.name === 'link-entity' ? [child] : []), ...linksBelow(child)]);
 
 /** `joined` is false for a grid whose sort by a joined column the portal accepts and sends without an order. */
 function applySort(fetch, sort, joined = true) {
@@ -1991,11 +2024,11 @@ function includeGridStateColumns(root, tableFields) {
 
 /**
  * The answer of `read` to the page that `fetch` asks for. A list and a subgrid that have rows read the page before an empty
- * one, once (recorded 2026-12-23, two runs). An entityview was not recorded, nor were a calendar feed and a download, which
- * have no `viewOptions`.
+ * one, once (recorded 2026-12-23, two runs). An entityview was not recorded, nor were a calendar feed and a download.
+ * `kind` is that of gridReadKind.
  */
-async function readGridPage(fetch, read, { kind, viewOptions }) {
-  const stepsBack = Boolean(viewOptions) && (kind === 'list' || kind === 'subgrid');
+async function readGridPage(fetch, read, kind) {
+  const stepsBack = kind === 'list' || kind === 'subgrid';
   const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
   const page = Number(fetch.attrs.page);
   let result = await read();
@@ -2039,8 +2072,10 @@ export async function executeGridQuery(model, request, context) {
   const tableFields = entityFields(context.metadata, model.entity);
   if (context.calendarWindow) applyCalendarWindow(root, model.calendar, tableFields, context.calendarWindow);
   includeGridStateColumns(root, tableFields);
+  const viewLength = root.children.length;
   const parentOptions = applyRelationship(fetch, model, context.secure?.parent, context);
   applyLookupRelatedRecordFilter(fetch, model, request, store);
+  const gridNodes = root.children.slice(viewLength);
   applyUserFilters(fetch, model, request, identity, context.portal.website?.id);
   if (context.workflowRecordId)
     root.children.push(
@@ -2093,13 +2128,11 @@ export async function executeGridQuery(model, request, context) {
   // The server-issued layout binds the label language to this grid. Leave query language and grants unchanged.
   const lcid = context.secure?.choiceLabelLcid;
   const languageOption = lcid == null ? {} : { language: { lcid } };
-  const viewOptions = portalViewOptions(model, request, context);
-  const options =
-    lcid == null && !parentOptions && !viewOptions
-      ? undefined
-      : { ...languageOption, ...parentOptions, ...viewOptions };
+  const kind = gridReadKind(model, request, context);
+  const addedLinks = linksBelow(fetch).flatMap((link, index) => (gridNodes.includes(link) ? [index] : []));
+  const options = { ...languageOption, ...parentOptions, ...viewOptionsOf(kind, view, addedLinks, context) };
   const read = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
-  const { result, rows } = await readGridPage(fetch, read, { kind: model.kind, viewOptions });
+  const { result, rows } = await readGridPage(fetch, read, kind);
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
   return {
@@ -4059,7 +4092,8 @@ export function antiForgeryCookie(csrf) {
   const websiteId = canonical(context.portal.website?.id);
   if (await serveNativeEquivalent(req, res, url, context, websiteId)) return true;
   if (await handleCalendarService(req, res, url, context, websiteId)) return true;
-  if (await handleODataFeed(req, res, url, context)) return true;
+  if (await handleODataFeed(req, res, url, { ...context, reportUncheckedRead: uncheckedReadReport(context, url) }))
+    return true;
   if (
     await handleImplicitGrant(req, res, url, {
       portal: context.portal,
@@ -4262,7 +4296,7 @@ export function antiForgeryCookie(csrf) {
           secure,
           timezoneOffset: Number(body.timezoneOffset) || 0,
           timeZone: requestTimeZone(req, body.timezoneOffset),
-          reportUncheckedRead: (entry) => context.recordDiagnostic?.({ ...entry, path: url.pathname }),
+          reportUncheckedRead: uncheckedReadReport(context, url),
         });
       let data;
       try {
@@ -4458,7 +4492,7 @@ export function antiForgeryCookie(csrf) {
         const data = await gridData(
           model,
           { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: true },
-          { ...context, secure },
+          { ...context, secure, reportUncheckedRead: uncheckedReadReport(context, url) },
         );
         if (data.AccessDenied) {
           sendAccessDenied(res);

@@ -237,6 +237,11 @@ address, with a [`count`](sim-administration.md#activity-and-trace-routes), and 
 | A link with `link-type="any"` in a `<filter>`, and the links in it, in Liquid and in a Web API `fetchXml`        | The condition is tested on all rows of the linked table, also without a permission                                                                                                                                                        | `PERMISSION_ANY_LINK_UNCHECKED` |
 | `any` or `all` in the `$filter` of a portal Web API list, alone or joined with `and`, for a table that is scoped | The permission and the condition are tested on separate rows: `x_cases/any(o:o/x_name eq 'X3')` finds an item with the foreign X3 when the visitor may read any other case of the item. Without a permission the answer is 403 `90040120` | `PERMISSION_LAMBDA_UNCHECKED`   |
 
+`PERMISSION_JOIN_WITHOUT_READ` does not name the intersect table of a many-to-many join when the metadata proves the
+relationship and the link goes on to the other table. That table needs no permission, in Liquid as in the Web API. The
+finding does name it when its link returns a column of its own or goes on to no other table. The other table of the
+relationship is named like any joined table.
+
 Do not put a secret into a table that a page joins this way, and give the joined table a permission. With enhanced
 authorization, the default pipeline keeps every check, because these reads were not recorded there. It also keeps checking a
 lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an `$expand`.
@@ -263,8 +268,18 @@ column from the view.
 
 The default pipeline keeps the permissions of the joined table where nothing was recorded: lookup and associate dialogs, the
 portal search, calendar feeds, CSV and Excel downloads, dataset code components, a join inside a join, a many-to-many join,
-a join back to the listed table, a link in a `<filter>`, and enhanced authorization. The `native-classic` pipeline does not
-check joined tables in these grids.
+a join back to the listed table, a link in a `<filter>`, and enhanced authorization.
+
+The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site
+shows in the cases above is not recorded. `PERMISSION_VIEW_JOIN_UNCHECKED` names the view and each joined table that is
+read without a check, also a table joined inside a join or in a `<filter>`, and also in lookup and associate dialogs,
+lookups shown as a list of choices, the portal search, calendar feeds, downloads, list OData feeds and dataset code
+components. It does not name:
+
+- a table that the visitor reads by a Global permission;
+- a link that the grid adds itself, for example to the parent row of a subgrid;
+- the tables of a proven many-to-many join whose pairs are checked: such a join shows only the pairs whose other row the
+  visitor may read.
 
 The other link types do not work as in Dataverse. `exists`, `in` and `matchfirstrowusingcrossapply` lose their link type and
 become inner joins: a row comes once for each joined row, and a count counts each. Add `distinct="true"` where a page needs

@@ -10044,14 +10044,13 @@ export class DataStore {
    * (linkedPermissionOrdinals).
    */
   linkedPermissionOptions(identity, options) {
+    const view = options.portalView ?? options.gridView;
     return {
       writeLinkedPermissions:
         options.liquidTag === true ||
         (options.authoredPortalFetchXml === true && this.observed?.tablePermissionQueryPipeline !== 'native-classic'),
       checksAnyLinks: !this.opensUncheckedReads(options),
-      portalView: this.opensViewJoins(options)
-        ? { ...options.portalView, parentAlias: options.gridParent?.link.alias }
-        : null,
+      portalView: view ? { ...view, openLinks: (root) => this.openViewLinks(root, identity, options) } : null,
       rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
       tableOf: (name) => this.resolveMapping(name).logicalName,
       holdsUnusableGrant: (table) => this.rules(table, 'read', identity, { unusable: true }).length > 0,
@@ -10077,11 +10076,40 @@ export class DataStore {
     );
   }
   /**
-   * Whether a query is the view of a list, subgrid or entityview, whose joined tables the portal reads without a table
-   * permission (recorded 2026-12-23). Enhanced authorization was not recorded.
+   * The links of a grid's view whose rows are read without a table permission (openViewJoins), or null for another query.
+   * `portalView` is the view of a grid that is recorded to read them so, `gridView` that of any other grid, with what is
+   * recorded for it in `joinedTables`. Enhanced authorization was not recorded.
    */
-  opensViewJoins(options) {
-    return Boolean(options.portalView) && !this.portalAuthorization?.customAccessEnabled?.();
+  openViewLinks(root, identity, options) {
+    if (!options.portalView && !options.gridView) return null;
+    const recorded = options.portalView ? 'unchecked' : options.gridView.joinedTables;
+    return openViewJoins(root, {
+      tableOf: (name) => this.resolveMapping(name).logicalName,
+      grid: this.portalAuthorization?.customAccessEnabled?.() ? null : recorded,
+      opens: (link) => this.readsWithoutRowCheck(link, identity),
+    });
+  }
+  /** Whether the query alone holds the permissions of a table it reads, as under native-classic, so its rows are not checked. */
+  readsWithoutRowCheck(node, identity) {
+    if (this.observed?.tablePermissionQueryPipeline !== 'native-classic') return false;
+    // An "all" link asks whether any row exists before its filter applies, so the filter of the permissions in the link
+    // cannot hide one: the rows of a table with scoped permissions are checked instead.
+    if (node.attrs['link-type'] === 'all') {
+      const held = this.rules(this.resolveMapping(node.attrs.name).logicalName, 'read', identity, { unusable: true });
+      if (held.length > 0 && !held.some((rule) => (rule.scope ?? 'global') === 'global')) return false;
+    }
+    // Retain the store predicate for Custom Access even if an observed legacy pipeline is configured
+    // and a trusted query observer replaces the compiler's root/linked filters.
+    return !(
+      this.portalAuthorization?.customAccessEnabled?.() &&
+      this.rules(node.attrs.name, 'read', identity).some((rule) => rule.scope === 'custom')
+    );
+  }
+  /** The tables of a native-classic query whose rows are not checked. */
+  nativeQueryNodes(plan, permissionLinkNodes, identity, options) {
+    const open = this.openViewLinks(plan.root, identity, options);
+    const links = open ? plan.links.filter((link) => permissionLinkNodes.has(link) || open.has(link)) : plan.links;
+    return new Set([plan.root, ...links].filter((node) => this.readsWithoutRowCheck(node, identity)));
   }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';
@@ -10099,10 +10127,8 @@ export class DataStore {
   /** The author's links whose rows the portal reads without a table permission. */
   uncheckedLinks(plan, permissionLinkNodes, identity, options) {
     if (!options.permissionQuery?.permissionGranted) return [];
-    if (this.opensViewJoins(options))
-      return openViewJoins(plan.root, (name) => this.resolveMapping(name).logicalName).filter(
-        (link) => !permissionLinkNodes.has(link),
-      );
+    const open = this.openViewLinks(plan.root, identity, options);
+    if (open) return [...open.keys()].filter((link) => !permissionLinkNodes.has(link));
     if (!this.opensUncheckedReads(options)) return [];
     const any = new Set(withNestedLinks(anyFilterLinks(plan.fetch)));
     const heldRules = (link) =>
@@ -10653,27 +10679,7 @@ export class DataStore {
       options.portalRequest === true &&
       this.observed?.tablePermissionQueryPipeline === 'native-classic' &&
       options.permissionQuery?.permissionGranted;
-    let rawQueryNodes;
-    if (nativeBackend) {
-      // An "all" link asks whether any row exists before its filter applies, so the filter of the permissions in the link
-      // cannot hide one: the rows of a table with scoped permissions are checked instead.
-      const checked = (link) => {
-        if (link.attrs['link-type'] !== 'all') return false;
-        const table = this.resolveMapping(link.attrs.name).logicalName;
-        const held = this.rules(table, 'read', identity, { unusable: true });
-        return held.length > 0 && !held.some((rule) => (rule.scope ?? 'global') === 'global');
-      };
-      const nodes = [plan.root, ...plan.links.filter((link) => !checked(link))];
-      // Retain the store predicate for Custom Access even if an observed legacy pipeline is configured
-      // and a trusted query observer replaces the compiler's root/linked filters.
-      rawQueryNodes = new Set(
-        this.portalAuthorization?.customAccessEnabled?.()
-          ? nodes.filter(
-              (node) => !this.rules(node.attrs.name, 'read', identity).some((rule) => rule.scope === 'custom'),
-            )
-          : nodes,
-      );
-    }
+    let rawQueryNodes = nativeBackend ? this.nativeQueryNodes(plan, permissionLinkNodes, identity, options) : undefined;
     const unchecked = this.uncheckedLinks(plan, permissionLinkNodes, identity, options);
     if (unchecked.length) rawQueryNodes = new Set([...(rawQueryNodes ?? []), ...unchecked]);
     // An OData filter beside the FetchXML names its columns outside the plan.

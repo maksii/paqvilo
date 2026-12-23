@@ -298,7 +298,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Access and combined permissions of a joined table show as a filter in the join too, before nested joins.
 - A Liquid `fetchxml` join to a table that no table permission lets the visitor read now returns all rows of that table,
   as a hosted site does. Mirage returned none and hid the leak. Look for the finding `PERMISSION_JOIN_WITHOUT_READ`: it
-  names the table. Add a table permission for it, or remove the join. The portal Web API still refuses such a join.
+  names the table. Add a table permission for it, or remove the join. The portal Web API still refuses such a join. The
+  intersect table of a many-to-many join needs no permission and is not named, unless the query returns its columns or
+  does not go on to the other table.
 - A portal query can test rows that the visitor may not read, as on a hosted site. A filter link with
   `link-type="any"` applies no table permission, and `any` and `all` in the `$filter` of a portal Web API list check the
   permission and the condition on separate rows. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
@@ -307,6 +309,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
   which names the view and the table, and remove the join and its column where the values must stay hidden.
+- With `tablePermissionQueryPipeline: native-classic`, Mirage checks no joined table of a view, also in nested joins, links
+  in a filter, lookup dialogs, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
+  these tables. The rows did not change. Check the views it names, and remove a join that shows values that must stay
+  hidden.
 - The search of a list, a subgrid or an `entityview` looks only at columns of the listed table, and a sort by a joined
   column is accepted but does not order the rows. Correct tests that search or sort by a joined column.
 - A list or a subgrid that is asked for the page after its last one answers the rows of the last page under the requested

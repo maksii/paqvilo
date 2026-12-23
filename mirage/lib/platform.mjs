@@ -116,15 +116,19 @@ export function formLookupView(field, entity, metadata) {
   );
 }
 
-/** Complete an exported lookup view without silently dropping later pages. */
-export async function readLookupView(fetchXml, readProvider, identity) {
+/**
+ * Complete an exported lookup view without silently dropping later pages. `diagnostic` receives the findings about the view
+ * `name`.
+ */
+export async function readLookupView(fetchXml, readProvider, identity, { name, diagnostic } = {}) {
   const root = lookupFetchRoot(fetchXml);
   const { initialPage, baseAttributes } = root;
   const rows = [],
     cookies = new Set();
+  const options = diagnostic ? { gridView: { name }, reportUncheckedRead: diagnostic } : undefined;
   let xml = fetchXml;
   for (let page = initialPage; page < initialPage + 100; page++) {
-    const result = await readProvider.fetchXml(xml, identity);
+    const result = await readProvider.fetchXml(xml, identity, options);
     rows.push(...(result.entities ?? result.value ?? []));
     if (rows.length > 100000)
       throw Object.assign(new Error('Lookup view exceeds the bounded 100,000-row limit.'), {
@@ -2442,6 +2446,7 @@ async function filterChoices(group, context, options, model = null) {
       contextualViewFetchXml(xml, context),
       options.readProvider,
       context.user ?? context.identity,
+      { name: view?.name ?? target, diagnostic: options.diagnostic },
     );
     return rows
       .map((row) => ({
@@ -3841,7 +3846,10 @@ function prepopulateValue(row, identity, now) {
         let rows;
         try {
           rows = view?.fetchXml
-            ? await readLookupView(contextualViewFetchXml(view.fetchXml, context), readProvider, identity)
+            ? await readLookupView(contextualViewFetchXml(view.fetchXml, context), readProvider, identity, {
+                name: metadata?.views?.find(({ id }) => id === view.id)?.name ?? view.id,
+                diagnostic: options.diagnostic,
+              })
             : (await readProvider.query(entity, { $top: 5000 }, identity)).value;
         } catch (error) {
           if (Number(error?.status ?? error?.statusCode) !== 403) throw error;

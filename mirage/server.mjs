@@ -3298,6 +3298,7 @@ async function startSimulator(options) {
             nativeGridIntersection: fetchOptions.nativeGridIntersection,
             gridParent: fetchOptions.gridParent,
             portalView: fetchOptions.portalView,
+            gridView: fetchOptions.gridView,
             reportUncheckedRead: fetchOptions.reportUncheckedRead,
           }),
         ),
