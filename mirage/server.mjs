@@ -606,6 +606,7 @@ import {
   membershipsForRoles,
   portalWebRoles,
   portalDocumentAccess,
+  switchPermission,
 } from './lib/permissions.mjs';
 import {
   assertAntiForgeryToken,
@@ -920,6 +921,9 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   }
   const value = { ...changedDefinition(owner[kind][index], method, body), id: key };
   if (kind === 'endpoints') validateEndpoint(value);
+  // The editor sends the reason of Mirage back with a closed permission: that is no decision to switch it off.
+  const decides = Object.hasOwn(body, 'enabled') && (value.enabled !== false || !Object.hasOwn(body, 'disabledReason'));
+  if (kind === 'permissions' && decides) switchPermission(value);
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
   if (kind === 'plugins' && (Object.hasOwn(body, 'enabled') || body.$remove?.includes('enabled')))

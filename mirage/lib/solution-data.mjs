@@ -11,7 +11,7 @@ import {
   assertReadableRoots,
 } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
-import { resolveScopedRelationship } from './permissions.mjs';
+import { isSwitchedOff, resolveScopedRelationship } from './permissions.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
@@ -689,7 +689,7 @@ function removeOldSeedRows(result, previous, seeds) {
 function resolveImportedPermissions(permissions, metadata, result) {
   const byId = new Map(permissions.map((permission) => [id(permission.id), permission]));
   const resolved = new Set();
-  resetImportedPermissions(permissions, byId);
+  resetImportedPermissions(permissions);
   for (let pass = 0; pass < permissions.length + 1; pass++) {
     let changed = false;
     for (const permission of permissions)
@@ -700,26 +700,11 @@ function resolveImportedPermissions(permissions, metadata, result) {
   return resolved;
 }
 
-/** Whether a permission above this one is not among the local ones, as an inactive one of the export. */
-function chainIsIncomplete(permission, byId) {
-  const seen = new Set();
-  let current = permission;
-  while (current?.scope === 'parent' && !seen.has(current)) {
-    seen.add(current);
-    current = byId.get(id(current.parentPermissionId));
-  }
-  return current === undefined;
-}
-// Mirage gives a reason when it closes a permission; the administration switches one off without. That one keeps no reason
-// in an incomplete chain: buildPermissionModel tells the two apart by it.
-const switchedOffLocally = (permission, byId) =>
-  permission.enabled === false && !permission.disabledReason && chainIsIncomplete(permission, byId);
-
-function resetImportedPermissions(permissions, byId) {
+function resetImportedPermissions(permissions) {
   for (const permission of permissions)
     if (
       permission.imported &&
-      !switchedOffLocally(permission, byId) &&
+      !isSwitchedOff(permission) &&
       permission.userConfigured !== true &&
       SCOPED.has(permission.scope) &&
       permission.metadataSource
@@ -739,6 +724,7 @@ function resetImportedPermissions(permissions, byId) {
 
 function resolveScopedPermission(permission, byId, metadata, result, resolved) {
   if (!permission.imported || permission.userConfigured === true || !SCOPED.has(permission.scope)) return false;
+  if (isSwitchedOff(permission)) return false;
   const rel = metadata.relationships[String(permission.relationshipName ?? '').toLowerCase()];
   if (!rel) return false;
   const parent = permission.scope === 'parent' ? byId.get(id(permission.parentPermissionId)) : null;
@@ -777,7 +763,7 @@ function setUnresolvedPermissionReasons(permissions, byId, metadata) {
       permission.enabled === false &&
       permission.userConfigured !== true &&
       SCOPED.has(permission.scope) &&
-      !switchedOffLocally(permission, byId)
+      !isSwitchedOff(permission)
     )
       setUnresolvedPermissionReason(permission, byId, metadata);
 }

@@ -93,6 +93,11 @@ metadata and packs supply project behaviour. State writes follow the
   a reload and after a start on a saved state. To apply the export, choose **Imported portal grants** (`exported`) or
   **Imported grants + local additions** (`combined`) as the grant source on the Access page. Several portals in one
   organization use `combined` by default.
+- A local copy that you switch off in `/_sim/` stays off after a restart, a reload, a variable change, a preset without
+  permissions and an import of the state, until you switch it on. A reset, a preset with permissions and another grant source
+  replace the copies. A copy that Mirage closes itself has a `disabledReason`, for example a relationship that no Solution
+  defines or a missing web role; it opens again when the reason is gone. To keep such a copy off, remove `disabledReason` in
+  the editor, or send only `enabled: false` to `/_sim/api/permissions/<id>`.
 - Mirage watches every file that an import reads, a new Solution in a watched root, and page folders named `bin` or
   `obj`. It does not watch sources that no import reads, such as the `.ts` files of a code component. When a source
   folder, or a folder above it, is replaced (a checkout, or an export tool that deletes and creates it again), Mirage

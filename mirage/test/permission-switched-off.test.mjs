@@ -1,0 +1,315 @@
+// @test-kind security: a local table permission that a person switched off grants nothing until a person switches it on
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createSimulator } from '../server.mjs';
+import { importedPermissions } from '../lib/bootstrap.mjs';
+import { importPortal } from '../lib/importer.mjs';
+import { buildPermissionModel } from '../lib/permissions.mjs';
+import { applySolutionData } from '../lib/solution-data.mjs';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+
+const id = (tail) => `30000000-0000-4000-8000-0000000000${tail}`;
+const [ME, ACCOUNT, MEMBER, ORDER] = [id('0c'), id('0a'), id('70'), id('61')];
+const yaml = (values) =>
+  Object.entries(values)
+    .map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`)
+    .join('');
+const permission = (tail, table, scope, extra = {}) => ({
+  adx_entitypermissionid: id(tail),
+  adx_entityname: table,
+  adx_entitylogicalname: table,
+  adx_scope: scope,
+  adx_read: true,
+  adx_entitypermission_webrole: [MEMBER],
+  ...extra,
+});
+/** One permission of each scope. The lines have no web role of their own: they take the one of the orders. */
+const SCOPES = {
+  Global: { tail: '40', set: 'x_notes' },
+  Contact: { tail: '41', set: 'x_tasks' },
+  Account: { tail: '42', set: 'x_orders' },
+  Parent: { tail: '43', set: 'x_lines' },
+  Self: { tail: '44', set: 'contacts' },
+};
+const PERMISSIONS = [
+  permission('40', 'x_note', 756150000),
+  permission('41', 'x_task', 756150001, { adx_contactrelationship: 'x_contact_task' }),
+  permission('42', 'x_order', 756150002, { adx_accountrelationship: 'x_account_order' }),
+  permission('43', 'x_line', 756150003, {
+    adx_parententitypermission: id('42'),
+    adx_parentrelationship: 'x_order_line',
+    adx_entitypermission_webrole: [],
+  }),
+  permission('44', 'contact', 756150004),
+];
+const oneToMany = (name, from, to, column) =>
+  `<EntityRelationship Name="${name}"><EntityRelationshipType>OneToMany</EntityRelationshipType><ReferencingEntityName>${from}</ReferencingEntityName><ReferencedEntityName>${to}</ReferencedEntityName><ReferencingAttributeName>${column}</ReferencingAttributeName></EntityRelationship>`;
+const RELATIONSHIPS = [
+  oneToMany('x_contact_task', 'x_task', 'contact', 'x_contact'),
+  oneToMany('x_account_order', 'x_order', 'account', 'x_account'),
+  oneToMany('x_order_line', 'x_line', 'x_order', 'x_order'),
+].join('');
+const role = (active) =>
+  `- adx_webroleid: ${MEMBER}\n  adx_name: Member\n  statecode: ${active ? 0 : 1}\n- adx_webroleid: ${id('71')}\n  adx_name: Other\n`;
+
+const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
+const mapping = (name, fields = {}) => ({
+  logicalName: name,
+  entitySet: `${name}s`,
+  idColumn: `${name}id`,
+  nameColumn: 'x_name',
+  fields: { x_name: { dataverseType: 'nvarchar' }, ...fields },
+});
+const ref = (tail, logical) => ({ id: id(tail), logical_name: logical });
+const TABLES = {
+  contact: [{ contactid: ME, x_name: 'me', parentcustomerid: { id: ACCOUNT, logical_name: 'account' } }],
+  account: [{ accountid: ACCOUNT, x_name: 'mine' }],
+  x_note: [{ x_noteid: id('60'), x_name: 'note' }],
+  x_task: [{ x_taskid: id('62'), x_name: 'task', x_contact: ref('0c', 'contact') }],
+  x_order: [{ x_orderid: ORDER, x_name: 'order', x_account: ref('0a', 'account') }],
+  x_line: [{ x_lineid: id('63'), x_name: 'line', x_order: ref('61', 'x_order') }],
+};
+
+async function fixture(t) {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-switched-off-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  const write = async (name, content) => {
+    const file = path.join(directory, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content);
+  };
+  const relationships = (content) =>
+    write('solution/Other/Relationships.xml', `<EntityRelationships>${content}</EntityRelationships>`);
+  await write(
+    'solution/Other/Solution.xml',
+    '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
+  );
+  await write(
+    'solution/environmentvariabledefinitions/x_Flag/environmentvariabledefinition.xml',
+    '<environmentvariabledefinition schemaname="x_Flag"><displayname default="Flag" /><type>100000000</type></environmentvariabledefinition>',
+  );
+  await relationships(RELATIONSHIPS);
+  await write('portal/website.yml', yaml({ adx_websiteid: id('01'), adx_name: 'Contoso' }));
+  await write('portal/webrole.yml', role(true));
+  await write(
+    'portal/sitesetting.yml',
+    ['contact', 'x_note', 'x_task', 'x_order', 'x_line']
+      .map(
+        (table) =>
+          `- adx_name: Webapi/${table}/enabled\n  adx_value: "true"\n- adx_name: Webapi/${table}/fields\n  adx_value: "${table}id,x_name"\n`,
+      )
+      .join(''),
+  );
+  for (const record of PERMISSIONS)
+    await write(`portal/table-permissions/${record.adx_entityname}.tablepermission.yml`, yaml(record));
+  const initial = {
+    version: 1,
+    settings: { permissionMode: 'enforce' },
+    permissions: importedPermissions(await importPortal(path.join(directory, 'portal'))),
+    simulator: { contactRoles: [{ contactId: ME, roleId: MEMBER }] },
+    mappings: {
+      contact: mapping('contact', { parentcustomerid: lookup('account') }),
+      account: mapping('account'),
+      x_note: mapping('x_note'),
+      x_task: mapping('x_task', { x_contact: lookup('contact') }),
+      x_order: mapping('x_order', { x_account: lookup('account') }),
+      x_line: mapping('x_line', { x_order: lookup('x_order') }),
+    },
+    tables: TABLES,
+  };
+  const start = async (simulator = {}, options = {}) => {
+    const app = await createSimulator({
+      sourceDir: path.join(directory, 'portal'),
+      solutionRoots: [path.join(directory, 'solution')],
+      port: 0,
+      watch: false,
+      stateFile: path.join(directory, 'state', 'state.json'),
+      initial: { ...structuredClone(initial), simulator: { ...initial.simulator, ...simulator } },
+      ...options,
+    });
+    ownedFixture(t).add(() => app.close());
+    const admin = async (method, route, body) => {
+      const response = await fetch(`${app.url}/_sim/api${route}`, {
+        method,
+        headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+        ...(body && { body: JSON.stringify(body) }),
+      });
+      const answer = await response.text();
+      assert.equal(response.ok, true, `${method} ${route}: ${answer}`);
+      return answer && JSON.parse(answer);
+    };
+    /** The scopes whose rows the visitor reads through the portal Web API. */
+    const open = async () => {
+      const { cookieHeader: cookie } = app.signIn(ME);
+      const found = [];
+      for (const [scope, { set }] of Object.entries(SCOPES)) {
+        const response = await fetch(`${app.url}/_api/${set}?$select=x_name`, { headers: { cookie } });
+        const { value, error } = await response.json();
+        if (response.status === 200 && value.length === 1) found.push(scope);
+        else assert.deepEqual([response.status, error?.code], [403, '90040120'], scope);
+      }
+      return found;
+    };
+    return { app, admin, open };
+  };
+  return { directory, start, relationships, roles: (active) => write('portal/webrole.yml', role(active)) };
+}
+
+const ALL = Object.keys(SCOPES);
+const route = (scope) => `/permissions/${id(SCOPES[scope].tail)}`;
+const PATHS = {
+  'a change of a variable': ({ admin }) => admin('PUT', '/environment/variables/x_Flag', { value: 'yes' }),
+  'a reload of the sources': ({ admin }) => admin('POST', '/reload'),
+  'a preset': ({ admin }) => admin('POST', '/presets/strict-permissions/apply', {}),
+  'an import of its own export': async ({ admin }) =>
+    admin('POST', '/state/import', await admin('GET', '/state/export')),
+};
+
+for (const scope of ALL)
+  test(`a ${scope} permission that is switched off stays off, and opens when it is switched on`, async (t) => {
+    const { start } = await fixture(t);
+    let runtime = await start();
+    assert.deepEqual(await runtime.open(), ALL);
+    // The lines have no other way than through the orders.
+    const rest = ALL.filter((name) => name !== scope && !(scope === 'Account' && name === 'Parent'));
+    await runtime.admin('PATCH', route(scope), { enabled: false });
+    assert.deepEqual(await runtime.open(), rest, 'the change itself');
+    for (const [name, run] of Object.entries(PATHS)) {
+      await run(runtime);
+      assert.deepEqual(await runtime.open(), rest, name);
+    }
+    for (const name of ['a restart', 'a second restart']) {
+      await runtime.app.close();
+      runtime = await start();
+      assert.deepEqual(await runtime.open(), rest, name);
+    }
+    await runtime.admin('PATCH', route(scope), { enabled: true });
+    assert.deepEqual(await runtime.open(), ALL, 'switched on again');
+  });
+
+// @test-kind contract: a permission that Mirage closed for a reason opens again when the reason is gone
+test('a permission that Mirage closed opens again when the reason is gone', async (t) => {
+  const { start, relationships, roles } = await fixture(t);
+  let runtime = await start();
+  const restart = async () => {
+    await runtime.app.close();
+    runtime = await start();
+  };
+  const reload = () => runtime.admin('POST', '/reload');
+  for (const next of [reload, restart]) {
+    await relationships('');
+    await next();
+    assert.deepEqual(await runtime.open(), ['Global', 'Self'], 'no relationship');
+    await relationships(RELATIONSHIPS);
+    await next();
+    assert.deepEqual(await runtime.open(), ALL);
+    await roles(false);
+    await next();
+    // A second save must not lose the web role that the permission had.
+    await reload();
+    assert.deepEqual(await runtime.open(), [], 'no active web role');
+    await roles(true);
+    await next();
+    assert.deepEqual(await runtime.open(), ALL);
+  }
+});
+
+test('a permission that a person switches off while Mirage keeps it closed stays off', async (t) => {
+  const { start, relationships } = await fixture(t);
+  const runtime = await start();
+  await relationships('');
+  await runtime.admin('POST', '/reload');
+  await runtime.admin('PATCH', route('Contact'), { enabled: false });
+  await relationships(RELATIONSHIPS);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), ['Global', 'Account', 'Parent', 'Self']);
+});
+
+// @test-kind contract: the editor of /_sim/ sends the whole definition of a permission, with the reason of Mirage
+test('an edit of a closed permission is no decision to switch it off', async (t) => {
+  const { start, relationships } = await fixture(t);
+  const runtime = await start();
+  await relationships('');
+  await runtime.admin('POST', '/reload');
+  const account = importedCopy(runtime.app, 'Account');
+  assert.equal(account.enabled, false);
+  await runtime.admin('PATCH', route('Account'), { ...account, name: 'Orders' });
+  await relationships(RELATIONSHIPS);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), ALL);
+  assert.equal(importedCopy(runtime.app, 'Account').name, 'Orders');
+});
+const importedCopy = (app, scope) => app.store.state.permissions.find((rule) => rule.id === id(SCOPES[scope].tail));
+
+test('the model and the Solution import keep a permission that a state holds as switched off', () => {
+  const relationship = {
+    type: 'one-to-many',
+    schemaName: 'x_account_order',
+    referencingEntity: 'x_order',
+    referencedEntity: 'account',
+    referencingAttribute: 'x_account',
+    referencedAttribute: 'accountid',
+    source: 'Relationships.xml',
+  };
+  const relationships = { x_account_order: relationship };
+  const metadata = { mappings: {}, relationships, diagnostics: [], roots: [], schema: { tables: {} } };
+  const base = { entity: 'x_order', operations: ['read'], roles: ['Member'] };
+  const state = {
+    mappings: {},
+    tables: {},
+    presets: {},
+    simulator: {},
+    permissions: [
+      // As a state from an earlier release or a preset holds it, without the mark of the administration.
+      {
+        ...base,
+        id: 'account',
+        scope: 'account',
+        relationshipName: 'x_account_order',
+        imported: true,
+        enabled: false,
+        metadataSource: 'x',
+        field: 'x_account',
+      },
+      { ...base, id: 'global', scope: 'global', imported: true, enabled: false },
+      { ...base, id: 'local', scope: 'global', enabled: false, disabledReason: 'Not needed here' },
+    ],
+  };
+  const applied = applySolutionData(state, metadata);
+  const reasons = (permissions) => permissions.map((rule) => [rule.id, rule.enabled, rule.disabledReason]);
+  const kept = [
+    ['account', false, undefined],
+    ['global', false, undefined],
+    ['local', false, 'Not needed here'],
+  ];
+  assert.deepEqual(reasons(applied.permissions), kept);
+  // The web role is missing here. That is another reason to close them, and must not replace the decision.
+  const portal = { website: {}, records: [] };
+  for (let run = 0; run < 2; run++) {
+    applied.permissions = buildPermissionModel(portal, applied, { relationships }).permissions;
+    assert.deepEqual(reasons(applied.permissions), kept);
+  }
+});
+
+test('several portals of one organization keep a permission switched off', async (t) => {
+  const { directory, start } = await fixture(t);
+  const second = path.join(directory, 'second');
+  await fs.mkdir(second);
+  await fs.writeFile(path.join(second, 'website.yml'), yaml({ adx_websiteid: id('02'), adx_name: 'Fabrikam' }));
+  const open = () => start({ permissionSource: 'configured' }, { additionalPortals: [{ sourceDir: second, port: 0 }] });
+  let runtime = await open();
+  assert.deepEqual(await runtime.open(), ALL);
+  for (const scope of ['Contact', 'Self']) await runtime.admin('PATCH', route(scope), { enabled: false });
+  const rest = ['Global', 'Account', 'Parent'];
+  assert.deepEqual(await runtime.open(), rest);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), rest);
+  await runtime.app.close();
+  runtime = await open();
+  assert.deepEqual(await runtime.open(), rest);
+  for (const scope of ['Contact', 'Self']) await runtime.admin('PATCH', route(scope), { enabled: true });
+  assert.deepEqual(await runtime.open(), ALL);
+});

@@ -329,6 +329,28 @@ function unlinkedParentReplay(rule, parent, observed) {
   );
 }
 
+const isResolved = ({ metadataSource, field, relationship, identityRelationship }) =>
+  Boolean(metadataSource || field || relationship || identityRelationship);
+/**
+ * Whether a person switched this permission off, so that it stays off. Mirage closes one with a reason, or before a Solution
+ * first resolves its relationship, and opens it again when nothing speaks against it. `switchedOff` marks a decision of the
+ * administration, also about a permission that Mirage had closed.
+ */
+export function isSwitchedOff(rule) {
+  if (rule.enabled !== false || rule.switchedOff === true) return rule.enabled === false;
+  if (rule.disabledCode) return false;
+  if (!rule.imported) return true;
+  return !rule.disabledReason && (!['contact', 'account', 'parent'].includes(rule.scope) || isResolved(rule));
+}
+function forgetClosing(rule) {
+  for (const name of ['switchedOff', 'disabledReason', 'disabledCode', 'disabledReasons']) delete rule[name];
+}
+/** A person switched the permission on or off: earlier reasons of Mirage no longer count. */
+export function switchPermission(rule) {
+  forgetClosing(rule);
+  if (rule.enabled === false) rule.switchedOff = true;
+}
+
 export function buildPermissionModel(
   portal = requiredArgument('buildPermissionModel(portal, state)', 'a portal (the importPortal result)'),
   state = requiredArgument('buildPermissionModel(portal, state)', 'a runtime state'),
@@ -358,9 +380,7 @@ export function buildPermissionModel(
           const merged = { ...existing.get(rule.id), ...rule };
           // Recompile source grants rather than retaining a previous runtime
           // failure reason after metadata/role associations were repaired.
-          delete merged.disabledReason;
-          delete merged.disabledCode;
-          delete merged.disabledReasons;
+          forgetClosing(merged);
           delete merged.ownRoleIds;
           // The scope comes from the export: a stored unlinked-parent replay marker would turn a permission the source
           // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
@@ -385,6 +405,7 @@ export function buildPermissionModel(
       [...sourceDefinitions.values()].filter((rule) => rule.enabled === false).map((rule) => [rule.id, rule]),
     ),
     diagnostics = [...identityModel.diagnostics],
+    switchedOff = new Set(permissions.filter(isSwitchedOff)),
     closed = new Set(),
     visiting = new Set(),
     visited = new Set();
@@ -403,9 +424,20 @@ export function buildPermissionModel(
         message:
           'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
       });
+  // Every reason is checked again. The web roles that a closed permission lost may be back.
+  for (const rule of permissions) {
+    if (rule.enabled !== false || switchedOff.has(rule)) continue;
+    rule.enabled = true;
+    forgetClosing(rule);
+    if (rule.imported && !rule.roleIds?.length && rule.unresolvedRoleIds?.length) rule.roleIds = rule.unresolvedRoleIds;
+  }
   // The first reason is the root cause; later checks add context without hiding it.
   const disable = (rule, code, message, details = {}) => {
     closed.add(rule);
+    if (switchedOff.has(rule)) {
+      diagnostics.push({ code, id: rule.id, entity: rule.entity, ...details, message });
+      return;
+    }
     if (rule.enabled === false && rule.disabledReason && rule.disabledCode) {
       rule.disabledReasons ??= [rule.disabledReason];
       if (!rule.disabledReasons.includes(message)) rule.disabledReasons.push(message);
@@ -431,8 +463,6 @@ export function buildPermissionModel(
     const above = belowInactive.get(parent) ?? null;
     const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
     const ownRoleIds = ownExportedRoles(rule);
-    // Mirage gives a reason when it closes a permission; the administration switches one off without.
-    const switchedOff = rule.enabled === false && !rule.disabledReason;
     const access = accessBelowInactive({
       rule,
       parent,
@@ -442,7 +472,7 @@ export function buildPermissionModel(
       relationship,
       enhancedAuthorization,
       setting: observed?.tablePermissionOrphans,
-      switchedOff,
+      switchedOff: switchedOff.has(rule),
     });
     if (closed.has(rule)) access.open = false;
     belowInactive.set(rule, access);
@@ -455,18 +485,7 @@ export function buildPermissionModel(
       inactiveParent: inactive.name,
     };
     const closedCode = above ? 'PERMISSION_PARENT_DISABLED' : 'PERMISSION_PARENT_MISSING';
-    if (switchedOff) {
-      diagnostics.push({ code: closedCode, id: rule.id, entity: rule.entity, ...details, message });
-      return { open: false, switchedOff };
-    }
-    // A stored copy can hold the reason of an earlier start.
-    if (!closed.has(rule)) {
-      rule.enabled = true;
-      delete rule.disabledReason;
-      delete rule.disabledCode;
-      delete rule.disabledReasons;
-    }
-    if (!open || closed.has(rule)) {
+    if (!open) {
       disable(rule, closedCode, message, details);
       return { open: false };
     }
@@ -639,9 +658,8 @@ export function buildPermissionModel(
         const inactive = parent ? null : inactiveSourceParents.get(parentId);
         if (parent) compile(parent);
         const below = inactive || belowInactive.has(parent) ? compileBelowInactive(rule, parent ?? inactive) : null;
-        // The finding gives the reason. Nothing else is checked for a permission that the administration switched off, so
-        // that it gets no other reason.
-        if (inactive || below?.open === false) parent = below.switchedOff ? null : (parent ?? inactive);
+        // The finding gives the reason.
+        if (inactive || below?.open === false) parent ??= inactive;
         else if (!parent)
           disable(rule, 'PERMISSION_PARENT_MISSING', missingParentReason(rule, sourceDefinitions.has(parentId)));
         else {
