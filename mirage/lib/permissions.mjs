@@ -346,6 +346,15 @@ export function isSwitchedOff(rule) {
 export function forgetClosing(rule) {
   for (const name of ['switchedOff', 'disabledReason', 'disabledCode', 'disabledReasons']) delete rule[name];
 }
+/**
+ * Whether a permission that is no copy of an exported one still has no relationship for its scope. Only exported ones are
+ * checked for it again, so this one must stay closed: a hosted site fails its reads.
+ */
+const staysUnresolved = (rule) =>
+  rule.enabled === false &&
+  !rule.imported &&
+  rule.disabledCode === 'PERMISSION_RELATIONSHIP_UNRESOLVED' &&
+  !isResolved(rule);
 /** Opens a permission that Mirage closed, so that every reason is checked again. */
 function reopen(rule) {
   forgetClosing(rule);
@@ -444,7 +453,7 @@ export function buildPermissionModel(
         message:
           'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
       });
-  permissions.filter((rule) => !switchedOff.has(rule)).forEach(reopen);
+  permissions.filter((rule) => !switchedOff.has(rule) && !staysUnresolved(rule)).forEach(reopen);
   // The first reason is the root cause; later checks add context without hiding it.
   const disable = (rule, code, message, details = {}) => {
     closed.add(rule);

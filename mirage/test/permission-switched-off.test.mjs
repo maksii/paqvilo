@@ -414,6 +414,49 @@ test('the model and the Solution import keep a permission that a state holds as 
   }
 });
 
+test('a local permission without a relationship for its scope stays closed, with those below it', () => {
+  const portal = {
+    website: {},
+    records: [{ entity: 'adx_webrole', id: MEMBER, fields: { adx_name: 'Member' } }],
+  };
+  const base = { operations: ['read'], roles: ['Member'] };
+  const step = { from: 'x_order', to: 'x_orderid', entity: 'x_order' };
+  const state = {
+    mappings: {},
+    tables: {},
+    simulator: {},
+    permissions: ['contact', 'account'].flatMap((scope) => [
+      {
+        ...base,
+        id: scope,
+        entity: 'x_order',
+        scope,
+        enabled: false,
+        disabledCode: 'PERMISSION_RELATIONSHIP_UNRESOLVED',
+        disabledReason: 'The exported permission has no relationship name for its scope.',
+      },
+      {
+        ...base,
+        id: `below-${scope}`,
+        entity: 'x_line',
+        scope: 'parent',
+        parentPermissionId: scope,
+        relationship: step,
+      },
+    ]),
+  };
+  for (let run = 0; run < 2; run++) {
+    state.permissions = buildPermissionModel(portal, state).permissions;
+    assert.deepEqual(
+      state.permissions.map((rule) => [rule.id, rule.enabled, rule.disabledCode]),
+      ['contact', 'account'].flatMap((scope) => [
+        [scope, false, 'PERMISSION_RELATIONSHIP_UNRESOLVED'],
+        [`below-${scope}`, false, 'PERMISSION_PARENT_DISABLED'],
+      ]),
+    );
+  }
+});
+
 test('several portals of one organization keep a permission switched off', async (t) => {
   const { directory, start } = await fixture(t);
   const second = path.join(directory, 'second');
