@@ -833,6 +833,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   with a `count`.
 - A list, subgrid, lookup dialog, calendar, download or timeline whose read fails is now listed in the diagnostics with the
   code and the text of the error. Before, only its answer had them. Correct a test that expects no diagnostics there.
+- Two table permissions with the same parent permission and the same relationship each add their joins and their condition to a
+  query, as on the hosted site. Mirage merged them, so a query near the limit of 15 joins can now fail. Remove the
+  repeated permission.
 - `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.

@@ -109,14 +109,15 @@ test('executable expanded XML returns the scoped row from raw backend rows witho
   );
 });
 
-test('role union preserves alternatives and deduplicates one identical grant path', () => {
+test('role union preserves alternatives and does not merge an identical grant path', () => {
   const alternate = { ...base, id: 'alternate', field: 'reviewer' };
   const alternateAccount = { ...account, id: 'alternate-account', parentPermissionId: alternate.id };
   const alternateItem = { ...item, id: 'alternate-item', parentPermissionId: alternateAccount.id };
   const duplicate = { ...item, id: 'duplicate-item' };
   const query = compile([base, account, item, alternate, alternateAccount, alternateItem, duplicate]);
-  assert.equal(query.permissionLinkCount, 6);
-  assert.deepEqual(query.grantIds, ['item-grant', 'alternate-item']);
+  // Two records with one path each add their joins (recorded live 2026-12-24, seen once).
+  assert.equal(query.permissionLinkCount, 9);
+  assert.deepEqual(query.grantIds, ['item-grant', 'alternate-item', 'duplicate-item']);
   assert.match(query.xml, /entityname="generated_alias_access_0" attribute="principal"/);
   assert.match(query.xml, /entityname="generated_alias_access_1" attribute="reviewer"/);
 });

@@ -10224,7 +10224,7 @@ export class DataStore {
   /**
    * The rows of an $expand of a collection. In a list they are a list of their own, whose joins to the listed rows hold no
    * filters: one for a one-to-many $expand (recorded 2026-12-23, two runs), two through the intersect table for a many-to-many
-   * one (recorded 2026-12-23, seen once). For one row their filters travel in the read of that row, without a join (recorded
+   * one (recorded 2026-12-23, two runs). For one row their filters travel in the read of that row, without a join (recorded
    * 2026-12-23, two runs). `parents`: { entity, from, to } of each join.
    */
   assertChildrenQuery(entity, identity = {}, parents = [], report) {
@@ -10294,7 +10294,7 @@ export class DataStore {
     this.reportUncountedLists([{ table, paths: grants.length, uncounted, countedLinks: 0 }], report);
   }
   /**
-   * A many-to-many $expand of one row answers with 26 filter links; more were not recorded (seen once, 2026-12-23), so it is
+   * A many-to-many $expand of one row answers with 26 filter links (recorded 2026-12-23, two runs); more were not recorded, so it is
    * reported and not refused.
    */
   reportManyToManyOfRow(entity, identity = {}, report) {

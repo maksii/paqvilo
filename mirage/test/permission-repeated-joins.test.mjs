@@ -311,9 +311,9 @@ const limitFiles = {
 
 /**
  * A site with `count` Parent permissions through one lookup, whose parent permissions grant `parentOperations`, and a table
- * with a Global permission to join.
+ * with a Global permission to join. `edit` changes the state before the site starts.
  */
-function openLimitSite(t, count, pipeline, options, parentOperations = ['read']) {
+function openLimitSite(t, count, pipeline, options, parentOperations = ['read'], edit = undefined) {
   const columns = Array.from({ length: count }, (_, index) => `x_c${index + 1}`);
   const { state } = open(
     t,
@@ -338,6 +338,7 @@ function openLimitSite(t, count, pipeline, options, parentOperations = ['read'])
     roles: ['Member'],
     operations: ['read'],
   });
+  edit?.(state);
   return openSite(t, state, pipeline, limitFiles, options);
 }
 const invocationError = 'Liquid error: Exception has been thrown by the target of an invocation.';
@@ -995,7 +996,137 @@ test('an OData list counts three filter links for a path of two steps and two fo
   assert.deepEqual([refused(13, manyToMany), refused(14, manyToMany)], [null, limit]);
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: 23 permissions of one step beside two many-to-many ones answer in an OData list, and 24 beside two fail
+/** Two more Parent permissions of the child, through a many-to-many relationship with the parent table. */
+function addManyToManyPaths(state) {
+  const intersect = { entity: 'x_child_parent', from: 'x_childid', to: 'x_parentid' };
+  state.mappings.x_child_parent = { entitySet: 'x_child_parents', idColumn: 'x_child_parentid', isIntersect: true };
+  state.tables.x_child_parent = [{ x_child_parentid: id('f1'), x_childid: id('b1'), x_parentid: id('a1') }];
+  for (const number of [1, 2])
+    state.permissions.push({
+      id: `linked-${number}`,
+      entity: 'x_child',
+      scope: 'parent',
+      parentPermissionId: `parent-x_c${number}`,
+      roles: ['Member'],
+      operations: ['read'],
+      relationship: { entity: 'x_parent', from: 'x_childid', to: 'x_parentid', many: true, intersect },
+    });
+}
+
+for (const pipeline of [null, 'native-classic'])
+  // @test-kind observation: recorded live 2026-12-24, two runs: 23 and 24 permissions of one step beside two many-to-many ones, in every read
+  test(`permissions of one step and many-to-many ones count together (${pipeline ?? 'default'})`, async (t) => {
+    const lists = ['?$select=x_name', '?$select=x_name&$count=true', "?$select=x_name&$filter=x_name eq 'Both'"];
+    for (const [count, joins] of [
+      [23, 27],
+      [24, 28],
+    ]) {
+      const site = await openLimitSite(t, count, pipeline, {}, ['read'], addManyToManyPaths);
+      for (const query of lists) {
+        const answer = await site.read(query);
+        if (count === 24) assert.deepEqual(answer, budgetError, query);
+        else assert.deepEqual([answer.status, answer.body.value.map((row) => row.x_name)], [200, ['Both']], query);
+      }
+      assert.deepEqual(await site.read(`(${id('b1')})?$select=x_name`), checkError);
+      assert.equal(await assertOverBudget(site, authoredList, 'rows'), joins - 2);
+      assert.deepEqual(await site.list('/list/'), {
+        status: 500,
+        body: { InternalServerError: 500, Message: 'Number of link entity: 16 exceed limit 15. isReport=False.' },
+      });
+      const findings = await budgetFindings(site.app);
+      const [listed] = findings.filter(({ path: route }) => route.startsWith('/_services/'));
+      assert.equal(listed.generatedLinks, joins);
+    }
+  });
+
+// @test-kind observation: recorded live 2026-12-24, two runs: 6 permissions of two steps and a lookup in $expand, 25 links in all
+test('six permissions of two steps answer a list with a lookup in $expand', async (t) => {
+  const { app, api } = await openLineSite(t, 6);
+  for (const query of [EXPANDED, `${EXPANDED}&$count=true`]) {
+    const { status, body } = await api(query);
+    assert.deepEqual([status, body.value.map((row) => row.x_child.x_name)], [200, ['Both']], query);
+  }
+  assert.deepEqual(await budgetFindings(app), []);
+});
+
+const fourPaths = {
+  'two through the same lookup': [
+    ['x_c1', 'x_parent'],
+    ['x_c2', 'x_parent'],
+    ['x_c3', 'x_p1'],
+    ['x_c4', 'x_p2'],
+  ],
+  'two that are the same path': [
+    ['x_c1', 'x_parent'],
+    ['x_c1', 'x_parent'],
+    ['x_c3', 'x_p1'],
+    ['x_c4', 'x_p2'],
+  ],
+};
+for (const [name, paths] of Object.entries(fourPaths))
+  // @test-kind observation: recorded live 2026-12-24, seen once: the queries of four Parent permissions, two of them through one lookup or with one path
+  test(`four Parent permissions, ${name}, are not merged in any query`, async (t) => {
+    const { state } = open(t, ['x_c1', 'x_c2', 'x_c3', 'x_c4'], paths);
+    const { app, read, page, list } = await openSite(t, state, null, limitFiles);
+    const sent = [];
+    app.store.setPluginPipeline(
+      ({ stage, query }) => {
+        if (stage === 10) sent.push(query.query.replace(/>\s+</g, '><'));
+      },
+      ({ operation, entity }) => operation === 'retrievemultiple' && entity === 'x_child',
+    );
+    const query = async (run) => {
+      sent.length = 0;
+      await run();
+      assert.equal(sent.length, 1);
+      return sent[0];
+    };
+    const condition = ([column], index) =>
+      `<condition entityname="generated_alias_x_parent_${index}" attribute="${column}" operator="eq" value="${contact.id}" />`;
+    const link = ([, lookup], index) =>
+      `<link-entity name="x_parent" from="x_parentid" to="${lookup}" alias="generated_alias_x_parent_${index}" link-type="outer" />`;
+    const filter = `<filter type="or" hint="union">${paths.map(condition).join('')}</filter>`;
+    const links = `${paths.map(link).join('')}</entity></fetch>`;
+    const byId = app.store.recordCheckQuery(app.store.resolveMapping('x_child'), id('b1'), visitor).xml;
+    const flat = {
+      liquid: await query(() => page('/rows/')),
+      fetchXml: await query(() => read(byFetch(authoredList))),
+      list: await query(() => list('/list/')),
+      byId: byId.replace(/>\s+</g, '><'),
+    };
+    for (const [key, xml] of Object.entries(flat)) {
+      assert.ok(xml.includes(filter), `${key}: ${xml}`);
+      assert.ok(xml.endsWith(links), `${key}: ${xml}`);
+      assert.equal(xml.match(/<link-entity /g).length, 4, key);
+    }
+
+    const any = ([column, lookup]) =>
+      `<filter type="and"><condition attribute="${lookup}" operator="not-null" /><filter type="and">` +
+      `<link-entity name="x_parent" to="${lookup}" from="x_parentid" link-type="any"><filter type="and">` +
+      `<condition attribute="${column}" operator="eq" value="{${contact.id.toUpperCase()}}" />` +
+      '</filter></link-entity></filter></filter>';
+    const [first, second, third, fourth] = paths.map(any);
+    const or = (...parts) => `<filter type="or">${parts.join('')}</filter>`;
+    const nested = or(or(or(first, second), third), fourth);
+    const plain = await query(() => read('?$select=x_name'));
+    assert.ok(plain.includes(`<attribute name="x_name" />${nested}`), plain);
+    const filtered = await query(() => read("?$select=x_name&$filter=x_name eq 'Both'"));
+    const [, reader] = /<attribute name="x_name" \/><filter type="and">(.*)<\/filter><\/entity>/.exec(filtered);
+    assert.ok(
+      reader.endsWith(`<condition attribute="x_name" operator="eq" value="Both" /></filter>${nested}`),
+      filtered,
+    );
+    // The rows are not doubled.
+    const names = (await read('?$select=x_name&$orderby=x_name')).body.value.map((row) => row.x_name);
+    assert.deepEqual(names, [...new Set(names)]);
+    assert.ok(names.includes('Both'));
+    assert.deepEqual(
+      (await read(byFetch(authoredList))).body.value.map((row) => row.x_name),
+      names,
+    );
+  });
+
+// @test-kind observation: recorded live 2026-12-24, two runs: 23 permissions of one step beside two many-to-many ones answer in an OData list, and 24 beside two fail
 test('a many-to-many path costs two links of an OData list beside paths of one step', (t) => {
   const answers = (count) => {
     const store = open(t, ...sameLookup(count));

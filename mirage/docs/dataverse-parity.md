@@ -314,6 +314,11 @@ Contact columns, add two joins to a Liquid query and to a Web API `fetchXml` que
 `link-type="any"` filter for each permission and no joins. Each join and each filter counts toward the
 [join budget](#join-budgets).
 
+Two permission records with the same path, that is the same parent permission and the same relationship, are not merged either:
+each adds its joins and its condition, and the rows are not doubled. With four Parent permissions, Liquid, `fetchXml`, reads by
+ID and the entity list send one flat `hint="union"` filter and four joins; an OData list nests its filters as
+`or(or(or(1, 2), 3), 4)`, after the conditions of `$filter` (all seen once, 2026-12-24).
+
 With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two runs, with 16 Parent permissions):
 
 | Read                                                 | Answer                                                                                                                                                       |
@@ -327,12 +332,14 @@ With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two
 An OData list has its own limit, because its permissions are filter links: with 28 Parent permissions of one step the list
 answers 400 `9004010D` with `cdscode` `0x8004430d`, also with `$count` or `$filter` (recorded 2026-12-23, two runs). A path of two
 steps adds three filter links, so 9 such permissions fit and 10 do not (recorded 2026-12-23, two runs). A many-to-many path
-adds two (seen once, 2026-12-23), so 13 fit (inferred). By ID, in `fetchXml` and in Liquid a path of two steps costs two
+adds two: beside two of them 23 permissions of one step fit and 24 do not (recorded 2026-12-24, two runs), so 13 fit alone
+(inferred). By ID, in `fetchXml` and in Liquid a path of two steps costs two
 joins: 7 fit and 8 do not (recorded 2026-12-23, two runs).
 
 A lookup in `$expand` is one join more, with the filter links of the permissions of its table inside, and all count against
 the 27. With 7 permissions of two steps, each over a permission of the expanded table, the list with `$expand` fails (1 + 21 +
-7 = 29; recorded 2026-12-23, three runs), while the list without it answers (two runs). With 6 it answers (seen once).
+7 = 29; recorded 2026-12-23, three runs), while the list without it answers (two runs). With 6 it answers, also
+with `$count` (1 + 18 + 6 = 25; recorded 2026-12-24, two runs).
 
 The rows of a one-to-many `$expand` of a list are read with a query of their own. It has one join to the parent rows and the
 filter links of the child table's permissions, so 26 Parent permissions of one step work and 27 fail. A many-to-many
@@ -451,7 +458,9 @@ joined row.
 | An aggregate over rows that two many-to-many permission paths reach                    | Recorded 2026-12-22, two runs |
 | Contact, account and self scopes without a parent                                      | Inferred: no join adds a row  |
 | Two Parent permissions that add the same join, in Liquid and the Web API               | Recorded 2026-12-23, two runs |
-| Four Parent permissions, two of them with the same join, in Liquid                     | Recorded rule, mix seen once  |
+| Four Parent permissions, two of them with the same join or the same path, in each read | Seen once, 2026-12-24         |
+| 23 and 24 Parent permissions of one step beside two many-to-many ones, in each read    | Recorded 2026-12-24, two runs |
+| 6 Parent permissions of two steps and a lookup in `$expand`                            | Recorded 2026-12-24, two runs |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
@@ -462,7 +471,7 @@ joined row.
 | 25 and 26 Parent permissions on the table of a many-to-many `$expand`, list and by ID  | Recorded 2026-12-23, two runs |
 | Permissions of the listed table beside those of a one-to-many `$expand`                | Recorded 2026-12-23, two runs |
 | A lookup in the `$expand` of one row, 27 paths of one step or 7 of two                 | Recorded 2026-12-23, two runs |
-| Many-to-many paths in an OData list, other counts with `$expand`                       | Inferred: the same limit      |
+| Many-to-many paths alone in an OData list, other counts with `$expand`                 | Inferred: the same limit      |
 | Two Parent permissions whose paths begin with the same join                            | Recorded 2026-12-23, two runs |
 | Two Parent permissions over one many-to-many relationship, rows and counts             | Recorded 2026-12-23, two runs |
 
