@@ -157,6 +157,14 @@ with evidence supply behaviour that cannot be exported, such as a deployment-spe
 not use customer names as runtime selectors. Inspect `inspect`, `bootstrap-report` and `portal-matrix` JSON for imported
 components, unresolved tables/fields and missing sources.
 
+`mirage inspect` warns `PORTAL_FETCHXML_TOP_IGNORED`, with `file` and `line`, for a `<fetch>` that sets `top` in a
+Liquid source (web template, page, snippet) or a portal script. The portal never applies `top` of portal FetchXML, so a
+Liquid `fetchxml` block and `/_api?fetchXml=` return all matching rows, although Dataverse itself applies it. Use
+`count`, or OData `$top` on `/_api`. Comments, server logic and Solution files (saved views, flows, workflows) are not
+read. The check reads the source folder within the [analysis budget](../../docs/static-analysis.md#bounded-local-inventory)
+of the site (`sites.<id>.analysis.limits`); when that leaves sources out, the warning `PORTAL_FETCHXML_CHECK_INCOMPLETE`
+says so.
+
 ## Bootstrap report
 
 `mirage bootstrap-report` reads the selected sources without starting a runtime. It accepts a portal, a project file and

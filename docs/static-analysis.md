@@ -144,6 +144,11 @@ For HTTP actions, `FLOW-SEC-002` warns about literal
 [API Management](https://learn.microsoft.com/en-us/azure/api-management/api-management-subscriptions)
 `Ocp-Apim-Subscription-Key` headers. `FLOW-SEC-003` flags dynamic values when secure input logging is unspecified.
 
+`content.fetchxml-unbounded` reports a FetchXML query without a result bound. `count` bounds it, and so does `top`
+outside a portal. In a portal source `top` bounds nothing: the portal never applies it, so the query returns every
+matching row. A portal source is a Liquid source or script of a portal root, of an export with its website record, or of
+a portal record field; server logic code is not one.
+
 ## Bounded local inventory
 
 Default ceilings, shared by all roots: 128 roots; 10,000 files, directories, records, content units and

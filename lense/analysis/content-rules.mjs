@@ -45,7 +45,7 @@ export const contentRules = [
     severity: 'hint',
     category: 'performance',
     confidence: 'medium',
-    message: 'A non-aggregate FetchXML query has neither an explicit count nor top bound.',
+    message: 'A non-aggregate FetchXML query has no result bound: neither count nor, outside a portal, top.',
     remediation:
       'Review result size and paging requirements. Use an appropriate page size and paging cookie or a deliberate total-result cap.',
     references: [
@@ -201,6 +201,55 @@ function scanFetchXml(unit, emit, source) {
   }
 }
 
+// A script line that is a comment: FetchXML written there is not sent.
+const SCRIPT_COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
+const commentLine = (source, index) =>
+  SCRIPT_COMMENT_LINE.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
+
+/** The Liquid of a unit without its comments; FetchXML in a fetchxml block runs even inside an HTML comment. */
+function executedSource(unit) {
+  const source = stripLiquidLiteralBlocks(unit.text);
+  if (unit.kind !== 'html') return source;
+  return restoreLiquidFetchXml(source.replace(/<!--[\s\S]*?-->/g, blank), source);
+}
+
+// Liquid outside the quoted values of a fetch tag can add the attribute that bounds it.
+const writesAttributes = (attributes) => /{{|{%/.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""'));
+
+/**
+ * The FetchXML queries of Liquid and script units that set `top`, which the portal never applies. `paged`: the query
+ * also sets count or page. `unbounded`: nothing else bounds its result in a portal.
+ */
+export function* fetchTopQueries(units) {
+  for (const unit of units) {
+    if (unit.kind === 'css') continue;
+    const source = executedSource(unit);
+    for (const { index, attributes } of fetchQueries(source)) {
+      if (!/(?<![\w$-])top\s*=/i.test(attributes) || commentLine(source, index)) continue;
+      const values = attributesOf(attributes);
+      yield {
+        unit,
+        offset: index,
+        paged: /(?<![\w-])(?:count|page)\s*=/i.test(attributes),
+        unbounded:
+          !values.has('count') && values.get('aggregate')?.toLowerCase() !== 'true' && !writesAttributes(attributes),
+      };
+    }
+  }
+}
+
+function scanPortalTop(unit, emit) {
+  for (const { offset, unbounded } of fetchTopQueries([unit]))
+    if (unbounded)
+      emit(
+        'content.fetchxml-unbounded',
+        unit,
+        undefined,
+        offset,
+        'Here it has only top, which the portal never applies: it returns every matching row.',
+      );
+}
+
 function cssQuotedEnd(text, start) {
   let index = start + 1;
   while (index < text.length && text[index] !== text[start]) index += text[index] === '\\' ? 2 : 1;
@@ -316,8 +365,11 @@ function scanHtml(unit, emit, text) {
   return true;
 }
 
-/** Returns the units whose markup was skipped, so the caller can record why the web-content domain is incomplete. */
-export function analyzeContent(units, emit) {
+/**
+ * Returns the units whose markup was skipped, so the caller can record why the web-content domain is incomplete.
+ * `portalUnits`: the units a portal serves, where `top` bounds nothing.
+ */
+export function analyzeContent(units, emit, portalUnits = new Set()) {
   const skipped = [];
   for (const unit of units) {
     const text = stripLiquidLiteralBlocks(unit.text);
@@ -326,6 +378,7 @@ export function analyzeContent(units, emit) {
     } else if (unit.kind === 'css') {
       scanCss(unit, emit, text);
     }
+    if (portalUnits.has(unit)) scanPortalTop(unit, emit);
   }
   return skipped;
 }

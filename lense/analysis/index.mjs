@@ -81,6 +81,29 @@ export function validateAnalysisPolicy(failOn) {
   return failOn;
 }
 
+/**
+ * The Liquid sources and scripts that a portal serves: those of a portal root or of an export with its website record,
+ * and the fields of portal records. Server logic code runs on the server.
+ */
+function portalContent({ units, records, inputs, roots }) {
+  const portals = new Set([
+    ...roots.filter((root) => root.kind === 'portal').map((root) => root.id),
+    ...records.filter((record) => record.kind === 'website').map((record) => record.rootId),
+  ]);
+  const rootOf = new Map(inputs.map((input) => [input.file, input.rootId]));
+  const folder = (file) => file.slice(0, file.lastIndexOf('/') + 1);
+  const serverCode = new Set(
+    inputs.filter((input) => /\.serverlogic\.ya?ml$/i.test(input.file)).map((input) => folder(input.file)),
+  );
+  return new Set(
+    units.filter(
+      (unit) =>
+        (unit.field || portals.has(rootOf.get(unit.file))) &&
+        !(unit.kind === 'js' && serverCode.has(folder(unit.file))),
+    ),
+  );
+}
+
 const lineIndexes = new WeakMap();
 function contentPosition(source, offset) {
   if (typeof offset !== 'number') return { line: 1, column: 1 };
@@ -172,7 +195,7 @@ export function analyzeProject(
   analyzeRecords(input.records, emit);
   analyzeWebApiFieldCase(input.records, input.units, input.inputs, emit);
   analyzeOutputCache(input.records, input.units, input.inputs, emit);
-  input.skipped.push(...analyzeContent(input.units, emit));
+  input.skipped.push(...analyzeContent(input.units, emit, portalContent(input)));
   const adapters = [
     analyzeDataverse(input.inputs, emit),
     analyzeApps(input.inputs, emit),

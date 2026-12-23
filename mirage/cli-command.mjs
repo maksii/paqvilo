@@ -790,7 +790,8 @@ async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...sou
 
 /**
  * The metadata findings of a loaded portal that inspect reports, with the verdict on each plug-in step that preflight
- * gives it. `settings` selects the configuration (lib/plugin-step-report.mjs hostInputs).
+ * gives it, and the FetchXML of its sources that the portal does not run as written. `settings` selects the
+ * configuration (lib/plugin-step-report.mjs hostInputs).
  */
 async function inspectedMetadata({ portal, metadata, solutionData }, args, runtime, settings) {
   const { hostInputs, resolvedOperations, withStepsNotRun } = await import('./lib/plugin-step-report.mjs');
@@ -800,7 +801,12 @@ async function inspectedMetadata({ portal, metadata, solutionData }, args, runti
     portal,
     runtime,
   });
-  return [...withStepsNotRun(sourceFindings(metadata.diagnostics), operations), ...diagnostics];
+  const { portalFetchTopFindings } = await import('./lib/portal-fetch-top.mjs');
+  return [
+    ...withStepsNotRun(sourceFindings(metadata.diagnostics), operations),
+    ...diagnostics,
+    ...portalFetchTopFindings(portal, settings.analysisLimits ?? settings.catalogue?.analysisLimits),
+  ];
 }
 
 /** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
@@ -1270,6 +1276,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               project,
               portal: selected.find((item) => item.id === loaded.id),
               projectRoot: path.dirname(project.configFile),
+              analysisLimits: profileMirage?.analysisLimits,
             }),
           );
         const findings = bootstrapped.portals.flatMap(({ id, portal }) => [

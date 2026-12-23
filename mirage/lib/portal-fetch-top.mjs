@@ -1,0 +1,56 @@
+// The portal never applies `top` of FetchXML, on /_api?fetchXml= and in a Liquid fetchxml block: recorded live, a query
+// with `top` alone returns every matching row. Dataverse itself applies it.
+import fs from 'node:fs';
+import path from 'node:path';
+import { collectAnalysisInputs } from '../../lense/analysis/inventory.mjs';
+import { fetchTopQueries } from '../../lense/analysis/content-rules.mjs';
+import { ANALYSIS_LIMIT_MAXIMUMS, LIMIT_REASONS } from '../../lense/analysis/limits.mjs';
+
+const IGNORED =
+  'the portal ignores the top attribute of FetchXML and returns all matching rows. Use count, or OData $top on /_api.';
+// Beside count or page the recorded query fails on /_api, so the advice is to take top out.
+const PAGED =
+  'the portal never applies the top attribute of FetchXML: beside count or page, Liquid ignores it and /_api?fetchXml= fails. Remove top.';
+
+const lineOf = (text, offset) => text.slice(0, offset).split('\n').length;
+
+/** One warning when the analysis budget left sources out: a clean report would otherwise say nothing about them. */
+function unread(sourceDir, skipped) {
+  const left = skipped.filter(({ reason }) => LIMIT_REASONS[reason]);
+  if (!left.length) return [];
+  const ceilings = [...new Set(left.map(({ reason }) => LIMIT_REASONS[reason]))];
+  const settings = ceilings.map(
+    (name) => `sites.<id>.analysis.limits.${name} (up to ${ANALYSIS_LIMIT_MAXIMUMS[name]})`,
+  );
+  return [
+    {
+      code: 'PORTAL_FETCHXML_CHECK_INCOMPLETE',
+      severity: 'warning',
+      file: sourceDir,
+      // The walk stops at a count ceiling, so what lies behind it is not counted.
+      skipped: left.length,
+      message: `The check of FetchXML top did not read every source: at least ${left.length} left out at the ${ceilings.join(', ')} ceiling of the analysis budget. To read them all, raise ${settings.join(' and ')} in the catalogue.`,
+    },
+  ];
+}
+
+/** The warnings of `mirage inspect` for the Liquid sources and scripts of an imported portal, within `limits`. */
+export function portalFetchTopFindings({ sourceDir, serverLogics = [] }, limits) {
+  const root = fs.realpathSync.native(sourceDir);
+  // Server logic runs on the server with its own connector: no recording tells what it does with top.
+  const serverCode = new Set(serverLogics.filter(({ file }) => file).map(({ file }) => fs.realpathSync.native(file)));
+  const { units, skipped } = collectAnalysisInputs([{ path: root, id: 'source' }], limits, { platform: false });
+  const scripts = units.filter((unit) => !serverCode.has(path.join(root, unit.file)));
+  const found = [...fetchTopQueries(scripts)].map(({ unit, offset, paged }) => {
+    // A source held in a record's YAML or XML field is reported at the line of that field.
+    const line = unit.exactLocation ? lineOf(unit.text, offset) : unit.line;
+    return {
+      code: 'PORTAL_FETCHXML_TOP_IGNORED',
+      severity: 'warning',
+      file: path.join(root, unit.file),
+      line,
+      message: `${unit.file} line ${line}: ${paged ? PAGED : IGNORED}`,
+    };
+  });
+  return [...unread(root, skipped), ...found];
+}
