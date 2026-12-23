@@ -212,7 +212,10 @@ export function modelDrivenActionsUi(data) {
   // each save numbers its text and, before it releases the lock, records it in Cache storage, which every tab reads in
   // the order of the writes.
   const commandRecord = `${location.origin}/${commandKey}`;
-  let lastRevision = 0;
+  const openedAt = Date.now();
+  // The highest revision known, and the highest that this tab has had in its own localStorage.
+  let lastRevision = 0,
+    seenRevision = 0;
   const textRevision = (text) => {
     try {
       const { revision } = JSON.parse(text);
@@ -221,11 +224,17 @@ export function modelDrivenActionsUi(data) {
       return 0;
     }
   };
-  // A text without a number comes from an earlier release or was written by hand. It is older than the record only if it
-  // is the one the record replaced.
+  const sawCommandText = (text) => {
+    seenRevision = Math.max(seenRevision, textRevision(text));
+  };
+  // A text without a number comes from an earlier release or was written by hand, or nothing is stored. It is older than
+  // the record only if it is the one the record replaced and the recorded save has not reached this tab yet. Otherwise
+  // another tab went back to that text. A save made before this panel opened has reached it.
   const olderThanRecord = (text, record) => {
-    const revision = textRevision(text);
-    return revision ? revision < textRevision(record.text) : text === record.replaced;
+    const revision = textRevision(text),
+      recorded = textRevision(record.text);
+    if (revision) return revision < recorded;
+    return text === record.replaced && seenRevision < recorded && record.savedAt > openedAt;
   };
   // Only with the lock held. Without Cache storage the text of this tab is all there is.
   async function readCommandRecord() {
@@ -233,7 +242,12 @@ export function modelDrivenActionsUi(data) {
       const record = await (await (await caches.open(commandKey)).match(commandRecord))?.json();
       if (typeof record?.text !== 'string') return undefined;
       lastRevision = Math.max(lastRevision, textRevision(record.text));
-      if (olderThanRecord(localStorage.getItem(commandKey), record)) localStorage.setItem(commandKey, record.text);
+      const text = localStorage.getItem(commandKey);
+      sawCommandText(text);
+      if (olderThanRecord(text, record)) {
+        localStorage.setItem(commandKey, record.text);
+        sawCommandText(record.text);
+      }
       return record;
     } catch {
       return undefined;
@@ -243,8 +257,9 @@ export function modelDrivenActionsUi(data) {
     try {
       const text = localStorage.getItem(commandKey);
       if (text === before) return;
+      sawCommandText(text);
       const replaced = textRevision(before) ? record?.replaced : before;
-      await (await caches.open(commandKey)).put(commandRecord, Response.json({ text, replaced }));
+      await (await caches.open(commandKey)).put(commandRecord, Response.json({ text, replaced, savedAt: Date.now() }));
     } catch {
       // The save itself is in localStorage.
     }
@@ -260,6 +275,15 @@ export function modelDrivenActionsUi(data) {
     lastRevision = Math.max(lastRevision, textRevision(storedCommandText())) + 1;
     return writeStore(commandKey, { version: 1, revision: lastRevision, commands: next }, commandStatus);
   };
+  sawCommandText(storedCommandText());
+  // A save of another tab can come and be undone while this tab only waits.
+  globalThis.addEventListener(
+    'storage',
+    (event) => {
+      if (event.key === commandKey) sawCommandText(event.newValue);
+    },
+    { signal },
+  );
   const availability = (action) =>
     current.availability?.find((entry) => entry.id === action.id) ?? {
       available: false,

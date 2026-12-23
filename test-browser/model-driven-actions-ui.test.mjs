@@ -262,16 +262,26 @@ test('Custom serializes simultaneous saves of the same command and keeps the sec
 });
 
 // A tab in another process can get the lock before the browser hands it the write of the tab that released it. The page
-// keeps the text it has now until it writes the key itself, as a browser does.
+// keeps the text it has now, also in a storage event, until it writes the key itself, as a browser does.
 const holdCommandText = (page) =>
   page.evaluate((key) => {
     const { getItem, setItem } = Storage.prototype,
-      text = localStorage.getItem(key);
+      text = localStorage.getItem(key),
+      newValue = Object.getOwnPropertyDescriptor(StorageEvent.prototype, 'newValue');
+    Object.defineProperty(StorageEvent.prototype, 'newValue', {
+      ...newValue,
+      get() {
+        return this.key === key ? text : newValue.get.call(this);
+      },
+    });
     Storage.prototype.getItem = function (item) {
       return item === key ? text : getItem.call(this, item);
     };
     Storage.prototype.setItem = function (item, value) {
-      if (item === key) Object.assign(Storage.prototype, { getItem, setItem });
+      if (item === key) {
+        Object.assign(Storage.prototype, { getItem, setItem });
+        Object.defineProperty(StorageEvent.prototype, 'newValue', newValue);
+      }
       setItem.call(this, item, value);
     };
   }, commandKey);
@@ -330,6 +340,63 @@ test('Custom keeps commands that an earlier release saved after this one', async
   assert.deepEqual(
     (await savedCommands(b)).map(({ code }) => code),
     ['return 1', 'return 222', 'return 3'],
+  );
+});
+
+// A tab of an earlier release writes the commands without a revision: undoing a save gives exactly the text before it.
+test('Custom does not bring back a command that a tab of an earlier release deleted', async (t) => {
+  const alpha = { id: 'one', label: 'Alpha', code: 'return 1', description: '' };
+  for (const [name, adding] of [
+    ['the tab that saved it', ({ a }) => a],
+    ['a tab that only waited', ({ b }) => b],
+    ['a page opened later', ({ initial }) => freshCommands(initial)],
+  ]) {
+    const initial = await fixture(t, false, false, [alpha]);
+    const a = await freshCommands(initial);
+    const b = await showCustom(initial.page);
+    const earlier = await commandText(a);
+    await editCommand(a, 'Bravo', 'return 2');
+    await saveCommand(a);
+    await b.evaluate(
+      ([key, text]) =>
+        new Promise((resolve) => {
+          const check = () => {
+            if (localStorage.getItem(key) !== text) return;
+            removeEventListener('storage', check);
+            resolve();
+          };
+          addEventListener('storage', check);
+          check();
+        }),
+      [commandKey, await commandText(a)],
+    );
+    await a.evaluate(([key, text]) => localStorage.setItem(key, text), [commandKey, earlier]);
+    await commandsReached(b, a);
+    const tab = await adding({ a, b, initial });
+    await chooseCommand(tab, 'New command');
+    await editCommand(tab, 'Charlie', 'return 3');
+    await saveCommand(tab);
+    assert.deepEqual(
+      (await savedCommands(tab)).map(({ label }) => label),
+      ['Alpha', 'Charlie'],
+      name,
+    );
+    assert.deepEqual(initial.errors, []);
+  }
+});
+
+test('Custom does not bring back commands after its local storage was cleared', async (t) => {
+  const initial = await fixture(t);
+  const a = await showCustom(initial.page);
+  await editCommand(a, 'Alpha', 'return 1');
+  await saveCommand(a);
+  await a.evaluate(() => localStorage.clear());
+  const fresh = await freshCommands(initial);
+  await editCommand(fresh, 'Bravo', 'return 2');
+  await saveCommand(fresh);
+  assert.deepEqual(
+    (await savedCommands(fresh)).map(({ label }) => label),
+    ['Bravo'],
   );
 });
 

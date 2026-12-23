@@ -189,7 +189,7 @@ Saving in another tab keeps changes to other commands. If both tabs change the s
 open. Choose **Save a copy** to keep both versions, or **Load saved version** to replace your draft. If the other
 tab deleted the command, you can save a copy or discard the draft. This also holds when both tabs save at the same
 moment. For that, the last save is kept a second time in the browser's Cache storage. To remove all saved commands,
-delete them here or clear the site data of the origin, not only its local storage.
+delete them here or clear the site data of the origin.
 
 **Import replaces saved commands and discards drafts.** Save any drafts you want to keep and use **Export**
 before importing. Import validates the entire version 1 JSON document (up to 4 MiB and 50 commands) without
