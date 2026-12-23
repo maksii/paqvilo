@@ -56,13 +56,13 @@ test('a request-time error reaches the log with declared values masked; start an
   const target = ['--config', config, '--site', 'portal'];
   const stateDir = path.join(directory, '.paqvilo');
   const file = path.join(stateDir, 'mirage', 'companions', 'portal', 'worker.log');
-  const failRequest = async () => {
+  const callService = async (route) => {
     const port = Number(await fs.promises.readFile(path.join(directory, 'port.txt'), 'utf8'));
-    await (await fetch(`http://127.0.0.1:${port}/fail`)).text();
+    await (await fetch(`http://127.0.0.1:${port}/${route}`)).text();
   };
 
   await start([...target, '--profile', 'silent']);
-  await failRequest();
+  await callService('fail');
   assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
   const stored = (await fs.promises.readdir(stateDir, { recursive: true, withFileTypes: true }))
     .filter((entry) => entry.isFile())
@@ -73,7 +73,7 @@ test('a request-time error reaches the log with declared values masked; start an
   for (let attempt = 0; attempt < 2; attempt++) {
     const session = await start([...target, '--profile', 'logged']);
     assert.deepEqual(session.runtime.startupPreset.companionLogs, { worker: file });
-    await failRequest();
+    await callService('fail');
     const status = await run(['mirage', 'status', ...target]);
     assert.ok(status.stdout.includes(`log of worker: ${file}`), status.stdout);
     assert.equal((await run(['mirage', 'stop', ...target])).status, 0);
@@ -88,8 +88,7 @@ test('a request-time error reaches the log with declared values masked; start an
   assert.ok(shown.stdout.includes(`log of worker: ${file}`), shown.stdout + shown.stderr);
   // A service that ends later: the diagnostic names it, how it ended and the log with its last output.
   const { url } = await start([...target, '--profile', 'logged']);
-  const port = await fs.promises.readFile(path.join(directory, 'port.txt'), 'utf8');
-  await (await fetch(`http://127.0.0.1:${port}/exit`)).text();
+  await callService('exit');
   const status = async () => (await (await fetch(url + '/_sim/api/status')).json()).startupPreset.companionServices;
   while ((await status()) !== 'stopped') await delay(50);
   const { diagnostics } = await (await fetch(url + '/_sim/api/diagnostics')).json();

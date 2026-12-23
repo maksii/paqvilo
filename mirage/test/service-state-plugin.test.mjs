@@ -196,7 +196,8 @@ for (const [title, { level, files, shared }] of Object.entries(levels))
       };
       let answered;
       const origin = await listening(t, async (req, res) => {
-        answered = await work[req.url.slice(1)]();
+        const [, action] = Object.entries(work).find(([name]) => req.url === `/${name}`);
+        answered = await action();
         res.end();
       });
       const id = clrId(70);

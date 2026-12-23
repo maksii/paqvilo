@@ -40,18 +40,18 @@ const PORTAL = {
 
 // The project's own data file, as a data pack declares it; `schemaPath` is where deep simulation keeps a changed schema.
 const DATA = { cases: [{ x_caseid: CASE, x_name: 'before' }], notes: [{ x_noteid: OTHER }], created: {}, schema: {} };
-const dataPack = (schemaPath) => {
-  const file = {
+const dataPack = (schemaPath) => `export default {
+  id: 'contoso-data', name: 'Invented data', description: 'Invented', matches: () => true, presets: () => ({}),
+  dataFiles: [{
     file: 'rows.json',
     tables: {
       x_case: { path: ['cases'], idColumn: 'x_caseid' },
       x_note: { path: ['notes'], idColumn: 'x_noteid' },
     },
     newTablesPath: ['created'],
-    ...(schemaPath ? { schemaPath: ['schema'] } : {}),
-  };
-  return `export default { id: 'contoso-data', name: 'Invented data', description: 'Invented', matches: () => true, presets: () => ({}), dataFiles: [${JSON.stringify(file)}] };`;
-};
+    ${schemaPath ? "schemaPath: ['schema']," : ''}
+  }],
+};`;
 
 /**
  * flows(origin) answers the flow definitions by process id; service[name] answers the call to /<name> (a status, 200 without
