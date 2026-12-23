@@ -683,6 +683,8 @@ These answers are the same for every caller and for a readable column:
   over all its rows. This is Dataverse's own behaviour. Give the columns different names, or use `fetchXml` with a
   `link-entity`.
 - `all` never returns a row without related rows, and neither does `not children/all(...)`.
+- A related row with an empty column does not meet a comparison such as `gt`, so `any` ignores it and `all` is false.
+  An empty column does meet `ne 'A'`. At the top level, `not (column gt 'A')` leaves out the rows with an empty column.
 - `$orderby` in the expansion of a lookup or in a nested expansion answers 400 `0x80060888` in a collection read. In
   the read of one row it is accepted, and one-to-many collections below another one-to-many collection come back
   empty, with or without `$orderby`.

@@ -234,12 +234,6 @@ test('FetchXML count and distinct countcolumn over a hidden column follow their 
   assert.deepEqual(await of('aggregate="countcolumn" distinct="true"'), [{ n: 0 }]);
 });
 
-// @test-kind unproven: a null in a column that is not hidden is not recorded inside any and all and keeps the local answer
-test('a stored null in a readable column leaves any and all unknown', async () => {
-  assert.deepEqual(await itemsWhere('none', "not x_parts/any(p:p/x_note gt 'A')"), ['I4']);
-  assert.deepEqual(await itemsWhere('none', "x_parts/all(p:p/x_note gt 'A')"), []);
-});
-
 // @test-kind security: the refusals of a hidden column by its type and of an order by a group are those of every caller and name no value (recorded 2026-12-23, two runs)
 test('the largest text and an ordered group of a hidden column are refused as for every caller', async () => {
   const max = '<attribute name="x_secret" alias="n" aggregate="max"/>';

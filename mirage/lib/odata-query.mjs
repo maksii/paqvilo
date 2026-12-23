@@ -996,11 +996,11 @@ export function compileODataPredicate(ast, mapping, ctx) {
       case 'lambda': {
         boundPath(node.path);
         const body = node.body ? truth(node.body) : null;
-        // A direct Dataverse read asks whether a related row meets the condition, and a row whose column is hidden from the
-        // caller does not: any is false then, and all is true, since no row fails (recorded 2026-12-23, two runs). A lambda
-        // in a lambda is not recorded and stays unknown, as is a stored null.
-        const settlesHidden = ctx.nativeQuery && ctx.hiddenColumn && node.body && !holdsLambda(node.body);
-        const hidden = settlesHidden ? readsHidden(node.body) : null;
+        // A direct Dataverse read asks whether a related row meets the condition, so any and all are never unknown (recorded
+        // 2026-12-23, two runs): a row with a stored null does not meet it and fails all, and one whose column is hidden from
+        // the caller neither meets nor fails it. A lambda in a lambda is not recorded and stays unknown.
+        const settles = ctx.nativeQuery && node.body && !holdsLambda(node.body);
+        const hidden = settles && ctx.hiddenColumn ? readsHidden(node.body) : null;
         return (row, rowMapping, scope) => {
           const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
           if (!body) return rows.length > 0;
@@ -1020,7 +1020,9 @@ export function compileODataPredicate(ast, mapping, ctx) {
             const inner = scopeOf(item);
             const value = body(item, targetMapping, inner);
             if (value === decisive) return decisive;
-            if (value == null && !(scope.size === 0 && hidden?.(item, targetMapping, inner))) unknown = true;
+            if (value != null) continue;
+            if (!settles || scope.size > 0) unknown = true;
+            else if (!decisive && !hidden?.(item, targetMapping, inner)) return false;
           }
           return unknown ? null : !decisive;
         };
