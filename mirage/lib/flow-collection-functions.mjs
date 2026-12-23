@@ -4,6 +4,7 @@
 import { DataError } from './data-error.mjs';
 import { compareNumeric, isExactNumeric } from './exact-numeric.mjs';
 import { knownPropertyFailure, propertyKey } from './flow-property-names.mjs';
+import { checkSortTypes, sortFieldFailure } from './flow-template-errors.mjs';
 
 const fail = (message) => {
   throw new DataError(message, 400, 'LocalFlowExpression');
@@ -61,24 +62,27 @@ function reverse([collection]) {
   requireArray(collection, 'reverse');
   return collection.toReversed();
 }
-// Numbers sort by value, texts by their UTF-16 code units as greater() compares them, false before true.
+// Numbers sort by value, texts by their UTF-16 code units as greater() compares them, false before true and null first.
 function compareKeys(a, b) {
   if (isNumber(a) && isNumber(b)) return compareNumeric(a, b);
-  const same = typeof a === typeof b && (typeof a === 'string' || typeof a === 'boolean');
-  if (!same) return fail('sort() requires numbers, strings or booleans, all of one type.');
   if (a === b) return 0;
+  if (a === null || b === null) return a === null ? -1 : 1;
   return a < b ? -1 : 1;
 }
-function sort([collection, key]) {
+function sort([collection, name]) {
   requireArray(collection, 'sort');
-  if (key != null && typeof key !== 'string') fail('sort() requires the name of a property to sort by.');
+  if (name != null && typeof name !== 'string') fail('sort() requires the name of a property to sort by.');
   const keyOf = (item) => {
-    if (key == null) return item;
-    if (!isObject(item) || !Object.hasOwn(item, key)) fail(`sort() found an item without the property '${key}'.`);
+    if (name == null) return item ?? null;
+    const key = isObject(item) ? propertyKey(item, name) : undefined;
+    if (key === undefined) throw sortFieldFailure(name);
     return item[key];
   };
   const entries = collection.map((item) => ({ item, key: keyOf(item) }));
-  if (entries.length === 1) compareKeys(entries[0].key, entries[0].key);
+  checkSortTypes(
+    entries.map(({ key }) => key),
+    name,
+  );
   return entries.sort((a, b) => compareKeys(a.key, b.key)).map(({ item }) => item);
 }
 function commonItems([first, ...others], sameValue) {

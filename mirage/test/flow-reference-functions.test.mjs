@@ -81,6 +81,60 @@ test('collection functions sort, reverse, split and intersect', () => {
   );
 });
 
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the property name of sort and what it refuses
+test('sort finds its property in any letter case and names what it cannot sort by', () => {
+  const rows = (...items) => `json('${JSON.stringify(items)}')`,
+    b = { name: 'b' },
+    a = { name: 'a' };
+  assert.deepEqual(
+    ...table([
+      ...['NAME', 'Name', 'name'].map((name) => [`sort(${rows(b, a)}, '${name}')`, [a, b]]),
+      [`sort(${rows({ NAME: 'b' }, a)}, 'name')`, [a, { NAME: 'b' }]],
+      [
+        `sort(${rows({ name: 'a', NAME: 'b' }, { name: 'b', NAME: 'a' })}, 'NAME')`,
+        [
+          { name: 'b', NAME: 'a' },
+          { name: 'a', NAME: 'b' },
+        ],
+      ],
+      [
+        `sort(${rows({ name: 'b', NAME: 'a' }, { name: 'a', NAME: 'b' })}, 'Name')`,
+        [
+          { name: 'a', NAME: 'b' },
+          { name: 'b', NAME: 'a' },
+        ],
+      ],
+    ]),
+  );
+  const missing = (name) => `did not find the named sortField '${name}' on one or more objects in the array.`,
+    items =
+      'expects all elements of the array to be comparable values of the same simple type: String, Integer, Float, Boolean. To sort an array of objects, provide a sortBy property name.',
+    mixed =
+      'expects the sortBy parameter of an object array to reference a parameter that is the same type for each object in the array.',
+    simple =
+      'expects the sortBy parameter of an object array to contain a value that is one of the following simple types: String, Integer, Float, Boolean.';
+  for (const [expression, text] of [
+    [`sort(${rows(b, a)}, 'zzz')`, missing('zzz')],
+    [`sort(${rows(b, { x: 1 })}, 'name')`, missing('name')],
+    [`sort(${rows({ x: { y: 1 } })}, 'x/y')`, missing('x/y')],
+    [`sort(${rows(b, a)})`, items],
+    [`sort(${rows(1, 'a', 2)})`, items],
+    [`sort(${rows({ k: 1 }, { k: 'a' })}, 'k')`, mixed],
+    [`sort(${rows({ k: 'b' }, { k: null })}, 'k')`, mixed],
+    [`sort(${rows({ k: 3 }, { k: 1.5 }, { k: 2 })}, 'k')`, mixed],
+    [`sort(${rows({ k: null }, { k: null })}, 'k')`, simple],
+    [`sort(${rows({ k: { a: 1 } }, { k: { a: 0 } })}, 'k')`, simple],
+  ])
+    assert.throws(
+      () => value(expression),
+      {
+        code: 'LocalFlowExpression',
+        message: `The template language function 'sort' ${text} Please see https://aka.ms/logicexpressions#sort for usage details.`,
+      },
+      expression,
+    );
+});
+
 test('object functions add, set, remove and merge properties', () => {
   const person = `json('{"firstName":"Sophia","surName":"Owen"}')`,
     customer = `json('{"customerName":{"firstName":"Sophia","surName":"Owen"}}')`;

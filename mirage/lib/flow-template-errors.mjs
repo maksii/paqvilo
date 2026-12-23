@@ -75,6 +75,32 @@ export const comparisonFailure = (name) =>
   failure(
     `The template language function '${name}' expects all of its parameters to be either integer or decimal numbers. Found invalid parameter types: 'Null'.`,
   );
+const SIMPLE_TYPES = ['String', 'Integer', 'Float', 'Boolean'];
+const simpleTypes = SIMPLE_TYPES.join(', ');
+const sortFailure = (text) => failure(`The template language function 'sort' ${text} ${usage('sort')}`);
+/** Throws when sort() does not take these values, the items of an array or the values of their property `name`: all of them
+ * have one simple type, where 1.5 and 3 differ. A null stands among the texts of a plain array only. */
+export function checkSortTypes(values, name) {
+  const types = new Set(values.map(flowTypeName));
+  if (name == null) {
+    if (types.has('String')) types.delete('Null');
+    // Whether a plain array takes whole numbers beside others is not recorded: it does here.
+    if (types.has('Integer')) types.delete('Float');
+    if (types.size > 1 || ![...types].every((type) => SIMPLE_TYPES.includes(type)))
+      throw sortFailure(
+        `expects all elements of the array to be comparable values of the same simple type: ${simpleTypes}. To sort an array of objects, provide a sortBy property name.`,
+      );
+    return;
+  }
+  const expects = 'expects the sortBy parameter of an object array to';
+  if (types.size > 1)
+    throw sortFailure(`${expects} reference a parameter that is the same type for each object in the array.`);
+  if (![...types].every((type) => SIMPLE_TYPES.includes(type)))
+    throw sortFailure(`${expects} contain a value that is one of the following simple types: ${simpleTypes}.`);
+}
+/** sort() by a property that an item does not have. */
+export const sortFieldFailure = (name) =>
+  sortFailure(`did not find the named sortField '${name}' on one or more objects in the array.`);
 /** startsWith() of something that is no text. */
 export const startsWithFailure = (value) =>
   failure(

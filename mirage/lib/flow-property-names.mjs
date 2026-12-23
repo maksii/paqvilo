@@ -1,7 +1,7 @@
 // How a workflow expression finds a property of an object by its name, and the error texts when it cannot, as recorded from
 // hosted flows on 2026-12-22: letter case does not matter, with and without "?"; the exact spelling wins, else the first key of
-// the object that matches. contains, setProperty, addProperty and removeProperty find their key the same way; union,
-// intersection and equals compare names with their case (flow-runtime.mjs, flow-collection-functions.mjs).
+// the object that matches. contains, setProperty, addProperty, removeProperty and sort (recorded 2026-12-23) find their key the
+// same way; union, intersection and equals compare names with their case (flow-runtime.mjs, flow-collection-functions.mjs).
 import { DataError } from './data-error.mjs';
 import { isExactNumeric, stringifyExactJson } from './exact-numeric.mjs';
 

@@ -624,6 +624,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   action fails, or the caller of the trigger gets 400 `InvalidTemplate`. Look for the warning `FLOW_FUNCTION_UNKNOWN`.
 - A caller whose request does not meet the trigger conditions gets 202 without a body, not `{ runId, status }`. A condition that
   gives a text counts as not met; until now it was an error.
+- `sort` by a property fails when its values have different types, also for 1.5 beside 3. It finds the property in any letter
+  case.
 - A `Switch` on null, a yes/no value, a number with decimals or an object fails instead of taking the default branch. Give it a
   text, for example with `coalesce(<value>, '')` or `string(<value>)`.
 - `?['name']` on a text, number or yes/no value fails the action, and so does a character read by position. Check the type,

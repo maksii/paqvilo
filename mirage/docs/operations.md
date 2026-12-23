@@ -447,11 +447,11 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
     `{ "ab": 1, "AB": 2 }` is 1.
   - `?` only decides what a missing property does: null with it, a failed expression that lists the available properties
     without it. A `Select` reports that failure with its whole map, and its code in `result()` is `InvalidTemplate`.
-  - `contains`, `setProperty`, `addProperty` and `removeProperty` find a key of an object the same way. `setProperty` keeps the
+  - `contains`, `setProperty`, `addProperty`, `removeProperty` and the property name of `sort` (recorded 2026-12-23) find a
+    key of an object the same way. `setProperty` keeps the
     spelling the key has and moves it to the end; `addProperty` fails when the key exists in any letter case.
   - `union`, `intersection` and `equals` compare key names with their case, and `union` replaces a nested object as a whole.
   - Letters outside ASCII match one for one (`É` and `é`, `σ` and `ς`); `ß` is not `ss` and `ı` is not `I`.
-  - Not recorded: the property name that `sort` takes, which needs the exact spelling here.
 - **Dates and ids** read the run's `store.clock` and `store.ids`, so a fixed store repeats results. `utcNow([format])`
   and `formatDateTime(timestamp[, format[, locale]])` default to `o`. `addDays`/`addHours`/`addMinutes`/`addSeconds`
   take `(timestamp, interval[, format])`; `addToTime`/`subtractFromTime` take `(timestamp, interval, unit[, format])`
@@ -474,7 +474,8 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   types. `startsWith` and `endsWith` are case-insensitive and need two strings (null fails: use
   `coalesce(item()?['x_name'], '')`); `contains` is case-sensitive in a text and in an array. `indexOf`, `lastIndexOf`
   and `nthIndexOf` ignore case. `sort` takes numbers, texts or Booleans of one type, or objects with the name of such a
-  property, and orders texts by code unit (assumed).
+  property, and orders texts by code unit (assumed). By property, null beside texts and 1.5 beside 3 are different types
+  and fail (recorded 2026-12-23); a plain array takes null beside texts, and here also 1.5 beside 3 (not recorded).
 - **Numbers.** `float` and `isFloat` read a text as .NET does, in the invariant culture or the locale given: group
   separators anywhere before the decimal separator, and the sign before or after (`'12,345-'`). `decimal`
   computes as .NET's decimal and `string(decimal(...))` writes every digit; the result used as a number is a float of about
