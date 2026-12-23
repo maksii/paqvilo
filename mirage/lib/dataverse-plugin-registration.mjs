@@ -531,7 +531,7 @@ function solutionTypeRow(type, assemblyById, org) {
     typename: type.name,
     name: type.name,
     friendlyname: type.friendlyName ?? type.name,
-    ...(type.exportKey ? { plugintypeexportkey: type.exportKey } : {}),
+    plugintypeexportkey: type.id,
     pluginassemblyid: type.assemblyId ?? null,
     assemblyname: assembly?.name ?? null,
     version: assembly?.version ?? null,
@@ -891,6 +891,17 @@ function seedRegistrations(api, plugins) {
   if (plugins)
     for (const [logical, rows] of Object.entries(solutionPluginRows(plugins, { organizationId: org })))
       upsert(store, logical, `${logical}id`, rows);
+  addTypeExportKeys(store);
+}
+
+// A plug-in type that an earlier release or a data pack wrote has no export key yet (keepTypeExportKey).
+function addTypeExportKeys(store) {
+  for (const type of store.state.tables.plugintype ?? [])
+    if (
+      type.plugintypeexportkey == null &&
+      rowById(store, 'pluginassembly', 'pluginassemblyid', type.pluginassemblyid)?.packageid == null
+    )
+      type.plugintypeexportkey = String(type.plugintypeid).toLowerCase();
 }
 
 // Re-derives the sdkmessage and sdkmessagefilter rows from the current tables (a table created or dropped at runtime gets or
@@ -1280,6 +1291,15 @@ function packageTypeRow(types, typename, assembly, assemblyId, org, identity, st
   };
 }
 
+// A plug-in type of a plain assembly has its own id as its export key: a key sent on create or by an update changes nothing.
+// The key of a type in a plug-in package is not recorded, so none is written there.
+function keepTypeExportKey(store, data, existing, assembly) {
+  delete data.plugintypeexportkey;
+  if (assembly?.packageid != null) return;
+  const id = existing?.plugintypeid ?? (data.plugintypeid ??= store.ids.uuid());
+  if (existing?.plugintypeexportkey == null) data.plugintypeexportkey = String(id).toLowerCase();
+}
+
 function validateType({ store, data, existing }) {
   const typename = valueOf(data, existing, 'typename');
   if (!typename) throw required('typename');
@@ -1316,6 +1336,7 @@ function validateType({ store, data, existing }) {
     });
   // The read-only columns come from the assembly (isworkflowactivity needs the content).
   const assembly = rowById(store, 'pluginassembly', 'pluginassemblyid', assemblyId);
+  keepTypeExportKey(store, data, existing, assembly);
   if (assembly)
     Object.assign(data, {
       assemblyname: assembly.name,

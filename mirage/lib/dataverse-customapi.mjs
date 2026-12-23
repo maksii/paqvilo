@@ -185,10 +185,9 @@ export function responsePropertyTypes(store, name) {
 /**
  * Parses unpacked custom API files. Each file is { path, text } with a path relative to the customapis folder:
  * <api>/customapi.xml, <api>/customapirequestparameters/<name>/customapirequestparameter.xml and
- * <api>/customapiresponseproperties/<name>/customapiresponseproperty.xml. Returns rows keyed by table. pluginTypes are the
- * registered types of all layers (importSolutionPlugins), which an export key of a main operation is looked up in.
+ * <api>/customapiresponseproperties/<name>/customapiresponseproperty.xml. Returns rows keyed by table.
  */
-export function parseCustomApiFiles(files, { organizationId, fxexpressions = [], pluginTypes = [] } = {}) {
+export function parseCustomApiFiles(files, { organizationId, fxexpressions = [] } = {}) {
   const ns = organizationId ?? FIXED_NAMESPACE;
   const rows = { customapi: [], customapirequestparameter: [], customapiresponseproperty: [] };
   const flag = (node, name) => ['1', 'true'].includes(childText(node, name));
@@ -222,7 +221,7 @@ export function parseCustomApiFiles(files, { organizationId, fxexpressions = [],
       description: child(root, 'description')?.attrs?.default ?? null,
     };
     if (kind === 'customapi') {
-      const pluginTypeId = customApiPluginTypeId(root, pluginTypes);
+      const pluginTypeId = customApiPluginTypeId(root);
       rows.customapi.push({
         ...common,
         customapiid,

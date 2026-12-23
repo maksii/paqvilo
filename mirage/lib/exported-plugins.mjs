@@ -307,12 +307,6 @@ function pluginMessageFacts(root) {
   return { messages, messageFilters };
 }
 
-// The key a custom API can name the type by (customapi.xml plugintypeexportkey).
-const exportKeyFact = (type) => {
-  const exportKey = canonical(value(type, 'PluginTypeExportKey'));
-  return exportKey ? { exportKey } : {};
-};
-
 function pluginAssemblyFacts(root) {
   const assemblies = [],
     types = [];
@@ -337,7 +331,6 @@ function pluginAssemblyFacts(root) {
           assemblyId: id,
           name: value(type, 'TypeName') || value(type, 'Name') || '',
           friendlyName: value(type, 'FriendlyName') ?? null,
-          ...exportKeyFact(type),
         });
     }
   }
@@ -353,7 +346,6 @@ function appendRootPluginTypes(root, types) {
         assemblyId: lookupId(type, 'PluginAssemblyId') || null,
         name: value(type, 'TypeName') || value(type, 'Name') || '',
         friendlyName: value(type, 'FriendlyName') ?? null,
-        ...exportKeyFact(type),
       });
   }
 }
@@ -403,16 +395,7 @@ function importPluginRecords(records, kind, document, maps, diagnostics) {
         sourceFile: document.file,
         message: 'The last selected solution layer supplies this registration; deployed state is unknown.',
       });
-    // The key of a type outlives a later layer that describes the type without it.
-    const exportKey = record.exportKey ?? maps[kind].get(record.id)?.exportKey;
-    maps[kind].set(
-      record.id,
-      copyStepConstructorSettings(record, {
-        ...record,
-        ...(exportKey ? { exportKey } : {}),
-        sourceFile: document.file,
-      }),
-    );
+    maps[kind].set(record.id, copyStepConstructorSettings(record, { ...record, sourceFile: document.file }));
   }
 }
 

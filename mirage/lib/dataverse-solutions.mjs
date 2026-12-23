@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
-import { whenJobSettled } from './dataverse-async.mjs';
+import { errorNumber, whenJobSettled } from './dataverse-async.mjs';
 import { readSolutionZip, parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
@@ -48,6 +48,7 @@ import {
   isDeletedSecurity,
 } from './dataverse-solution-components.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
   installSolutionDelete,
   installSolutionMessages,
@@ -1750,12 +1751,17 @@ function recordSolution(api, archive, members) {
   return row;
 }
 
-function importLogXml(solution, log, error) {
+// The root of a failed import's log carries the outcome attributes recorded on importjob.data; its elements are Mirage's own.
+const failureAttributes = (error, progress) =>
+  ` progress="${progress}" processed="true" errorcode="${errorNumber(error)}" succeeded="failure" status="${esc(error.message)}"`;
+
+function importLogXml(solution, log, error, progress) {
   const rows = log
     .map((item) => `<Item kind="${esc(item.kind)}" name="${esc(item.name)}" action="${esc(item.action)}" />`)
     .join('');
-  const errorXml = (value) => (value ? '<Error>' + esc(value) + '</Error>' : '');
-  return `${XML_HEAD}<ImportLog solution="${esc(solution)}"${error ? ' result="failed"' : ' result="succeeded"'}>${rows}${errorXml(error)}</ImportLog>`;
+  const outcome = error ? ' result="failed"' + failureAttributes(error, progress) : ' result="succeeded"';
+  const message = error ? '<Error>' + esc(error.message) + '</Error>' : '';
+  return `${XML_HEAD}<ImportLog solution="${esc(solution)}"${outcome}>${rows}${message}</ImportLog>`;
 }
 
 // The importjob row: created when the import starts (startedon, createdon), completed with its log and progress; every
@@ -1773,7 +1779,7 @@ function writeJob(api, { jobId, archive, log, error, progress }) {
   Object.assign(row, {
     modifiedon: now,
     name: `Import ${solutionName}`,
-    data: importLogXml(solutionName, log, error),
+    data: importLogXml(solutionName, log, error, progress),
     progress,
     solutionname: solutionName,
     solutionid: solution?.solutionid ?? null,
@@ -1802,6 +1808,25 @@ export function stampImportedRow(store, caller, row, mapping, { existing }) {
   return row;
 }
 
+// Refuses custom APIs whose plug-in type neither the organization, this archive nor an earlier import holds. An import adds no
+// plugintype row, so the types of earlier imports are read from their kept files. Nothing is refused when those files do not
+// tell which types they bring (archivePluginTypeIds).
+function assertPluginTypes(api, archive) {
+  const entries = archive.assetEntries ?? [];
+  if (!archive.manifest || !entries.some((entry) => /^customapis\//i.test(entry.name))) return;
+  const imported = solutionAssetLayers(api.store.state).flatMap((layer) =>
+    layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
+  );
+  const brought = archivePluginTypeIds([...imported, ...entries]);
+  if (!brought) return;
+  assertImportedPluginTypes({
+    solution: archive.holdingFor ?? archive.solution.uniqueName,
+    manifest: parseSolutionXml(archive.manifest.xml, { recover: true }),
+    entries,
+    known: new Set([...api.store.tableRows('plugintype').map((row) => lower(row.plugintypeid)), ...brought]),
+  });
+}
+
 // Runs one import in one isolated transaction. A throw discards the components and rewinds the change log; the import job
 // row records the failure in its own transaction, so the log of a failed run stays readable.
 async function importArchive(api, archive, { overwrite, jobId, origin, version, caller }) {
@@ -1814,6 +1839,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
     await api.change(() =>
       api.store.transact(
         () => {
+          assertPluginTypes(api, archive);
           const members = apply(api, archive, { overwrite, origin, version, caller }, log);
           created = members.filter((member) => member.kind === 'key' && member.created);
           const solution = recordSolution(api, archive, members);
@@ -1847,9 +1873,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
   } catch (error) {
     await api.store.flushCommittedEvents?.();
     api.changes?.rewind(revision);
-    await api.change(() =>
-      api.store.transact(() => writeJob(api, { jobId, archive, log: [], error: error.message, progress: 0 })),
-    );
+    await api.change(() => api.store.transact(() => writeJob(api, { jobId, archive, log: [], error, progress: 0 })));
     throw error instanceof DataError ? error : invalid(`The solution import failed: ${error.message}`);
   }
   // The imported keys start Pending; each gets its index job once the import has committed.

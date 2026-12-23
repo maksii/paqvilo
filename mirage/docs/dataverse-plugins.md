@@ -1028,14 +1028,17 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   the calling user: `Set(ThisRecord.column, value)` or `Set(column, value)` changes any column of the row; a secured
   column the caller may not write refuses the write (403 `0x8004f502` on create, `0x8004f507` on update); `Error(...)`
   refuses it with its message.
-- **Main plug-in in source.** `<plugintypeid>` of `customapis/<name>/customapi.xml` holds a nested
-  `<plugintypeexportkey>` or `<plugintypeid>`, the two forms
-  [Learn](https://learn.microsoft.com/power-apps/developer/data-platform/create-custom-api-solution) describes. The type
-  may come from any selected Solution. An export key is compared with the `PluginTypeExportKey` of the exported plug-in
-  types; a key that no type states is taken as a plug-in type id. When no Solution holds the type,
-  `CUSTOM_API_PLUGIN_TYPE_UNKNOWN` names the custom API and the reference in `inspect`, the bootstrap report and the
-  runtime's diagnostics, unless a data pack supplies the `plugintype` row or a `customApis` handler. How an export writes
-  the key of a type is not recorded.
+- **Main plug-in in source.** `<plugintypeid>` of `customapis/<name>/customapi.xml` names the plug-in type, which may come
+  from any selected Solution. An export writes a nested `<plugintypeexportkey>`, which is the id of the type. A nested
+  `<plugintypeid>` ([Learn](https://learn.microsoft.com/power-apps/developer/data-platform/create-custom-api-solution))
+  wins over the key, and the id as the element's own text works too, as recorded. Without the element, or with an empty
+  one, the custom API has no main plug-in and answers 200 with empty outputs. An empty `<plugintypeexportkey>` is read the
+  same way; this is a deliberate difference, because Dataverse binds such a custom API to an unrelated plug-in type. When
+  no Solution holds the named type, `CUSTOM_API_PLUGIN_TYPE_UNKNOWN` names the custom API and the reference in `inspect`,
+  the bootstrap report and the runtime's diagnostics, unless a data pack supplies the `plugintype` row or a `customApis`
+  handler.
+- **Export key.** `plugintypeexportkey` of a `plugintype` row equals `plugintypeid`. A value sent on create or by an update
+  is ignored. The key of a type in a plug-in package is not recorded and stays empty.
 - **Source layout.** `fxexpressions/<uniquename>/fxexpression.xml` (root `<fxexpression uniquename="...">` with
   `fxexpressionid`, `name`, `expression`, `context`, `parameters`, `messagename`, `entitylogicalname`, `statecode`
   children); `customapi.xml` names it with `<fxexpressionid>` as id text, a nested id, or a nested `<uniquename>`. An

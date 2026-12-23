@@ -774,6 +774,12 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   executed by the import, and an imported assembly, step or custom API adds no `pluginassembly`,
   `sdkmessageprocessingstep` or `customapi` row; `PublishWorkflows` does not activate imported workflows;
   export-settings flags are not modelled.
+- `ImportSolution` and `ImportSolutionAsync` refuse a custom API whose plug-in type is neither in the organization nor in
+  this or an earlier imported zip, and leave nothing behind, as recorded: 400 `0x80040216` for an unknown export key, 404
+  `0x80040217` for an unknown id, and 500 `0x80048033` when `solution.xml` lists the type in `MissingDependencies`. An
+  asynchronous import ends Failed (31) with the same code and text. Its `message` leaves out the fault detail Dataverse
+  adds. Other entries of `MissingDependencies` are not checked.
+  Nothing is refused when this or an earlier zip holds a plug-in package, whose types the zip does not list.
 
 ### Custom APIs
 

@@ -155,7 +155,7 @@ const decimalOutputs = (store, name) =>
     [...responsePropertyTypes(store, name)].filter(([, type]) => type === 'Decimal').map(([property]) => property),
   );
 // The errorcode columns hold the Dataverse error number as a signed int; 0 when the error carries no Dataverse code.
-const errorNumber = (error) => {
+export const errorNumber = (error) => {
   const code = dataverseError(error, {}).body?.error?.code;
   return /^0x[0-9a-f]+$/i.test(code ?? '') ? Number.parseInt(code, 16) | 0 : 0; // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
 };
