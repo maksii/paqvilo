@@ -1,8 +1,14 @@
-// @test-kind contract: the administration state keeps the row counts of a visitor until something they depend on changes; every answer must equal a count row by row.
+// @test-kind contract: the administration state keeps the row counts of a visitor until something they depend on changes; every answer must equal a count row by row, and rows are counted only when the counts are read.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DataStore } from '../lib/data.mjs';
 import { createVisibleCounter } from '../lib/visible-counts.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { makeFixtureDirectory, startLocalSimulator, writeFixtureFiles } from './support/origin-requests.mjs';
 
 const lookup = (from, entity, to) => ({ from, entity, to, many: false });
@@ -213,4 +219,60 @@ test('the administration state counts for the visitor, grants and rows as they a
     [3, 5],
     [3, 5],
   ]);
+});
+
+// Loaded into the runtime process: one line in the log for every call of store.rowCount.
+const countingHook = (log) => `
+import fs from 'node:fs';
+import { DataStore } from ${JSON.stringify(new URL('../lib/data.mjs', import.meta.url).href)};
+const { rowCount } = DataStore.prototype;
+DataStore.prototype.rowCount = function (...args) {
+  fs.appendFileSync(${JSON.stringify(log)}, args[0] + '\\n');
+  return rowCount.apply(this, args);
+};
+`;
+
+test('a start counts no rows; the administration state counts them when it is read', async (t) => {
+  const dir = await makeFixtureDirectory(t, 'start-counts-');
+  const log = path.join(dir, 'rowcount.log');
+  await writeFixtureFiles(dir, {
+    'portal/website.yml': 'adx_websiteid: site\nadx_name: Contoso',
+    'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
+    'state.json': JSON.stringify({ version: 1, ...invented() }),
+    'count.mjs': countingHook(log),
+  });
+  await fs.writeFile(log, '');
+  const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
+  const serve = ['serve', '--source', 'portal', '--state', 'state.json', '--port', '0', '--no-watch', '--json'];
+  const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(dir, 'count.mjs')).href, cli, ...serve], {
+    cwd: dir,
+    signal: t.signal,
+    killSignal: 'SIGKILL',
+  });
+  const closed = once(child, 'close');
+  ownedFixture(t).add(async () => {
+    child.stdin.end('stop\n');
+    await closed;
+  });
+  let out = '',
+    err = '';
+  child.stderr.on('data', (data) => (err += data));
+  const started = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (data) => {
+      out += data;
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        /* Wait for the whole start report. */
+      }
+    });
+    closed.then(() => reject(new Error('The runtime ended before its start report: ' + err)), reject);
+  });
+  const counted = async () => (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean).length;
+  assert.equal(await counted(), 0);
+  for (const query of ['?summary=1', '']) {
+    const { status } = await (await fetch(new URL('/_sim/api/state' + query, started.adminUrl))).json();
+    assert.equal(status.permissionModel.visibleCounts.x_note, 2, query);
+  }
+  assert.ok((await counted()) > 0);
 });

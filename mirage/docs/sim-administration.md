@@ -722,6 +722,9 @@ configuration, status and row counts. It leaves out the lists whose size follows
 `listed` has `mappings` and `operations`, and `portalSnippets` on Power Pages. Read a list from its `route`. The summary
 carries `capabilityReport` once, beside `status`.
 
+`status.permissionModel.visibleCounts` checks the table permissions of every row, so the rows are counted when the counts
+are read, not at a start. `simulator.state()` counts them when you first read the property and keeps that answer.
+
 `GET /status?summary=1` answers only `csrf`, `runtime`, `sourceDir`, `mode` and `pageMode` (the modes on Power Pages), for
 a client that needs the token.
 

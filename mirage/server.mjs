@@ -4352,13 +4352,12 @@ async function startSimulator(options) {
     if (queryFlag(searchParams, 'summary')) return json(res, 200, exposedState({ summary: true }));
     if (receipt && !queryFlag(searchParams, 'full')) return json(res, 200, receipt);
     // The forks were taken under the caller's lock; streaming them need not hold it.
-    json(
-      res,
-      200,
-      {},
-      {},
-      { chunks: jsonChunks(exposedState({ pagedTables: true }), { project: exactJsonItem }) },
-    ).catch((error_) => res.destroy(error_));
+    const full = exposedState({ pagedTables: true });
+    // The counts are read from the store, not from the forks: under the lock, not when the stream reaches them.
+    full.status.permissionModel = { ...full.status.permissionModel };
+    json(res, 200, {}, {}, { chunks: jsonChunks(full, { project: exactJsonItem }) }).catch((error_) =>
+      res.destroy(error_),
+    );
   };
   // pagedTables keeps stored tables as private forks for a streamed response; callers of the public API still get
   // detached ordinary arrays.
@@ -4411,11 +4410,9 @@ async function startSimulator(options) {
         : effectiveIdentity;
     // Through the visitor's enhanced-authorization mapping, previewed when no portal request has made it yet (/_sim never
     // provisions it: portal-authorization.mjs filterRules).
-    const visibleCounts = visibleCounter(
-      Object.keys(summary ? state.tableCounts : (state.tables ?? {})),
-      { ...countIdentity, mappingPreview: true },
-      [portal, portal.records, permissionModel, revision],
-    );
+    const countedTables = Object.keys(summary ? state.tableCounts : (state.tables ?? {}));
+    const countSources = [portal, portal.records, permissionModel, revision];
+    let visibleCounts;
     const configurations = experimentPresets(state, sourcePortal, packConfigurations.presets);
     const availablePresets = runtimePresets(configurations);
     const readableBy = visitorAccess(portal, effectiveIdentity, { now: store.clock.now() });
@@ -4457,7 +4454,12 @@ async function startSimulator(options) {
         effectiveIdentity,
         permissionModel: {
           applied: true,
-          visibleCounts,
+          // Counting checks the permissions of every row, so the rows are counted when the counts are first read: a
+          // caller that reads only other parts of the state (the start report) counts none.
+          get visibleCounts() {
+            visibleCounts ??= visibleCounter(countedTables, { ...countIdentity, mappingPreview: true }, countSources);
+            return visibleCounts;
+          },
           source: permissionModel.source,
           tree: permissionModel.tree,
           webRoles: identityModel.webRoles,
