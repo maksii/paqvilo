@@ -46,6 +46,12 @@ function stageOf(options) {
   };
 }
 
+/**
+ * Windows ends a direct child together with the runner, before the wrapper can end what the command has started. Only a
+ * detached wrapper outlives a killed runner, but it has no console, so nothing it prints would reach a terminal.
+ */
+const outlivesRunner = (outputFile) => Boolean(outputFile) || !(process.stdout.isTTY || process.stderr.isTTY);
+
 /** Starts the command in its own process group (POSIX) or under the wrapper that keeps its tree addressable (Windows). */
 function start({ command, args, cwd, env, outputFile }, environment) {
   const launch = launchOf([command, ...args], cwd, { env });
@@ -57,7 +63,7 @@ function start({ command, args, cwd, env, outputFile }, environment) {
       cwd,
       env: { ...env, [MARKER]: environment.slice(MARKER.length + 1) },
       shell: false,
-      detached: process.platform !== 'win32',
+      detached: process.platform !== 'win32' || outlivesRunner(outputFile),
       windowsHide: true,
       stdio: ['ignore', output, output, ...(launch.wrapped ? ['ipc'] : [])],
     });

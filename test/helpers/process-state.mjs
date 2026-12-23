@@ -29,8 +29,34 @@ export function answersSignals(pid) {
 
 const ps = (...args) => spawnSync('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim();
 
-/** The process that started `pid`. */
-export const parentOf = (pid) => Number(ps('-o', 'ppid=', '-p', String(pid)));
+const WINDOWS_TABLE =
+  'Get-CimInstance Win32_Process | Where-Object CreationDate | Select-Object ProcessId, ParentProcessId, CommandLine, ' +
+  "@{ Name = 'Started'; Expression = { $_.CreationDate.ToFileTimeUtc() } } | ConvertTo-Json -Compress";
+
+/** The process that started the launch wrapper around the Windows process `pid`. */
+function windowsOwner(pid) {
+  const { stdout } = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_TABLE], {
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const table = new Map(JSON.parse(stdout).map((row) => [row.ProcessId, row]));
+  // Windows keeps the number of a parent that has ended, and another process can get that number later.
+  const parent = (row) => {
+    const found = table.get(row?.ParentProcessId);
+    return found && found.Started <= row.Started ? found : undefined;
+  };
+  let row = table.get(pid);
+  while (row && !row.CommandLine?.includes('code-app-dev-wrapper.mjs')) row = parent(row);
+  return parent(row)?.ProcessId;
+}
+
+/** The Paqvilo process that started the service or command `pid`. On Windows a launch wrapper runs between them. */
+export function ownerOf(pid) {
+  const owner = process.platform === 'win32' ? windowsOwner(pid) : Number(ps('-o', 'ppid=', '-p', String(pid)));
+  assert.ok(owner > 1, `the process that started ${pid} is known`);
+  return owner;
+}
 
 /** The PIDs of the watchdogs that wait for the end of `owner` (lense/child-groups.mjs). */
 export const watchdogsOf = (owner) =>
