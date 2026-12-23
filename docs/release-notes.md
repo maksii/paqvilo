@@ -1155,9 +1155,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   columns to such a table. A kept state that lost the labels gets them back at the next start.
 - What the metadata API adds to a Solution or standard table stays after a reload, a changed environment variable, a
   preset, a state import and a restart: `CreatedOn`, `ModifiedOn` and `IntroducedVersion` of a column, the default of a
-  Yes/No column, a translated table label, and the relationships to a table that the API created. A reset keeps the
-  column facts and labels too. Facts that an earlier version already lost do not come back: change the column or create
-  the relationship again.
+  Yes/No column, a translated table label, a deactivated alternate key, and the relationships to a table that the API
+  created. A reset keeps the column facts, labels and keys too. Facts that an earlier version already lost do not come
+  back: change the column or create the relationship again.
 - A preset that maps a table which the Solutions only name in a relationship keeps its own entity set, name column and
   columns, also when a Solution no longer names the table. Before, a guessed entity set replaced the declared one. A
   saved preset that already holds the guess keeps it: save the preset again with the right entity set.

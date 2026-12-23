@@ -5,6 +5,7 @@ import {
   apiRelationships,
   applyCustomColumns,
   keepColumnFacts,
+  keepDeactivatedKeys,
   restoreApiRelationships,
 } from './dataverse-custom-columns.mjs';
 import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
@@ -485,6 +486,7 @@ function applyImportedMappings({
   // What the metadata API wrote on the mappings replaced here. A state of an earlier version has its stamps only there.
   const created = apiRelationships(result.mappings);
   for (const logical of Object.keys(result.dataverse?.customColumns ?? {})) keepColumnFacts(result, logical);
+  keepDeactivatedKeys(result);
   for (const [name, mapping] of Object.entries(metadata.mappings)) {
     applyCurrentMapping(name, mapping, {
       resultMappings: result.mappings,

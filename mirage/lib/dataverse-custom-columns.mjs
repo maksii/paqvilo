@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { applyStateDefaults } from './column-options.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
@@ -34,6 +35,39 @@ export function keepTableLabel(state, logical, property, labels) {
   facts.labels = { ...facts.labels, [property]: { ...facts.labels?.[property], ...labels } };
 }
 
+/**
+ * Keeps what DeactivateEntityKey and ReactivateEntityKey wrote on an alternate key of such a table (deactivated, index
+ * job), with the columns of the key: the key itself comes from the source again with every import.
+ */
+export function keepKeyFacts(state, logical, { name, attributes, deactivated, asyncJob }) {
+  if (isApiTable(state.mappings?.[logical])) return;
+  const facts = factsOf(state, logical);
+  facts.keys = {
+    ...facts.keys,
+    [name]: { attributes: [...attributes], ...(deactivated && { deactivated }), ...(asyncJob && { asyncJob }) },
+  };
+}
+
+/** The same for every deactivated key of a state whose earlier version kept this on the mapping only. */
+export function keepDeactivatedKeys(state) {
+  for (const [logical, mapping] of untrackedEntries(state.mappings ?? {}))
+    for (const key of mapping?.alternateKeys ?? []) if (key.deactivated) keepKeyFacts(state, logical, key);
+}
+
+// A key the source no longer has, or has with other columns, is another key: what was kept for it goes.
+function applyKeyFacts(facts, mapping) {
+  for (const [name, { attributes, deactivated, asyncJob }] of Object.entries(facts.keys ?? {})) {
+    const key = mapping.alternateKeys?.find((entry) => entry.name === name);
+    if (!isDeepStrictEqual(key?.attributes, attributes)) {
+      const { [name]: _gone, ...keys } = facts.keys; // NOSONAR: the omitted member
+      facts.keys = keys;
+      continue;
+    }
+    if (deactivated && key.indexStatus === undefined) Object.assign(key, { indexStatus: 'Failed', deactivated });
+    if (asyncJob) key.asyncJob ??= asyncJob;
+  }
+}
+
 // A Yes/No column's default reaches the rows created without it (live cov8-operations 1797663719365
 // r8-column-put-managed-flags-and-default.row: true after the PUT set DefaultValue true).
 export function syncBooleanDefault(mapping, name, field) {
@@ -42,9 +76,12 @@ export function syncBooleanDefault(mapping, name, field) {
 }
 
 function applyTableFacts(state) {
-  for (const [logical, { attributes, labels }] of Object.entries(state.dataverse?.tableFacts ?? {})) {
+  for (const [logical, facts] of Object.entries(state.dataverse?.tableFacts ?? {})) {
     const mapping = state.mappings?.[logical];
-    if (!mapping || !(attributes || labels)) continue;
+    if (!mapping) continue;
+    applyKeyFacts(facts, mapping);
+    const { attributes, labels } = facts;
+    if (!(attributes || labels)) continue;
     const metadata = { ...mapping.dataverseMetadata };
     if (attributes) metadata.attributes = { ...metadata.attributes, ...structuredClone(attributes) };
     if (labels) {
@@ -60,7 +97,7 @@ function applyTableFacts(state) {
  * defaults. This pure state projection is shared by source composition and
  * metadata writes, without importing the organization or HTTP host. The option
  * lists edited on Solution and standard columns come back with them, and so do
- * the facts and labels the API gave to such a table. */
+ * the facts and labels the API gave to such a table and its keys. */
 export function applyCustomColumns(state) {
   for (const [logical, bucket] of Object.entries(state.dataverse?.customColumns ?? {})) {
     const mapping = state.mappings?.[logical];

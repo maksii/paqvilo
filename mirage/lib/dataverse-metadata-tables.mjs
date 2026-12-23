@@ -11,7 +11,7 @@ import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
 import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
-import { applyCustomColumns, keepColumnFacts, syncBooleanDefault } from './dataverse-custom-columns.mjs';
+import { applyCustomColumns, keepColumnFacts, keepKeyFacts, syncBooleanDefault } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
@@ -1379,6 +1379,7 @@ export async function activateKey(api, logical, keyName, callerId = null) {
       duplicates = keyDuplicates(api, logical, k);
       k.indexStatus = duplicates.length ? 'Failed' : 'Active';
       if (!duplicates.length && k.deactivated) k.deactivated = false;
+      keepKeyFacts(api.store.state, logical, k);
     });
     if (duplicates.length) throw indexFailure(logical, key);
     return null;
@@ -1398,7 +1399,9 @@ export async function activateKey(api, logical, keyName, callerId = null) {
   );
   await write(() => {
     const k = keyOf();
-    if (k) k.asyncJob = jobId;
+    if (!k) return;
+    k.asyncJob = jobId;
+    keepKeyFacts(api.store.state, logical, k);
   });
   return jobId;
 }

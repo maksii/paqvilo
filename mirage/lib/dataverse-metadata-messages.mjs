@@ -9,7 +9,7 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
-import { keepTableLabel } from './dataverse-custom-columns.mjs';
+import { keepKeyFacts, keepTableLabel } from './dataverse-custom-columns.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
@@ -854,12 +854,13 @@ function operations(api) {
   }
 
   async function deactivateKey(c) {
-    const { found } = keyFor(c);
+    const { mapping, found } = keyFor(c);
     if ((found.indexStatus ?? 'Active') !== 'Active')
       throw fail('Deactivate entity key is only supported for Active EntityKey.', 400, 'InvalidRequest', '0x8009050B');
     await writeState(api, () => {
       found.indexStatus = 'Failed';
       found.deactivated = true;
+      keepKeyFacts(api.store.state, mapping.logicalName, found);
     });
     return noContent();
   }

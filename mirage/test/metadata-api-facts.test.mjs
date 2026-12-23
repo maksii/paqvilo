@@ -15,16 +15,17 @@ const TYPE = 'Microsoft.Dynamics.CRM.';
 const MINUTE = 60_000;
 const attribute = (name, type) =>
   `<attribute PhysicalName="${name}"><Type>${type}</Type><Name>${name}</Name><LogicalName>${name}</LogicalName></attribute>`;
-const table = (name, attributes) =>
-  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><attributes>${attributes}</attributes><EntitySetName>${name}s</EntitySetName></entity></EntityInfo></Entity>`;
+const table = (name, attributes, keys = '') =>
+  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><attributes>${attributes}</attributes><EntitySetName>${name}s</EntitySetName>${keys}</entity></EntityInfo></Entity>`;
+const nameKey = (column) =>
+  `<EntityKeys><EntityKey Name="new_NameKey"><LogicalName>new_namekey</LogicalName><EntityKeyAttributes><AttributeName>${column}</AttributeName></EntityKeyAttributes></EntityKey></EntityKeys>`;
+const itemColumns = (...names) =>
+  names.reduce((all, name) => all + attribute(name, 'nvarchar'), attribute('new_itemid', 'primarykey'));
 const FILES = {
   'portal/website.yml': 'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
   ...SOLUTION_FILES,
   // One table of the Solution alone, and one the platform has too.
-  'solution/Entities/new_item/Entity.xml': table(
-    'new_item',
-    attribute('new_itemid', 'primarykey') + attribute('new_name', 'nvarchar'),
-  ),
+  'solution/Entities/new_item/Entity.xml': table('new_item', itemColumns('new_name'), nameKey('new_name')),
   'solution/Entities/account/Entity.xml': table('account', attribute('new_rank', 'nvarchar')),
 };
 const SOURCE_TABLES = ['new_item', 'account'];
@@ -109,7 +110,11 @@ async function changeColumns(sim, time) {
   });
   await organization(sim, 'POST', 'InsertOptionValue', { OptionSetName: 'new_choice', Value: 2, Label: label('Two') });
   await organization(sim, 'POST', 'ImportFieldTranslation', { TranslationFile: tableLabelFile('new_item', 'Article') });
+  await organization(sim, 'POST', 'DeactivateEntityKey', NAME_KEY);
 }
+
+const NAME_KEY = { EntityLogicalName: 'new_item', EntityKeyLogicalName: 'new_namekey' };
+const nameKeyOf = (sim) => organization(sim, 'GET', `${definition('new_item')}/Keys(LogicalName='new_namekey')`);
 
 async function createTables(sim) {
   await organization(sim, 'POST', 'EntityDefinitions', {
@@ -160,11 +165,14 @@ async function definitions(sim, names) {
   // Another start answers from another port.
   return JSON.parse(JSON.stringify(answers), (key, value) => (key === '@odata.context' ? undefined : value));
 }
-// The columns, labels and choices, without the relationships of the tables the API created.
+// The columns, keys, labels and choices, without the relationships of the tables the API created.
 const columnsOf = ({ choices, ...tables }) => ({
   choices,
   ...Object.fromEntries(
-    SOURCE_TABLES.map((name) => [name, { label: tables[name].DisplayName, columns: tables[name].Attributes }]),
+    SOURCE_TABLES.map((name) => [
+      name,
+      { label: tables[name].DisplayName, columns: tables[name].Attributes, keys: tables[name].Keys },
+    ]),
   ),
 });
 const defaultsOf = (sim) => SOURCE_TABLES.map((name) => sim.store.state.mappings[name].recordDefaults);
@@ -207,6 +215,7 @@ for (const [standalone, steps] of [
       const facts = factsOf(sim);
       assert.deepEqual(facts[0].labels, { DisplayName: { 1033: 'Article' } });
       assertStamped(before, site.time);
+      assert.equal(before.new_item.Keys[0].EntityKeyIndexStatus, 'Failed');
       if (step === 'restart') {
         await sim.close();
         sim = await site.start(standalone);
@@ -236,13 +245,7 @@ for (const [standalone, steps] of [
     const stamped = (answers, name) =>
       answers[name].Attributes.filter(({ LogicalName }) => ['new_later', 'new_flag'].includes(LogicalName));
     await site.write({
-      'solution/Entities/new_item/Entity.xml': table(
-        'new_item',
-        ['new_name', 'new_more'].reduce(
-          (all, name) => all + attribute(name, 'nvarchar'),
-          attribute('new_itemid', 'primarykey'),
-        ),
-      ),
+      'solution/Entities/new_item/Entity.xml': table('new_item', itemColumns('new_name', 'new_more')),
     });
     await reloaded(() => sim.store.state.mappings.new_item.fieldMetadata?.new_more);
     const edited = await definitions(sim, NAMES);
@@ -293,6 +296,38 @@ for (const [standalone, steps] of [
     sim = await site.start(standalone);
     const after = await definitions(sim, SOURCE_TABLES);
     for (const name of SOURCE_TABLES) assert.deepEqual(after[name].Attributes, before[name].Attributes);
+    assert.deepEqual(after.new_item.Keys, before.new_item.Keys);
+  });
+
+  test(`${host}: a key that is active again, or that the source changes, does not stay deactivated`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone);
+    await organization(sim, 'POST', 'new_items', { new_name: 'One' });
+    const byKey = async () => (await callOrganization(sim, 'GET', "new_items(new_name='One')")).status;
+    await organization(sim, 'POST', 'DeactivateEntityKey', NAME_KEY);
+    await sim.reload();
+    assert.equal(await byKey(), 400);
+    await organization(sim, 'POST', 'ReactivateEntityKey', NAME_KEY);
+    // The index job of the key runs on its own.
+    let active = await nameKeyOf(sim);
+    const done = () => active.EntityKeyIndexStatus === 'Active' && !active.AsyncJob.startsWith('00000000-');
+    for (let attempt = 0; !done() && attempt < 400; attempt++) {
+      await new Promise((next) => setTimeout(next, 25));
+      active = await nameKeyOf(sim);
+    }
+    assert.ok(done(), JSON.stringify(active));
+    await sim.reload();
+    assert.deepEqual(await nameKeyOf(sim), active);
+    assert.equal(await byKey(), 200);
+
+    await organization(sim, 'POST', 'DeactivateEntityKey', NAME_KEY);
+    const file = 'solution/Entities/new_item/Entity.xml';
+    for (const column of ['new_more', 'new_name']) {
+      await site.write({ [file]: table('new_item', itemColumns('new_name', 'new_more'), nameKey(column)) });
+      await sim.reload();
+      const { KeyAttributes, EntityKeyIndexStatus } = await nameKeyOf(sim);
+      assert.deepEqual([KeyAttributes, EntityKeyIndexStatus], [[column], 'Active']);
+    }
   });
 }
 
