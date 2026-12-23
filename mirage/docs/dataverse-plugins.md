@@ -257,7 +257,7 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   fault cannot make it commit (`0x8009000c`). A handled missing-record Retrieve and a caught local limitation (501,
   delivered as `NotSupportedException`) do not invalidate it. A caught refused Create still fails the operation with
   `0x8009000c`.
-- **Depth.** JavaScript handlers and CLR steps share one `Depth` counter. The cap is 12, as recorded natively for
+- **Depth.** JavaScript handlers, CLR steps and classic workflow runs share one `Depth` counter. The cap is 12, as recorded natively for
   synchronous and asynchronous chains: a thirteenth level fails with 400 `0x80044182` ("This workflow job was canceled
   because the workflow that started it included an infinite loop. ...", `LocalPluginDepth` for local callers) and the
   synchronous chain rolls back.

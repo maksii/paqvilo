@@ -894,7 +894,11 @@ export async function install(
   // pass); a postponed or recurring system job is not modelled.
   // ponytail: a system job paused while its work runs runs that work again when it is resumed; native resume is not known.
   // columns: extra asyncoperation values (dataverse-workflows.mjs). A work() error with jobStatus 32 ends the job Canceled.
-  api.systemJob = async ({ name, operationtype, regardingobjectid = null, callerId, columns = {} }, work) => {
+  // removeSucceeded(id): removes the row of a job that succeeded, inside the write that would complete it.
+  api.systemJob = async (
+    { name, operationtype, regardingobjectid = null, callerId, columns = {}, removeSucceeded = null },
+    work,
+  ) => {
     const jobId = uuid();
     const owner = ownerColumns(store, { id: callerId, logical_name: 'systemuser' });
     await write(() => {
@@ -924,7 +928,7 @@ export async function install(
       // A row that took a committed-job payload (a waiting workflow run handed over) is resumed by that runner.
       const row = rowOf(store, 'asyncoperation', jobId);
       if (row?.statecode !== STATE.Ready || row.data != null) return Promise.resolve();
-      return runJob(store, traced, (span) => runSystemJob(jobId, work, span));
+      return runJob(store, traced, (span) => runSystemJob(jobId, work, span, removeSucceeded));
     };
     systemStarts.set(jobId, start);
     defer(start);
@@ -953,7 +957,7 @@ export async function install(
 
   // A system job's run. It is registered as active while work() runs, so a cancel or pause written meanwhile is held
   // (checkJobUpdate) and the row takes the status that request asked for when work() returns. Work already done is kept.
-  async function runSystemJob(jobId, work, span) {
+  async function runSystemJob(jobId, work, span, removeSucceeded) {
     const token = {};
     active.set(jobId, token);
     try {
@@ -966,7 +970,10 @@ export async function install(
       span?.output(() => ({ message: message ?? null }));
       await write(() => {
         const row = rowOf(store, 'asyncoperation', jobId);
-        if (row) Object.assign(row, systemJobEnd(row, message));
+        if (!row) return;
+        const end = systemJobEnd(row, message);
+        if (removeSucceeded && end.statuscode === STATUS.Succeeded) removeSucceeded(jobId);
+        else Object.assign(row, end);
       });
       // A row that took a committed-job payload (a waiting workflow run handed over) is that runner's from now on.
       if (rowOf(store, 'asyncoperation', jobId)?.data != null) committedJobs(store).watch(jobId);

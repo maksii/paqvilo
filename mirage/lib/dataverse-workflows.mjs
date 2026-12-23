@@ -31,6 +31,7 @@ import {
   usesVariable,
 } from './classic-workflow-xaml.mjs';
 import { reportDeferredEffects } from './local-organization-service.mjs';
+import { atPluginExecutionDepth, pluginOperationDepth } from './plugin-clr.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
@@ -41,6 +42,7 @@ import { contextUrl, dataverseError } from './dataverse-odata.mjs';
 import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
 import v8 from 'node:v8';
+import { createHash } from 'node:crypto';
 import { runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
 import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
 import { invitationProcessHandlers, withInvitationProcesses } from './power-pages-invitation-processes.mjs';
@@ -603,9 +605,14 @@ export function classicWorkflowReadiness(store, config) {
 // The writes of one run of a classic workflow, inside the caller's transaction. A handler or mock run logs a workflowlog row.
 // A throw fails the job (or rejects the request for a real-time run); the caller writes the failure log.
 // It answers a promise only when something it calls does: a synchronous run (run.synchronous) answers its result.
+// The run has the Depth of the operation that started it (run.depth for a background job, which runs later), and its own
+// writes are one deeper (hosted F2 state 0, s0a/s0b workflow.json execute:realtime: Depth 2 below a request's write).
 function runClassic(api, config, run) {
   const { store } = api;
-  const work = () => drivePluginIo(classicSteps(api, config, run));
+  const work = () =>
+    atPluginExecutionDepth(run.depth ?? pluginOperationDepth(store), () =>
+      drivePluginIo(classicSteps(api, config, run)),
+    );
   return store.hasOperationContext() ? work() : store.withOperationContext(work);
 }
 function* classicSteps(api, config, run) {
@@ -614,6 +621,7 @@ function* classicSteps(api, config, run) {
   const outer = run.chain ?? store.flowChain;
   if ((outer?.depth ?? 0) >= DEPTH_LIMIT) throw canceled(DEPTH_MESSAGE, '0x80044182');
   const choice = run.choice ?? classicChoice(config, run.row, api.store);
+  run.started = { xaml: run.row.xaml, asyncautodelete: flag(run.row.asyncautodelete) };
   const id = bare(run.row.workflowid);
   if (choice.mode === 'placeholder' || choice.mode === 'disabled') return placeholderRun(config, run, choice, id);
   const startedon = stampOf(api);
@@ -969,6 +977,7 @@ function* childSteps(api, config, run, context, { workflowId, table, id }) {
         definitionId: bare(definition.workflowid),
         callerId,
         chain: store.flowChain ?? null,
+        depth: pluginOperationDepth(store),
         event: { entity: mapping.logicalName, row: cloneStateData(row), operation: 'execute' },
         columns: {
           name: definition.name,
@@ -996,6 +1005,57 @@ function* childSteps(api, config, run, context, { workflowId, table, id }) {
 const encodeSnapshot = (snapshot) => v8.serialize(snapshot).toString('base64');
 const decodeSnapshot = (text) => v8.deserialize(Buffer.from(text, 'base64'));
 const WAITING_STATE = { statecode: 1, statuscode: 10 };
+
+// A suspended job continues with the steps its run started with, whatever is published in between: its wait position and its
+// values belong to them (local model). The job names the XAML by its hash (payload.definition) and the text is kept once in
+// state.dataverse.workflowDefinitions, however many jobs wait on it, until no unfinished job names it.
+const definitionKey = (xaml) => createHash('sha256').update(String(xaml)).digest('hex');
+const suspendedPayload = (payload, { started }) => ({
+  ...payload,
+  definition: definitionKey(started.xaml),
+  asyncautodelete: started.asyncautodelete,
+});
+const keptDefinition = (store, key) => store.state.dataverse?.workflowDefinitions?.[key] ?? null;
+function keepDefinition(store, { started: { xaml } }) {
+  const key = definitionKey(xaml);
+  if (keptDefinition(store, key)) return;
+  releaseDefinitions(store);
+  store.state.dataverse ??= {};
+  store.state.dataverse.workflowDefinitions ??= {};
+  store.state.dataverse.workflowDefinitions[key] = { xaml };
+}
+function releaseDefinitions(store) {
+  const kept = store.state.dataverse?.workflowDefinitions;
+  if (!kept) return;
+  const unfinished = rowsOf(store, 'asyncoperation').filter(
+    (row) => row.operationtype === JOB_TYPE && row.statecode !== 3 && typeof row.data === 'string',
+  );
+  for (const key of Object.keys(kept)) if (!unfinished.some((row) => row.data.includes(key))) delete kept[key];
+}
+// The definition row a background job runs: the current one, with the steps and options of its start for a job that was
+// suspended. A job suspended by an earlier version names no steps and continues in the current ones.
+function jobDefinition(store, payload) {
+  const definition = workflowRow(store, payload.definitionId);
+  if (!definition || !payload.definition) return definition;
+  let steps = keptDefinition(store, payload.definition);
+  if (!steps && definition.xaml && definitionKey(definition.xaml) === payload.definition) steps = definition;
+  if (!steps) return null;
+  // A definition that became real-time meanwhile still ends its background jobs.
+  const row = { ...definition, xaml: steps.xaml, asyncautodelete: payload.asyncautodelete, mode: 0 };
+  parsedXaml.set(row, { xaml: row.xaml, parsed: xamlOf(steps) });
+  return row;
+}
+
+// The job of a succeeded run whose workflow deletes completed jobs (asyncautodelete) goes with the step logs it wrote before
+// a wait. A failed, canceled or waiting job stays.
+function removeSucceededJob(store, id) {
+  const { rows, index } = liveJob(store, id);
+  if (index < 0) return;
+  store.removeRow('asyncoperation', rows, index);
+  const logs = rowsOf(store, 'workflowlog');
+  for (let log = logs.length - 1; log >= 0; log -= 1)
+    if (sameId(lookupId(logs[log].asyncoperationid), id)) store.removeRow('workflowlog', logs, log);
+}
 
 // The row values of a run that suspended: Suspended/Waiting, the timeout, and the payload that resumes it.
 function waitingPatch(api, payload, waiting) {
@@ -1064,8 +1124,8 @@ function wakeWaitingRuns(store, events) {
     // A designer Timeout wait also names the columns its branches read: a write of one (the parallel branch's condition, or
     // the due date itself) wakes it before its time (summary-F6 DATA-04c2, OPS-01d). A Postpone names none.
     if (row.statecode === 1) return ['condition', 'timeout'].includes(payload.wait) ? (payload.columns ?? []) : [];
-    const program = xamlOf(workflowRow(store, payload.definitionId) ?? {}).program;
-    return program?.waitColumns ?? [];
+    const steps = keptDefinition(store, payload.definition) ?? workflowRow(store, payload.definitionId) ?? {};
+    return xamlOf(steps).program?.waitColumns ?? [];
   };
   return committedJobs(store).wake((row, payload) => {
     if (payload.kind !== JOB_KIND) return false;
@@ -1473,12 +1533,14 @@ async function startClassicRun(api, config, run) {
   }
   const activation = activationOf(store, run.row.workflowid);
   const systemUser = systemUserId(store);
+  const depth = pluginOperationDepth(store);
   let jobId = null;
   jobId = await api.systemJob(
     {
       name: run.row.name,
       operationtype: JOB_TYPE,
       callerId: run.caller.systemuserid,
+      ...(run.row.asyncautodelete ? { removeSucceeded: (id) => removeSucceededJob(store, id) } : {}),
       columns: {
         regardingobjectid: lookup(run.regarding.logicalName, run.regarding.id),
         primaryentitytype: run.regarding.logicalName,
@@ -1488,7 +1550,7 @@ async function startClassicRun(api, config, run) {
       },
     },
     inRunContext(store, currentRequest()?.correlationId, run.caller, async () => {
-      const started = { ...run, jobId };
+      const started = { ...run, jobId, depth };
       const message = await attempt(api, config, started);
       if (started.waiting || started.failed)
         await handOverWaitingRun(api, started, currentRequest()?.correlationId ?? null);
@@ -1509,14 +1571,18 @@ async function handOverWaitingRun(api, run, correlationId) {
     row: run.target.row,
     correlationId,
   };
-  const payload = {
-    kind: JOB_KIND,
-    definitionId: bare(run.row.workflowid),
-    callerId: run.caller?.systemuserid ?? null,
-    chain: null,
-    inputs: run.inputs ?? {},
-    event: encodeEvent(event),
-  };
+  const payload = suspendedPayload(
+    {
+      kind: JOB_KIND,
+      definitionId: bare(run.row.workflowid),
+      callerId: run.caller?.systemuserid ?? null,
+      chain: null,
+      depth: run.depth,
+      inputs: run.inputs ?? {},
+      event: encodeEvent(event),
+    },
+    run,
+  );
   // A failed step hands over as a waiting job too (failedPatch): Suspended / Waiting with its error.
   // The system job ends the row Suspended / Waiting itself (from Pausing); only the other columns are written here.
   const columns = run.failed ? failedPatch(payload, run.failed) : waitingPatch(api, payload, run.waiting);
@@ -1526,7 +1592,9 @@ async function handOverWaitingRun(api, run, correlationId) {
     store.transact(
       () => {
         const { rows, index } = liveJob(store, run.jobId);
-        if (index >= 0) Object.assign(rows[index], { ...columns, statuscode: PAUSING_STATUS });
+        if (index < 0) return;
+        keepDefinition(store, run);
+        Object.assign(rows[index], { ...columns, statuscode: PAUSING_STATUS });
       },
       { tracked: true },
     ),
@@ -1721,6 +1789,8 @@ function workflowLogic(store, definition) {
     id: definition.sdkmessageprocessingstepid,
   };
 }
+// The Depth of the write a committed event records.
+const triggerDepth = (event) => event.frame?.operationDepth ?? event.operationDepth ?? 1;
 // Whether a committed event starts a background run of the definition: a background definition whose trigger fires, in
 // scope, and not bypassed by the write.
 function startsBackgroundRun(store, config, definition, event, changed) {
@@ -1755,6 +1825,7 @@ function stageBackgroundRuns(api, config, events) {
         definitionId: bare(definition.workflowid),
         callerId,
         chain: event.chain ?? null,
+        depth: triggerDepth(event),
         event,
         columns: {
           name: definition.name,
@@ -1782,8 +1853,8 @@ function stageBackgroundRuns(api, config, events) {
 // then complete it Succeeded, Failed or Canceled. A row that left Ready (canceled through the Web API) is not run.
 // The job row's end after a run that returned: waiting, failed at a step, or Succeeded.
 function runEndPatch(api, payload, run, message) {
-  if (run.waiting) return waitingPatch(api, payload, run.waiting);
-  if (run.failed) return failedPatch(payload, run.failed);
+  if (run.waiting) return waitingPatch(api, suspendedPayload(payload, run), run.waiting);
+  if (run.failed) return failedPatch(suspendedPayload(payload, run), run.failed);
   return { statecode: 3, statuscode: JOB_STATUS.succeeded, completedon: stampOf(api), message: message ?? null };
 }
 
@@ -1820,7 +1891,7 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
   let patch,
     current = null;
   try {
-    const definition = workflowRow(store, payload.definitionId);
+    const definition = jobDefinition(store, payload);
     if (!definition) throw canceled('The workflow definition is no longer available.');
     const mapping = store.resolveMapping(event.entity),
       logical = mapping.logicalName,
@@ -1833,6 +1904,8 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
       regarding: { logicalName: logical, id: rowId },
       realtime: false,
       chain: payload.chain ?? null,
+      // A job saved by an earlier version names no depth.
+      depth: payload.depth ?? triggerDepth(event),
       jobId: id,
       // A waiting run's snapshot: the run continues at its wait.
       ...(typeof payload.resume === 'string' ? { resume: decodeSnapshot(payload.resume) } : {}),
@@ -1849,7 +1922,11 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
     store.transact(
       () => {
         const { rows, index } = liveJob(store, id);
-        if (index >= 0) Object.assign(rows[index], patch);
+        if (index < 0) return;
+        if (patch.statuscode === WAITING_STATE.statuscode) keepDefinition(store, current);
+        if (patch.statuscode === JOB_STATUS.succeeded && current.started.asyncautodelete) removeSucceededJob(store, id);
+        else Object.assign(rows[index], patch);
+        if (payload.definition && patch.statecode === 3) releaseDefinitions(store);
       },
       { tracked: true },
     ),

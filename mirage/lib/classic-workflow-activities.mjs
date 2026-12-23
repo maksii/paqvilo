@@ -3,7 +3,13 @@ import { sendEmail as sendDraft } from './dataverse-activity-messages.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
-import { clrContext, dispatchSdkCall, executeClrPlugin } from './plugin-clr.mjs';
+import {
+  atPluginExecutionDepth,
+  clrContext,
+  dispatchSdkCall,
+  executeClrPlugin,
+  pluginExecutionDepth,
+} from './plugin-clr.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mjs';
 
@@ -79,6 +85,8 @@ function* activitySteps({ store, config, run, context, trace }, step, values) {
     diagnostic: config.diagnostic,
   });
   const entity = run.target.logicalName;
+  // The activity runs at the workflow's own Depth, and its requests one deeper; it is no step below the workflow.
+  const depth = pluginExecutionDepth();
   const input = clrContext({
     runtime,
     store,
@@ -95,7 +103,7 @@ function* activitySteps({ store, config, run, context, trace }, step, values) {
       contract: { mode: run.realtime ? 0 : 1 },
     },
     frame: { callerIdentity: context.identity, customApi: { name: 'ExecuteWorkflow', platformMessage: true } },
-    depth: store.flowChain?.depth ?? 1,
+    depth,
   });
   input.context.OwningExtension.logicalName = 'workflow';
   input.context.InitiatingUserId.value =
@@ -103,14 +111,16 @@ function* activitySteps({ store, config, run, context, trace }, step, values) {
   input.inputParameters.values = Object.fromEntries(
     Object.entries(values).map(([name, value]) => [name, argument(value)]),
   );
-  const call = executeClrPlugin(runtime, input, {
-    store,
-    awaitIo: !run.synchronous,
-    diagnostic: (entry) => {
-      if (entry.code === 'PLUGIN_CLR_TRACE') trace(entry.message);
-      config.diagnostic?.(entry);
-    },
-  });
+  const call = atPluginExecutionDepth(depth - 1, () =>
+    executeClrPlugin(runtime, input, {
+      store,
+      awaitIo: !run.synchronous,
+      diagnostic: (entry) => {
+        if (entry.code === 'PLUGIN_CLR_TRACE') trace(entry.message);
+        config.diagnostic?.(entry);
+      },
+    }),
+  );
   const result = yield* awaitPluginIo(call);
   return Object.fromEntries(
     Object.entries(result.outputParameters.values).map(([name, value]) => [name, sdkValueToRecord(value)]),

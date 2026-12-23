@@ -161,6 +161,15 @@ export const enterPluginExecution = () => ++executionDepth().value;
 export const leavePluginExecution = () => {
   executionDepth().value--;
 };
+/** The Depth of a record operation or message that starts here: 1 for a request, one more below a plug-in step or workflow run. */
+export const pluginOperationDepth = (store) =>
+  Math.max(
+    pluginExecutionDepth(),
+    pluginInvocationDepth(store),
+    Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
+  ) + 1;
+/** Runs `fn`, whose operations start one below `depth` (a classic workflow run at that Depth), also after it awaits. */
+export const atPluginExecutionDepth = (depth, fn) => executionDepths.run({ value: depth }, fn);
 function clrTimeout(descriptor) {
   const value = descriptor.timeoutMs;
   if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0))

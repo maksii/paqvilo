@@ -1046,7 +1046,11 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   record again and suspends once more when no branch holds. A write that comes while the run still holds the job is
   not lost: the job is woken once that run ends. A Web API Resume (`statecode` 0) runs it the same way; a Cancel ends
   it. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
-  system job to the same runner. Waiting jobs survive a restart. A real-time definition that waits is not interpreted
+  system job to the same runner. Waiting jobs survive a restart. A suspended job (waiting, or stopped at a failed step)
+  continues with the steps its run started with, also when the workflow was edited or deactivated meanwhile; a run that
+  starts after the edit uses the new steps (local model). When the workflow was deleted, the job ends Canceled ("The
+  workflow definition is no longer available."). A job that an earlier version of Mirage suspended holds no steps and
+  continues in the current ones. A real-time definition that waits is not interpreted
   ("A real-time workflow cannot use wait conditions or Postpone.").
 - Timeout waits, as the process designer saves them and a hosted environment runs them: the branch condition
   "Process Timeout equals {Due}" or "{N Minutes After Due}" (RetrieveLastExecutionTime, the date column, an optional
@@ -1059,6 +1063,11 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   observed running.
   Postpone with `BlockExecution` True and `PostponeUntil` a DateTime variable suspends the run until that time on the
   runtime clock (`postponeuntil`); BlockExecution False, or a time already passed, does not suspend.
+- Depth: a run has the `Depth` of the operation that started it, and its writes are one deeper. A plug-in step below a
+  workflow that a request started sees Depth 2 (hosted for a real-time workflow; a background, child or on-demand run
+  follows Learn, `IExecutionContext.Depth`). A custom workflow activity reads the Depth of its workflow. A loop of
+  workflows and plug-ins ends where a plug-in step would pass [Depth 12](dataverse-plugins.md#pipeline): a
+  real-time chain refuses the request with `0x80044182`, and a background run fails at that step.
 - Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The
   first-branch choice when several wait branches hold, string comparison without case, and the Resume of a failed step
   are a local model.
@@ -1068,7 +1077,9 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   (a handler's own Dataverse error keeps its code). A chain of runs that start one another runs 16 times; the 17th is
   cancelled (job status 32, `errorcode` `0x80044182`, which the Web API returns as the signed integer -2147204734,
   "This workflow job was canceled because the workflow that started it included an infinite loop. …"). Background runs
-  are committed jobs ([asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs)).
+  are committed jobs ([asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs)). The job of a
+  succeeded background run is removed with its logs when the workflow has `asyncautodelete` ("Automatically delete
+  completed workflow jobs"); the platform removes it in a later batch. A failed, canceled or waiting job stays.
   Preflight lists active definitions as `classic-workflow:<workflowid>` requirements. A trusted handler
   (`resolution.by: 'pack'`) or interpreted XAML (`resolution.by: 'xaml'`) satisfies the requirement and is reported as
   registered. Placeholder, mock and disabled choices remain visible to a scenario that requires the workflow.

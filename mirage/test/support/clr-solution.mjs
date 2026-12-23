@@ -42,9 +42,9 @@ const stepXml = (types, { n, type, message = 'Create', entity, stage = 40, mode 
 
 /**
  * Writes and compiles the project of clrSolution without starting it. Answers `{ dir, options }`: the simulator options of a
- * portal over it, for a test that starts it more than once or on another host.
+ * portal over it, for a test that starts it more than once or on another host. `references` are more assemblies to compile with.
  */
-export async function clrProject(t, { source, types, steps, files = {} }) {
+export async function clrProject(t, { source, types, steps, files = {}, references = [] }) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-clr-solution-'));
   ownedFixture(t).remove(() => removeFixtureDirectory(dir));
   const all = {
@@ -66,7 +66,7 @@ export async function clrProject(t, { source, types, steps, files = {} }) {
     await fs.writeFile(file, body);
   }
   compileClr(path.join(dir, 'Plugins.cs'), path.join(dir, 'solution/PluginAssemblies', NAME, `${NAME}.dll`), {
-    references: [clrSdk(), 'System.Net.Http.dll', 'System.Runtime.Serialization.dll'],
+    references: [clrSdk(), 'System.Net.Http.dll', 'System.Runtime.Serialization.dll', ...references],
   });
   return {
     dir,

@@ -153,7 +153,13 @@ import {
 } from './odata-permission-query.mjs';
 import { assertPortalFetchXmlTransport } from './portal-fetch-transport.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
-import { recordToSdkEntity, recordToSdkReadEntity, sdkQueryParameters, executeSdkFetch } from './plugin-clr.mjs';
+import {
+  executeSdkFetch,
+  pluginOperationDepth,
+  recordToSdkEntity,
+  recordToSdkReadEntity,
+  sdkQueryParameters,
+} from './plugin-clr.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from './plugin-sdk-query.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
@@ -4699,6 +4705,7 @@ export class DataStore {
         !this.committedEventCandidates)
     )
       return;
+    const depth = pluginOperationDepth(this);
     // correlationId is the request's (request-context.mjs), a separate field: the per-root-event chain ids stay as they are.
     const event = {
       entity,
@@ -4713,6 +4720,8 @@ export class DataStore {
       // The SDK run-as user and the platform main operation's user at the write: its asynchronous jobs run as them.
       executionUserId: this.pluginExecutionUserId ?? null,
       platformUserId: this.pluginPlatformUserId ?? null,
+      // The Depth of a nested operation, which its background classic workflows continue from.
+      ...(depth > 1 ? { operationDepth: depth } : {}),
     };
     // The operation's synchronous caller chain, for its asynchronous jobs' ParentContext (plugin-sdk-parent.mjs
     // asynchronousParentChain): a named message's steps see it directly, a record operation under its main operation.
