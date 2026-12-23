@@ -21,6 +21,7 @@ import {
 } from './dataverse-odata.mjs';
 import { formattedValue, guidKey } from './dataverse-values.mjs';
 import { columnsOf, fileColumn, kindOf } from './dataverse-file-columns.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { contentDisposition, fileColumnDisposition, fileColumnNameHeader } from './response-headers.mjs';
 import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
 import { denied as fieldDenied } from './dataverse-fls.mjs';
@@ -442,6 +443,10 @@ const heldFile = (store, mapping, row, column) => {
 // api -> { files, annotations, released(keys) }: guarded providers for the dataverseFiles and annotations routes, and the
 // routing module's post-commit release (it deletes the keys no committed row references).
 const storageByApi = new WeakMap();
+// The open upload and download sessions of each store, by their token.
+const sessionsByStore = new WeakMap();
+/** Whether a text is the continuation token of an open file session. */
+export const isUploadToken = (store, text) => sessionsByStore.get(store)?.has(text) === true;
 /** Routes this api's file bytes through storage providers; null keeps them in state as base64. */
 export function setFileStorage(api, storage) {
   if (storage) storageByApi.set(api, storage);
@@ -754,7 +759,9 @@ function place(store, mapping, row, { column, kind, entry, fileId }, released) {
   release(store, mapping, row, { column, kind }, released);
   filesOf(store)[fileId] = entry;
   row[column] = fileId;
-  if (kind === 'file') row[`${column}_name`] = entry.name;
+  // An elastic row does not keep the name (recorded 2026-12-24, two runs). A download still names the file
+  // here, which is not recorded.
+  if (kind === 'file') row[`${column}_name`] = isElastic(mapping) ? null : entry.name;
   return fileId;
 }
 
@@ -881,6 +888,7 @@ export function install(api) {
   const { store, change, principals, recordHooks, registry } = api;
   // Upload and download sessions keyed by continuation token.
   const sessions = new Map();
+  sessionsByStore.set(store, sessions);
   const sasInline = new Map();
   sasInlineByApi.set(api, sasInline);
   const sasSecret = randomBytes(32);
@@ -1105,6 +1113,9 @@ export function install(api) {
     const type = String(header(c, 'content-type') ?? '').trim();
     return type !== '' && !/^application\/json\b/i.test(type);
   };
+  // A direct upload to a file column without a byte. An image column was not recorded.
+  const emptyFileUpload = (c, kind) =>
+    kind === 'file' && Boolean(c.dataverseHttpReader) && !c.portal && !c.bodyBuffer?.length;
   // A row named by an alternate key takes the same requests; the records layer answers for one it does not find.
   const streamRowId = (mapping, key, named) =>
     named?.id ?? (named && store.findByKey(mapping, key, { readOnly: true })?.[mapping.idColumn]);
@@ -1129,7 +1140,7 @@ export function install(api) {
     if (route.kind === 'value' && direct && found.kind === 'file' && (c.method === 'PATCH' || c.method === 'DELETE'))
       throw valueWriteError();
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
-    if (c.method === 'PATCH' || (c.method === 'PUT' && direct && sendsBytes(c)))
+    if (c.method === 'PATCH' || (c.method === 'PUT' && direct && (sendsBytes(c) || emptyFileUpload(c, found.kind))))
       return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
     return undefined;
@@ -1209,10 +1220,14 @@ export function install(api) {
     const chunked = String(header(c, 'x-ms-transfer-mode') ?? '').toLowerCase() === 'chunked';
     const name = uploadName(c, chunked);
     if (chunked) return startChunkedUpload(c, { mapping, id, column, kind, def, name });
-    const error = fileUploadError(c, kind);
+    // The empty body of a PUT counts before its content type.
+    const empty = emptyFileUpload(c, kind);
+    const error = empty && c.method === 'PUT' ? null : fileUploadError(c, kind);
     if (error) return error;
     // A file column takes no name the organization blocks (live cov6-writes writes.r6-file-column-blocked-extension: .exe).
     if (kind === 'file') assertExtensionAllowed(store.state, name);
+    // An upload without a byte is refused, and the row keeps its file (recorded 2026-12-24, two runs).
+    if (empty) throw invalid('Validate the request.', '0x80060888');
     const bytes = Buffer.from(c.bodyBuffer ?? []),
       fileId = fileUuid();
     if (kind === 'image' && c.dataverseHttpReader && !c.portal) {

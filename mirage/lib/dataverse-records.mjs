@@ -152,6 +152,7 @@ import {
   fileColumnKind,
   imageParts,
   isFileCompanion,
+  isUploadToken,
   sameImage,
 } from './dataverse-files.mjs';
 import { checkWriteHeaders } from './dataverse-write-headers.mjs';
@@ -2580,7 +2581,12 @@ export function createRecordHandlers({
     if (LOOKUP_SYSTEM.has(key) || LOOKUP_VALUE.test(key) || (lookup && !deepInsert))
       throw plainLookupError(key, mapping, body[key], isBindable(mapping, key));
     // A file column holds the id of its file: content sent in its place is refused (live cov-writes writes.post-file-in-json).
-    if (typeof body[key] === 'string' && !GUID_TEXT.test(body[key]) && fileColumnKind(mapping, key) === 'file')
+    // The token of an upload that has not finished is no id either (recorded 2026-12-24, two runs).
+    if (
+      typeof body[key] === 'string' &&
+      (!GUID_TEXT.test(body[key]) || isUploadToken(store, body[key])) &&
+      fileColumnKind(mapping, key) === 'file'
+    )
       throw invalid(`The file attribute value sent ${body[key]} is not a valid Guid.`, '0x80060888');
     if ((!update && readOnlyCompanion(mapping, key)) || rollupCompanion(mapping, key)) delete body[key];
     else if (!isMember(mapping, key)) throw unknownProperty(key, mapping);
@@ -3196,13 +3202,16 @@ export function createRecordHandlers({
     const own = held ? rowCurrencyOf(c, mapping, row) : null;
     shapeMoney(mapping, formatted, { currencyWanted: held && (currencySelected(c) || named), named, own });
     selectedSystemValues(c, mapping, row, formatted);
-    selectedFileNames(c, mapping, options?.lead == null ? row : { [mapping.idColumn]: options.lead }, row, formatted);
+    nameSelectedFiles(c, mapping, c.url.searchParams.get('$select'), options?.page?.[0] ?? row, row, formatted);
     shapeMissingCurrency(c, mapping, formatted, held, options?.pageCurrency);
     if (options?.allColumns) fillColumns(c, mapping, formatted);
     // After fillColumns: the _base amounts copy the base currency's text, and stay in the base currency.
     restateMoney(mapping, formatted, own);
     const backReferences = options?.expand?.length
-      ? pageExpansions(c, mapping, row, formatted, options.expand, { collection: options.single !== true })
+      ? pageExpansions(c, mapping, row, formatted, options.expand, {
+          collection: options.single !== true,
+          leads: options.leads ?? leadingChildren([row], options.expand),
+        })
       : [];
     // An aggregate or group is a projection, not a stored entity with credential-presence flags.
     if (!options?.aggregated) shapeValueFlags(c, mapping, storedRowOf(c, mapping, formatted) ?? row, formatted);
@@ -3386,18 +3395,23 @@ export function createRecordHandlers({
     const held = formatted[name] == null ? null : storedRowOf(c, mapping, projected);
     formatted[`${name}_name`] ??= held?.[`${name}_name`] ?? null;
   }
-  // A selected file column brings the name of the file, in a list when its first row holds one (live q17w media.select.4).
-  function selectedFileNames(c, mapping, first, projected, formatted) {
+  // A selected file column brings the name of the file when the first row of the page holds a file: then every row has the
+  // name, null without a file. When it holds none, no row has it (live q17w media.select.4; recorded 2026-12-24, two runs).
+  // `first` is the first row as this caller reads it, so a file hidden from the caller counts as none.
+  function nameSelectedFiles(c, mapping, select, first, projected, formatted) {
     if (!readsNatively(c)) return;
-    for (const name of selectedFiles(mapping, c.url.searchParams.get('$select'), formatted))
-      if (storedRowOf(c, mapping, first)?.[name] != null) nameFile(c, mapping, name, projected, formatted);
+    for (const name of selectedFiles(mapping, select, formatted))
+      if (first[name] != null) nameFile(c, mapping, name, projected, formatted);
   }
-  // In a list, a selected file column of an expanded row brings the name of the file, null without one (seen once,
-  // 2026-12-22, beside another expanded row with a file). Below a single row it is not recorded.
-  function nameExpandedFiles(c, mapping, select, child) {
-    if (!readsNatively(c)) return;
-    for (const name of selectedFiles(mapping, select, child)) nameFile(c, mapping, name, child, child);
-  }
+  // The first related row of the whole page for each expanded collection: the rows in their order, those without any
+  // skipped. It decides for the related rows of every row (recorded 2026-12-24, two runs).
+  const leadingChildren = (rows, expand) =>
+    new Map(
+      expand.map(({ navigation }) => [
+        navigation,
+        rows.find((row) => Array.isArray(row[navigation]) && row[navigation].length)?.[navigation][0],
+      ]),
+    );
   function selectedSystemValues(c, mapping, projected, formatted) {
     if (!metadata?.recordFields) return;
     const selected = parseSelect(c.url.searchParams.get('$select'));
@@ -3735,7 +3749,7 @@ export function createRecordHandlers({
   // An expanded collection holds at most PAGE_CAP rows; its nav@odata.nextLink pages on through the navigation (nested paging).
   // A collection query links every expanded collection (short or empty too); its child row carries the parent's lookup; a
   // child with no $select carries every column. A keyed read supplies the expanded lookup ETag.
-  function pageExpansion(c, mapping, row, formatted, spec, { collection, inverse }) {
+  function pageExpansion(c, mapping, row, formatted, spec, { collection, inverse, lead }) {
     const links = c.bound?.find((bound) => bound.navigation === spec.navigation)?.pairs;
     const item = links ? { ...spec, links } : spec;
     const rel = readNavigation(c, mapping, item.navigation);
@@ -3744,7 +3758,13 @@ export function createRecordHandlers({
     if (!rel || value == null) return;
     if (!Array.isArray(value)) return shapeExpandedLookup(c, mapping, rel, formatted, item, collection);
     if (settleUnpagedExpansion(c, formatted, item, value, collection)) return;
-    if (rel.many !== false) for (const child of value) shapeChild(c, mapping, row, rel, child, item, collection);
+    if (rel.many !== false) {
+      const target = store.resolveMapping(rel.entity);
+      for (const child of value) {
+        shapeChild(c, mapping, row, rel, child, item, collection);
+        nameSelectedFiles(c, target, item.select, lead ?? child, child, child);
+      }
+    }
     // The children of one row keep to the page size asked for it (live open8 place.one), not those of a row a lookup leads
     // to (live open34 nav.0.page).
     const paged = !collection && !c.throughLookup && c.dataverseHttpReader && !c.portal;
@@ -3855,7 +3875,7 @@ export function createRecordHandlers({
         return orderCookieColumn(c, target, named);
       });
   }
-  function pageExpansions(c, mapping, row, formatted, expand, { collection = true } = {}) {
+  function pageExpansions(c, mapping, row, formatted, expand, { collection = true, leads } = {}) {
     const parallelPeer =
       !collection &&
       expand.length > 1 &&
@@ -3867,7 +3887,7 @@ export function createRecordHandlers({
     for (const item of expand) {
       const inverse = parallelPeer && parallelLookup(c, mapping, item);
       if (inverse) backReferences.push(inverse);
-      pageExpansion(c, mapping, row, formatted, item, { collection, inverse });
+      pageExpansion(c, mapping, row, formatted, item, { collection, inverse, lead: leads?.get(item.navigation) });
     }
     return backReferences;
   }
@@ -3935,7 +3955,6 @@ export function createRecordHandlers({
     if (!collection && rel.intersect && rel.entity === mapping.logicalName)
       emptyNestedCollections(c, mapping, child, item);
     else if (!collection && !rel.intersect && readsNatively(c)) emptyNestedCollections(c, target, child, item);
-    if (collection) nameExpandedFiles(c, target, item.select, child);
     if (item.select) return;
     for (const name of columnNamesOf(target).names) if (!(name in child)) child[name] = null;
     const organizationId = organizationRecord(store)?.organizationid;
@@ -5040,6 +5059,7 @@ export function createRecordHandlers({
       currencyHeld(c, mapping, rows[0][mapping.idColumn]);
     // Intersect rows in a direct Web API collection do not advertise individual versions.
     const etag = !(dataverseWebApi && mapping.intersect && c.route.kind === 'collection');
+    const leads = leadingChildren(rows, expand);
     body.value = projectPage(() => {
       const page = rows.map((row) =>
         formatRow(c, mapping, row, {
@@ -5047,7 +5067,8 @@ export function createRecordHandlers({
           expand,
           allColumns: true,
           pageCurrency,
-          page: true,
+          page: rows,
+          leads,
           lead: rows[0]?.[mapping.idColumn],
         }),
       );

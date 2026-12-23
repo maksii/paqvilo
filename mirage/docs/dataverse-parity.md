@@ -901,6 +901,23 @@ follows the Dataverse recording, because it tells the visitor nothing about the 
 order, a join or a `distinct` query either, and an aggregate or a group of it is refused, except in the Dataverse Web API
 as follows.
 
+### File names in the Dataverse Web API
+
+A read that selects a file column `x_file` and not `x_file_name` still answers the name of the file. These are the answers
+of the Dataverse Web API, the same for every caller who can read the column (recorded 2026-12-24, two runs):
+
+- **The first row of a page decides.** If it has a file, every row has `x_file_name`, with `null` for a row without a
+  file. If it has none, no row has the property, not even a later row with a file. `x_file` itself is always there.
+- Each page of `odata.maxpagesize` decides anew.
+- In an `$expand` of related rows, the first related row of the whole page decides for all of them. Rows without related
+  rows are skipped, and an `$orderby` inside the `$expand` changes which row is first.
+- A single row has the name, or no property without a file.
+- With `x_file_name` in `$select`, or in an `$expand` without `$select`, the property is always there. Select it when your
+  code needs the name.
+- In `fetchXml`, each row with a file has `x_file` and `x_file_name`, whatever the first row has.
+- In a `matchfirstrowusingcrossapply` link, the row has only the name, as `x_file_Name` with a capital N and without the
+  alias of the link. With an alias on the attribute, the query answers 500 `0x80044150` (SQL error 207).
+
 ### Secured lookup columns
 
 A lookup column can be secured. These are the answers of the Dataverse Web API to a caller who cannot read the lookup but
@@ -1086,8 +1103,9 @@ column `x_file`:
 | `fetchXml`, the same attribute in a link    | `doc_x_file_name`      | Absent         |
 
 The rows of a collection in the `$expand` of a list name their file too: `x_file_name`, and `null` for a row without a
-file. This was seen once (2026-12-22), in the portal and in the Dataverse Web API. In the `$expand` of a single row it was
-not recorded, and Mirage leaves the name of a missing file out.
+file. For the portal this was seen once (2026-12-22), beside another row with a file. In the `$expand` of a single row it
+was not recorded, and Mirage leaves the name of a missing file out. The Dataverse Web API lets the
+[first row](#file-names-in-the-dataverse-web-api) decide. Whether the portal does so too is not recorded.
 
 The context URL of a `fetchXml` read lists the requested columns, the primary key, a column that is only ordered by, and
 the name of the file last. A file column read under an alias follows the name, as `x_file`. Columns of a link are not
@@ -1101,9 +1119,10 @@ listed. The same runs recorded this for the portal and for the Dataverse Web API
 | Attributes `x_name` and `x_file_name`             | `x_name,x_docid,x_file_name`        |
 | Attribute `x_name`, and `x_file` in a link        | `x_name,x_caseid`                   |
 
-When the first row has no file, Mirage leaves out a name that the query did not select; this is not recorded for the
-portal. Also not recorded, and without a name in Mirage: a `fetchXml` read with `<all-attributes/>` where only the file
-column is listed, and an attribute without an alias in a `matchfirstrowusingcrossapply` link.
+When the first row has no file, the context URL leaves out a name that the query did not select. This was recorded for
+the Dataverse Web API (2026-12-24, two runs), not for the portal. Also not recorded for the portal, and without a name in
+Mirage: a `fetchXml` read with `<all-attributes/>` where only the file column is listed, and an attribute without an alias
+in a `matchfirstrowusingcrossapply` link.
 
 A value for a file column in the body of a `PATCH` or `POST` is ignored, `null` included: the answer is 204 and the row
 keeps its file (recorded on 2026-12-22, two agreeing runs). The column must still be listed in `Webapi/<table>/fields`,

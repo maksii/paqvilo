@@ -826,6 +826,11 @@ function misreadsOrder(state, preferredPage) {
 }
 const filters = (node) =>
   node.children.some((child) => child.name === 'condition' || child.name === 'link-entity' || filters(child));
+const aliasesFile = (state, node) =>
+  children(node, 'attribute').some(
+    ({ attrs }) =>
+      attrs.alias != null && state.schema.definition(state.nodes.get(node), attrs.name)?.dataverseType === 'file',
+  );
 /** What SQL Server refuses in the statement the platform writes. */
 function assertStatement(state, fetch, preferredPage) {
   // The orders see of a cross-applied table the columns it reads, by their own name (live q17w linkup.41, .76, .108, .121,
@@ -834,6 +839,12 @@ function assertStatement(state, fetch, preferredPage) {
     orderedLinks(state).some(
       ({ node, type, order }) => type === CROSS_APPLY && !readsColumn(node, order.attrs.attribute),
     )
+  )
+    sqlError(207);
+  // Nor does the statement find a cross-applied file column under an alias (recorded 2026-12-24, two runs).
+  if (
+    !isTrue(fetch.attrs.aggregate) &&
+    state.links.some(({ node, type }) => type === CROSS_APPLY && aliasesFile(state, node))
   )
     sqlError(207);
   // `all` without a condition leaves an empty filter, and no order reaches into a link that only tests for rows (live q17w

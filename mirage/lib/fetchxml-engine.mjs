@@ -2149,6 +2149,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     const name = attribute.attrs.name;
     assertStructural(alias, name, 'attribute');
     const columnDefinition = definition(node, name);
+    // A cross-applied file column answers only the name of the file (Dataverse Web API, recorded 2026-12-24, two runs).
+    if (crossApply && plan.dataverseWebApi && !plan.aggregate && columnDefinition?.dataverseType === 'file') return;
     let aliasKey = name;
     if (alias != null) aliasKey = crossApply ? appliedName(node, name) : `${alias}.${linkedName(node, name)}`;
     const key = attribute.attrs.alias ?? aliasKey;

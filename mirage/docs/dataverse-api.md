@@ -728,11 +728,16 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   the column.
 - A value for a file column in a create, update, upsert, deep insert or `*Multiple` message is ignored without an error,
   whether it is `null`, another row's file id or an unknown id, as recorded over the Web API and
-  [SOAP](#soap-organization-service). The other columns are written, and the row keeps its file. The id of a temporary
-  upload and a `PUT` of the column without a body are ignored too; these two are not recorded. A text that is no id
-  answers 400 `0x80060888`. A `PreOperation` step cannot set a file column either. An upsert that replaces an elastic row
-  still removes its files; this is not recorded. Use an upload, the file messages, `DELETE` of the column or `DeleteFile`
-  to change a file.
+  [SOAP](#soap-organization-service). The other columns are written, and the row keeps its file. The file id of a
+  finished temporary upload is ignored too; this is not recorded. A text that is no id answers 400 `0x80060888`, and so
+  does the token of an upload that has not finished. A `PreOperation` step cannot set a file column either. An upsert
+  that replaces an elastic row removes its files. Use an upload, the file messages, `DELETE` of the column or
+  `DeleteFile` to change a file.
+- A `PUT` or `PATCH` of a file column with an empty body answers 400 `0x80060888` "Validate the request.", and the row
+  keeps its file. An image column was not recorded.
+- `<column>_name` of an elastic row is null, although the row has a file. Mirage still names the file in
+  a download; that was not recorded.
+- [The name of a file in a read](dataverse-parity.md#file-names-in-the-dataverse-web-api) depends on the first row.
 - `null` in an image column of a Web API write removes the image.
 - The portal Web API (`/_api`) ignores a value for a file column too ([recorded answers](dataverse-parity.md)). Forms
   keep a local choice, because no recording exists yet: `null` removes the file, and the file id of another row answers
