@@ -2,6 +2,7 @@
 // Tables, people and units are invented; loopback only. The scheduler is manual, so the state between the move and the job holds.
 import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CRM, startOrderPeople } from './support/order-access.mjs';
 
 const refId = (value) => value?.id ?? value;
@@ -205,4 +206,56 @@ describe('the job that refreshes the business unit of the rows', () => {
     assert.equal(org.jobs().length, started);
     assert.deepEqual(org.rows.map(org.unitOf), [org.A, org.A]);
   });
+});
+
+// @test-kind contract: mirage/docs/dataverse-api.md: Paqvilo's own restart; recorded is only that the rows of a moved user end in the new unit
+test('a restart runs the unfinished job of a move again, on its own row', async (t) => {
+  const names = ['admin', 'ann', 'cal', 'dee'];
+  const jobOf = (org) => org.store.state.tables.asyncoperation.filter((row) => row.operationtype === 95).at(-1);
+  // How the stop left the job, how it ends after the restart, and whether the rows have moved then.
+  const stops = {
+    'before it began': [{}, 30, true],
+    'while it ran': [{ statecode: 2, statuscode: 20, startedon: '2026-01-01T00:00:00Z' }, 30, true],
+    'while a cancel waited for it': [{ statecode: 2, statuscode: 22 }, 32, false],
+  };
+  for (const [name, [left, statuscode, moved]] of Object.entries(stops)) {
+    const first = await startUnits();
+    ownedFixture(t).add(() => first.close());
+    await first.move('ann', first.B);
+    const job = { ...Object.assign(jobOf(first), left) };
+    assert.deepEqual(first.rows.map(first.unitOf), [first.A, first.A]);
+    // The process stops here: the task of the job is gone, its row is saved.
+    const saved = first.store.snapshot();
+    const org = await startOrderPeople(names, { manual: true, saved });
+    ownedFixture(t).add(() => org.close());
+    const jobs = org.store.state.tables.asyncoperation.length;
+    await org.store.scheduler.runDue();
+    const units = org.store.state.tables.x_order.map((row) => refId(row.owningbusinessunit));
+    assert.deepEqual(units, moved ? [first.B, first.B] : [first.A, first.A], name);
+    assert.equal(org.store.state.tables.asyncoperation.length, jobs, name);
+    const ended = jobOf(org);
+    assert.deepEqual(
+      [ended.asyncoperationid, ended.statecode, ended.statuscode],
+      [job.asyncoperationid, 3, statuscode],
+    );
+    assert.ok(ended.completedon, name);
+    // What the row keeps for a restart is not shown.
+    const read = await org.must('GET', `asyncoperations(${ended.asyncoperationid})`);
+    assert.equal('savedwork' in read, false);
+    assert.equal(read.name, job.name);
+    if (moved) {
+      await org.assign('ann', first.roleB);
+      assert.deepEqual(await org.list('ann'), ['one', 'two'], name);
+      const versions = () => org.store.state.tables.x_order.map((row) => row.versionnumber);
+      const before = versions();
+      const again = await startOrderPeople(names, { manual: true, saved: org.store.snapshot() });
+      ownedFixture(t).add(() => again.close());
+      await again.store.scheduler.runDue();
+      assert.deepEqual(
+        again.store.state.tables.x_order.map((row) => row.versionnumber),
+        before,
+        'a finished job rests',
+      );
+    }
+  }
 });

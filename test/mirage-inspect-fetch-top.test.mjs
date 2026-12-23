@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { smallPortal } from './helpers/small-portal.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { portalFetchTopFindings } from '../mirage/lib/portal-fetch-top.mjs';
 
 const query = (attributes) => `<fetch ${attributes}><entity name="x_row"><attribute name="x_name"/></entity></fetch>`;
 const block = (attributes) => `{% fetchxml rows %}\n${query(attributes)}\n{% endfetchxml %}\n`;
@@ -137,3 +138,31 @@ test(
     assert.match(stopped.message, /at least \d+ left out at the files ceiling/);
   },
 );
+
+test('the check of top reads a file with many queries once, however its lines are', (t) => {
+  const { file, write } = smallPortal(t);
+  const COUNT = 400;
+  for (const [separator, lineOf] of [
+    ['\n', (index) => index * 2 + 1],
+    [' ', () => 1],
+  ]) {
+    const text = `${query('top="1"')}${separator}/* invented */${separator}`.repeat(COUNT);
+    write('portal/web-files/x_many.js', text);
+    // The characters that the searches for a line break are given.
+    let searched = 0;
+    for (const method of ['split', 'lastIndexOf']) {
+      const original = String.prototype[method];
+      t.mock.method(String.prototype, method, function (...args) {
+        if (args[0] === '\n') searched += this.length;
+        return original.apply(this, args);
+      });
+    }
+    const found = portalFetchTopFindings({ sourceDir: file('portal') });
+    t.mock.restoreAll();
+    assert.deepEqual(
+      found.map(({ line }) => line),
+      Array.from({ length: COUNT }, (_, index) => lineOf(index)),
+    );
+    assert.ok(searched < text.length * 10, `${searched} characters searched in a file of ${text.length}`);
+  }
+});

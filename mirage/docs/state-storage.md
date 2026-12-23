@@ -199,7 +199,11 @@ The transactions after a checkpoint may take as many bytes as the checkpoint, al
 commit that would pass the limit writes a checkpoint instead, so the file stays below twice its checkpoint size.
 A rewrite that fails is reported once as a `STATE_COMPACTION_FAILED` warning in `/_sim/api/diagnostics` and is tried
 again after the next write; the journal is complete either way. `store.lastCompaction` holds the duration of the last
-idle rewrite and `store.compactionError` the error of the last one that failed. An embedded host awaits `store.stopCompaction()` before `store.close()`.
+idle rewrite and `store.compactionError` the error of the last one that failed. An embedded host awaits `store.finishWrites()` and `store.stopCompaction()` before `store.close()`.
+
+A runtime that stops saves the writes that are still queued. One that waits for something else does not hold the stop: when
+no write has ended for 5 seconds and none is being saved, the runtime reports `STATE_WRITES_UNFINISHED` and stops. That
+write and those behind it are not saved, also when they end later. `store.finishWrites({ idleMs })` answers false then.
 
 `compact()` queues an atomic checkpoint without cloning rows, whatever the size of the journal. Journaling does
 not index every query and does not remove the memory cost of a complete state export. The HTTP audit ledger records

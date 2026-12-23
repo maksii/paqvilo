@@ -26,14 +26,16 @@ const orders = {
 
 /**
  * The API over x_order for the given applications: call(who, method, route, value, headers), and each one's user row.
- * With `manual` the system jobs wait for `store.scheduler.runDue()`.
+ * With `manual` the system jobs wait for `store.scheduler.runDue()`; `saved` is the state of an API that stopped.
  */
-export async function startOrderAccess(applications, tables = {}, { tls, mappings = {}, manual = false } = {}) {
+export async function startOrderAccess(applications, tables = {}, { tls, mappings = {}, manual = false, saved } = {}) {
   const previous = process.env[SECRET_VAR];
   process.env[SECRET_VAR] = 'invented-row-access-secret';
-  const state = emptyState();
-  Object.assign(state.mappings, { x_order: structuredClone(orders) }, structuredClone(mappings));
-  Object.assign(state.tables, { x_order: [] }, structuredClone(tables));
+  const state = saved ?? emptyState();
+  if (!saved) {
+    Object.assign(state.mappings, { x_order: structuredClone(orders) }, structuredClone(mappings));
+    Object.assign(state.tables, { x_order: [] }, structuredClone(tables));
+  }
   const store = await new DataStore({ state }).init();
   if (manual) store.scheduler = createScheduler({ manual: true });
   const api = await startDataverseApi({

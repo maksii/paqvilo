@@ -203,8 +203,6 @@ function scanFetchXml(unit, emit, source) {
 
 // A script line that is a comment: FetchXML written there is not sent.
 const SCRIPT_COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
-const commentLine = (source, index) =>
-  SCRIPT_COMMENT_LINE.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
 
 /** The Liquid of a unit without its comments; FetchXML in a fetchxml block runs even inside an HTML comment. */
 function executedSource(unit) {
@@ -224,8 +222,14 @@ export function* fetchTopQueries(units) {
   for (const unit of units) {
     if (unit.kind === 'css') continue;
     const source = executedSource(unit);
+    // The start of the line, looked for from the query before: a script can be one long line.
+    let lineStart = 0,
+      searched = 0;
     for (const { index, attributes } of fetchQueries(source)) {
-      if (!/(?<![\w$-])top\s*=/i.test(attributes) || commentLine(source, index)) continue;
+      const newline = source.slice(searched, index).lastIndexOf('\n');
+      if (newline >= 0) lineStart = searched + newline + 1;
+      searched = index;
+      if (!/(?<![\w$-])top\s*=/i.test(attributes) || SCRIPT_COMMENT_LINE.test(source.slice(lineStart, index))) continue;
       const values = attributesOf(attributes);
       yield {
         unit,

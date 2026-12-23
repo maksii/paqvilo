@@ -294,7 +294,7 @@ unit is refused with 400 `0x80041409`, unless `EnableOwnershipAcrossBusinessUnit
 `orgdborgsettings`. A role created in the root unit has no copy in the units below it, so create the role in the user's
 unit. With `DoNotMoveAllRecords` true the rows of the user keep the old unit until a system job (`operationtype` 95,
 "Update business unit for all records to Owner Business Unit") sets the new one. The job changes `versionnumber` and not
-`modifiedon`, and runs for a user without a role too. The platform took 6 to 30 seconds for it; Mirage runs it right after
+`modifiedon`, and runs for a user without a role too. A job that a stop interrupted runs after the restart. The platform took 6 to 30 seconds for it; Mirage runs it right after
 the answer. To see the state in between, start the [organization](standalone-organization.md) with a manual `scheduler`
 (`createScheduler({ manual: true })`) and call `runDue()` when the job should run. An ordinary update of
 `businessunitid` starts the same job and leaves the roles. With `EnableOwnershipAcrossBusinessUnits` true and

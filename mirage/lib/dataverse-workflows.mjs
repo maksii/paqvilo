@@ -2157,7 +2157,7 @@ function startingOperation(store, run, { operation, data, existing }) {
 
 function keepProcessSession(api, config, run, error) {
   api.store
-    .transactLater(() => writeProcessSession(api.store, api, run, error))
+    .transactLater(() => writeProcessSession(api.store, api, run, error), { tracked: true, cloneResult: false })
     .catch((error_) => config.diagnostic?.({ code: 'WORKFLOW_LOG_FAILED', message: error_.message }));
 }
 

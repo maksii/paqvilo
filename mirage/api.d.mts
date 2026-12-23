@@ -613,6 +613,11 @@ export class DataStore {
   /** Rewrites the state file without its journal. */
   compact(): Promise<unknown>;
   stopCompaction(): Promise<unknown>;
+  /**
+   * Waits for the queued writes before the store closes. Answers false once none has ended for `idleMs` (5000) and none is
+   * being saved; the store saves nothing after that.
+   */
+  finishWrites(options?: { idleMs?: number }): Promise<boolean>;
   /** Releases the record storage. */
   close(): unknown;
 }

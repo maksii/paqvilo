@@ -4,8 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
+import { trackWork } from '../lib/work-counter.mjs';
 import {
   note,
+  organizationState,
   pluginStep,
   stopCanceled,
   waitForCount,
@@ -161,4 +163,34 @@ test('the exception of a plug-in ends an on-demand job Failed too', async (t) =>
   const [job] = jobs(1);
   assert.deepEqual(ends(job), [3, 31, -2147220891, 'Not allowed.']);
   assert.ok(job.message.endsWith('InvalidPluginExecutionException: Not allowed.'));
+});
+
+// @test-kind contract: Paqvilo's own cost and rollback of the log row of a refused real-time workflow, not hosted behaviour
+test('the log row of a refused write backs up only what it writes, and is taken back when it cannot be saved', async (t) => {
+  const state = organizationState();
+  state.tables.x_parent = Array.from({ length: 500 }, (_, n) => ({ x_parentid: `parent-${n}`, x_name: `Parent ${n}` }));
+  const steps = workflow(1, stopCanceled, { ...onCreate, mode: 1, syncworkflowlogonfailure: true });
+  const { store, request, diagnostics } = await workflowOrganization(t, { state, workflows: [steps] });
+  const refuse = async () => {
+    assert.equal((await request('POST', '/x_widgets', { x_name: 'refused' })).status, 400);
+    while (store.transactionPending()) await store.queue;
+  };
+  const sessions = () => store.tableRows('processsession').length;
+  await refuse();
+  trackWork(store);
+  await refuse();
+  assert.equal(sessions(), 2);
+  assert.equal(store.work.stateCopies, 0);
+  assert.ok(store.work.backupRows < 100, `${store.work.backupRows} rows copied into the backup`);
+
+  const { save } = store;
+  store.save = async () => {
+    throw Object.assign(new Error('invented full disk'), { persistenceFailure: true });
+  };
+  await refuse();
+  store.save = save;
+  assert.equal(sessions(), 2, 'the row that was not saved is gone again');
+  assert.equal(diagnostics.at(-1).code, 'WORKFLOW_LOG_FAILED');
+  await refuse();
+  assert.equal(sessions(), 3);
 });

@@ -213,6 +213,8 @@ function seedMappings(store) {
         recurrencepattern: { dataverseType: 'nvarchar' },
         recurrencestarttime: { dataverseType: 'datetime' },
         submission: { dataverseType: 'nvarchar' },
+        // Mirage's own, for a restart (api.systemJob `saved`): no read returns it.
+        savedwork: { dataverseType: 'nvarchar', validForCreate: false, validForRead: false, validForUpdate: false },
         data: { dataverseType: 'nvarchar' },
         regardingobjectid: { dataverseType: 'lookup' },
         ...user,
@@ -713,7 +715,7 @@ function recoverAsyncOperation(row, stamp) {
   if (row.statecode !== STATE.Ready && row.statecode !== STATE.Locked) return false;
   // A durable committed-event job keeps its kind and event in data; its own runner recovers it (committed-work.mjs).
   if (row.data != null) return false;
-  if (!row.submission) {
+  if (!row.submission && !row.savedwork) {
     Object.assign(row, {
       statecode: STATE.Completed,
       statuscode: STATUS.Failed,
@@ -896,13 +898,14 @@ export async function install(
 
   // A system job for another module (duplicate detection): one Ready asyncoperation row, then work() on a later tick under the
   // same state machine as BulkDelete. work() returns the job's message. A job that is not Ready when its tick comes (cancelled,
-  // or suspended until resumed) does not start. ponytail: the job writes no submission, so a restart fails it (see the restart
-  // pass); a postponed or recurring system job is not modelled.
+  // or suspended until resumed) does not start. A restart fails the job (see the restart pass), unless it names `saved`:
+  // { work, input } is kept on its row, and api.savedJobs[work](input) does the work again after a restart, so that work can be
+  // repeated. A postponed or recurring system job is not modelled.
   // ponytail: a system job paused while its work runs runs that work again when it is resumed; native resume is not known.
   // columns: extra asyncoperation values (dataverse-workflows.mjs). A work() error with jobStatus 32 ends the job Canceled.
   // removeSucceeded(id): removes the row of a job that succeeded, inside the write that would complete it.
   api.systemJob = async (
-    { name, operationtype, regardingobjectid = null, callerId, columns = {}, removeSucceeded = null },
+    { name, operationtype, regardingobjectid = null, callerId, columns = {}, removeSucceeded = null, saved = null },
     work,
   ) => {
     const jobId = uuid();
@@ -915,17 +918,24 @@ export async function install(
         statecode: STATE.Ready,
         statuscode: STATUS.WaitingForResources,
         regardingobjectid,
+        ...(saved ? { savedwork: JSON.stringify(saved) } : {}),
         ...columns,
         ...owner,
       });
     });
-    const key = `job:${jobId}`;
-    stageJob(store, key, { kind: 'system-job', asyncOperationId: jobId });
+    stageJob(store, `job:${jobId}`, { kind: 'system-job', asyncOperationId: jobId });
+    const regarding = columns.regardingobjectid ?? regardingobjectid;
+    keepSystemStart(jobId, { name, operationtype, regarding, callerId, removeSucceeded }, work);
+    defer(systemStarts.get(jobId));
+    return jobId;
+  };
+
+  function keepSystemStart(jobId, { name, operationtype, regarding, callerId, removeSucceeded = null }, work) {
     const traced = {
-      key,
+      key: `job:${jobId}`,
       name,
       kind: 'system-job',
-      ...regardingOf(columns.regardingobjectid ?? regardingobjectid),
+      ...regardingOf(regarding),
       actor: userActor(api.principals?.byId?.(callerId), callerId),
       attributes: { jobId, operationType: operationtype ?? null },
     };
@@ -937,9 +947,16 @@ export async function install(
       return runJob(store, traced, (span) => runSystemJob(jobId, work, span, removeSucceeded));
     };
     systemStarts.set(jobId, start);
-    defer(start);
-    return jobId;
-  };
+  }
+
+  // A system job of an earlier process whose row keeps its work: it starts on that row, also when a user resumes it.
+  function keepSavedStart(row) {
+    const { work, input } = JSON.parse(row.savedwork);
+    const { name, operationtype, regardingobjectid: regarding, ownerid } = row;
+    keepSystemStart(row.asyncoperationid, { name, operationtype, regarding, callerId: ownerid?.id ?? ownerid }, () =>
+      api.savedJobs[work](input),
+    );
+  }
 
   // The task that starts a system job is dropped once the job has completed or its row is gone. A suspended job keeps it
   // for its resume.
@@ -1756,20 +1773,23 @@ export async function install(
   });
 
   // A restart. A bulk delete still Ready or Locked runs again, since its submission is on its row; one that waits for its
-  // StartDateTime is queued for it again. A system job still Ready or
-  // Locked without a submission is failed: its work is not kept, so it cannot run again. A background operation still in
-  // flight is failed for the same reason: its request was not kept. ponytail: no re-run of background work.
+  // StartDateTime is queued for it again. A system job that keeps its work on its row (savedwork) runs again too. Another one
+  // still Ready or Locked is failed: its work is not kept, so it cannot run again. A background operation still in flight is
+  // failed for the same reason: its request was not kept. ponytail: no re-run of background work.
   const resumed = [];
   await write(() => {
     for (const row of store.state.tables.asyncoperation) {
       if (recoverAsyncOperation(row, stamp) || awaitsStart(row)) resumed.push(row.asyncoperationid);
       if (row.submission) mirrorState(row);
+      if (row.savedwork && row.statecode !== STATE.Completed) keepSavedStart(row);
     }
     for (const row of store.state.tables.backgroundoperation) failInterruptedBackgroundOperation(row, stamp);
   });
   // An organization starts them after its composition is committed (dataverse-organization.mjs resume).
   const startSaved = () => {
-    for (const id of resumed) planStart(id);
+    for (const id of resumed)
+      if (systemStarts.has(id)) defer(systemStarts.get(id));
+      else planStart(id);
   };
   if (api.savedWork) api.savedWork.push(startSaved);
   else startSaved();

@@ -368,10 +368,14 @@ function assertRoleOfUnit(store, { systemuser, role }) {
 const UNIT_JOB = { name: 'Update business unit for all records to Owner Business Unit', operationtype: 95 };
 async function startUnitJob(api, c, userId) {
   if (keepsUnits(api.store)) return;
-  await api.systemJob?.({ ...UNIT_JOB, callerId: (c.user ?? c.caller)?.systemuserid }, () =>
-    api.change(() => api.store.transact(() => refreshOwnedUnits(api, userId), { isolated: true })),
+  // A restart runs the job again from its row: rows that have the unit already stay as they are.
+  const saved = { work: 'ownedUnits', input: userId };
+  await api.systemJob?.({ ...UNIT_JOB, callerId: (c.user ?? c.caller)?.systemuserid, saved }, () =>
+    moveOwnedUnits(api, userId),
   );
 }
+const moveOwnedUnits = (api, userId) =>
+  api.change(() => api.store.transact(() => refreshOwnedUnits(api, userId), { isolated: true }));
 function refreshOwnedUnits(api, userId) {
   const { store } = api;
   const unit = unitOfRow(store, 'systemuser', userId);
@@ -1321,6 +1325,7 @@ function csdlOf(kind, name, { bound = null, params = [], returns = null, respons
 // install on, so /teamtemplates answers before any record-team call (its privileges follow from the security seeding).
 // Synchronous: runs before the first transaction, and the security seeding that follows saves the whole state.
 export function install(api) {
+  api.savedJobs = { ...api.savedJobs, ownedUnits: (userId) => moveOwnedUnits(api, userId) };
   api.recordHooks.add('beforeWrite', (c, mapping, write) => guardRoleLinks(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => guardLinkRows(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => followUnitUpdate(api, c, mapping, write));

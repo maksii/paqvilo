@@ -2058,8 +2058,8 @@ function hostLifecycle(c) {
     }),
     /**
      * One close order: backend (drains committed work, closes CLR hosts), the host's own CLR runtimes, flow run wait timers,
-     * organization, API, managed identity, open trace captures (the trace store's close, only when the host created the
-     * store; a store it was given stays open for its owner), then providers.
+     * organization, API, managed identity, the writes that nobody awaits, open trace captures (the trace store's close, only
+     * when the host created the store; a store it was given stays open for its owner), then providers.
      */
     // A close that failed is not memoised: the next close() runs only the steps that failed, never a step that succeeded.
     close: () =>
@@ -2073,6 +2073,7 @@ function hostLifecycle(c) {
           () => c.organization?.close(),
           () => c.dataverse?.close(),
           () => c.managedIdentity?.close(),
+          () => finishWrites(c),
           () => (c.ownsTraces ? c.traces?.close() : undefined),
           () => closeProviders(providers),
         ];
@@ -2083,6 +2084,17 @@ function hostLifecycle(c) {
       })),
   };
   return lifecycle;
+}
+
+// The last writes of a closing host: the log row of a refused write, and what a request whose client is gone still does.
+async function finishWrites({ store, diagnostic }) {
+  if (await store.finishWrites()) return;
+  diagnostic({
+    code: 'STATE_WRITES_UNFINISHED',
+    severity: 'warning',
+    message:
+      'The runtime stopped while a write of its state still waited for something else. That write and those behind it are not saved.',
+  });
 }
 
 /**

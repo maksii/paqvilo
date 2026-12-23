@@ -12,7 +12,16 @@ const IGNORED =
 const PAGED =
   'the portal never applies the top attribute of FetchXML: beside count or page, Liquid ignores it and /_api?fetchXml= fails. Remove top.';
 
-const lineOf = (text, offset) => text.slice(0, offset).split('\n').length;
+/** The line of each offset of a unit, asked in ascending order: it counts on from the one before. */
+function lineCounter() {
+  let counted = {};
+  return (unit, offset) => {
+    if (counted.unit !== unit) counted = { unit, offset: 0, line: 1 };
+    counted.line += unit.text.slice(counted.offset, offset).split('\n').length - 1;
+    counted.offset = offset;
+    return counted.line;
+  };
+}
 
 /** One warning when the analysis budget left sources out: a clean report would otherwise say nothing about them. */
 function unread(sourceDir, skipped) {
@@ -41,9 +50,10 @@ export function portalFetchTopFindings({ sourceDir, serverLogics = [] }, limits)
   const serverCode = new Set(serverLogics.filter(({ file }) => file).map(({ file }) => fs.realpathSync.native(file)));
   const { units, skipped } = collectAnalysisInputs([{ path: root, id: 'source' }], limits, { platform: false });
   const scripts = units.filter((unit) => !serverCode.has(path.join(root, unit.file)));
+  const lineOf = lineCounter();
   const found = [...fetchTopQueries(scripts)].map(({ unit, offset, paged }) => {
     // A source held in a record's YAML or XML field is reported at the line of that field.
-    const line = unit.exactLocation ? lineOf(unit.text, offset) : unit.line;
+    const line = unit.exactLocation ? lineOf(unit, offset) : unit.line;
     return {
       code: 'PORTAL_FETCHXML_TOP_IGNORED',
       severity: 'warning',

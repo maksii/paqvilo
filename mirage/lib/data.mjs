@@ -2159,6 +2159,9 @@ export class DataStore {
   #inPlace = null;
   // Commits that may have changed more than the part of the services.
   #recordCommits = 0;
+  // Transactions that ended, and whether finishWrites() gave one up: nothing is saved from then on.
+  #transactionsEnded = 0;
+  #savesEnded = false;
   // What the journal holds until the host's start completes (startup-baseline.mjs), and whether a stage left its save
   // to a later one.
   #startup = null;
@@ -2651,6 +2654,8 @@ export class DataStore {
     const frame = transactionFrameOf(this);
     if (frame?.store === this && frame.initializing && !frame.closed && (!frame.committing || frame.deferSave)) return;
     try {
+      if (this.#savesEnded)
+        throw new DataError('The host of this state has ended: the change is not saved.', 503, 'HostEnded');
       return await this.#saveState(this.state, { checkpoint });
     } catch (error) {
       // A failed publication is never a business rejection. In particular it
@@ -3463,6 +3468,26 @@ export class DataStore {
   transactionPending() {
     return (this.transactionsQueued ?? 0) + this.#servicesQueued > 0;
   }
+  /**
+   * Waits for the queued and running transactions, for a host that ends: nobody else may wait for one (the log row of a
+   * refused write, the work of a request whose client is gone). A transaction that itself waits for something else does
+   * not hold the host: once no transaction has ended for `idleMs` and none is being saved, this answers false, and the
+   * store saves nothing any more, because the state file may belong to another host then.
+   */
+  async finishWrites({ idleMs = 5000 } = {}) {
+    while (this.transactionPending()) {
+      const ended = this.#transactionsEnded;
+      let timer;
+      const idle = new Promise((resolve) => (timer = setTimeout(resolve, idleMs)));
+      await Promise.race([Promise.all([this.queue, this.#serviceQueue]), idle]);
+      clearTimeout(timer);
+      if (this.transactionPending() && ended === this.#transactionsEnded && !this.#commitHold) {
+        this.#savesEnded = true;
+        return false;
+      }
+    }
+    return true;
+  }
   /** True inside an open transaction of this store in this async context: a new transact here would queue behind it. */
   inTransaction() {
     const frame = transactionFrameOf(this);
@@ -3974,6 +3999,7 @@ export class DataStore {
     const settled = () => {
       releaseCommits?.();
       this.transactionsQueued--;
+      this.#transactionsEnded++;
       if (!composing) return;
       composing.resolve();
       // A later transaction of this kind can have been queued meanwhile.
@@ -4994,9 +5020,9 @@ export class DataStore {
     }
   }
   /** Runs fn() in a transaction of its own after the open one, which it does not join: for an onRollback note that writes,
-   * because the transaction is still open while it rolls back. */
-  transactLater(fn) {
-    return transactionFrames.run(undefined, () => outsideStoreOperations(() => this.transact(fn)));
+   * because the transaction is still open while it rolls back. `options` are those of transact. */
+  transactLater(fn, options) {
+    return transactionFrames.run(undefined, () => outsideStoreOperations(() => this.transact(fn, options)));
   }
   /** Runs fn() once the outermost open transaction has committed (dataverse-virtual-providers.mjs: an enlisted provider's
    * commit). Outside a transaction it does nothing. */
