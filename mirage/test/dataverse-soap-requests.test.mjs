@@ -386,7 +386,8 @@ test('the team and email messages take the row and the members they name', async
     const { activityid } = await post('emails', { subject: row });
     const id = row === 'Target' ? reference('email', activityid) : typed('e:guid', activityid);
     const sent = await execute('SendEmail', { [row]: id, IssueSend: flag(false), TrackingToken: text('') });
-    assert.equal(attributesOf(sent).Subject.text, row);
+    // An empty token counts as none (recorded 2026-12-23, two runs).
+    assert.match(attributesOf(sent).Subject.text, new RegExp(`^${row} CRM:\\d{7}$`));
   }
   const unnamed = await session.execute('SendEmail', { IssueSend: flag(false) });
   assert.match(faultText(unnamed.xml), /requires the parameter EmailId/);

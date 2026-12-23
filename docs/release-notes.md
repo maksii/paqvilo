@@ -437,8 +437,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   file to the row, on the portal with `PUT` or `PATCH` on the same address.
 - Read `outputs/$value` of a `flowsessions` row and `excelcontent/$value` of a `retaineddataexcels` row. The columns hold
   files, not text.
-- A sent email without a `TrackingToken` gets one at the end of its subject. Allow for it in tests and queries, or send
-  your own token.
+- `SendEmail` ends the subject with the `TrackingToken` you send, or with a new one when you send none or an empty text,
+  and cuts the subject to 255 characters in all. Allow for it in tests and queries.
 - A missing column in an elastic delta entry is empty. A client of an elastic delta link accepts the same ID as changed
   and deleted, or deleted twice, in one answer.
 - `AddToQueue` answers the same `QueueItemId` for a record again. Do not expect a new ID.

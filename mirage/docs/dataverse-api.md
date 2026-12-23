@@ -986,10 +986,14 @@ These rules are local choices, because the platform's answers are not recorded:
   columns can, the email can be deleted, and after it is reopened its text can be changed again.
 - `SendEmail` with `IssueSend` false completes the email as Sent and sets `senton`. An email that is already sent stays
   as it is.
-- `SendEmail` without a `TrackingToken` makes one, `CRM:` and seven digits, stores it in `trackingtoken` and ends the
-  subject with it: `Your order CRM:0000001`. The response's `Subject` holds it too. The numbering is local, and a subject
-  without room for the token is shortened, also a local choice. A `TrackingToken` in the request, an empty text included,
-  is stored and leaves the subject alone; that case is not recorded.
+- `SendEmail` ends the subject with the `TrackingToken` of the request, any text, and stores its first 50 characters in
+  `trackingtoken`. A subject that already ends with the token stays. Without a token, with null or an empty text, and for
+  an email without a subject, it makes a new one, `CRM:` and seven digits: `Your order CRM:0000001`. The response's
+  `Subject` holds it too. A long subject is cut, so that subject, space and token have 255 characters. The tokens are
+  recorded with `IssueSend` false; `IssueSend` true follows them. The number the service starts at is its own, so Mirage
+  starts at 1.
+- The service was seen to refuse an email whose recipient is a queue without an address. That was recorded only once, so
+  Mirage sends it.
 - A Web API read that selects the `description` of an email also answers `isunsafe` and `safedescription`, the
   description inside an HTML document. For a description with markup `safedescription` is null, because Mirage does not
   reproduce the service's sanitizer.

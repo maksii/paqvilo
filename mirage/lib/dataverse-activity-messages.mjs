@@ -609,22 +609,26 @@ export function nextTrackingToken(store) {
   if (next === 1e7) for (next = 1; used.has(next);) next++;
   return `CRM:${String(next).padStart(7, '0')}`;
 }
-// Without a TrackingToken the send makes one (learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.sendemailrequest.
-// trackingtoken) and ends the subject with it, whatever state the email was in (recorded 2026-12-22, two runs). An email that
-// was sent before and reopened keeps the token its subject still ends with.
-function trackedSubject(api, email) {
+// The send ends the subject with the request's TrackingToken, or with a new one when it has none, an empty one, or the email
+// has no subject, whatever state the email was in (recorded 2026-12-22 and 2026-12-23, two runs each). The subject is cut
+// for the token, which is kept whole there and stored up to its column's length. A token the subject already ends with is
+// not added twice, also that of an email that was sent before and reopened.
+const TRACKED_SUBJECT_LENGTH = 255;
+function trackedSubject(api, email, given) {
   const subject = email.subject ?? '';
-  if (email.trackingtoken && subject.endsWith(` ${email.trackingtoken}`)) return {};
-  const trackingtoken = nextTrackingToken(api.store);
-  // A subject that leaves no room for the token is shortened (a local choice), so that the send does not fail.
-  const room =
-    Number(api.store.fieldDefinition('email', 'subject', api.metadataFields)?.maxLength) - trackingtoken.length - 1;
-  return { trackingtoken, subject: `${room > 0 ? subject.slice(0, room) : subject} ${trackingtoken}` };
+  const known = given || email.trackingtoken;
+  if (subject && known && subject.endsWith(` ${known}`)) return stored(api, known);
+  const token = (subject && given) || nextTrackingToken(api.store);
+  const room = Math.max(0, TRACKED_SUBJECT_LENGTH - token.length - 1);
+  return { ...stored(api, token), subject: `${subject.slice(0, room)} ${token}` };
+}
+function stored(api, token) {
+  const { maxLength } = api.store.fieldDefinition('email', 'trackingtoken', api.metadataFields) ?? {};
+  return { trackingtoken: token.slice(0, Number(maxLength) || 50) };
 }
 
-// SendEmail (bound to one email): IssueSend moves it to Pending Send or to Sent. A TrackingToken that is given is stored and
-// leaves the subject alone. An email in any state is sent; one that is already sent answers without a change (recorded
-// 2026-12-22, two runs, for IssueSend false).
+// SendEmail (bound to one email): IssueSend moves it to Pending Send or to Sent. An email in any state is sent; one that is
+// already sent answers without a change (recorded 2026-12-22, two runs, for IssueSend false).
 // A classic workflow already holds the change slot and transaction of its triggering write.
 export async function sendEmail(api, ctx, { nested = false } = {}) {
   const args = argsOf(ctx);
@@ -638,7 +642,7 @@ export async function sendEmail(api, ctx, { nested = false } = {}) {
     const sent = {
       ...sendState(issueSend),
       ...(issueSend ? {} : { senton: nowOf(api) }),
-      ...(trackingToken == null ? trackedSubject(api, email) : { trackingtoken: trackingToken }),
+      ...trackedSubject(api, email, trackingToken),
     };
     messageText.add(sent);
     await updated(api, ctx, 'email', ctx.target.id, sent);

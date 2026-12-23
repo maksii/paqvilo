@@ -235,7 +235,7 @@ describe('activity, email and queue messages', () => {
       TrackingToken: 'CRM:1234',
     });
     assert.equal(response.status, 200, response.text);
-    assert.equal(response.json.Subject, 'Draft to send');
+    assert.equal(response.json.Subject, 'Draft to send CRM:1234');
     const row = rowOf('email', 'activityid', id);
     assert.equal(row.statuscode, PENDING);
     assert.equal(row.trackingtoken, 'CRM:1234');
@@ -307,12 +307,46 @@ describe('activity, email and queue messages', () => {
       assert.equal((await patch(id, { statecode: 0, statuscode: 1 })).status, 204);
       assert.equal((await sendNow(id)).json.Subject, Subject);
     });
-    // @test-kind unproven: no recording sends an email whose subject has no room for the token
+    // @test-kind observation: recorded 2026-12-23, two runs, with a sent token: subject, space and token are 255 long
     it('an email with the longest subject is sent, and its subject makes room for the token', async () => {
       const answer = await sendNow(await draft('s'.repeat(800)));
       assert.equal(answer.status, 200, JSON.stringify(answer.json));
-      assert.match(answer.json.Subject, /^s{788} CRM:\d{7}$/);
-      assert.equal(answer.json.Subject.length, 800);
+      assert.match(answer.json.Subject, /^s{243} CRM:\d{7}$/);
+      assert.equal(answer.json.Subject.length, 255);
+    });
+    describe('the TrackingToken of the request', () => {
+      const long = 't'.repeat(200);
+      const sendWith = async (subject, TrackingToken) => {
+        const id = await draft(subject);
+        const body = { IssueSend: false, TrackingToken };
+        const answer = await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, body);
+        assert.equal(answer.status, 200, answer.text);
+        const row = rowOf('email', 'activityid', id);
+        assert.equal(answer.json.Subject, row.subject);
+        return [row.subject, row.trackingtoken];
+      };
+      // @test-kind observation: recorded 2026-12-23, two runs, for IssueSend false
+      for (const [name, subject, token, expected, stored = token] of [
+        ['ends the subject', 'Your order', 'CRM:7654321', 'Your order CRM:7654321'],
+        ['may be any text', 'Your order', 'abc', 'Your order abc'],
+        ['may be two spaces', 'Your order', '  ', 'Your order   '],
+        ['is not added twice', 'Your order CRM:7654321', 'CRM:7654321', 'Your order CRM:7654321'],
+        ['is stored up to 50 characters', 'Your order', long, `Your order ${long}`, long.slice(0, 50)],
+        ['cuts a long subject', 's'.repeat(400), 'CRM:7654321', `${'s'.repeat(243)} CRM:7654321`],
+      ])
+        it(name, async () => assert.deepEqual(await sendWith(subject, token), [expected, stored]));
+      // @test-kind observation: recorded 2026-12-23, two runs, for IssueSend false
+      for (const [name, subject, token] of [
+        ['null gives a new one', 'Your order', null],
+        ['an empty text gives a new one', 'Your order', ''],
+        ['is not used for an email without a subject', null, 'CRM:7654321'],
+      ])
+        it(name, async () => {
+          const [sent, stored] = await sendWith(subject, token);
+          assert.match(stored, /^CRM:\d{7}$/);
+          assert.notEqual(stored, token);
+          assert.equal(sent, `${subject ?? ''} ${stored}`);
+        });
     });
     it('a token is not used twice after the last number was given', async () => {
       const id = await draft('Last');
@@ -342,7 +376,7 @@ describe('activity, email and queue messages', () => {
         Criteria: {
           FilterOperator: 'Or',
           Conditions: [
-            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one'] },
+            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one CRM:0000001'] },
             { AttributeName: 'subject', Operator: 'Equal', Values: ['Quarterly figures'] },
           ],
         },
@@ -364,7 +398,7 @@ describe('activity, email and queue messages', () => {
         Criteria: {
           FilterOperator: 'Or',
           Conditions: [
-            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one'] },
+            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one CRM:0000001'] },
             { AttributeName: 'subject', Operator: 'Equal', Values: ['Quarterly figures'] },
           ],
         },
@@ -375,7 +409,7 @@ describe('activity, email and queue messages', () => {
       response.json.EntityCollection.map((row) => row.activityid),
       [pendingEmailId],
     );
-    assert.equal(response.json.EntityCollection[0].subject, 'Pending one');
+    assert.equal(response.json.EntityCollection[0].subject, 'Pending one CRM:0000001');
     assert.equal(Object.hasOwn(response.json.EntityCollection[0], 'statuscode'), false);
     assert.equal(rowOf('email', 'activityid', pendingEmailId).statuscode, PENDING);
   });
@@ -385,7 +419,7 @@ describe('activity, email and queue messages', () => {
       Query: {
         '@odata.type': 'Microsoft.Dynamics.CRM.FetchExpression',
         Query:
-          '<fetch><entity name="email"><attribute name="subject"/><filter type="or"><condition attribute="subject" operator="eq" value="Pending one"/><condition attribute="subject" operator="eq" value="Quarterly figures"/></filter></entity></fetch>',
+          '<fetch><entity name="email"><attribute name="subject"/><filter type="or"><condition attribute="subject" operator="eq" value="Pending one CRM:0000001"/><condition attribute="subject" operator="eq" value="Quarterly figures"/></filter></entity></fetch>',
       },
     });
     assert.equal(response.status, 200, response.text);
