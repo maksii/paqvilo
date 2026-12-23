@@ -30,6 +30,14 @@ async function recorded(t, { owner = OWNER, groups = [GROUP] } = {}) {
   return stateDir;
 }
 
+const endGroup = (pid) => {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    /* it has ended */
+  }
+};
+
 /** An invented process table: `running` maps a PID to { group, start, marker }. Signals listed in `ends` end the group. */
 function processTable(running, { platform = 'linux', ends = ['SIGTERM', 'SIGKILL'] } = {}) {
   const table = new Map(Object.entries(running).map(([pid, entry]) => [Number(pid), entry]));
@@ -205,6 +213,7 @@ test('a watchdog knows a tree before its start time is read, and is released wit
   const watchdog = () => {
     calls.push('started');
     return {
+      announce() {},
       watch: ({ groups }) => calls.push(groups.map(({ pid, identity }) => [pid, identity])),
       release: () => calls.push('released'),
     };
@@ -239,6 +248,58 @@ test('a watchdog knows a tree before its start time is read, and is released wit
   windows.add(first, 'worker', windows.launch());
   windows.remove(first);
 });
+
+test('a watchdog holds the marker of a tree before the tree starts, and a start that fails releases it', () => {
+  const calls = [];
+  const note = (name) => (trees) => calls.push([name, trees?.starting, trees?.groups.map(({ pid }) => pid)]);
+  const watchdog = () => ({ announce: note('announce'), watch: note('watch'), release: note('release') });
+  const recorder = childGroupRecorder(null, { platform: 'linux', identityOf: () => 'start', watchdog });
+  const first = recorder.launch();
+  const second = recorder.launch();
+  assert.deepEqual(calls.splice(0), [
+    ['announce', [first.marker], []],
+    ['announce', [first.marker, second.marker], []],
+  ]);
+  const child = { pid: 300 };
+  recorder.add(child, 'worker', first);
+  assert.deepEqual(calls.splice(0), [
+    ['watch', [second.marker], [300]],
+    ['watch', [second.marker], [300]],
+  ]);
+  recorder.remove(child);
+  assert.deepEqual(calls.splice(0), [], 'the other tree is still being started');
+  recorder.add({ pid: undefined }, 'other', second);
+  assert.deepEqual(calls.splice(0), [['release', undefined, undefined]]);
+});
+
+test(
+  'the watchdog ends a tree that was started but not yet noted, and nothing else that carries its marker',
+  { skip: process.platform === 'win32' && 'process groups are POSIX' },
+  async (t) => {
+    const mark = childGroupRecorder(null, {
+      platform: 'linux',
+      watchdog: () => ({ announce() {}, watch() {}, release() {} }),
+    }).launch();
+    // The tree starts a process that leads a group of its own, as a detached runtime does.
+    const script = `const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});
+    child.once('spawn',()=>console.log(String(child.pid)));setInterval(()=>{},1000);`;
+    const start = async (env) => {
+      const child = spawn(process.execPath, ['-e', script], {
+        detached: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...process.env, ...env },
+      });
+      ownedFixture(t).add(() => endGroup(child.pid));
+      const own = Number(String((await once(child.stdout, 'data'))[0]));
+      ownedFixture(t).add(() => endGroup(own));
+      return [child.pid, own];
+    };
+    const [tree, detached] = await start(mark.env);
+    const [other] = await start({ PAQVILO_PROCESS_MARKER: MARKER });
+    await endOrphanedGroups({ file: null, groups: [], starting: [mark.marker] });
+    assert.deepEqual(await Promise.all([tree, detached, other].map(isRunning)), [false, true, true]);
+  },
+);
 
 test('the groups of a running owner are left alone, also when its start time cannot be read', async (t) => {
   for (const start of ['owner-start', null]) {
@@ -380,7 +441,7 @@ test('a state folder that cannot be written neither fails a launch nor a stop', 
   const recorder = childGroupRecorder(stateDir, {
     platform: 'linux',
     identityOf: () => 'start',
-    watchdog: () => ({ watch() {}, release() {} }),
+    watchdog: () => ({ announce() {}, watch() {}, release() {} }),
   });
   const child = { pid: 300 };
   recorder.add(child, 'worker', recorder.launch());

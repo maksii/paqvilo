@@ -205,6 +205,50 @@ test('a killed start takes the running preStart command with it', async (t) => {
   await ended(pids);
 });
 
+// The owner starts its command, waits until the command runs and kills itself before spawn() has returned, so the number of
+// the process is not known to anybody else.
+const suddenOwner = `
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+const load = (file) => import(new URL(file, ${JSON.stringify(new URL('../', import.meta.url).href)}));
+const { childGroupRecorder } = await load('lense/child-groups.mjs');
+const [kind, file] = process.argv.slice(2);
+const spawnChild = (...args) => {
+  spawn(...args);
+  while (!(fs.existsSync(file) && fs.readFileSync(file, 'utf8').endsWith('\\n')));
+  process.kill(process.pid, 'SIGKILL');
+  for (;;);
+};
+const command = ${JSON.stringify(SERVICE)};
+const env = { NOTES: file, PORT: '0' };
+const groups = childGroupRecorder('.paqvilo');
+if (kind === 'preStart') {
+  const { preStartRunner } = await load('lense/pre-start.mjs');
+  Object.assign(process.env, env);
+  await preStartRunner({ groups, spawnChild, openLog: async () => 'start.log' })([{ command, cwd: '.' }]);
+} else {
+  const { startCodeAppDevServers } = await load('lense/code-app-dev-servers.mjs');
+  await startCodeAppDevServers([{ name: 'worker', dir: '.', localAppUrl: 'http://127.0.0.1:9/', devServer: { command, env } }],
+    { groups, spawnChild, reuse: false, output: null });
+}
+`;
+
+test(
+  'an owner killed before it knows the process it started takes that process with it',
+  { skip: POSIX_ONLY },
+  async (t) => {
+    for (const kind of ['preStart', 'service']) {
+      const { directory, file, services } = await site(t);
+      await fs.writeFile(path.join(directory, 'sudden.mjs'), suddenOwner);
+      const owner = spawn(process.execPath, ['sudden.mjs', kind, file], { cwd: directory, stdio: 'inherit' });
+      const [, signal] = await once(owner, 'close');
+      assert.equal(signal, 'SIGKILL', kind);
+      await ended(await services());
+      assert.deepEqual((await notes(file)).slice(1), ['SIGTERM'], kind);
+    }
+  },
+);
+
 const stageRunner = `
 import { runBoundedStage } from ${JSON.stringify(new URL('../mirage/lib/bounded-stage.mjs', import.meta.url).href)};
 const [command, ...args] = ${JSON.stringify(SERVICE)};

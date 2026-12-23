@@ -137,7 +137,7 @@ export async function runBoundedStage(
   const trees = childGroupRecorder(null);
   const tree = trees.launch();
   const { child, launch } = start({ ...stage, env: { ...stage.env, ...tree.env } }, environment);
-  if (child.pid) trees.add(child, 'stage', tree);
+  trees.add(child, 'stage', tree);
   const ended = endOf(child, launch.wrapped);
   const early = interruption(stage);
   try {

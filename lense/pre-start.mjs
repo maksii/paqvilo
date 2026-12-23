@@ -78,7 +78,7 @@ export function preStartRunner({
       fs.closeSync(handle);
     }
     const ended = endOf(child, launch.wrapped);
-    if (group && child.pid) groups.add(child, 'preStart', group);
+    if (group) groups.add(child, 'preStart', group);
     if (launch.wrapped) child.send({ ...launch.message, cwd: entry.cwd });
     const aborted = new Promise((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }));
     try {

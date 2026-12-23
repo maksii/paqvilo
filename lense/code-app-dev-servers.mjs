@@ -289,7 +289,7 @@ function startConfiguredChild(
   const closed = new Promise((resolve) => child.once('close', resolve));
   owned.push({ child, closed });
   child.stdin?.on('error', () => {});
-  if (group && child.pid) groups.add(child, app.name, group);
+  if (group) groups.add(child, app.name, group);
   if (launch.wrapped) child.send({ ...launch.message, cwd, ...(stdin === 'pipe' && { stdin: 'inherit' }) });
   captureOutput?.(app, child);
   const tail = output && outputTail();

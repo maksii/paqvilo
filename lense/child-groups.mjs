@@ -47,7 +47,8 @@ const WAIT_FOR_OWNER = `trap '' HUP INT TERM; while IFS= read -r line; do ${LEFT
 [ -z "$${LEFT_GROUPS_ENV}" ] || { export ${LEFT_GROUPS_ENV}; exec "$${WATCHDOG_NODE_ENV}" "$${WATCHDOG_FILE_ENV}"; }`;
 
 /**
- * Starts a watchdog that ends the groups of the last `watch({ file, groups })` once this process is gone. It leads its own
+ * Starts a watchdog that ends the trees it was told of last, `{ file, groups, starting }`, once this process is gone. It is
+ * told by `announce` before a tree starts and by `watch` when a tree runs or has ended. It leads its own
  * session, so neither a closing terminal nor a signal to the group of this process ends it too. It holds no file, port or
  * folder of this process and does not keep it running; `release()` ends it. Where it cannot start, the records remain.
  */
@@ -66,15 +67,18 @@ function groupWatchdog() {
   shell.stdin?.on('error', () => {});
   shell.unref();
   shell.stdin?.unref();
+  const tell = (trees) => shell.stdin?.write(JSON.stringify(trees) + '\n');
   return {
-    watch: (trees) => shell.stdin?.write(JSON.stringify(trees) + '\n'),
+    announce: tell,
+    watch: tell,
     release: () => shell.stdin?.end('\n'),
   };
 }
 
 /**
- * Keeps the trees one owner starts: `launch()` gives a new tree its marker (`env` and wrapper `args`), `add` protects it
- * once its first process runs and `remove` forgets it once it has ended. With a `stateDir` they are also recorded there,
+ * Keeps the trees one owner starts: `launch()`, called before a tree is started, gives it its marker (`env` and wrapper
+ * `args`) and protects it from its first moment on. `add` follows the start, also a failed one, and `remove` forgets the
+ * tree once it has ended. With a `stateDir` they are also recorded there,
  * in `folder`.
  */
 export function childGroupRecorder(
@@ -105,14 +109,16 @@ export function childGroupRecorder(
       /* unrecorded */
     }
   };
+  // The markers of the trees between `launch` and `add`. The owner can be killed after a tree runs and before its process
+  // number is known here, so the watchdog must hold the marker before the tree starts.
+  const starting = new Set();
   let watching = null;
+  const known = () => ({ file, groups: [...groups.values()], starting: [...starting] });
   const watch = () => {
     if (platform === 'win32') return;
-    if (groups.size) {
-      watching ??= watchdog();
-      watching.watch({ file, groups: [...groups.values()] });
-    } else {
-      watching.release();
+    if (groups.size) watching.watch(known());
+    else if (!starting.size) {
+      watching?.release();
       watching = null;
     }
   };
@@ -120,11 +126,15 @@ export function childGroupRecorder(
     folder: file && path.dirname(file),
     launch() {
       const marker = crypto.randomBytes(16).toString('hex');
-      return platform === 'win32'
-        ? { marker, env: {}, args: [START_TOKEN_OPTION, marker] }
-        : { marker, env: { [MARKER_ENV]: marker }, args: [] };
+      if (platform === 'win32') return { marker, env: {}, args: [START_TOKEN_OPTION, marker] };
+      starting.add(marker);
+      watching ??= watchdog();
+      watching.announce(known());
+      return { marker, env: { [MARKER_ENV]: marker }, args: [] };
     },
     add(child, name, { marker }) {
+      starting.delete(marker);
+      if (!child.pid) return watch();
       const group = { name, pid: child.pid, identity: null, marker };
       groups.set(child, group);
       // Reading the start time takes a moment. Until then the marker alone identifies the tree.
@@ -186,6 +196,16 @@ async function carriesMarker(pids, marker) {
   });
 }
 
+/**
+ * The first processes of the running trees with this marker. A tree starts in a process group of its own. What it starts
+ * inherits the marker and can lead a group too, but has a parent with the marker.
+ */
+async function treesOf(marker) {
+  const marked = (await processTable({ environment: `${MARKER_ENV}=${marker}` })).filter((row) => row.marked);
+  const pids = new Set(marked.map(({ pid }) => pid));
+  return marked.filter(({ pid, pgid, ppid, ended }) => pid === pgid && !ended && !pids.has(ppid)).map(({ pid }) => pid);
+}
+
 const systemProcesses = {
   platform: process.platform,
   alive: isAlive,
@@ -193,6 +213,7 @@ const systemProcesses = {
   identityOf: processIdentityAsync,
   members: groupMembers,
   carriesMarker,
+  treesOf,
   kill: (pid, signal) => process.kill(pid, signal),
   endWindowsTree: (pid, marker) => endRecordedWindowsProcess(pid, `token:${marker}`, { tree: true }),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -260,12 +281,19 @@ const validGroup = (group) =>
 
 /**
  * The work of a watchdog whose owner is gone: ends the `groups` that still run, each only while it is identified as the
- * recorded one, and removes their record `file` unless one of them had to be left alone.
+ * recorded one, and the trees with a marker in `starting`, and removes their record `file` unless one of them had to be
+ * left alone. A tree that was being started when its owner was killed is found here: until it runs its own program it
+ * holds a copy of the owner's end of the pipe on which the watchdog waits.
  */
-export async function endOrphanedGroups({ file, groups }, overrides = {}) {
+export async function endOrphanedGroups({ file, groups, starting = [] }, overrides = {}) {
   const processes = { ...systemProcesses, ...overrides };
+  const found = await Promise.all(
+    starting.map(async (marker) =>
+      (await processes.treesOf(marker)).map((pid) => ({ name: 'starting', pid, identity: null, marker })),
+    ),
+  );
   const outcomes = await Promise.all(
-    groups.filter(validGroup).map(async (group) => {
+    [...groups, ...found.flat()].filter(validGroup).map(async (group) => {
       // Its first process can end by itself and leave others running.
       const seen = new Map();
       await groupState(group, processes, seen);
