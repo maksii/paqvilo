@@ -9,7 +9,7 @@ import { approximateFormSchema, approximateAdvancedFormSchema } from './form-sch
 import { DataError } from './data.mjs';
 import { activityTables } from './portal-timeline.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
-import { isSecuredField } from './dataverse-fls.mjs';
+import { isCoveredBySecurity } from './dataverse-fls.mjs';
 import { portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
@@ -2399,8 +2399,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     for (const column of Object.keys(changed)) {
       const read = current[column],
         posted = changed[column];
-      if (!stored || !isSecuredField(store.fieldDefinition?.(mapping.logicalName, column)) || read === stored[column])
-        continue;
+      const covered = isCoveredBySecurity((name) => store.fieldDefinition?.(mapping.logicalName, name), column);
+      if (!stored || !covered || read === stored[column]) continue;
       if (!((empty(read) && empty(posted)) || String(scalar(read)) === String(scalar(posted)))) continue;
       delete changed[column];
       for (const name of Object.keys(values)) if (canonical(name) === column) delete values[name];

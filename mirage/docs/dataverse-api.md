@@ -1175,12 +1175,14 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
     `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
   - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`
-    with navigation paths and lambdas, `$expand` options, `$apply`, FetchXML conditions). Orders and joins read it as
-    null, so a right and a wrong guess answer alike, with one exception that Dataverse has too: the children of an
-    `$expand` with `$orderby` in a collection read come in the true order of the hidden values. Groups and counts read
-    the column as null in the Web API; any other aggregate over one answers 403 `0x8004f508`
-    ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)). Lookups cannot be secured, so joins
-    keep working.
+    with lambdas, `$expand` options, `$apply`, FetchXML conditions). In the Web API, a negated condition through a lookup
+    matches every row instead, whatever the value. Orders and joins read it as
+    null, so a right and a wrong guess answer alike, with one exception that Dataverse has too: the related rows of an
+    `$expand` with `$orderby` in a collection read come in the true order of the hidden values. Groups and aggregates
+    read the column as null in the Web API
+    ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)); plug-in queries refuse them with
+    403 `0x8004f508`. The base amount of a hidden money column is hidden with it. Lookups cannot be secured, so joins keep
+    working.
   - **Masked columns in queries.** In the Web API, `$filter` on a masked column of the table needs `CanReadUnmasked` All
     Records, with or without `UnMaskedData`, also beside `fetchXml`. It compares stored values, and the rows still show
     masked ones. Without the permission it answers 400 `0x80041155` "Filtering on masked attributes without the read

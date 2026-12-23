@@ -218,10 +218,13 @@ test('a hidden column on a navigation, lambda, $expand, $apply or FetchXML path 
   );
 });
 
-test('a navigation groupby or aggregate over a hidden column answers 403', async (t) => {
+// @test-kind security: a group of a hidden column of a lookup is one group without a value (Dataverse Web API, recorded 2026-12-23, two runs); an aggregate over it, in $apply and in a FetchXML link-entity, has no recording and stays refused
+test('a navigation groupby over a hidden column shows no value and an aggregate answers 403', async (t) => {
   const f = await setup(t, 'hidden');
+  const grouped = await f.answer(`/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`);
+  assert.equal(grouped.status, 200, grouped.body);
+  assert.deepEqual(JSON.parse(grouped.body).value, [{}]);
   for (const path of [
-    `/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`,
     `/x_children?$apply=${q('groupby((x_name),aggregate(x_itemid/x_secret with max as m))')}`,
     fx(
       'x_children',
@@ -418,7 +421,7 @@ test('an entity-encoded or respelled FetchXML operand on a masked column is refu
   }
 });
 
-// @test-kind security: the Web API answers a group of a hidden column as one group without a value (recorded 2026-12-23, two runs); the maximum, and both over the SDK, have no recording and stay refused
+// @test-kind security: the Web API answers a group of a hidden column as one group without a value (recorded 2026-12-23, two runs) and refuses the maximum of a text by its type for every caller (recorded 2026-12-23, two runs); both over the SDK have no recording and stay refused
 test('an entity-encoded FetchXML aggregate on a hidden column answers the same as the plain spelling', async (t) => {
   const f = await setup(t, 'hidden');
   const sdk = localOrganizationService(f.store, {
@@ -431,7 +434,10 @@ test('an entity-encoded FetchXML aggregate on a hidden column answers the same a
     if (xml.includes('groupby')) {
       assert.equal(web.status, 200, web.body);
       assert.deepEqual(JSON.parse(web.body).value, [{ n: 2 }]);
-    } else assert.equal(web.status, 403, web.body);
+    } else {
+      assert.equal(web.status, 400, web.body);
+      assert.equal(JSON.parse(web.body).error.code, '0x8004112f');
+    }
     assert.throws(
       () => sdk.fetch(xml),
       (e) => e.status === 403 && e.details?.innerCode === '0x8004f508',

@@ -133,6 +133,18 @@ export function isSecuredField(field) {
       field?.isSecured,
   );
 }
+const BASE_AMOUNT = '_base';
+/**
+ * Whether column security covers a column: its own setting, or that of the money column whose base amount it is. The base
+ * amount is hidden with its money column although its metadata says it is not secured (recorded 2026-12-23, two runs).
+ * definitionOf(name) returns the definition of a column of the same table.
+ */
+export function isCoveredBySecurity(definitionOf, name) {
+  if (isSecuredField(definitionOf(name))) return true;
+  if (!name.endsWith(BASE_AMOUNT)) return false;
+  const amount = definitionOf(name.slice(0, -BASE_AMOUNT.length));
+  return fieldKind(amount) === 'money' && isSecuredField(amount);
+}
 // A link-entity or aggregate alias prefixes both the key and the id column.
 const idColumnOf = (mapping) => mapping.idColumn ?? `${mapping.logicalName}id`;
 const idOf = (mapping, row, prefix = '') => row?.[`${prefix}${idColumnOf(mapping)}`];
@@ -192,10 +204,12 @@ function dropAnnotations(row, form) {
   for (const key of Object.keys(row)) if (key.startsWith(`${form}@`)) delete row[key];
 }
 
-// The columns Dataverse adds beside a file or image column. They describe its file, so the file column's security is theirs.
-const FILE_COMPANIONS = { file: ['_name'], image: ['id', '_url', '_timestamp'] };
+// The columns Dataverse adds beside a file, image or money column. They tell of its value, so its security is theirs.
+const COMPANIONS = { file: ['_name'], image: ['id', '_url', '_timestamp'], money: [BASE_AMOUNT] };
 const companionsOf = (field, name) =>
-  (FILE_COMPANIONS[key(field.dataverseType ?? field.type)] ?? []).map((suffix) => name + suffix);
+  (COMPANIONS[fieldKind(field) === 'money' ? 'money' : key(field.dataverseType ?? field.type)] ?? []).map(
+    (suffix) => name + suffix,
+  );
 
 // The names a column takes in a row: plain, its lookup form (_name_value) and its companions.
 const formsOf = (prefix, name, companions = []) => [
@@ -233,10 +247,12 @@ function createFieldSecurity({
     ...mapping?.fieldMetadata?.[name],
     ...mapping?.fields?.[name],
   });
-  // The column whose security governs a column: the file or image column of a companion, else the column itself.
+  // The column whose security governs a column: the file, image or money column of a companion, else the column itself. A
+  // base amount that a definition secures by itself keeps its own.
   const governingColumn = (mapping, name, source) => {
-    const owner = /^(.+)(?:_name|id|_url|_timestamp)$/.exec(name)?.[1];
-    return owner && companionsOf(mappingField(mapping, owner, source), owner).includes(name) ? owner : name;
+    const owner = /^(.+)(?:_name|id|_url|_timestamp|_base)$/.exec(name)?.[1];
+    if (!owner || !companionsOf(mappingField(mapping, owner, source), owner).includes(name)) return name;
+    return name.endsWith(BASE_AMOUNT) && isSecuredField(mappingField(mapping, name, source)) ? name : owner;
   };
   const namedFields = (mapping, source) => [
     ...new Set([
@@ -368,8 +384,10 @@ function createFieldSecurity({
   }
 
   // An aggregate over a column the caller cannot read is refused, unless the reader answers it over nulls (assertAggregate).
+  // A field share of a column with a masking rule stays refused: the shared rows hold values the caller only reads masked.
   function assertHiddenAggregate(user, entity, name, hiddenAsNull) {
-    if (!hiddenAsNull || sharesColumn(user, entity, name)) throw denied('read', user, name, entity);
+    if (!hiddenAsNull || (maskOf(entity, name) !== null && sharesColumn(user, entity, name)))
+      throw denied('read', user, name, entity);
   }
 
   // A System Administrator passes every secured column (assumed); recordId is absent on create and on aggregates.
@@ -620,8 +638,8 @@ function createFieldSecurity({
      * 0x80041155) for every method but a presence count, unless the reader masks the result itself (masksResult: the sum,
      * maximum and groups of a direct $apply). The others are not recorded and stay refused, since over the clear value they
      * leak the same order and equality a filter would. hiddenAsNull: the reader answers this aggregate over a column the
-     * caller cannot read, whose rows it evaluates with rowMask, so every hidden value is null. A field share on any row is
-     * not recorded and keeps the refusal: the result has no row to decide the share or the masking rule by.
+     * caller cannot read, whose rows it evaluates with rowMask: a value is null unless a field share reveals it on its row
+     * (recorded 2026-12-23, two runs). A shared column with a masking rule is not recorded and keeps the refusal.
      */
     assertAggregate(c, mapping, columns = []) {
       const view = { unmask: c.unmasked === true, single: false };

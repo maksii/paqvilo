@@ -2776,13 +2776,24 @@ async function securedSetup(options = {}) {
   return t;
 }
 
-// @test-kind security: A grouping or aggregate over a secured field must be refused before checking the order expression, even for an empty table.
+// @test-kind security: A group and an aggregate of a secured field through a lookup must be refused before checking the order expression, even for an empty table. An order by the table's own secured field, or by the alias of a count beside it, is refused as such for every caller (Dataverse Web API, recorded 2026-12-23, two runs).
 test('HTTP $apply refuses secured operands before ordering their keys or aliases', async (t) => {
   const runtime = await securedSetup();
   ownedFixture(t).add(() => runtime.handlers.close());
-  for (const [set, key, order] of [
-    ['widgets', 'groupby((secret))', 'secret'],
-    ['widgets', 'groupby((secret),aggregate($count as records))', 'records'],
+  const denied = [403, '0x8004f508'];
+  for (const [set, key, order, expected = denied] of [
+    [
+      'widgets',
+      'groupby((secret))',
+      'secret',
+      [400, 'An alias is required for an order clause for an aggregate Query.'],
+    ],
+    [
+      'widgets',
+      'groupby((secret),aggregate($count as records))',
+      'records',
+      [501, 'The query node SingleValueOpenPropertyAccess is not supported'],
+    ],
     ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret'],
     ['gadgets', 'aggregate(widgetid/secret with max as latest)', 'latest'],
   ]) {
@@ -2790,8 +2801,7 @@ test('HTTP $apply refuses secured operands before ordering their keys or aliases
     const error = await failure(
       runtime.send('GET', `/api/data/${VERSION}/${set}?${params}`, { user: runtime.basic, dataverseHttpReader: true }),
     );
-    assert.equal(error.status, 403, key);
-    assert.equal(error.details.innerCode, '0x8004f508', key);
+    assert.deepEqual([error.status, error.status === 403 ? error.details.innerCode : error.message], expected, key);
   }
 });
 

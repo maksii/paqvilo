@@ -619,7 +619,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
       currentMapping = navigation.mapping;
       [head, ...rest] = rest;
       if (currentRow == null)
-        return { value: undefined, definition: ctx.definition(currentMapping.logicalName, head), unjoined: true };
+        return {
+          value: undefined,
+          definition: ctx.definition(currentMapping.logicalName, head),
+          unjoined: true,
+          hidden: ctx.nativeQuery === true && scope.size > 0 && ctx.hiddenColumn?.(currentMapping, head)?.({}) === true,
+        };
     }
     if (currentRow == null) return { value: undefined, definition: null };
     const nav = (ctx.relationships?.(currentMapping) ?? currentMapping.relationships)?.[head];
@@ -637,11 +642,13 @@ export function compileODataPredicate(ast, mapping, ctx) {
         definition: { dataverseType: 'lookup' },
       };
     }
-    return {
-      value: columnValue(currentRow, head),
-      definition: ctx.definition(currentMapping.logicalName, head),
-      hidden: ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true,
-    };
+    const definition = ctx.definition(currentMapping.logicalName, head);
+    const hidden = ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true;
+    // A direct Dataverse read asks a condition through a lookup of the related row. One whose column is hidden from the caller
+    // meets none, as if there were no related row: `ne` and a negated condition take every row, whatever the value (recorded
+    // 2026-12-23, four runs). The row's own hidden column stays unknown, and so does a lookup inside any and all.
+    if (hidden && ctx.nativeQuery && depth && scope.size === 0) return { value: undefined, definition, unjoined: true };
+    return { value: columnValue(currentRow, head), definition, hidden };
   };
   const collection = (segments, row, rowMapping, scope) => {
     let [head, ...rest] = segments;
@@ -998,8 +1005,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
           const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
           if (!body) return rows.length > 0;
           // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
-          // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none.
-          if (node.kind === 'all' && (ctx.lambdaAllNeedsRows || ctx.nativeQuery) && rows.length === 0) return false;
+          // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none. A direct
+          // Dataverse read leaves such a row out of `not all` as well (recorded 2026-12-23, two runs).
+          if (node.kind === 'all' && rows.length === 0) {
+            if (ctx.nativeQuery) return null;
+            if (ctx.lambdaAllNeedsRows) return false;
+          }
           const scopeOf = (item) => new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]);
           // any: true if one item is true; all: false if one item is false; else
           // unknown when an item is unknown.

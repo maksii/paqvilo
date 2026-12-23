@@ -619,7 +619,7 @@ Dataverse Web API or server-side store reads, are unchanged. Column security res
 grants and metadata by the table's logical name even when the stored mapping does not carry `logicalName`
 (project-declared tables), so masking rules apply on every read that goes through it. The columns that describe a
 secured file or image column's file (`<column>_name`; `<column>id`, `<column>_url` and `<column>_timestamp`) follow its
-column security.
+column security, and so does the base amount (`<column>_base`) of a secured money column.
 
 A portal read that filters, orders, groups, aggregates or asks distinct rows over a secured column the reading principal
 reads masked is refused with the Dataverse error `0x80041155` (filtering on masked attributes). The Dataverse Web API
@@ -645,22 +645,51 @@ as follows.
 
 ### Hidden columns in the Dataverse Web API
 
-These are the answers of the Dataverse Web API to a caller who cannot read the column (recorded 2026-12-23, two runs). The
-portal Web API and the local organization service keep the rules above.
+These are the answers of the Dataverse Web API to a caller who cannot read the column (recorded 2026-12-23, two runs).
+The portal Web API and the local organization service keep the rules above.
 
-- `any` on a hidden column is false for every row, so `not children/any(...)` returns every row, also one without related
-  rows. `all` is true for every row that has related rows, whatever the condition.
-- `$apply=groupby((column))` answers one group without a value, and `countdistinct` answers 0. In `fetchXml`, `groupby`
-  answers one group, `count` the number of rows and `countcolumn` 0, also with `distinct="true"`.
-- **An expansion reveals an order.** In a collection read, `$expand=children($orderby=column)` returns the children in
-  the true order of the hidden values, also with `$top` and when `$select` leaves the column out. The values stay `null`,
-  but a caller learns which child has the lower value. Dataverse does this, so do not rely on column security to keep the
-  order of values secret. For a caller who can read the column, the children also carry it when `$select` leaves it out. A top-level `$orderby`, the expansion of a single row, a related collection and an `order` in
-  `fetchXml` ignore the column.
+- A condition on the table's own hidden column matches no row, also under `not`. The other parts of the condition count
+  as usual.
+- A `$filter` condition through a lookup on a hidden column (`parent/column`) is met by no related row. `eq`, `gt` and
+  `contains` return no row, `eq null` included. The negative forms (`ne`, `ne null`, `not contains`, `not (...)`) return
+  every row, also one without that lookup.
+- `any` on a hidden column is false for every row, so `not children/any(...)` returns every row, also one without
+  related rows. `all` is true for every row that has related rows, whatever the condition, and `not children/all(...)`
+  returns no row.
+- `$apply` and an aggregate `fetchXml` read the column as null. A group on it is one group without the property.
+  `min`, `max`, `sum`, `average` and `countdistinct` of a whole number answer 0. Those of a decimal or money column
+  are left out, except `countdistinct` of a decimal, which is 0. In `fetchXml`, `count` is the number of rows and
+  `countcolumn` is 0, also with `distinct="true"`.
+- The base amount (`<column>_base`) of a hidden money column is hidden with it, although its metadata does not say so.
+- A group through a lookup leaves out the rows without that lookup. A group or a count of a hidden column in a
+  `link-entity` answers like one of the table itself.
+- A field share reveals the column in the shared row only: its value counts there in reads, conditions, orders, groups
+  and aggregates, and every other row counts as null.
+- **An expansion reveals an order.** In a collection read, `$expand=children($orderby=column)` returns the related
+  rows in the true order of the hidden values, one-to-many and many-to-many, also with `$top` and when `$select`
+  leaves the column out. The values stay `null`, but a caller learns which row has the lower value. Dataverse does
+  this, so do not rely on column security to keep the order of values secret. For a caller who can read the column,
+  the related rows also carry it when `$select` leaves it out.
+- A top-level `$orderby`, the expansion of a single row, a related collection and an `order` in `fetchXml` ignore the
+  column.
 
-Mirage refuses the other aggregates (`min`, `max`, `sum`, `average`), a group or aggregate through a navigation or a
-link, and `$apply` with `$orderby` on such a column with 403 `0x8004f508`. It ignores the order in a nested or many-to-many expansion.
-A caller who reads the column in some rows through a field share gets the refusal for every group or aggregate. These cases are not recorded.
+These answers are the same for every caller and for a readable column:
+
+- `$apply` with `$orderby` on a group column answers 400 `0x80041134`, and on the alias of an aggregate 501.
+- `min` and `max` of a text column answer 400 `0x8004112f`. `countdistinct`, `count` and `countcolumn` of a money
+  column answer 400 `0x80060888`.
+- **An aggregate through a lookup can read another column than the one you name.** When the table and the table of the
+  lookup both have a column of that name, `aggregate(parent/amount with sum as total)` sums the table's own `amount`
+  over all its rows. This is Dataverse's own behaviour. Give the columns different names, or use `fetchXml` with a
+  `link-entity`.
+- `all` never returns a row without related rows, and neither does `not children/all(...)`.
+- `$orderby` in the expansion of a lookup or in a nested expansion answers 400 `0x80060888` in a collection read. In
+  the read of one row it is accepted, and one-to-many collections below another one-to-many collection come back
+  empty, with or without `$orderby`.
+
+Not recorded, and refused with 403 `0x8004f508`: `min`, `max`, `sum` and `avg` of a hidden column in a `link-entity`,
+an aggregate through a lookup when the table has no column of that name, `$orderby` beside a hidden column of a
+lookup, and a group or aggregate of a column with a masking rule that a field share reveals.
 
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.

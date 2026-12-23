@@ -117,6 +117,7 @@ import {
   translateExpand,
   translateOrder,
 } from './dataverse-option-checks.mjs';
+import { assertCountableColumn } from './dataverse-aggregates.mjs';
 import { sqlToFetchXml } from './dataverse-sql-query.mjs';
 import { assertNativeFilter, nativeEdmOfColumn } from './dataverse-filter-checks.mjs';
 import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter, statedMoneyText } from './webapi-format.mjs';
@@ -171,6 +172,7 @@ import { fixedScaleNumeric, isExactNumeric, lexicalNumeric } from './exact-numer
 import { nodeValue, roundTripDouble } from './dataverse-json-reader.mjs';
 import {
   ADMIN_READ_COLUMNS,
+  isCoveredBySecurity,
   isSecuredField,
   isSystemAdministrator,
   maskedOperand,
@@ -1836,6 +1838,27 @@ function assertLinkOption(c) {
     });
 }
 
+// The columns a FetchXML answer holds under an alias of their own, its groups included.
+const renamedColumns = (info) => (info.columns ?? []).filter((column) => column.aliased && column.aggregate == null);
+function maskRenamed(fs, c, out, { key, entity, attribute }, view, recordId) {
+  if (out[key] == null) return;
+  const value = fs.maskValue(c.user, entity, attribute, out[key], view, recordId);
+  if (value === out[key]) return;
+  out[key] = value;
+  for (const name of Object.keys(out)) if (name.startsWith(`${key}@`)) delete out[name];
+}
+
+// The groups and aggregates of a direct read come from rows that hold a hidden value only where a field share reveals it
+// (recorded 2026-12-23, two runs), under aliases that may repeat the name of a hidden column: only the masking rules of
+// the readable columns are left to apply.
+function maskGroups(fs, c, row, info) {
+  const out = { ...row };
+  for (const column of renamedColumns(info))
+    if (fs.canRead?.(c.user, column.entity, column.attribute) !== false)
+      maskRenamed(fs, c, out, column, { unmask: c.unmasked === true, single: false });
+  return out;
+}
+
 // The lower-case foreign columns leave every row; the names each row held a value under.
 function dropForeignColumns(rows, foreign) {
   const dropped = new Map();
@@ -2135,6 +2158,8 @@ export function createRecordHandlers({
       ? { hidden: mapping.idColumn }
       : {};
   };
+  // Whether column security covers a column of a table, the base amount of a secured money column included.
+  const coveredColumn = (table, name) => isCoveredBySecurity((column) => readDefinition(table, column), name);
   // Whether an answer also shows a column its rows are ordered by. secured: a secured one too, which the children of a
   // collection read show to a caller who can read it (recorded 2026-12-23, two runs); no other read of it is recorded.
   const ORDER_COLUMNS = new Set([
@@ -3787,7 +3812,7 @@ export function createRecordHandlers({
     };
     return parseOrderBy(item.orderby, { nativeSyntax: true })
       .map(({ path }) => path.join('/'))
-      .filter((name) => !name.includes('/') && !isSecuredField(readDefinition(target, lookupColumn(name))))
+      .filter((name) => !name.includes('/') && !coveredColumn(target, lookupColumn(name)))
       .map((name) => {
         const column = lookupColumn(name);
         const named = { name, first: text(from[column]), last: text(to[column]) };
@@ -3853,8 +3878,9 @@ export function createRecordHandlers({
     };
   }
 
-  // A keyed self-referencing N:N expansion leaves nested collections empty, including the inverse role.
-  function shapePeerCollections(c, mapping, child, item) {
+  // A keyed self-referencing N:N expansion leaves nested collections empty, including the inverse role, and so does a keyed
+  // 1:N expansion (recorded 2026-12-23, two runs).
+  function emptyNestedCollections(c, mapping, child, item) {
     for (const spec of item.expand ?? []) {
       const nested = relationshipOf(c, mapping, spec.navigation);
       if (nested?.many) child[spec.navigation] = [];
@@ -3871,10 +3897,11 @@ export function createRecordHandlers({
       child[`_${rel.to}_value`] === undefined
     )
       writeReference(c, child, store.resolveMapping(rel.entity), rel.to, row[rel.from] ?? null);
-    if (!collection && rel.intersect && rel.entity === mapping.logicalName)
-      shapePeerCollections(c, mapping, child, item);
-    if (item.select) return;
     const target = store.resolveMapping(rel.entity);
+    if (!collection && rel.intersect && rel.entity === mapping.logicalName)
+      emptyNestedCollections(c, mapping, child, item);
+    else if (!collection && !rel.intersect && readsNatively(c)) emptyNestedCollections(c, target, child, item);
+    if (item.select) return;
     for (const name of columnNamesOf(target).names) if (!(name in child)) child[name] = null;
     const organizationId = organizationRecord(store)?.organizationid;
     if (
@@ -4423,8 +4450,10 @@ export function createRecordHandlers({
   // $apply: a filter step on a masked path is refused; every groupby and aggregate path is resolved to its table and column
   // and checked by assertAggregate (hidden 403, masked 400). A direct read computes the sum, the maximum and the groups of the
   // table's own masked column on its stored values and masks the result (recorded 2026-12-22, two runs; nativeApplyPage). It
-  // reads the table's own hidden column as null in a group and a distinct count (recorded 2026-12-23, two runs); an $orderby
-  // beside them and every other aggregate are not recorded and stay refused.
+  // reads a hidden column as null in a group, its own or that of a lookup's table, and in every aggregate of its own columns
+  // (recorded 2026-12-23, two runs). An aggregate through a lookup reads the column of that name of the table itself; without
+  // one it is not recorded and stays refused. An $orderby beside the table's own columns has its own refusal, whoever asks;
+  // one beside a path through a lookup is not recorded and stays refused here.
   function assertApply(c, mapping, params, parsed) {
     if (!security()) return;
     const logical = mapping.logicalName;
@@ -4440,7 +4469,12 @@ export function createRecordHandlers({
         const target = columnOf(logical, path);
         const own = readsNatively(c) && path.length === 1;
         const masksResult = own && answersMasked(mapping, target, method);
-        const hiddenAsNull = own && !params.get('$orderby') && ['groupby', 'countdistinct'].includes(method);
+        const throughLookup =
+          readsNatively(c) &&
+          path.length === 2 &&
+          !params.get('$orderby') &&
+          (method === 'groupby' || Boolean(readDefinition(mapping, path.at(-1))));
+        const hiddenAsNull = own || throughLookup;
         return target ? [{ ...target, method, masksResult, hiddenAsNull }] : [];
       }),
     );
@@ -4503,14 +4537,15 @@ export function createRecordHandlers({
   // hidden secured one is refused (403) and a masked one too (400 0x80041155), on the root or any link-entity, as $apply is.
   // A condition or order on a masked column is refused, as $filter and $orderby are, and so is distinct="true" over one (it
   // groups on the clear value, the same equality oracle as groupby). Hidden columns in conditions and orders read null. A
-  // direct read answers groups and counts of the root's own hidden column, read as null too (recorded 2026-12-23, two runs).
+  // direct read answers groups and aggregates of the root's own hidden column, read as null too, and the groups and counts of
+  // a link-entity's (recorded 2026-12-23, two runs); the other aggregates of a link-entity are not recorded and stay refused.
   function assertFetchOperands(c, xml) {
     if (!security()) return;
     const { aggregate, distinct, frames } = fetchFrames(xml);
     for (const [index, frame] of frames.entries()) {
       const target = store.resolveMapping(frame.entity);
-      const readsHiddenAsNull = (method) =>
-        readsNatively(c) && index === 0 && ['groupby', 'count', 'countcolumn'].includes(method);
+      const hiddenAsNull = (method) =>
+        readsNatively(c) && (index === 0 || ['groupby', 'count', 'countcolumn'].includes(method));
       if (aggregate)
         security().assertAggregate(
           c,
@@ -4518,7 +4553,7 @@ export function createRecordHandlers({
           frame.attributes.map((item) => ({
             logical: target.logicalName,
             ...item,
-            hiddenAsNull: readsHiddenAsNull(item.method),
+            hiddenAsNull: hiddenAsNull(item.method),
           })),
         );
       else if (distinct)
@@ -4534,6 +4569,20 @@ export function createRecordHandlers({
         target.logicalName,
         frame.operands.map((name) => [name]),
       );
+    }
+  }
+  // The aggregates of the root's own columns a direct read refuses for their type, whoever asks (recorded 2026-12-23, two
+  // runs): the largest or smallest text of a hidden column, which the check of the document leaves to column security
+  // (nativeFetchSchemaOf), and any count of a money column.
+  function assertFetchAggregateColumns(mapping, xml) {
+    const [{ attributes }] = fetchFrames(xml).frames;
+    for (const { column, method } of attributes) {
+      const definition = readDefinition(mapping, column);
+      if (!definition) continue;
+      if (['count', 'countcolumn'].includes(method)) {
+        if (fieldKind(definition) === 'money') assertCountableColumn(definition);
+      } else if (['min', 'max', 'sum', 'avg'].includes(method))
+        assertAggregateColumns([{ path: [column], method }], mapping, { definition: readDefinition });
     }
   }
   // The $filter beside a direct read's FetchXML, and the $filter of an $expand beside it, narrow the rows as a $filter alone
@@ -4589,20 +4638,21 @@ export function createRecordHandlers({
   function maskFetched(c, mapping, row, info) {
     const fs = security();
     if (!fs) return row;
+    if (readsNatively(c) && info.aggregate === true) return maskGroups(fs, c, row, info);
     // A FetchXML result is a multiple-record read: masking rules apply unless UnMaskedData and CanReadUnmasked All Records.
     const view = { unmask: c.unmasked === true, single: false };
     const resolved = projectionMasks ?? undefined;
     let out = fs.mask(c.user, mapping.logicalName, row, { view, resolved });
     for (const [alias, logical] of Object.entries(info.aliases ?? {}))
       out = fs.mask(c.user, logical, out, { prefix: `${alias}.`, view, resolved });
-    for (const column of info.columns ?? []) {
-      if (!column.aliased || column.aggregate != null || out[column.key] == null) continue;
-      const value = fs.maskValue(c.user, column.entity, column.attribute, out[column.key], view);
-      if (value === out[column.key]) continue;
-      out[column.key] = value;
-      for (const key of Object.keys(out)) if (key.startsWith(`${column.key}@`)) delete out[key];
-    }
+    for (const column of renamedColumns(info)) maskRenamed(fs, c, out, column, view, fetchedRecordId(c, out, column));
     return out;
+  }
+  // The row a fetched column comes from, whose field shares a direct read honours under a column's own alias too.
+  function fetchedRecordId(c, row, { entity, alias }) {
+    if (!readsNatively(c)) return undefined;
+    const { idColumn } = store.resolveMapping(entity);
+    return row[alias == null ? idColumn : `${alias}.${idColumn}`];
   }
 
   function orderCookieColumn(c, mapping, column) {
@@ -4757,7 +4807,7 @@ export function createRecordHandlers({
   // that a caller wrote with a guess of one would answer whether the stored value lies before or after it.
   function withoutSecuredValues(mapping, cookie) {
     if (!cookie?.orderValues) return cookie;
-    const secured = (name) => isSecuredField(readDefinition(mapping, name.toLowerCase()));
+    const secured = (name) => coveredColumn(mapping, name.toLowerCase());
     const orderValues = Object.fromEntries(
       Object.entries(cookie.orderValues).filter(([name]) => !secured(name) && !secured(name.replace(/name$/i, ''))),
     );
@@ -4798,7 +4848,7 @@ export function createRecordHandlers({
         // A secured column's values never travel in the cookie (they may be hidden or masked for the caller); such a
         // page resumes after the cursor row by id instead.
         orderColumns: (joined ? [] : (result.paging.order ?? []))
-          .filter((column) => !isSecuredField(readDefinition(mapping, column.name.replace(/^_(.+)_value$/, '$1'))))
+          .filter((column) => !coveredColumn(mapping, column.name.replace(/^_(.+)_value$/, '$1')))
           .map((column) => orderCookieColumn(c, mapping, column)),
       });
       const base = nextBase ?? collectionBase(c, mapping);
@@ -5308,6 +5358,7 @@ export function createRecordHandlers({
       authorize(c, linked, 'read', store.resolveMapping(linked));
     }
     assertFetchOperands(c, xml);
+    if (native && document.attrs.aggregate === 'true') assertFetchAggregateColumns(mapping, xml);
   }
   // HTTP FetchXML includes requested totals even without returntotalrecordcount. An uncounted result reports -1.
   function addFetchCountAnnotations(c, body, xml, fetched, service, { odataCount = false } = {}) {

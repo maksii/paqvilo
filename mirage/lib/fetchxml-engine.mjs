@@ -43,7 +43,7 @@ import {
   compileOperator,
 } from './dataverse-conditions.mjs';
 import { fiscalCalendar } from './fiscal-calendar.mjs';
-import { clusteredRows, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
+import { clusteredRows, emptyAggregate, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import { roundTripDouble } from './dataverse-json-reader.mjs';
 
 const FETCH_LIMITS = Object.freeze({
@@ -2556,6 +2556,14 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     }
   }
 
+  // A direct read answers 0 for a whole number of the table itself that is hidden from the caller, whatever the aggregate, and
+  // no value for the other types (recorded 2026-12-23, two runs).
+  function hiddenAggregate(column) {
+    if (!plan.dataverseWebApi || column.alias != null) return null;
+    const hidden = ctx.hiddenColumn?.(rootMapping, column.attribute)?.({}) === true;
+    return hidden ? emptyAggregate(column.definition) : null;
+  }
+
   function aggregateBucket(bucket, groups, aggregates, read) {
     const entity = {};
     const projectGroups = () =>
@@ -2577,6 +2585,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         value = calculateAggregate(column, values, bucket.rows.length, exact);
         if (column.aggregate === 'min' || column.aggregate === 'max') value = webApiExtreme(plan, column, value);
       }
+      value ??= hiddenAggregate(column);
       if (value != null) entity[column.key] = value;
     }
     if (plan.dataverseWebApi) projectGroups();

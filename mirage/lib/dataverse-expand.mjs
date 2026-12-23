@@ -176,7 +176,7 @@ function checkExpandItem(
   item,
   mapping,
   resolveRelationship,
-  { nested, single, peer, joinedName, onlyReferences, peersOnly, path = 'root' },
+  { nested, single, peer, ordered, joinedName, onlyReferences, peersOnly, path = 'root' },
 ) {
   const rel = resolveRelationship(mapping, item.navigation);
   if (peersOnly && (!rel || item.ref)) return;
@@ -189,7 +189,7 @@ function checkExpandItem(
   // Beside other rows, and below an expansion, the references of a collection are read as none (live open24 nested.*).
   if (item.ref && rel.many && (onlyReferences || item.ref !== '$ref'))
     throw invalid('Expand with $ref is only supported on lookup type navigation property.');
-  if (!peersOnly) checkOptions(item, mapping, rel, nested && !peer, single);
+  if (!peersOnly) checkOptions(item, mapping, rel, { nested: nested && !peer, single, ordered });
   const hasNested = item.expand?.length > 0;
   assertNestedJoin(item, rel, { single, peer, joinedName, hasNested, path });
   if (hasNested && rel.target)
@@ -201,6 +201,8 @@ function checkExpandItem(
       single: single && !rel.many,
       // A keyed self-referencing N:N accepts $orderby and $top on its nested 1:N collections.
       peer: single && rel.target.logicalName === mapping.logicalName && rel.intersect,
+      // The children of one row accept $orderby on their own collections, which are read empty (recorded 2026-12-23).
+      ordered: single && rel.many && !rel.intersect,
     });
 }
 
@@ -228,10 +230,16 @@ export function assertExpandLevels(item, mapping, target) {
     );
 }
 
-function checkOptions(item, mapping, rel, nested, single) {
+// Whether a lookup or a nested expansion names $top or an $orderby it does not accept.
+function pagesNested(item, rel, ordered) {
+  const ordersChildren = ordered && rel.many && !rel.intersect;
+  return item.top != null || Boolean(item.orderby && !ordersChildren);
+}
+
+function checkOptions(item, mapping, rel, { nested, single, ordered }) {
   assertExpandLevels(item, mapping, rel.target);
   const extra = item.count != null || item.skip != null || item.search != null || item.levels != null;
-  if (!single && (!rel.many || nested) && (extra || item.top != null || item.orderby))
+  if (!single && (!rel.many || nested) && (extra || pagesNested(item, rel, ordered)))
     throw invalid(EXPAND_PAGING_MESSAGE);
   if (!single && extra) throw invalid('$skip, $count, $search, and $levels are not supported inside $expand');
   if (item.skip != null) throw invalid('Skip Clause is not supported in CRM');

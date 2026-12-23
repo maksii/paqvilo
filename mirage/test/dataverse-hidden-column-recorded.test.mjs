@@ -13,7 +13,6 @@ const apps = {
   admin: APPS.admin,
   none: { appId: '88888888-8888-4888-8888-888888888880', role: 'System Customizer' },
   reader: { appId: '88888888-8888-4888-8888-888888888881', role: 'System Customizer' },
-  shared: { appId: '88888888-8888-4888-8888-888888888882', role: 'System Customizer' },
 };
 const mappings = {
   x_item: {
@@ -241,43 +240,22 @@ test('a stored null in a readable column leaves any and all unknown', async () =
   assert.deepEqual(await itemsWhere('none', "x_parts/all(p:p/x_note gt 'A')"), []);
 });
 
-// @test-kind security: an aggregate that no recording answers stays refused over a hidden column, also for a caller who reads some of its rows through a field share
-test('the other aggregates over a hidden column stay refused', async () => {
-  const refused = async (who, route) => {
-    const { status, body } = await organization.call(who, 'GET', route);
-    assert.equal(status, 403, `${who} ${route}: ${JSON.stringify(body)}`);
-    assert.equal(body.error.code, '0x8004f508', route);
-  };
-  for (const method of ['min', 'max'])
-    await refused('none', `x_parts?$apply=${q(`aggregate(x_secret with ${method} as n)`)}`);
-  await refused('none', `x_parts?$apply=${q('groupby((x_secret))')}&$orderby=x_secret`);
-  await refused(
-    'none',
-    `x_parts?fetchXml=${q('<fetch aggregate="true"><entity name="x_part"><attribute name="x_secret" alias="n" aggregate="max"/></entity></fetch>')}`,
-  );
-  const { store } = organization;
-  const [profile] = plain(
-    (
-      await read(
-        'admin',
-        `systemusers(${userOf('reader')})/Microsoft.Dynamics.CRM.RetrievePrincipalAttributePrivileges()`,
-      )
-    ).AttributePrivileges,
-  );
-  await store.transact(() => {
-    store.state.tables.principalobjectattributeaccess.push({
-      principalobjectattributeaccessid: id('a4'),
-      objectid: { id: id(30), logical_name: 'x_part' },
-      attributeid: profile.AttributeId,
-      principalid: { id: userOf('shared'), logical_name: 'systemuser' },
-      readaccess: true,
-      updateaccess: false,
-    });
-  });
-  const own = await read('shared', 'x_parts?$select=x_name,x_secret');
-  assert.deepEqual(
-    own.value.map((row) => row.x_secret),
-    ['Alpha', null, null, null],
-  );
-  await refused('shared', `x_parts?$apply=${q('groupby((x_secret))')}`);
+// @test-kind security: the refusals of a hidden column by its type and of an order by a group are those of every caller and name no value (recorded 2026-12-23, two runs)
+test('the largest text and an ordered group of a hidden column are refused as for every caller', async () => {
+  const max = '<attribute name="x_secret" alias="n" aggregate="max"/>';
+  for (const [route, code] of [
+    ...['min', 'max'].map((method) => [`x_parts?$apply=${q(`aggregate(x_secret with ${method} as n)`)}`, '0x8004112f']),
+    [`x_parts?fetchXml=${q(`<fetch aggregate="true"><entity name="x_part">${max}</entity></fetch>`)}`, '0x8004112f'],
+    ...['asc', 'desc'].flatMap((direction) =>
+      ['groupby((x_secret))', 'groupby((x_secret),aggregate($count as n))'].map((steps) => [
+        `x_parts?$apply=${q(steps)}&$orderby=${q(`x_secret ${direction}`)}`,
+        '0x80041134',
+      ]),
+    ),
+  ])
+    for (const who of ['none', 'admin']) {
+      const { status, body } = await organization.call(who, 'GET', route);
+      assert.deepEqual([status, body.error.code], [400, code], `${who} ${route}`);
+      assert.doesNotMatch(JSON.stringify(body), /Alpha|Beta/);
+    }
 });

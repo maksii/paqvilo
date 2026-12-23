@@ -160,7 +160,7 @@ import {
   recordToSdkReadEntity,
   sdkQueryParameters,
 } from './plugin-clr.mjs';
-import { isSecuredField } from './dataverse-fls.mjs';
+import { isCoveredBySecurity } from './dataverse-fls.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from './plugin-sdk-query.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import { leadsToOneTable, withOwnerNavigation } from './reference-target.mjs';
@@ -6647,7 +6647,7 @@ export class DataStore {
           'MissingRelationship',
         );
       const target = this.resolveMapping(rel.entity);
-      const ordersHidden = query.ordersHiddenChildren === true && rel.many !== false && !rel.intersect;
+      const ordersHidden = query.ordersHiddenChildren === true && rel.many !== false;
       return {
         navigation: spec.navigation,
         sourceLogical: mapping.logicalName,
@@ -7124,8 +7124,9 @@ export class DataStore {
                     // column's values never travel in a cookie.
                     (answer.paging?.order ?? []).filter(
                       (column) =>
-                        !isSecuredField(
-                          this.fieldDefinition(entity, column.name.replace(/^_(.+)_value$/, '$1'), options.metadata),
+                        !isCoveredBySecurity(
+                          (name) => this.fieldDefinition(entity, name, options.metadata),
+                          column.name.replace(/^_(.+)_value$/, '$1'),
                         ),
                     ),
                   ),
