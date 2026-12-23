@@ -1263,7 +1263,9 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   depth ([Assign a security role](https://learn.microsoft.com/power-platform/admin/assign-security-roles)); otherwise the
   answer is 403 with code `0x80048d3b`. The status and the text of these refusals are not recorded.
 - A business unit, account, contact or user cannot become its own ancestor: the answer is 400 with code `0x80041d21`,
-  `0x80040507`, `0x8004050a` or `0x80041d25`. The messages are Learn's; the status is not recorded.
+  `0x80040507`, `0x8004050a` or `0x80041d25`, as recorded. A new account that names itself as its parent answers 404
+  `0x80040217`. An update that empties the parent of a business unit answers 204 and the parent stays. A longer
+  chain of managers is refused in the same way; the recording tried only a user as their own manager.
 - Shared links: only the answer of `GenerateSharedLink` holds the token that `GrantAccessUsingSharedLink` takes. Table
   reads do not show it, and a state export leaves it out. A reset of the state, `RevokeSharedLink` and the deletion of the
   link's `team` row each end the link.

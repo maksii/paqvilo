@@ -160,3 +160,60 @@ test('a row that is already in a loop stays editable, and its loop can be opened
   assert.ok((await patch(`accounts(${first})`, { name: 'Renamed' })).status < 300);
   assert.ok((await patch(`accounts(${first})`, { 'parentaccountid@odata.bind': null })).status < 300);
 });
+
+// @test-kind observation: recorded 2026-12-23, two runs: the texts of the refusals, a row as its own parent on create, and an empty parent of a business unit
+test('the refusals have the recorded texts, and a business unit keeps its parent', async () => {
+  const refusal = ({ status, body }) => [status, body?.error?.code, body?.error?.message];
+  const hierarchy = (code, name) => [
+    400,
+    code,
+    `Creating this parental association would create a loop in ${name} hierarchy.`,
+  ];
+  const parentUnit = `/businessunits(${await root()})`;
+  for (const [set, idColumn, bind, fields, expected] of [
+    ['accounts', 'accountid', 'parentaccountid', { name: 'A' }, hierarchy('0x80040507', 'Accounts')],
+    ['contacts', 'contactid', 'parentcustomerid_contact', { lastname: 'C' }, hierarchy('0x8004050a', 'Contacts')],
+    [
+      'businessunits',
+      'businessunitid',
+      'parentbusinessunitid',
+      { name: 'Recorded unit', 'parentbusinessunitid@odata.bind': parentUnit },
+      hierarchy('0x80041d21', 'business'),
+    ],
+  ]) {
+    const parent = `${bind}@odata.bind`;
+    const first = await post(set, fields, idColumn);
+    const child = await post(
+      set,
+      { ...fields, ...(set === 'businessunits' ? { name: 'Unit below' } : {}), [parent]: `/${set}(${first})` },
+      idColumn,
+    );
+    for (const above of [first, child])
+      assert.deepEqual(refusal(await patch(`${set}(${first})`, { [parent]: `/${set}(${above})` })), expected);
+    if (set !== 'businessunits') continue;
+    assert.equal((await patch(`${set}(${child})`, { [parent]: null })).status, 204);
+    const { body } = await session.call(`${set}(${child})?$select=_parentbusinessunitid_value`);
+    assert.equal(body._parentbusinessunitid_value, first);
+  }
+  const accountid = '78000000-0000-4000-8000-000000000001';
+  const own = { accountid, name: 'Own', 'parentaccountid@odata.bind': `/accounts(${accountid})` };
+  assert.deepEqual(refusal(await session.call('accounts', { method: 'POST', body: own })), [
+    404,
+    '0x80040217',
+    `Entity 'Account' With Id = ${accountid} Does Not Exist`,
+  ]);
+  const { UserId } = (await session.call('WhoAmI')).body;
+  const manager = [
+    400,
+    '0x80041d25',
+    "You cannot set the selected user as the manager for this user because the selected user is either already the manager or is in the user's immediate management hierarchy.  Either select another user to be the manager or do not update the record.",
+  ];
+  const self = `systemusers(${UserId})`;
+  assert.deepEqual(refusal(await patch(self, { 'parentsystemuserid@odata.bind': `/${self}` })), manager);
+  const body = {
+    Parent: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: UserId },
+    KeepChildUsers: true,
+  };
+  const set = await session.call(`${self}/Microsoft.Dynamics.CRM.SetParentSystemUser`, { method: 'POST', body });
+  assert.deepEqual(refusal(set), manager);
+});

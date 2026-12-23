@@ -6284,8 +6284,13 @@ export function createRecordHandlers({
     const typed = target.logicalName === ACTIVITY_VIEW && store.state.mappings[String(data.objecttypecode ?? '')];
     if (typed && standardTableDef(typed.logicalName)?.isActivity) throw notFoundRecord(typed.logicalName, ref.id);
     if (c.sdkReferences) throw missingLookup(mapping, rel?.from ?? nav, target, ref.id);
+    // A new row that names itself is refused by the table's schema name (recorded 2026-12-23, two runs, parentaccountid).
+    if (target.logicalName === mapping.logicalName && guidKey(ref.id) === guidKey(data[mapping.idColumn]))
+      throw notFoundRecordText(`Entity '${schemaNameOf(target)}' With Id = ${ref.id} Does Not Exist`);
     throw notFoundRecord(target.logicalName, ref.id);
   }
+  const schemaNameOf = (mapping) =>
+    standardTableDef(mapping.logicalName)?.schemaName ?? mapping.schemaName ?? mapping.logicalName;
   const isOwner = (existing, id) => guidKey(id) === guidKey(existing.ownerid?.id ?? existing.ownerid);
   // The owner is no lookup that asks for Append or AppendTo (recorded). On an existing row a change of it asks for Assign,
   // and for Read on the table of the new owner; the owner of a new row is checked with that row (authorizeCreatedRow).
@@ -6937,10 +6942,14 @@ export function createRecordHandlers({
         const target = partyTable(reference.set);
         if (!target || reference.id.includes('=') || store.findByKey(target, reference.id, { readOnly: true }))
           continue;
-        const named = standardTableDef(target.logicalName)?.schemaName ?? target.schemaName ?? target.logicalName;
-        throw new DataError(`Entity '${named}' With Id = ${reference.id} Does Not Exist`, 404, 'NotFound', {
-          innerCode: '0x80040217',
-        });
+        throw new DataError(
+          `Entity '${schemaNameOf(target)}' With Id = ${reference.id} Does Not Exist`,
+          404,
+          'NotFound',
+          {
+            innerCode: '0x80040217',
+          },
+        );
       }
   }
   function partyReplacement(mapping, body) {

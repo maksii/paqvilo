@@ -206,8 +206,8 @@ function resolveFor(api, state, table, rootId, direction, trees = null) {
 
 // ---- Parent loops
 
-// The parent columns whose loop the platform names in Learn's web service error codes, with that code and text. The 400 is not
-// observed. ponytail: another hierarchical relationship (EntityLoopBeingCreated) is not refused until its answer is recorded.
+// The parent columns whose loop the platform names in Learn's web service error codes, with that code and text (recorded
+// 2026-12-23, two runs). ponytail: another hierarchical relationship (EntityLoopBeingCreated) is not refused until its answer is recorded.
 const PARENT_LOOPS = {
   businessunit: {
     column: 'parentbusinessunitid',
@@ -228,7 +228,7 @@ const PARENT_LOOPS = {
     column: 'parentsystemuserid',
     code: '0x80041d25',
     message:
-      "You cannot set the selected user as the manager for this user because the selected user is either already the manager or is in the user's immediate management hierarchy.",
+      "You cannot set the selected user as the manager for this user because the selected user is either already the manager or is in the user's immediate management hierarchy.  Either select another user to be the manager or do not update the record.",
   },
 };
 const sameTable = (value, logical) => value?.logical_name == null || value.logical_name === logical;
@@ -255,6 +255,13 @@ function guardParentLoops(store, mapping, { operation, row, previous }) {
   const parent = row[PARENT_LOOPS[logical].column];
   if (parent == null || lookupKey(parent) === lookupKey(previous?.[PARENT_LOOPS[logical].column])) return;
   assertNoParentLoop(store, logical, row[mapping.idColumn], parent);
+}
+
+// An update that empties the parent of a business unit succeeds and the parent stays (recorded 2026-12-23, two runs).
+function keepUnitParent(mapping, { operation, data }) {
+  if (operation !== 'update' || mapping.logicalName !== 'businessunit' || !data) return;
+  for (const name of ['parentbusinessunitid', 'parentbusinessunitid@odata.bind'])
+    if (data[name] === null) delete data[name];
 }
 
 // An association sets the same column: on the related row from the parent's side (accounts(<id>)/account_parent_account/$ref),
@@ -285,6 +292,7 @@ function install(api, options = {}) {
     describe: () => describe(api),
   };
   api.recordHooks?.add('mainOperation', (c, mapping, write) => guardParentLoops(api.store, mapping, write));
+  api.recordHooks?.add('beforeWrite', (_c, mapping, write) => keepUnitParent(mapping, write));
   api.recordHooks?.add('beforeWrite', (c, mapping, write) => guardParentLinks(api.store, mapping, write));
 }
 
