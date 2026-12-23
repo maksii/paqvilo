@@ -131,7 +131,17 @@ internal static class OutboundGuard {
     return;
    }
    Refuses=Settings?.FieldType==typeof(EventSourceSettings);
+   CheckNamesFirst();
    instance=new NetworkListener();
+  }
+  // On Windows the runtime starts an asynchronous lookup before it raises the event, so a refused name would still be sent.
+  // Told that Windows has no such function, it raises the event first and looks up on the thread pool, as on Unix.
+  static void CheckNamesFirst() {
+   if(!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))return;
+   var supported=Type.GetType("System.Net.NameResolutionPal, System.Net.NameResolution")?.GetField("s_getAddrInfoExSupported",BindingFlags.Static|BindingFlags.NonPublic);
+   if(supported?.FieldType==typeof(int))supported.SetValue(null,-1);
+   else if(supported?.FieldType.IsEnum==true)supported.SetValue(null,Enum.ToObject(supported.FieldType,-1));
+   else Report("asynchronous lookups send a name before it is refused");
   }
   protected override void OnEventSourceCreated(EventSource source) {
    if(source.Name!="System.Net.NameResolution"&&source.Name!="System.Net.Sockets"&&source.Name!="System.Net.Http")return;
