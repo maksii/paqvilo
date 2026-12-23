@@ -1,8 +1,10 @@
-// A portal read whose table permissions push its query over the limit of joins and filter links: the finding for the developer
-// and what each kind of read shows to the visitor.
+// A portal read that a limit refuses: the finding for the developer, and what each kind of read shows to the visitor when table
+// permissions push its query over the limit of joins and filter links.
 import { reportedLinkBudget } from './fetchxml-engine.mjs';
 
 export const PERMISSION_LIMIT_CODE = 'PERMISSION_LINK_BUDGET_EXCEEDED';
+/** The local bound on joined rows (fetchxml-engine.mjs). */
+const JOIN_ROWS_CODE = 'FETCH_JOIN_LIMIT_EXCEEDED';
 /** The text of a Liquid tag whose query failed at Dataverse (recorded 2026-12-23, two runs). */
 export const INVOCATION_FAILED = 'Exception has been thrown by the target of an invocation.';
 
@@ -35,7 +37,24 @@ export const limitText = (read, error) => SHOWN[read]?.(error.details) ?? null;
 export const unreportedFinding = (error) =>
   error?.details?.findingReported ? null : (error?.details?.permissionDiagnostic ?? null);
 
-/** A list with more permission paths than this gets a finding when they could not all be counted. */
+/** Whether a finding says that a limit refused a read. */
+export const isReadLimit = (finding) => [PERMISSION_LIMIT_CODE, JOIN_ROWS_CODE].includes(finding?.code);
+/**
+ * `error` of a read, its finding reported to `diagnostic` when a limit refused the read. Without a `diagnostic`, whoever
+ * answers the error reports it (unreportedFinding). An error reports once, however many callers pass it on.
+ */
+export function reportReadLimit(error, diagnostic) {
+  const finding = unreportedFinding(error);
+  if (!diagnostic || !isReadLimit(finding)) return error;
+  error.details = { ...error.details, findingReported: true };
+  diagnostic(finding);
+  return error;
+}
+
+/**
+ * A list with more permission paths than this gets a finding when they could not all be counted, and so does a list with fewer
+ * whose links would pass the limit by the estimate for the others.
+ */
 export const UNCOUNTED_LIST_PATHS = 15;
 /**
  * The finding for a list whose filter links are not all known, so that it can fail on the hosted site although it works here.

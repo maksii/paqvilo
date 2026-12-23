@@ -53,8 +53,10 @@ combined limit of an organization with a raised join limit is not recorded, so t
 table permissions push a query over a limit, `setting` and `limit` of `PERMISSION_LINK_BUDGET_EXCEEDED` name which one.
 
 A read that passes `FetchJoinRowLimit` answers 400. The error says that this is a local safety limit and names the setting,
-the link that passed it and its row counts. The `FETCH_JOIN_LIMIT_EXCEEDED` diagnostic has the same values as fields; for a
-direct Dataverse request they are on its `DATAVERSE_API` diagnostic. Narrow the query, or raise the setting.
+the link that passed it and its row counts. The `FETCH_JOIN_LIMIT_EXCEEDED` diagnostic has the same values as fields, with the
+table that was read (`readTable`) and the table of the link (`table`). Every portal read reports it once for each read that
+fails: Liquid `fetchxml`, the relation of a record, `entityview`, forms, lists, subgrids, lookup dialogs, downloads and the Web
+API. For a direct Dataverse request the values are on its `DATAVERSE_API` diagnostic. Narrow the query, or raise the setting.
 
 A portal visitor sees less in two cases. Without `Webapi/error/innererror`, the portal Web API answers its generic error, as
 for every Dataverse failure. When table permissions add joins to the query, the text leaves out the row counts, and it does

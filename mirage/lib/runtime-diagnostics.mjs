@@ -28,6 +28,7 @@ const RUN_RECORDS = new Set(['CONNECTOR_INVOKE', 'FLOW_ACTION']);
 // Findings about a query of the project, raised by every read that runs it. Their other fields and the text can name what
 // one visitor holds, so CAUSE_FIELDS alone tell two causes apart.
 const QUERY_FINDINGS = new Set([
+  'FETCH_JOIN_LIMIT_EXCEEDED',
   'PERMISSION_ANY_LINK_UNCHECKED',
   'PERMISSION_JOIN_WITHOUT_READ',
   'PERMISSION_LAMBDA_UNCHECKED',
@@ -36,7 +37,7 @@ const QUERY_FINDINGS = new Set([
   'PERMISSION_QUERY_DISTINCT_FORCED',
   'PERMISSION_VIEW_JOIN_UNCHECKED',
 ]);
-const CAUSE_FIELDS = ['code', 'table', 'view', 'path'];
+const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path'];
 
 // The severity of a diagnostic: its own when valid, else derived from its code, its error and its HTTP status.
 function diagnosticSeverity(entry) {

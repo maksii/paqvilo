@@ -1,11 +1,12 @@
-// @test-kind contract: the findings that tell the developer about the limit of joins and filter links; what the visitor sees is tested where it is recorded
+// @test-kind contract: the findings that tell the developer which limit refused a read; what the visitor sees is tested where it is recorded
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DataStore } from '../lib/data.mjs';
+import { DataError, DataStore } from '../lib/data.mjs';
 import { exceedsPermissionLimit, unreportedFinding } from '../lib/permission-limit.mjs';
 import { grant, id, joinedViewSite, view, VISITOR } from './support/joined-view-site.mjs';
 
 const EXCEEDED = 'PERMISSION_LINK_BUDGET_EXCEEDED';
+const JOIN_ROWS = 'FETCH_JOIN_LIMIT_EXCEEDED';
 const UNCHECKED = 'PERMISSION_LIST_LIMIT_UNCHECKED';
 const plain = view('', { columns: ['x_name'] });
 const names = '{% for r in rows %}{{ r.x_name }};{% endfor %}';
@@ -96,6 +97,64 @@ test('a raised limit answers every read without a finding', async (t) => {
   });
   for (const [name, [read]] of Object.entries(reads)) assert.match(JSON.stringify((await read(site)).body), /F1/, name);
   assert.deepEqual(await site.findings(EXCEEDED), []);
+});
+
+test('each read over the bound of joined rows reports it once', async (t) => {
+  const site = await openSite(t, 2, {
+    edit: (state) => {
+      parentPermissions(2)(state);
+      state.simulator.platformOverrides = { FetchJoinRowLimit: 1 };
+    },
+  });
+  // A read by ID checks the permissions of one row without joining rows; the form sends its own query for the row.
+  const byId = ['a record', 'two records', 'the Web API by ID'];
+  const queries = Object.entries(reads).filter(([name]) => !byId.includes(name));
+  const lanes = {
+    ...Object.fromEntries(queries),
+    'a download': [(site) => site.download('refs'), '/_services/download'],
+  };
+  let before = 0;
+  for (const [name, [read, path]] of Object.entries(lanes)) {
+    await read(site).catch(() => null);
+    const findings = (await occurrences(site, JOIN_ROWS)).slice(before);
+    before += findings.length;
+    assert.equal(findings.length, 1, name);
+    const [{ readTable, table, limit, setting, message, path: reported }] = findings;
+    assert.ok(reported.startsWith(path), `${name}: ${reported}`);
+    assert.deepEqual([readTable, table, limit, setting], ['x_ref', 'x_item', 1, 'FetchJoinRowLimit'], name);
+    assert.match(message, /Narrow the query .* or raise the platform setting FetchJoinRowLimit\.$/, name);
+  }
+});
+
+test('a grid, a lookup dialog and a download report every other failed read once, and no refusal', async (t) => {
+  const site = await openSite(t, 0, { edit: undefined });
+  const { store } = site.app;
+  const run = store.fetchXmlCore;
+  let failure = null;
+  store.fetchXmlCore = function (xml, identity, options) {
+    if (failure && options.portalRequest && xml.includes('<entity name="x_ref"')) throw failure();
+    return run.call(this, xml, identity, options);
+  };
+  const services = {
+    list: () => site.list('refs'),
+    subgrid: () => site.subgrid('Refs'),
+    lookup: () => site.lookupDialog(),
+    download: () => site.download('refs').catch(() => null),
+  };
+  for (const [name, read] of Object.entries(services)) {
+    const all = async () => (await occurrences(site, 'UnsupportedQuery')).length;
+    const before = await all();
+    failure = () => new DataError('An invented refusal of the query', 400, 'UnsupportedQuery');
+    await read();
+    assert.equal((await all()) - before, 1, name);
+    failure = () => new DataError('No permission', 403, 'PermissionDenied');
+    await read();
+    assert.deepEqual(await site.findings('PermissionDenied'), [], name);
+    failure = null;
+  }
+  const [entry] = await site.findings('UnsupportedQuery');
+  assert.match(entry.path, /^\/_services\//);
+  assert.equal(entry.message, 'An invented refusal of the query');
 });
 
 /** The permission paths of an invented child table; each builds one permission and what it stands under. */

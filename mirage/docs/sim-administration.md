@@ -1160,13 +1160,16 @@ The Power Pages host also serves the reads that join other facts to an activity.
   other fields, `traceId` and `spanId` included, are those of the latest occurrence. `status.diagnostics` (`total`,
   `byCode`) counts these entries. A reload of the sources removes the entries, and their counts start again.
   - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_ANY_LINK_UNCHECKED`, `PERMISSION_LAMBDA_UNCHECKED`,
-    `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED` and
-    `PERMISSION_QUERY_DISTINCT_FORCED` have one entry for each code, `table`, `view` and `path`. Two pages or two tables
-    give two entries. Details that depend on the visitor, such as `grantPaths`, are those of the latest occurrence.
+    `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`,
+    `PERMISSION_QUERY_DISTINCT_FORCED` and `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for each code, `table`, `readTable`,
+    `view` and `path`. Two pages or two tables give two entries. Details that depend on the visitor, such as `grantPaths`, are those of the latest occurrence.
   - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
     `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same.
   - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.
     They are listed once too, with the time of the latest occurrence and without `lastTime`.
+  - A failed read of a native service (the data of a list, subgrid, lookup dialog or calendar, a download, a timeline) is a
+    finding with the code and the text of the error, one entry when both are the same for a `path`. A refusal of the table
+    permissions (403) and a missing record (404) are answers and no findings.
   - A refused or failed request, a run (plug-in, flow, connector) and a finding of the sources keep an entry each, without
     `lastTime`.
 - To follow new findings, read `/logs?type=diagnostic&since=<sequence>`: the log has a line for each occurrence, with its

@@ -1809,6 +1809,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     const failure = {
       link: plan.aliasOf.get(link),
       table: mappingOf.get(link).logicalName,
+      readTable: mappingOf.get(plan.root).logicalName,
       joinRows: joinedRows,
       linkRows: linkRows.get(link),
       limit: joinRowLimit,

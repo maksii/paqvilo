@@ -726,6 +726,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `PERMISSION_LINK_BUDGET_EXCEEDED` is reported once for each read that fails. A relation of a record, an `entityview`, a
   form, a subgrid, a lookup dialog and a download gave no finding, and Liquid `fetchxml` gave two. Correct a test that
   adds up `count`.
+- `FETCH_JOIN_LIMIT_EXCEEDED` is reported by every portal read that passes `FetchJoinRowLimit`, once for each read. Only Liquid
+  `fetchxml` and the portal Web API gave it. The new field `readTable` names the table that was read. Repeats are one entry
+  with a `count`.
+- A list, subgrid, lookup dialog, calendar, download or timeline whose read fails is now listed in the diagnostics with the
+  code and the text of the error. Before, only its answer had them. Correct a test that expects no diagnostics there.
 - `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.

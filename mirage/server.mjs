@@ -163,7 +163,7 @@ import {
   headStartFragment,
 } from './lib/liquid.mjs';
 import { formContentStyles } from './lib/form-head.mjs';
-import { PERMISSION_LIMIT_CODE, unreportedFinding } from './lib/permission-limit.mjs';
+import { isReadLimit, unreportedFinding } from './lib/permission-limit.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
 import { pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
@@ -3285,10 +3285,10 @@ async function startSimulator(options) {
     };
     return store.inTransaction() ? read() : store.readOperation(read, { duringCommit: true });
   };
-  // A read of a page or a service that table permissions push over the join limit reports that here, once, whatever its
-  // caller does with the error. A caller that asks for the findings of its query gets this one with them.
+  // A read of a page or a service that a limit refuses reports that here, once, whatever its caller does with the error. A
+  // caller that asks for the findings of its query gets this one with them.
   const reportLimit = (entry) => {
-    if (entry.code === PERMISSION_LIMIT_CODE) recordDiagnostic({ ...entry, path: trace.getStore()?.path });
+    if (isReadLimit(entry)) recordDiagnostic({ ...entry, path: trace.getStore()?.path });
   };
   const localPortalFetch = (xml, identity, fetchOptions = {}) => {
     const metadata = solutionMetadata;
@@ -3386,6 +3386,31 @@ async function startSimulator(options) {
       auditRead('entity-read', entity, { id }, identity, () => rawReadProvider.get(entity, id, identity, readOptions)),
     query: (entity, params, identity) =>
       auditRead('entity-query', entity, params, identity, () => rawReadProvider.query(entity, params, identity)),
+  };
+  // A native service answers a failed read with its text and no page prints it, so the finding is recorded here, once. A
+  // refusal of the table permissions and a missing record are answers of the service.
+  const serviceReadProvider = (path) => {
+    const reported = async (read) => {
+      try {
+        return await read();
+      } catch (error_) {
+        if (![403, 404].includes(error_.status) && !error_.details?.findingReported) {
+          const finding = unreportedFinding(error_) ?? {
+            code: error_.code ?? 'RUNTIME_ERROR',
+            message: error_.message,
+          };
+          error_.details = { ...error_.details, permissionDiagnostic: finding, findingReported: true };
+          recordPageFinding(finding, path);
+        }
+        throw error_;
+      }
+    };
+    return {
+      sendsFormReadMessages: readProvider.sendsFormReadMessages,
+      fetchXml: (...args) => reported(() => readProvider.fetchXml(...args)),
+      get: (...args) => reported(() => readProvider.get(...args)),
+      query: (...args) => reported(() => readProvider.query(...args)),
+    };
   };
   const writeFormRecord = async (entity, id, values, identity) => {
     if (config().mode !== 'live')
@@ -9410,7 +9435,7 @@ async function startSimulator(options) {
       await handleNativeService(req, res, url, {
         portal,
         store,
-        readProvider,
+        readProvider: serviceReadProvider(url.pathname),
         globalChoices: localPortalGlobalChoices(),
         identity: nativeIdentity,
         // The browser's visitor id, resolved for this request (lib/visitor-session.mjs); null without a visitor cookie.

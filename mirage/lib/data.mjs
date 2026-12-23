@@ -159,6 +159,7 @@ import {
   passesLinkLimit,
   PERMISSION_LIMIT_CODE,
   UNCOUNTED_LIST_PATHS,
+  reportReadLimit,
   uncountedListFinding,
 } from './permission-limit.mjs';
 import { assertPortalFetchXmlTransport } from './portal-fetch-transport.mjs';
@@ -10140,15 +10141,13 @@ export class DataStore {
     );
   }
   /**
-   * `error` with the finding for the developer. Every portal read that table permissions push over the limit fails through
-   * here. A read with a `diagnostic` option reports the finding now; otherwise whoever answers the error does
-   * (unreportedFinding). `cause` is the refusal of the query when `error` replaces it.
+   * `error` with the finding for the developer (reportReadLimit). Every portal read that table permissions push over the limit
+   * fails through here. `cause` is the refusal of the query when `error` replaces it.
    */
   withLimitFinding(error, { table, query, note, diagnostic, cause = error }) {
     const finding = this.permissionJoinFinding(table, query, cause, note);
-    error.details = { ...error.details, permissionDiagnostic: finding, findingReported: Boolean(diagnostic) };
-    diagnostic?.(finding);
-    return error;
+    error.details = { ...error.details, permissionDiagnostic: finding };
+    return reportReadLimit(error, diagnostic);
   }
   permissionJoinFinding(table, permissionQuery, error, note = '') {
     const limit = error.details.limit ?? this.querySettings().fetchLimits.links;
@@ -10513,12 +10512,14 @@ export class DataStore {
         })
       : result;
   }
-  /** Runs the query of a read; a portal read that its table permissions push over the limit fails with the finding. */
+  /** Runs the query of a read; a portal read that a limit refuses reports the finding of its error (reportReadLimit). */
   *limitedPermissionFetch(xml, identity, options, permissionQuery) {
     try {
       return yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
     } catch (error) {
-      if (!options.portalRequest || !permissionQuery.permissionLinkCount || !passesLinkLimit(error)) throw error;
+      if (!options.portalRequest) throw error;
+      if (!permissionQuery.permissionLinkCount || !passesLinkLimit(error))
+        throw reportReadLimit(error, options.diagnostic);
       const table = parseFetchXml(xml).children.find((node) => node.name === 'entity')?.attrs.name;
       // The query of an OData read does not hold the paths of its permissions.
       const grantPaths =
