@@ -29,6 +29,7 @@ import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { headerValue, readContent } from './http-content.mjs';
+import { releaseOutputAtExit } from '../../lense/child-output.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
 import { keepOriginalSync } from './start-writes.mjs';
 
@@ -380,6 +381,7 @@ export function createScriptHost({
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    releaseOutputAtExit(child);
     const stop = () => child.kill();
     const timer = setTimeout(stop, limit + 5000);
     signal?.addEventListener('abort', stop, { once: true });
@@ -630,6 +632,7 @@ function execute(command, args, cwd, { signal = null, spawnImpl = spawn, tree } 
       detached: tree.platform !== 'win32',
       env: { ...hostEnvironment(process.env, { build: true }), MSBUILDDISABLENODEREUSE: '1' },
     });
+    releaseOutputAtExit(child);
     let failure = null,
       escalation;
     const stop = () => {

@@ -772,7 +772,7 @@ function scriptedRepository(t, answers) {
     const answer = answers[lookups.length];
     lookups.push(answer);
     queueMicrotask(() => (answer instanceof Error ? callback(answer) : callback(null, answer)));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   ownedFixture(t).add(() => {

@@ -82,7 +82,12 @@ export async function stopCodeAppDevServer(
   const posixGroup = child.pid && platform !== 'win32';
   const groupEnded = () => groupEndedWithin(child.pid, GRACE_MS, { members, schedule });
   if (child.pid && platform === 'win32' && child.exitCode === null && child.signalCode === null) {
-    await killTree(child.pid);
+    // Every process of the tree has ended, so one that still holds the output is no part of it: a CLR plug-in host, for
+    // example, inherits the pipes when another thread starts it at the same moment (child-output.mjs).
+    if ((await killTree(child.pid)) === 0 && !(await closedWithin(closed, GRACE_MS, schedule))) {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }
   } else if (posixGroup) {
     signalGroup(child.pid, 'SIGTERM', kill);
     if ((await closedWithin(closed, GRACE_MS, schedule)) && (await groupEnded())) return;

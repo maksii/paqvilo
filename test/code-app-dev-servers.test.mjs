@@ -1014,6 +1014,30 @@ test('the Windows stop ends the child tree through the injected killer and waits
   assert.deepEqual(killed, [2147483646]);
 });
 
+// @test-kind contract: once Windows has ended every process of the tree, an output still open is held by another program (a CLR plug-in host inherits it), and the stop does not wait for that program.
+test('the Windows stop closes an output that a process outside the ended tree holds', async () => {
+  for (const [ended, released] of [
+    [0, ['stdout', 'stderr']],
+    [128, []],
+  ]) {
+    const destroyed = [];
+    const { promise: closed, resolve: close } = Promise.withResolvers();
+    const pipe = (name) => ({ destroy: () => destroyed.push(name) === 2 && close() });
+    const child = { pid: 2147483646, exitCode: null, signalCode: null, stdout: pipe('stdout'), stderr: pipe('stderr') };
+    const timers = graceTimers();
+    const options = { platform: 'win32', killTree: async () => ended, schedule: timers.schedule };
+    const outcome = stopCodeAppDevServer(child, closed, options).then(
+      () => 'stopped',
+      (error) => error.message,
+    );
+    await timers.armed(1);
+    assert.deepEqual(destroyed, [], 'the output gets its time to end');
+    timers.fire();
+    assert.match(await outcome, ended === 0 ? /^stopped$/ : /did not close its output streams/);
+    assert.deepEqual(destroyed, released);
+  }
+});
+
 test(
   'stop ends a real child that ignores SIGTERM (skipped on win32: POSIX process groups)',
   { skip: process.platform === 'win32' },

@@ -1,6 +1,7 @@
 // @test-kind unproven: the checks in this file exercise session with local fixtures; no native capture establishes the behaviour they assert.
 import { makeTemporaryDirectorySync, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 
+import { EventEmitter } from 'node:events';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -913,7 +914,7 @@ test('a session starts with HEAD unknown when Git does not answer the HEAD read'
   const replaced = t.mock.method(childProcess, 'execFile', function (file, args, options, callback) {
     if (!args.includes('--abbrev-ref')) return original.call(this, file, args, options, callback);
     queueMicrotask(() => callback(Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null })));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   t.after(() => {

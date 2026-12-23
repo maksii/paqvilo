@@ -6,88 +6,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   endRecordedWindowsProcess,
-  isAlive,
   listProcesses,
   lockHost,
   processIdentity,
   processIdentityAsync,
 } from '../../lense/process-identity.mjs';
 import { createSimulator } from '../server.mjs';
-import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
-import { CLR_SKIP, compileClr } from './fixtures/clr-sdk.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
+import { heldOutput } from './support/held-output.mjs';
 
 const SKIP = process.platform === 'win32' ? CLR_SKIP : 'Windows starts PowerShell and shares the pipes';
 
-// A holder ends with the process of this test at the latest.
-const HOLDER = `setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } }, 500);`;
-const shellCode = `using System; using System.Diagnostics; using System.IO;
-public static class Shell {
-  static Process Start(string file, string arguments) {
-    return Process.Start(new ProcessStartInfo(file, arguments) { UseShellExecute = false });
-  }
-  public static int Main() {
-    // The arguments as they were given: all after the name of this program, which holds no space.
-    var line = Environment.CommandLine;
-    var shell = Start(Environment.GetEnvironmentVariable("PAQ_TEST_SHELL"), line.Substring(line.IndexOf(" -NoProfile")));
-    shell.WaitForExit();
-    var holder = Start(Environment.GetEnvironmentVariable("PAQ_TEST_NODE"), Environment.GetEnvironmentVariable("PAQ_TEST_HOLDER"));
-    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "holder-" + holder.Id), "");
-    return shell.ExitCode;
-  }
-}`;
-
-/** Puts the stand-in first on PATH. `holders()` are the processes that hold the output of a PowerShell that has exited. */
+/** Every PowerShell that runs from now on leaves a holder of its output. `other` is a program that runs while the test does. */
 async function heldShell(t) {
-  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-held-output-'));
-  const holders = async () =>
-    (await fs.readdir(dir)).filter((name) => name.startsWith('holder-')).map((name) => Number(name.slice(7)));
-  const ended = {
-    PATH: process.env.PATH,
-    PAQ_TEST_SHELL: undefined,
-    PAQ_TEST_NODE: undefined,
-    PAQ_TEST_HOLDER: undefined,
-  };
-  const owner = ownedFixture(t);
-  // First, so that a runtime whose close still waits for the holders can close.
-  owner.add(async () => {
-    for (const [name, value] of Object.entries(ended))
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    for (const pid of await holders()) if (isAlive(pid)) process.kill(pid);
-  });
-  owner.remove(() => removeFixtureDirectory(dir));
-  const source = path.join(dir, 'Shell.cs');
-  await fs.writeFile(source, shellCode);
-  compileClr(source, path.join(dir, 'powershell.exe'), { target: 'exe' });
-  // A program that runs while the test does. Its start time, and this process's own, are read before PATH changes.
-  const other = spawn(process.execPath, ['-e', HOLDER], { stdio: 'ignore' });
+  const { dir, holders, standIn } = await heldOutput(t);
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   await once(other, 'spawn');
-  owner.add(() => {
+  ownedFixture(t).add(() => {
     other.kill();
   });
+  // Its start time, and that of this process, are read before the stand-in is on PATH.
   const identity = processIdentity(other.pid);
   processIdentity(process.pid);
-  Object.assign(process.env, {
-    PATH: `${dir}${path.delimiter}${process.env.PATH}`,
-    PAQ_TEST_SHELL: path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    PAQ_TEST_NODE: process.execPath,
-    PAQ_TEST_HOLDER: `-e "${HOLDER}"`,
-  });
+  await standIn('powershell', path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'));
   return { dir, holders, other, identity };
 }
 
 /** Every PowerShell so far has left a holder, and each still holds its output. */
 async function assertHeld(holders, count) {
-  const pids = await holders();
-  assert.equal(pids.length, count, 'the stand-in ran');
-  assert.ok(pids.every(isAlive), 'its output is still held');
+  assert.equal((await holders()).length, count);
 }
 
 test(

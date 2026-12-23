@@ -138,7 +138,7 @@ test('Git awareness reads "no repository" from Git and rejects when Git gives no
   let failure;
   const replaced = t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
     queueMicrotask(() => callback(failure, '', ''));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -202,7 +202,7 @@ test('the source watcher keeps polling HEAD while Git gives no answer and warns 
   // Git does not answer where the repository lives, so the watcher cannot watch it and polls instead.
   const replaced = t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
     queueMicrotask(() => callback(Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null })));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   t.after(() => {

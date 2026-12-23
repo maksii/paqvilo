@@ -18,6 +18,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { duplicateYamlDiagnostics } from '../../lense/yaml-diagnostics.mjs';
+import { releaseOutputAtExit } from '../../lense/child-output.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { portalLanguage } from './portal-languages.mjs';
@@ -32,6 +33,13 @@ import { DamagedRecords, reportRulesWithoutPage } from './protective-records.mjs
 const sourceRevisionOf = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 const execFileAsync = promisify(execFile);
+// The last character of a commit time that was read whole: a part of the number is another time.
+const TIME_END = ';';
+async function gitOutput(cwd, args, options) {
+  const reading = execFileAsync('git', args, { cwd, windowsHide: true });
+  releaseOutputAtExit(reading.child, options);
+  return (await reading).stdout.trim();
+}
 const slugOf = (value) =>
   String(value ?? '')
     .normalize('NFKD')
@@ -58,11 +66,9 @@ export function guidOrderKey(value) {
 /** Last commit time of a file (ms) when it is tracked by git, else null. Read-only. */
 async function committedAt(file) {
   try {
-    const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%ct', '--', path.basename(file)], {
-      cwd: path.dirname(file),
-      windowsHide: true,
-    });
-    const seconds = Number(stdout.trim());
+    const args = ['log', '-1', `--format=%ct${TIME_END}`, '--', path.basename(file)];
+    const time = await gitOutput(path.dirname(file), args, { endMark: TIME_END });
+    const seconds = time.endsWith(TIME_END) ? Number(time.slice(0, -TIME_END.length)) : 0;
     return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
   } catch {
     return null;
@@ -71,11 +77,8 @@ async function committedAt(file) {
 /** The checked-out commit of the repository containing `dir`, else null. Read-only. */
 async function checkedOutCommit(dir) {
   try {
-    const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
-      cwd: dir,
-      windowsHide: true,
-    });
-    return /^[0-9a-f]{40,64}$/.test(stdout.trim()) ? stdout.trim() : null;
+    const commit = await gitOutput(dir, ['rev-parse', 'HEAD']);
+    return /^[0-9a-f]{40,64}$/.test(commit) ? commit : null;
   } catch {
     return null;
   }

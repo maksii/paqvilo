@@ -1,7 +1,12 @@
 // Thin git helpers: the baseline version of a source file and the set of files changed against it.
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+
+// Loaded by the first awaited read. Settings are resolved with synchronous reads only, and load few modules
+// (test/settings-contracts.test.mjs).
+const require = createRequire(import.meta.url);
 
 const GIT_ARGS = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true'];
 
@@ -102,6 +107,7 @@ const executeAsync = (repo, args, options) =>
     /* NOSONAR */ const child = execFile('git', [...repo.args, ...args], settings, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
+    require('./child-output.mjs').releaseOutputAtExit(child);
     // A Git process that exits early reports through the callback; an unread stdin is no crash.
     if (input !== undefined) child.stdin.on('error', () => {}).end(input);
   });

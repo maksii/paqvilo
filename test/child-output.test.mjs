@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import path from 'node:path';
 import { releaseOutputAtExit } from '../lense/child-output.mjs';
 
 const MARK = 'invented:end';
@@ -57,7 +58,7 @@ test('close follows the exit of a spawned program, and output that nobody holds 
   free.stdout.setEncoding('utf8').on('data', (part) => (text += part));
   await once(free.stdout, 'end');
   assert.equal(text, 'answer');
-  const missing = releaseOutputAtExit(spawn('paqvilo-no-such-program'));
+  const missing = releaseOutputAtExit(spawn(path.join(import.meta.dirname, 'no-such-program')));
   const [error] = await once(missing, 'error');
   assert.equal(error.code, 'ENOENT');
 });

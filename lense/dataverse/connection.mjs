@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { releaseOutputAtExit } from '../child-output.mjs';
 import { isLoopbackOrigin } from './client.mjs';
 import { readInputFile, readInputJson } from './input-file.mjs';
 import { matchNamedLine } from '../../mirage/lib/text-scanning.mjs';
@@ -37,6 +38,7 @@ export function pacExecutable() {
 export function runProcess(executable, args, { input = '', timeout = 120_000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+    releaseOutputAtExit(child);
     let stdout = '',
       stderr = '',
       timedOut = false;

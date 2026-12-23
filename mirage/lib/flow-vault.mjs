@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { keepOriginalSync } from './start-writes.mjs';
 import { promisify } from 'node:util';
+import { releaseOutputAtExit } from '../../lense/child-output.mjs';
 
 export const VAULT_KEY_FILE = 'mirage-vault.key';
 const vaults = new Map();
@@ -67,10 +68,13 @@ export function restrictToCurrentUser(file) {
   return restrictedEntry({ ...result, error: result.error ?? failed });
 }
 /** The same without blocking the process, which takes Windows PowerShell a second or more. */
-export const restrictToCurrentUserAsync = (file) =>
-  promisify(execFile)(...restrictCall(file)).then(restrictedEntry, (error) =>
+export function restrictToCurrentUserAsync(file) {
+  const restricting = promisify(execFile)(...restrictCall(file));
+  releaseOutputAtExit(restricting.child);
+  return restricting.then(restrictedEntry, (error) =>
     restrictedEntry({ stdout: error.stdout, stderr: error.stderr, error }),
   );
+}
 
 function loadKey(stateDirectory) {
   if (!stateDirectory) return randomBytes(32);
