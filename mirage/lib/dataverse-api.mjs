@@ -66,6 +66,7 @@ import { FLOW_SERVICE_AUDIENCES, bearerRefusalReason, createAuthority, verifySec
 import { companionApplications } from './companion-credentials.mjs';
 import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
 import {
+  disabledUserText,
   grantAccess,
   modifyAccess,
   parseAccessMask,
@@ -2142,7 +2143,7 @@ function disabledTarget(caller, target, requestId) {
   return platformRefusal(
     400,
     '0x80040225',
-    `The specified user(Id = ${target.systemuserid}) is disabled. Consider enabling this user. Additional Details: User IsDisabled=True, IsLicensed=${target.islicensed === true ? 'True' : 'False'}. ImpersonatingSystemUserId=${caller.systemuserid}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+    disabledUserText(target, { impersonating: caller.systemuserid }),
     requestId,
   );
 }

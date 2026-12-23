@@ -2,7 +2,7 @@
 // user, a team or the organization has on one row, as the Web API's flags text ("ReadAccess, WriteAccess", "None").
 import { DataError } from './data-error.mjs';
 import { unsupportedTable } from './dataverse-operation-signatures.mjs';
-import { ownershipOf } from './dataverse-security.mjs';
+import { assertUserEnabled, ownershipOf } from './dataverse-security.mjs';
 import {
   accessNamesOf,
   entryMessageActive,
@@ -37,6 +37,7 @@ function accessOf({ store, principals }, { subjectTable, subjectId, context, log
     const subject = principals.byId(subjectId);
     if (!subject)
       throw new DataError(`systemuser With Id = ${subjectId} Does Not Exist`, 404, 'NotFound', { id: subjectId });
+    assertUserEnabled(store, subject, { caller: context.user?.systemuserid });
     return principals.principalAccess({ user: subject, entity: logical, row });
   }
   const team = store.get('team', subjectId, context.identity, { skipPluginRead: true });

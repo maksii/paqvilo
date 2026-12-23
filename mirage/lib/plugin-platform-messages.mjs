@@ -30,6 +30,7 @@ import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { requestMessage } from './dataverse-sdk-message-catalogue.mjs';
 import {
   ACCESS_RIGHTS,
+  assertUserEnabled,
   createPrincipals,
   grantAccessNow,
   requireMergePrivilege,
@@ -536,6 +537,8 @@ export function executePlatformSdkMessage(args) {
     case 'Assign': {
       const target = reference(parameters.Target, 'Target'),
         assignee = principalOf(store, parameters.Assignee, 'Assignee');
+      // A Dataverse user who does not read the row is refused as such, before its Write (recorded for the SOAP message).
+      if (profile.dataverseSecurity) existing(target, 'read');
       authorizeGrant(store, profile, target.logicalName, 'assign', existing(target, 'update'));
       const assign = function* () {
         // Natively the Assign main operation updates the owner as the organization's system user.
@@ -617,6 +620,7 @@ export function executePlatformSdkMessage(args) {
         yield* named({ Target: parameters.Target, Principal: parameters.Principal }, target, () => {
           const principals = createPrincipals(store),
             subject = store.get(principal.logicalName, principal.id, { admin: true }, { skipPluginRead: true });
+          if (principal.logicalName === 'systemuser') assertUserEnabled(store, subject, { caller: profile.userId });
           const granted =
             principal.logicalName === 'team'
               ? principals.teamAccess({ team: subject, entity: target.logicalName, row })

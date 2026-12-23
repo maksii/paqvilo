@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { EXTENSION } from '../lib/dataverse-cascade.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { cascadeMappings, systemUserMapping } from './support/parent-child-tables.mjs';
+import { administrators, cascadeMappings, systemUserMapping } from './support/parent-child-tables.mjs';
 
 const PARENT = '55555555-5555-4555-8555-555555555501';
 const ACTIVE = '55555555-5555-4555-8555-555555555502';
@@ -105,6 +105,7 @@ async function setup(t, cascade, { options = {}, extension = EXTENSION, withGran
     extension,
     options: { diagnostic: (entry) => diagnostics.push(entry), ...options },
   });
+  administrators(fixture.store, [USER_ONE, USER_TWO, USER_THREE]);
   return { ...fixture, diagnostics };
 }
 

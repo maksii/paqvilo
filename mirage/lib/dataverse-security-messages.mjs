@@ -337,7 +337,69 @@ function assertRoleLink(api, c, link, ids, associate) {
   if (link === 'teammembership_association') return assertCallerHoldsTeamRoles(api, c, ids.team, action);
   if (link === 'teamroles_association' && associate) assertTeamCanHoldRoles(api.store, ids.team);
   const holder = link === 'teamroles_association' ? 'team' : 'systemuser';
-  return assertCallerHoldsRoles(api, c, [ids.role], unitOfRow(api.store, holder, ids[holder]), action);
+  assertCallerHoldsRoles(api, c, [ids.role], unitOfRow(api.store, holder, ids[holder]), action);
+  if (holder === 'systemuser' && associate) assertRoleOfUnit(api.store, ids);
+}
+
+// Record ownership across business units (Learn "Ownership-based security in Microsoft Dataverse"). Only with it a user holds
+// roles of other units, and AlwaysMoveRecordToOwnerBusinessUnit false leaves the rows of a moved user in their unit (Learn
+// "Create or edit business units").
+const acrossUnits = (store) =>
+  /<EnableOwnershipAcrossBusinessUnits>\s*true\s*</i.test(organizationRecord(store)?.orgdborgsettings ?? '');
+const keepsUnits = (store) =>
+  acrossUnits(store) &&
+  /<AlwaysMoveRecordToOwnerBusinessUnit>\s*false\s*</i.test(organizationRecord(store).orgdborgsettings);
+
+// A user holds only roles of its own business unit (recorded).
+function assertRoleOfUnit(store, { systemuser, role }) {
+  const userUnit = unitOfRow(store, 'systemuser', systemuser),
+    roleUnit = unitOfRow(store, 'role', role);
+  if (!userUnit || !roleUnit || sameId(userUnit, roleUnit)) return;
+  if (acrossUnits(store)) return;
+  throw invalid(
+    "Cannot associate security role because the security role's Business Unit is not the same as the user's Business Unit. " +
+      `Details: userid=${key(systemuser)}, userBU=${key(userUnit)}, roleId=${key(role)}, roleBU=${key(roleUnit)}`,
+    '0x80041409',
+  );
+}
+
+// After a user's move the rows it owns take its business unit in a system job, whether or not the user has a role then
+// (recorded). The job changes the unit and the row version only; until it ran, the rows have the unit the user left.
+const UNIT_JOB = { name: 'Update business unit for all records to Owner Business Unit', operationtype: 95 };
+async function startUnitJob(api, c, userId) {
+  if (keepsUnits(api.store)) return;
+  await api.systemJob?.({ ...UNIT_JOB, callerId: (c.user ?? c.caller)?.systemuserid }, () =>
+    api.change(() => api.store.transact(() => refreshOwnedUnits(api, userId), { isolated: true })),
+  );
+}
+function refreshOwnedUnits(api, userId) {
+  const { store } = api;
+  const unit = unitOfRow(store, 'systemuser', userId);
+  if (!unit) return;
+  for (const [logical, mapping] of Object.entries(store.state.mappings)) {
+    if (ownershipOf(logical, null, mapping) !== 'user') continue;
+    const rows = store.state.tables[logical] ?? [];
+    for (let index = 0; index < rows.length; index++) {
+      const current = refId(rows[index].owningbusinessunit);
+      if (!current || sameId(current, unit) || !sameId(refId(rows[index].ownerid), userId)) continue;
+      api.records.systemChangeInternal(logical, rows, index, { owningbusinessunit: ref('businessunit', unit) });
+    }
+  }
+}
+// An ordinary update of a user's business unit starts the same job (one recorded run). Its roles stay until that is settled.
+function followUnitUpdate(api, c, mapping, { operation, row, previous }) {
+  const unit = refId(row?.businessunitid);
+  if (mapping.logicalName !== 'systemuser' || operation !== 'update' || !unit) return;
+  if (sameId(unit, refId(previous.businessunitid))) return;
+  const start = async () => {
+    try {
+      await startUnitJob(api, c, row.systemuserid);
+    } catch (error) {
+      api.log?.('dataverse business unit job failed', { message: error?.message });
+    }
+  };
+  if (api.store.inTransaction()) api.store.onCommit(start);
+  else void start();
 }
 
 // The row ids that a create binds through a collection navigation ("<navigation>@odata.bind": ["/roles(<id>)", ...]).
@@ -655,7 +717,7 @@ function operations(api) {
     );
   };
   // Unlike RetrieveUserPrivileges, these list the privileges of team roles that give team privileges only; ExcludeTeamBasic
-  // leaves those out (recorded for RetrieveUserPrivilegeByPrivilegeName).
+  // leaves those out but for the ones at Global depth (recorded for RetrieveUserPrivilegeByPrivilegeName).
   const userPrivileges = (c, name, keep, requested) => {
     need(c, 'prvReadUser', 'systemuser');
     if (requested) assertPrivilegesExist(store, ...requested);
@@ -663,7 +725,9 @@ function operations(api) {
     authorizeTarget(api, c, 'systemuser', c.target.id, 'read');
     return respond(c, name, {
       RolePrivileges: api.principals
-        .retrieveUserPrivileges(c.target.id, { teamOnly: !isTrue(c.params?.ExcludeTeamBasic) })
+        .retrieveUserPrivileges(c.target.id, {
+          teamOnly: (mask) => mask === DEPTH.Global || !isTrue(c.params?.ExcludeTeamBasic),
+        })
         .filter(keep)
         .map(asRolePrivilege)
         .sort(byPrivilegeId),
@@ -1037,8 +1101,8 @@ function operations(api) {
             doNotMoveAllRecords: args.DoNotMoveAllRecords === true,
             ...callerWriteOptions(api, c),
           });
-          // A user reassigned to itself keeps the owner of its records. Their business unit still moves with the user
-          // unless DoNotMoveAllRecords is set (setBusinessUnit above).
+          // A user reassigned to itself keeps the owner of its records. Their business unit moves here, or with
+          // DoNotMoveAllRecords in the system job below.
           if (!sameId(principal.id, userId))
             reassignOwned(api, c, userId, { id: principal.id, logical_name: principal.mapping.logicalName });
           // Direct reports outside the new hierarchy report to the user's previous manager; the user leaves a manager
@@ -1059,6 +1123,7 @@ function operations(api) {
               report.parentsystemuserid = previousParent ? ref('systemuser', previousParent) : null;
           }
         });
+        await startUnitJob(api, c, userId);
         return { status: 204 };
       },
       csdl: csdlOf('action', 'SetBusinessSystemUser', {
@@ -1258,6 +1323,7 @@ function csdlOf(kind, name, { bound = null, params = [], returns = null, respons
 export function install(api) {
   api.recordHooks.add('beforeWrite', (c, mapping, write) => guardRoleLinks(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => guardLinkRows(api, c, mapping, write));
+  api.recordHooks.add('mainOperation', (c, mapping, write) => followUnitUpdate(api, c, mapping, write));
   seedTeamTemplateTable(api.store);
   for (const op of operations(api)) api.registry.register(op);
 }

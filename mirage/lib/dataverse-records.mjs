@@ -125,6 +125,7 @@ import { orderODataProperties } from './odata-property-order.mjs';
 import {
   baseCurrencyRow,
   DEPTH,
+  ownerColumns,
   ownershipOf,
   privilegeDeniedError,
   privilegeName,
@@ -1995,18 +1996,22 @@ export function createRecordHandlers({
   };
   // The access check of a create: the caller's Create reaches a row of this owner (the named one, else the caller). It is part
   // of the security checks, which the PreValidation steps precede (Learn: Event framework), so it reads the owner they leave.
-  const authorizeCreatedRow = (c, mapping, data) =>
-    principals.authorize({
-      user: c.user,
-      entity: mapping.logicalName,
-      operation: 'create',
-      mapping,
-      owner: ownerOf(data),
-    });
+  // The privilege comes first, then the named owner has to read the table, then the row is within reach (recorded).
+  const authorizeCreatedRow = (c, mapping, data) => {
+    const owner = ownerOf(data);
+    const request = { user: c.user, entity: mapping.logicalName, operation: 'create', mapping };
+    if (owner && guidKey(owner.id) !== guidKey(c.user.systemuserid)) {
+      principals.authorize({ ...request, privilegeOnly: true });
+      assertOwnerReads(c, mapping, owner, true);
+    }
+    principals.authorize({ ...request, owner });
+  };
+  // With steps on the Create the owner is checked as they leave it: after PreValidation, and once more in the operation
+  // (settleOwner), after PreOperation (recorded).
   const deferCreatedRow = (c, mapping, data) => {
-    if (messageStepsRun(c, mapping, 'create'))
-      createOwnerChecks.set(data, (target) => authorizeCreatedRow(c, mapping, target));
-    else authorizeCreatedRow(c, mapping, data);
+    const steps = messageStepsRun(c, mapping, 'create');
+    if (!steps) authorizeCreatedRow(c, mapping, data);
+    createOwnerChecks.set(data, steps ? (target) => authorizeCreatedRow(c, mapping, target) : null);
   };
   // A read refusal waits for the read's PreValidation and PreOperation steps when it has any.
   const deferReadRefusal = (c, mapping, operation, row) => {
@@ -2116,19 +2121,26 @@ export function createRecordHandlers({
     principals.readFilter({ user: c.user, entity: mapping.logicalName, mapping }) ?? null;
   // Row filter for every table a query reads: root, $expand, navigation $filter/$orderby and link-entity. Those tables are
   // read-authorized up front (assertQueryMembers, fetchXmlPage), so an empty table still answers 403; this trims rows.
-  const rowsFilterOf = (c) => {
-    const filters = new Map();
-    return (name, row) => {
-      if (!filters.has(name)) filters.set(name, principals.readFilter({ user: c.user, entity: name }) ?? (() => true));
-      return filters.get(name)(row);
+  // The row a request reads by its id (`readId`) passes the filter of a single read.
+  const rowsFilterOf = (c, readId = null) => {
+    const filterFor = (single) => {
+      const filters = new Map();
+      return (name, row) => {
+        if (!filters.has(name))
+          filters.set(name, principals.readFilter({ user: c.user, entity: name, single }) ?? (() => true));
+        return filters.get(name)(row);
+      };
     };
+    const [listed, read] = [filterFor(false), filterFor(true)];
+    const isRead = (name, row) => readId != null && sameId(row[store.resolveMapping(name).idColumn], readId);
+    return (name, row) => (isRead(name, row) ? read : listed)(name, row);
   };
   // Column security for the same reads: the store evaluates every table's rows with the columns the caller cannot read nulled
   // (api.fieldSecurity.rowMask), so no filter, order, aggregate, join, lambda or $expand option observes a hidden value.
-  const rowsOptionsOf = (c) => {
+  const rowsOptionsOf = (c, readId = null) => {
     const fs = fieldSecurity?.();
     return {
-      backendRowsFilter: rowsFilterOf(c),
+      backendRowsFilter: rowsFilterOf(c, readId),
       ...(c.dataverseHttpReader && !c.portal ? { rowParts: (mapping) => imageParts(store, mapping) } : {}),
       bypassCustomPlugins: c.bypassCustomPlugins === true,
       bypassStepIds: c.bypassStepIds,
@@ -2203,7 +2215,7 @@ export function createRecordHandlers({
       nativeQuery: Boolean(c.dataverseHttpReader) && !c.portal,
       ...(c.dataverseHttpReader && !c.portal ? { childOrderColumn: orderColumn } : {}),
       ...extra,
-      ...rowsOptionsOf(c),
+      ...rowsOptionsOf(c, extra.id),
     });
   // Field metadata as this layer reads it: the system lookups are always declared, so a null lookup serializes as _x_value.
   const systemFields = (logical) => {
@@ -6139,12 +6151,14 @@ export function createRecordHandlers({
       };
   }
 
-  function assertTeamOwnerReads(c, mapping, existing, row) {
-    principals.assertTeamReads?.({
-      team: row,
+  // The owner a write names has to read the table (recorded). A portal write is left out: none is recorded.
+  function assertOwnerReads(c, mapping, owner, create) {
+    if (c.portal) return;
+    principals.assertOwnerReads?.({
+      owner,
       mapping,
       caller: c.user,
-      create: !existing,
+      create,
       objectTypeCode: mapping.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(mapping.logicalName),
       displayName: metadata?.displayName?.(mapping.logicalName),
     });
@@ -6194,14 +6208,6 @@ export function createRecordHandlers({
     if (!isMember(mapping, nav)) throw undeclared(mapping.entitySet, nav);
     authorize(c, mapping.logicalName, 'assign', mapping, existing ?? undefined);
   }
-  function assertBoundOwner(c, mapping, existing, target, row, id) {
-    // A team owns only rows of a table its roles let it read.
-    if (target.logicalName === 'team' && c.dataverseHttpReader && !c.portal)
-      assertTeamOwnerReads(c, mapping, existing, row);
-    if (!existing) return;
-    const owner = { id: guidKey(id), logical_name: target.logicalName };
-    principals.assertReadsAssigned?.({ user: c.user, mapping, row: existing, owner });
-  }
   // What a link names below its row: a member of the table, or a system segment.
   function assertLinkSegment(mapping, segment) {
     if (segment.startsWith('$') || segment.includes('.') || columnType(mapping, segment) !== undefined) return;
@@ -6238,7 +6244,9 @@ export function createRecordHandlers({
       pendingParent?.(target, ref.id, rel?.from ?? nav);
     if (!row) return bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier });
     authorize(c, (activity?.mapping ?? target).logicalName, 'appendto', activity?.mapping ?? target, row);
-    if (nav === 'ownerid') assertBoundOwner(c, mapping, existing, target, row, ref.id);
+    // The owner of a new row is checked with the row (authorizeCreatedRow).
+    if (nav === 'ownerid' && existing && guidKey(ref.id) !== guidKey(existing.ownerid?.id ?? existing.ownerid))
+      assertOwnerReads(c, mapping, { id: ref.id, logical_name: target.logicalName }, false);
     data[key] = `/${ref.set}(${ref.id})`;
     // A mismatched navigation still goes through the store's lookup validation.
     if (!rel || (rel.many === false && rel.entity === target.logicalName))
@@ -6353,15 +6361,24 @@ export function createRecordHandlers({
   // final row: platform values derived from it, such as a person's composed full name (dataverse-person-name.mjs) and
   // the exchange rate and base amounts (dataverse-currency.mjs).
   const mainOperation =
-    (c) =>
+    (c, ownerChecked = false) =>
     (mapping, operation, row, previous, target, request = {}) => {
+      if (operation === 'create') settleOwner(c, mapping, row, ownerChecked);
       stampPersonName(store, mapping, operation, row, target);
       runHooks('mainOperation', c, mapping, { operation, row, previous, target, ...request });
     };
+  // A step on the Create (of the row or of a nested one) may have named another owner: the final one is checked, and the
+  // owner columns follow it.
+  function settleOwner(c, mapping, row, ownerChecked) {
+    if (ownerChecked && messageStepsRun(c, mapping, 'create')) authorizeCreatedRow(c, mapping, row);
+    const owner = row.ownerid;
+    const kept = row.owninguser ?? row.owningteam;
+    if (owner?.id && kept && guidKey(kept.id) !== guidKey(owner.id)) Object.assign(row, ownerColumns(store, owner));
+  }
   const derivedCreateColumns = new WeakMap();
   // A create's privilege refusal, raised after its PreValidation stage (privilegeRefusal).
   const createRefusals = new WeakMap();
-  // The access check of a create that waits for its PreValidation stage (deferCreatedRow).
+  // The creates whose owner is checked, each with the check that waits for its PreValidation stage (deferCreatedRow) or null.
   const createOwnerChecks = new WeakMap();
   // The place of a lone column among the parameters of the row's statement; a bulk message copies rows without parameters.
   const sqlParameter = (c, place) => (c.route?.kind === 'boundAction' ? 0 : place);
@@ -6369,7 +6386,7 @@ export function createRecordHandlers({
     writeOptions({
       sqlParameter: sqlParameter(c, 12),
       ...extra,
-      mainOperation: mainOperation(c),
+      mainOperation: mainOperation(c, createOwnerChecks.has(data)),
       pluginAcceptLanguage: c.headers?.get?.('accept-language') ?? c.headers?.['accept-language'] ?? '',
       derivedCreateColumns: derivedCreateColumns.get(data),
       derivedChildColumns: (child) => derivedCreateColumns.get(child),
@@ -8087,6 +8104,12 @@ export function createRecordHandlers({
     store.touchRow(row, row, store.systemColumnsFor(systemColumns(internalContext(c), false), mapping, {}));
     changes.note?.(mapping.logicalName, row);
   }
+  // A system job's change of a stored row: it takes the next row version, while modifiedon and modifiedby stay. Call it in a
+  // store transaction.
+  function systemChangeInternal(logical, rows, index, values) {
+    store.mutateRow(logical, rows, index, { ...values, versionnumber: nextRowVersion(store) });
+    changes.note?.(logical, rows[index]);
+  }
   // The PreOperation stamps of an SDK CreateMultiple/UpdateMultiple's records (native sdkSurface: as a Web API bulk
   // request's; an update's are its modification stamps only). targets: the request's SDK entities.
   function bulkStampsInternal(c, logical, targets, update) {
@@ -8469,12 +8492,12 @@ export function createRecordHandlers({
     authorize(c, target.logicalName, 'appendto', target, row);
   }
   // A new owner of an internal update, as a lookup or a bind (SOAP Assign), under the checks bindOne makes for a Web API one:
-  // Assign on the row, and the caller still reads a row of its team.
+  // Assign on the row, and the new owner reads the table.
   function authorizeOwnerChange(c, mapping, data, existing) {
     const owner = ownerOf(data);
     if (!owner || guidKey(owner.id) === guidKey(existing.ownerid?.id ?? existing.ownerid)) return;
     authorize(c, mapping.logicalName, 'assign', mapping, existing);
-    principals.assertReadsAssigned?.({ user: c.user, mapping, row: existing, owner });
+    assertOwnerReads(c, mapping, owner, false);
   }
   // append on the table and appendTo on each looked-up row of { id, logical_name } lookups (system lookups excluded).
   function authorizeLookups(c, mapping, data) {
@@ -9219,6 +9242,7 @@ export function createRecordHandlers({
     operandRefusal: (c, logical, column) => operandRefusalOf(c, logical, [column]),
     bulkStampsInternal,
     touchInternal,
+    systemChangeInternal,
     updateInternal,
     removeInternal,
     associateInternal,

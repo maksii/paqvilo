@@ -1929,10 +1929,13 @@ export function install(api) {
   // Initialize*BlocksUpload takes Target and answers a continuation token. The session fixes whether a note is new. A Target of the table
   // being created is the new row itself, with its id and lookups (live operations-actions CommitAnnotationBlocksUpload.success
   // answers the Target's annotationid); a Target of another table is the row the new one regards (a guess).
+  // The caller needs the create privilege for both steps; the row's owner is tested when the commit writes it.
+  const authorizeRowUpload = (c, logical) =>
+    principals.authorize({ user: c.user, entity: logical, operation: 'create', privilegeOnly: true });
   function initBlocksUpload(c, logical, name) {
     const input = bodyOf(c);
     const { mapping, id } = targetOf(store, input.Target, logical);
-    principals.authorize({ user: c.user, entity: logical, operation: 'create' });
+    authorizeRowUpload(c, logical);
     const own = mapping.logicalName === logical;
     const token = uuid(),
       rowId = own ? (id ?? uuid()) : uuid();
@@ -2025,7 +2028,7 @@ export function install(api) {
     // names an attachment that exists (live cov12-writes/1797712228306 writes.r12-note-blocks-update-existing.attachment,
     // .no-file and .columns; cov6-writes writes.r6-annotation-commit-unknown-block.other-role).
     if (session.own) assertAttachmentObject(logical, input.Target);
-    principals.authorize({ user: c.user, entity: logical, operation: 'create' });
+    authorizeRowUpload(c, logical);
     const target = input.Target && typeof input.Target === 'object' ? input.Target : {};
     const previous = noteToReplace(c, session, target);
     const filename = input.FileName ?? target.filename ?? previous?.filename ?? null;

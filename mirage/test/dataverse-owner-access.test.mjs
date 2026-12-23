@@ -70,16 +70,22 @@ describe('a Local or Deep role', () => {
   after(() => org?.close());
 
   test('reaches rows that the user or one of its teams owns in another business unit', async () => {
-    const [north, south] = [await org.unit('North'), await org.unit('South')];
-    await org.assign('ann', await org.role('Local orders', 'Local', { in: north }));
-    await org.assign('bob', await org.role('Deep orders', 'Deep', { in: north }));
+    const [north, east, south] = [await org.unit('North'), await org.unit('East'), await org.unit('South')];
+    await org.role('Local orders', 'Local', { in: north });
+    await org.role('Deep orders', 'Deep', { in: east });
+    const before = await org.role('Root orders', 'Local');
+    // cal owns a row too, and an owner has to read the table.
+    for (const who of ['ann', 'bob', 'cal']) await org.assign(who, before);
     const reader = await org.role('South reader', 'Basic', { rights: ['Read'], in: south });
     const crew = await org.team('South crew', ['ann', 'bob'], reader, south);
-    // The users move to a unit of their own and leave their rows behind; the move takes their direct roles away.
-    for (const who of ['ann', 'bob']) {
+    // Each user moves to a unit of its own; the move takes their direct roles away, and their rows follow in a system job.
+    for (const [who, unit] of [
+      ['ann', north],
+      ['bob', east],
+    ]) {
       await org.order(`own of ${who}`, `systemusers(${org.uid[who]})`);
       await org.must('POST', `systemusers(${org.uid[who]})/${CRM}.SetBusinessSystemUser`, {
-        BusinessUnit: { '@odata.type': `${CRM}.businessunit`, businessunitid: north },
+        BusinessUnit: { '@odata.type': `${CRM}.businessunit`, businessunitid: unit },
         ReassignPrincipal: { '@odata.type': `${CRM}.systemuser`, systemuserid: org.uid[who] },
         DoNotMoveAllRecords: true,
       });
@@ -162,7 +168,7 @@ describe('the manager hierarchy', () => {
     await setModel({ ishierarchicalsecuritymodelenabled: true, maxdepthforhierarchicalsecuritymodel: 3 });
     // eve manages dee. Privileges of a team only are none of eve's own.
     await manages('eve', 'dee');
-    const teamOnly = await org.role('Team orders', 'Global', { isinherited: 0 });
+    const teamOnly = await org.role('Team orders', 'Basic', { isinherited: 0 });
     const keepers = await org.team('Keepers', ['eve'], teamOnly);
     await org.order('keepers', `teams(${keepers})`);
     const patch = async () => (await org.call('eve', 'PATCH', `x_orders(${rows.stranger})`, { x_name: 'dee' })).status;

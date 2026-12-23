@@ -100,9 +100,9 @@ async function start({ state = emptyState() } = {}) {
     privilege,
     unit,
     roleNamed: (name) => table('role').find((row) => row.name === name).roleid,
-    /** A new role in the root business unit with each named privilege at one depth. */
-    async role(name, privileges, Depth) {
-      const { roleid } = await must('admin', 'POST', 'roles', { name, ...unit(root) });
+    /** A new role in the root business unit, or in `home`, with each named privilege at one depth. */
+    async role(name, privileges, Depth, home = root) {
+      const { roleid } = await must('admin', 'POST', 'roles', { name, ...unit(home) });
       if (privileges.length)
         await must('admin', 'POST', `roles(${roleid})/${ACTION}AddPrivilegesRole`, {
           Privileges: privileges.map((item) => ({ PrivilegeId: privilege(item), Depth })),
@@ -154,7 +154,7 @@ describe('a manager of one business unit', () => {
     org = await start();
     const body = { name: 'Child unit', 'parentbusinessunitid@odata.bind': `/businessunits(${org.root})` };
     child = (await org.must('admin', 'POST', 'businessunits', body)).businessunitid;
-    managerRole = await org.role('Unit manager', MANAGER, 'Local');
+    managerRole = await org.role('Unit manager', MANAGER, 'Local', child);
     plainRole = await org.role('Root role', ['prvReadTeam'], 'Local');
     await org.message('admin', 'systemusers', org.basic, 'SetBusinessSystemUser', {
       BusinessUnit: { '@odata.id': `businessunits(${child})` },

@@ -60,8 +60,10 @@ function feedbackLoop(api) {
       mapping: c.target.mapping,
     });
     const mapping = api.store.resolveMapping('msdyn_aibfeedbackloop');
-    api.principals.authorize({ user: c.user, entity: mapping.logicalName, operation: 'create', mapping });
-    api.principals.authorize({ user: c.user, entity: mapping.logicalName, operation: 'append', mapping });
+    // The POST below tests the owner of the row, after the PreValidation steps.
+    const row = { user: c.user, entity: mapping.logicalName, mapping };
+    api.principals.authorize({ ...row, operation: 'create', privilegeOnly: true });
+    api.principals.authorize({ ...row, operation: 'append' });
     const url = new URL(`${c.origin}/api/data/${c.version}/${mapping.entitySet}`);
     await api.records.handle({
       ...c,

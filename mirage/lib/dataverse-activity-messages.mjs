@@ -138,6 +138,15 @@ const authorize = (api, ctx, logical, operation, row = undefined) =>
     row,
     mapping: api.store.resolveMapping(logical),
   });
+// The create privilege, where the message creates no row or the row names its owner, whose create then tests it.
+const authorizeCreates = (api, ctx, logical) =>
+  api.principals.authorize({
+    user: ctx.user,
+    entity: logical,
+    operation: 'create',
+    mapping: api.store.resolveMapping(logical),
+    privilegeOnly: true,
+  });
 const write = async (api, fn) => api.change(() => api.store.transact(fn, { isolated: true }));
 // Row writes of a message go through the organization's internal entries (dataverse-records.mjs): the state defaults, record
 // hooks, audit and version columns and the key answers apply as on a Web API write. The message has authorized the caller.
@@ -262,7 +271,7 @@ async function checkEmail(api, ctx, name, flag) {
   const args = argsOf(ctx);
   const messageId = String(requiredOf(args, 'MessageId'));
   if (name === 'CheckPromoteEmail') intOf(args, 'DirectionCode');
-  authorize(api, ctx, 'email', 'create');
+  authorizeCreates(api, ctx, 'email');
   const duplicate = api.store.tableRows('email').some((row) => idText(row.messageid) === idText(messageId));
   return respond(ctx, name, { [flag]: !duplicate, ReasonCode: duplicate ? 2 : 1 });
 }
@@ -689,7 +698,7 @@ function regardingOf(api, args) {
 async function sendTargetEmail(api, ctx, targetRef, columns, regarding, templateId) {
   authorize(api, ctx, regarding.mapping.logicalName, 'read', regarding.row);
   if (targetRef) authorize(api, ctx, 'email', 'write', rowOf(api, ctx, targetRef));
-  else authorize(api, ctx, 'email', 'create');
+  else authorizeCreates(api, ctx, 'email');
   const template = templateOf(api, ctx, templateId, regarding.mapping.logicalName);
   let id = targetRef?.id ?? null;
   await write(api, async () => {

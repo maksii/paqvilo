@@ -985,7 +985,10 @@ async function childUnit(store, name) {
 }
 
 test('SetBusinessSystemUser with DoNotMoveAllRecords keeps owned records in their business unit when ReassignPrincipal is the moved user', async () => {
-  const { store, call } = await setup();
+  const { api, store, call } = await setup();
+  // The state at the answer: the system job that then moves the rows (dataverse-user-unit-move.test.mjs) is held here.
+  const held = [];
+  api.systemJob = async (job) => held.push(job.operationtype);
   const admin = userOf(store, ADMIN_OID),
     basic = userOf(store, BASIC_OID);
   const childId = await childUnit(store, 'Keep');
@@ -1011,6 +1014,7 @@ test('SetBusinessSystemUser with DoNotMoveAllRecords keeps owned records in thei
   const widget = store.tableRows('widget').find((w) => w.widgetid === widgetId);
   assert.equal(idOf(widget.ownerid), basic.systemuserid);
   assert.equal(idOf(widget.owningbusinessunit), ROOT);
+  assert.deepEqual(held, [95]);
 });
 
 test('SetBusinessSystemUser with DoNotMoveAllRecords reassigns an owned row to another principal through the store, which advances its version', async () => {

@@ -698,7 +698,8 @@ function importWork(api, c) {
         fileFailed = 0;
       const logical = String(file.targetentityname ?? '');
       const mapping = store.resolveMapping(logical);
-      api.principals.authorize({ user: c.user, entity: logical, operation: 'create', mapping });
+      // The file may name the owner of each row, whose create tests it (importedRowRequest).
+      api.principals.authorize({ user: c.user, entity: logical, operation: 'create', mapping, privilegeOnly: true });
       const { body, firstLine, ...columns } = await importedTable(api, file, mapping);
       let line = firstLine;
       // Without a column for any value the rows would be empty records.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../../lib/data.mjs';
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { createScheduler } from '../../lib/runtime-clock.mjs';
 
 const SECRET_VAR = 'PAQVILO_ROW_ACCESS_SECRET';
 /** An application registration; n is the last digit of its id. */
@@ -23,14 +24,18 @@ const orders = {
   fields: { x_name: field('nvarchar'), x_region: field('nvarchar'), ownerid: field('owner') },
 };
 
-/** The API over x_order for the given applications: call(who, method, route, value, headers), and each one's user row. */
-export async function startOrderAccess(applications, tables = {}, { tls, mappings = {} } = {}) {
+/**
+ * The API over x_order for the given applications: call(who, method, route, value, headers), and each one's user row.
+ * With `manual` the system jobs wait for `store.scheduler.runDue()`.
+ */
+export async function startOrderAccess(applications, tables = {}, { tls, mappings = {}, manual = false } = {}) {
   const previous = process.env[SECRET_VAR];
   process.env[SECRET_VAR] = 'invented-row-access-secret';
   const state = emptyState();
   Object.assign(state.mappings, { x_order: structuredClone(orders) }, structuredClone(mappings));
   Object.assign(state.tables, { x_order: [] }, structuredClone(tables));
   const store = await new DataStore({ state }).init();
+  if (manual) store.scheduler = createScheduler({ manual: true });
   const api = await startDataverseApi({
     store,
     settings: dataverseSettings({ enabled: true, applications }),
@@ -97,13 +102,17 @@ export async function startOrderPeople(names, options) {
   const unit = async (name, parent = root) =>
     (await must('POST', 'businessunits', { name, 'parentbusinessunitid@odata.bind': `/businessunits(${parent})` }))
       .businessunitid;
-  const role = async (name, depth, { rights = RIGHTS, in: home = root, isinherited = 1, extra = [] } = {}) => {
+  const role = async (
+    name,
+    depth,
+    { rights = RIGHTS, in: home = root, isinherited = 1, extra = [], extraDepth = 'Global' } = {},
+  ) => {
     const bind = { 'businessunitid@odata.bind': `/businessunits(${home})` };
     const { roleid } = await must('POST', 'roles', { name, isinherited, ...bind });
     const Privileges = [];
     for (const privilege of [...rights.map((right) => `prv${right}x_order`), ...extra]) {
       const found = await must('GET', `privileges?$select=privilegeid&$filter=name eq '${privilege}'`);
-      const Depth = extra.includes(privilege) ? 'Global' : depth;
+      const Depth = extra.includes(privilege) ? extraDepth : depth;
       Privileges.push({ PrivilegeId: found.value[0].privilegeid, Depth, BusinessUnitId: home });
     }
     await must('POST', `roles(${roleid})/${CRM}.AddPrivilegesRole`, { Privileges });

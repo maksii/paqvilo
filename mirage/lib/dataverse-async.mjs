@@ -31,11 +31,13 @@ const WORKFLOW_TYPE = 10;
 // asyncoperation.operationtype: Bulk Duplicate Detection. Used by dataverse-duplicates.mjs.
 export const BULK_DUPLICATE_TYPE = 8;
 // asyncoperation.operationtype labels. 202, 203, 207, 208 and 211 are the solution jobs (dataverse-solutions.mjs,
-// dataverse-solution-messages.mjs); 209 and 210 are the language jobs; 63 is the alternate key index job (dataverse-metadata-messages.mjs).
+// dataverse-solution-messages.mjs); 209 and 210 are the language jobs; 63 is the alternate key index job (dataverse-metadata-messages.mjs);
+// 95 follows a user's move to another business unit (dataverse-security-messages.mjs).
 const OPERATION_TYPES = [
   [BULK_DELETE_TYPE, 'Bulk Delete'],
   [BULK_DUPLICATE_TYPE, 'Bulk Duplicate Detection'],
   [63, 'EntityKey Index Creation'],
+  [95, 'Refresh Business Unit for Records Owned By Principal'],
   [202, 'Export Solution Async Operation'],
   [203, 'Import Solution Async Operation'],
   [207, 'DeleteAndPromote Async Operation'],

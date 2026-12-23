@@ -98,11 +98,13 @@ describe('every way to read rows', () => {
     read = readers(org);
     const basic = await org.role('Orders', 'Basic');
     sales = await org.team('Sales', ['ann'], basic);
-    const teamOnly = await org.role('Team orders', 'Global', { isinherited: 0 });
+    const teamOnly = await org.role('Team orders', 'Basic', { isinherited: 0 });
     const keepers = await org.team('Keepers', ['cal', 'eve'], teamOnly);
     await org.assign('dee', basic);
     await org.assign('delegate', await org.role('Delegate', 'Global', { extra: ['prvActOnBehalfOfAnotherUser'] }));
     const north = await org.unit('North');
+    // An owner has to read the table; the move takes this role away.
+    await org.assign('bob', basic);
     rows.bob = await org.order('bob', user('bob'));
     await org.must('POST', `${user('bob')}/${CRM}.SetBusinessSystemUser`, {
       BusinessUnit: { '@odata.type': `${CRM}.businessunit`, businessunitid: north },
@@ -230,7 +232,9 @@ describe('every way to read rows', () => {
       assert.equal(await org.list('delegate', { MSCRMCallerID: org.uid.ann }), 400);
       assert.throws(
         () => read.plugin('ann'),
-        (error) => error.details?.innerCode === '0x80040225' && /Disabled users cannot access/.test(error.message),
+        (error) =>
+          error.details?.innerCode === '0x80040225' &&
+          error.message.startsWith(`The specified user(Id = ${org.uid.ann}) is disabled.`),
       );
       // The organization's own users are disabled as they are, and their services run.
       const system = org.store.state.tables.systemuser.find((row) => row.fullname === 'SYSTEM');

@@ -1031,12 +1031,12 @@ test('access teams cannot own records or hold roles; a disabled user cannot join
   assert.throws(() => assertCanJoinTeam(store, basic.systemuserid), inner('0x80048d36'));
 });
 
-// @test-kind security: a non-inherited team role grants access only on team-owned rows
-test("a role with isinherited 0 gives its team privileges on team-owned rows only, never on the member's own rows", async () => {
+// @test-kind security: a non-inherited team role at Basic grants access only on team-owned rows; at Global it reaches every row (live recording of 2026-12-23, two agreeing runs)
+test("a Basic role with isinherited 0 gives its team privileges on team-owned rows only, never on the member's own rows", async () => {
   const store = await seeded();
   const p = createPrincipals(store, SETTINGS);
   const member = p.resolve({ oid: NOROLE_OID }).user;
-  const role = await makeRole(store, 'Team Only', [['prvReadWidget', DEPTH.Global]]);
+  const role = await makeRole(store, 'Team Only', [['prvReadWidget', DEPTH.Basic]]);
   await store.transact(() => {
     store.state.tables.role.find((r) => r.roleid === role).isinherited = 0;
   });
@@ -1045,7 +1045,7 @@ test("a role with isinherited 0 gives its team privileges on team-owned rows onl
   const ownRow = { widgetid: 'w-own-team-only', ownerid: lookupOf(member) };
   await store.transact(() => store.state.tables.widget.push(teamRow, ownRow));
 
-  assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: teamRow }), DEPTH.Global);
+  assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: teamRow }), DEPTH.Basic);
   assert.throws(
     () => p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }),
     denial('AccessDenied', '0x80048306'),

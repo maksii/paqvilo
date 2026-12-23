@@ -283,25 +283,63 @@ only at Global depth.
 | Deep   | The rows of Local, and rows in the child business units.        |
 | Global | All rows in the organization.                                   |
 
-A row that the caller or one of its teams owns is accessible at every depth, whatever business unit it belongs to.
+A row that the caller or one of its teams owns is accessible at every depth, whatever business unit it belongs to. One
+exception is recorded: a list read with a Local role leaves out the caller's own rows that still have the unit the caller
+left (see the next paragraph), while a read by id returns them. Deep is treated alike.
+
+**Moving a user to another business unit.** `SetBusinessSystemUser` takes away every role assigned to the user directly
+and replaces the default team of the old unit by that of the new one, where the store has these teams (`isdefault` true;
+Mirage creates one for the root unit only). Other teams stay. Assign a role of the new unit afterwards: a role of another
+unit is refused with 400 `0x80041409`, unless `EnableOwnershipAcrossBusinessUnits` is true in the organization's
+`orgdborgsettings`. A role created in the root unit has no copy in the units below it, so create the role in the user's
+unit. With `DoNotMoveAllRecords` true the rows of the user keep the old unit until a system job (`operationtype` 95,
+"Update business unit for all records to Owner Business Unit") sets the new one. The job changes `versionnumber` and not
+`modifiedon`, and runs for a user without a role too. The platform took 6 to 30 seconds for it; Mirage runs it right after
+the answer. To see the state in between, start the [organization](standalone-organization.md) with a manual `scheduler`
+(`createScheduler({ manual: true })`) and call `runDue()` when the job should run. An ordinary update of
+`businessunitid` starts the same job and leaves the roles. With `EnableOwnershipAcrossBusinessUnits` true and
+`AlwaysMoveRecordToOwnerBusinessUnit` false the job does not run.
 
 A role that a team holds covers the rows of the team; Local, Deep and Global are evaluated against the team's business
 unit. With `isinherited` 1 (Direct User access level and Team privileges, the default) the member holds the privilege as
 if the role were its own, so its own rows and those of its other teams are covered too. With `isinherited` 0 (Team
-privileges only) only rows of that team are, and the member's own rows are not. `RetrieveUserPrivileges` reports the
-grants of the first kind as Basic and leaves out those of the second at every depth. The four
-`RetrieveUserPrivilegeBy...` and `RetrieveUserSetOfPrivilegesBy...` functions list both, and only the first kind with
-`ExcludeTeamBasic=true`; `RetrieveUsersPrivilegesThroughTeams` and `RetrieveTeamPrivileges` list both.
+privileges only) a Basic privilege covers only rows of that team, and the member's own rows are not covered; a Global one
+covers every row, as with `isinherited` 1. Local and Deep are not recorded for `isinherited` 0: Mirage keeps to the rows of
+the team. `RetrieveUserPrivileges` reports the grants of the first kind as Basic and leaves out those of the second at every
+depth. The four `RetrieveUserPrivilegeBy...` and `RetrieveUserSetOfPrivilegesBy...` functions list both; with
+`ExcludeTeamBasic=true` they list the first kind and the Global grants of the second. `RetrieveUsersPrivilegesThroughTeams`
+and `RetrieveTeamPrivileges` list both.
 
 **Create and assign.** A create is tested against the owner of the new row: the named one, or the caller without one. A
-member of a team whose role gives team privileges only creates rows owned by that team and must name it in `ownerid`; a
-create without an owner is refused and stores nothing. The test follows the PreValidation steps and reads the owner they
-leave. It is the same for upsert, bulk and batch requests, nested rows, SOAP, the service of a plug-in and portal writes
-under enhanced authorization. An assignment needs Assign and Write on the row. A member who assigns a row of its team must
-also still read the row under the new owner; otherwise the row stays with the team and the refusal names ReadAccess.
+member of a team whose role gives Basic team privileges only creates rows owned by that team and must name it in `ownerid`; a
+create without an owner is refused and stores nothing. It is the same for upsert, bulk and batch requests, nested rows,
+SOAP, the service of a plug-in, portal writes under enhanced authorization, the rows of a data import, notes uploaded in
+blocks, `Book` and an email sent from a template.
+
+A synchronous step on Create may set `ownerid` in its Target. The owner is checked after the PreValidation steps and once
+more in the operation, after the PreOperation steps, each time against the calling user. So a PreValidation step can
+correct an owner that the caller may not name, and a PreOperation step cannot.
+
+An assignment needs Assign and Write on the row; SOAP `Assign` also needs Read and names it first. The caller may lose the
+row by it. On the platform such an assignment fails with 403 `0x80048306` (ReadAccess) and is rolled back when a custom
+synchronous step runs on the Update, because the image retrieval for the steps reads the row as the caller. Mirage takes
+images from the stored row without such a read, so there the assignment passes.
+
+The new owner has to read the table, whoever writes. The refusal names the owner, and the caller only after
+`context.Caller=`:
+
+| Owner                                   | Web API          | SOAP code     |
+| --------------------------------------- | ---------------- | ------------- |
+| user without Read on the table          | 403 `0x80040299` | `-2147220839` |
+| team with roles, none of them with Read | 403 `0x80040299` | `-2147220839` |
+| team without a role                     | 400 `0x80042f0a` | `-2147209462` |
+
+For a new row the text starts with "Read Privilege Check For Owner failed with exception:" and names the business unit of the
+owner. An owner who is the caller itself, an unchanged owner and portal writes are not checked.
 
 A refused row answers 403 `0x80048306` with the platform's text: the user, the missing right, the record id (an empty GUID
-for a create), the table's display name and a link to the record. Of the JSON after `More details:` only the members that
+for a create), the level to assign, the table's display name and a link to the record. The level is `BusinessUnitLevel` for a
+row of the user's own unit and `ParentBusinesUnitLevel` (the platform's spelling) for a row of another one. Of the JSON after `More details:` only the members that
 Mirage has a value for are given.
 
 **Manager hierarchy.** Set `ishierarchicalsecuritymodelenabled` to true on the organization row to turn it on, and
@@ -389,7 +427,7 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
 ### Impersonation
 
 `CallerObjectId` and `MSCRMCallerID` require `prvActOnBehalfOfAnotherUser` (403 `0x80040220` without it). A disabled
-target answers 401 `0x80040225`; an unknown `MSCRMCallerID` answers 404 `0x80040217` in the legacy `_error` body
+target answers 400 `0x80040225`, as `RetrievePrincipalAccess` does for a disabled user; an unknown `MSCRMCallerID` answers 404 `0x80040217` in the legacy `_error` body
 (`Code`, `Description`, `ErrorCode`, ...), not the envelope. Metadata writes and metadata messages (table, column,
 relationship, option set and key definitions, publish, solution import, export and component messages) check the
 privilege against the intersection of the caller's and the impersonated user's privileges: an administrator
@@ -1161,7 +1199,7 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   `RetrieveUserPrivilegeByPrivilegeName`, `RetrieveUserPrivilegeByPrivilegeId`, `RetrieveUserSetOfPrivilegesByNames`,
   `RetrieveUserSetOfPrivilegesByIds`, `RetrieveTeamPrivileges`.
 - Teams and hierarchy: `AddMembersTeam`, `RemoveMembersTeam`, `AddUserToRecordTeam`, `RemoveUserFromRecordTeam`,
-  `SetBusinessSystemUser`, `SetParentSystemUser`, `RetrieveBusinessHierarchyBusinessUnit`. Access-team lifecycle is
+  `SetBusinessSystemUser` ([what a move changes](#users-roles-and-privileges)), `SetParentSystemUser`, `RetrieveBusinessHierarchyBusinessUnit`. Access-team lifecycle is
   described in [Dataverse queries](dataverse-parity.md#access-team-membership).
 - A message that changes a user, a team or a role needs write access to that row, as an ordinary update does. A caller
   gives or takes a role, or a place in a team with roles, only when it holds every privilege of those roles at the same

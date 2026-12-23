@@ -14,7 +14,6 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { DataError } from './data-error.mjs';
-import { organizationRecord } from './organization-context.mjs';
 import { customMessageRows } from './custom-process-actions.mjs';
 import { pluginFailure, SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
@@ -88,7 +87,7 @@ import {
   sdkFault,
 } from './plugin-sdk-messages.mjs';
 import { formatPipelineTargets, pipelineFormattedValues } from './plugin-formatted-values.mjs';
-import { privilegeDeniedError } from './dataverse-security.mjs';
+import { assertUserEnabled, privilegeDeniedError } from './dataverse-security.mjs';
 import { bridgeTargetInputs, bulkTargetsCollection } from './plugin-single-multiple.mjs';
 const sha = (value) => createHash('sha256').update(value).digest('hex'),
   uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -1678,23 +1677,6 @@ function sdkRunAsUserId(requested, system, profile, invokingUserId) {
   if (canon(requested) === canon('00000000-0000-0000-0000-000000000000')) return invokingUserId ?? profile.userId;
   return requested;
 }
-// A service of a disabled user is refused with the text of Learn's "Error when executing in the context of a disabled user".
-// The organization's own SYSTEM and integration users are disabled as they are and run its work.
-function refuseDisabledRunAs(store, user, system) {
-  const organization = organizationRecord(store),
-    id = canon(user.systemuserid);
-  if (
-    user.isdisabled !== true ||
-    [system?.systemuserid, organization?.integrationuserid].some((own) => own && canon(own) === id)
-  )
-    return;
-  throw new DataError(
-    `The user with SystemUserId=${user.systemuserid} in OrganizationContext=${organization?.uniquename ?? ''} is disabled. Disabled users cannot access the system. Consider enabling this user. Also, users are disabled if they don't have a license assigned to them.`,
-    401,
-    'Disabled',
-    { innerCode: '0x80040225' },
-  );
-}
 function* tracedSdkCall(args, span) {
   const value = yield* dispatchSdkCallCore(args);
   // A create names its new record (D-R3-23): the span's record id and the output id.
@@ -1730,8 +1712,11 @@ function* dispatchSdkCallCore({
   let selected;
   if (principals && (user || !configured)) {
     if (!user)
-      throw new DataError(`systemuser With Id = ${runAs} Does Not Exist`, 404, 'NotFound', { innerCode: '0x80040217' });
-    refuseDisabledRunAs(store, user, system);
+      throw new DataError(`Entity 'systemuser' With Id = ${runAs} Does Not Exist`, 404, 'NotFound', {
+        innerCode: '0x80040217',
+      });
+    // The factory throws for neither; the first request of the service does (recorded).
+    assertUserEnabled(store, user, { impersonating: system?.systemuserid });
     selected = {
       userId: user.systemuserid,
       evidence: profile.evidence,

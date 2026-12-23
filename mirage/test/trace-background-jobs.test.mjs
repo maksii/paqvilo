@@ -29,7 +29,7 @@ import { EXTENSION as CASCADE } from '../lib/dataverse-cascade.mjs';
 import { EXTENSION as BUSINESS_RULES } from '../lib/dataverse-business-rules.mjs';
 import { createScheduler, fixedClock } from '../testing.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { cascadeMappings, rollupMappings, systemUserMapping } from './support/parent-child-tables.mjs';
+import { administrators, cascadeMappings, rollupMappings, systemUserMapping } from './support/parent-child-tables.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -599,6 +599,7 @@ test('a cascaded Assign is one cascade event on the assigning write; each busine
     },
     extension: CASCADE,
   });
+  administrators(cascade.store, [USER_TWO]);
   cascade.store.traces = createTraceStore({ settings: { level: 'summary' } });
   const assigned = await cascade.request('PATCH', `/x_parents(${PARENT})`, {
     'ownerid@odata.bind': `/systemusers(${USER_TWO})`,

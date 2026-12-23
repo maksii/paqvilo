@@ -1305,10 +1305,14 @@ function assignRequest(s, p) {
       id,
       inputs: { Target: sdkRef(logical, id), Assignee: sdkRef(assigneeTable, assigneeId) },
       context: s,
-      main: () =>
-        namedUpdate(s, logical, id, { 'ownerid@odata.bind': `/${setOf(s.api, assigneeTable)}(${assigneeId})` }, true, {
-          assignOwner: true,
-        }),
+      main: () => {
+        // A row the caller does not read is refused as such, before its Write (recorded).
+        const mapping = mappingOf(s.api, logical);
+        const row = s.api.store.findByKey(mapping, id, { readOnly: true });
+        if (row) s.api.principals.authorize({ user: s.user, entity: logical, operation: 'read', mapping, row });
+        const owner = { 'ownerid@odata.bind': `/${setOf(s.api, assigneeTable)}(${assigneeId})` };
+        return namedUpdate(s, logical, id, owner, true, { assignOwner: true });
+      },
     }),
   );
 }

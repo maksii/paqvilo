@@ -36,13 +36,15 @@ const line = {
   },
 };
 
-// The team T whose role gives the seven rights at Basic; `member` belongs to it and holds none of them directly.
-async function startTeam(isinherited, extra = []) {
+// The team T whose role gives the rights at the depth; `member` belongs to it and holds none of them directly.
+async function startTeam(isinherited, extra = [], { depth = 'Basic', rights = SEVEN } = {}) {
   const org = await startOrderPeople(['admin', 'member', 'other'], { mappings: { x_setting: setting, x_line: line } });
   const names = ['prvReadUser', 'prvReadTeam', 'prvAppendToUser', 'prvAppendToTeam'];
   const people = await org.role('People', 'Basic', { rights: [], extra: names });
   for (const who of ['member', 'other']) await org.assign(who, people);
-  const orders = await org.role('Orders', 'Basic', { rights: SEVEN, isinherited, extra });
+  // An owner has to read the table.
+  await org.assign('other', await org.role('Readers', 'Basic', { rights: ['Read'] }));
+  const orders = await org.role('Orders', depth, { rights, isinherited, extra });
   const teamid = await org.team('T', ['member'], orders);
   const paths = {
     member: `systemusers(${org.uid.member})`,
@@ -75,7 +77,7 @@ const MODES = [
     creates: { none: 'member', member: 'member', T: 'T', other: null },
     own: true,
     // The right a refusal names, or null when the row moves.
-    assigns: { 'member>T': null, 'T>member': null, 'admin>member': 'Write', 'T>other': 'Read' },
+    assigns: { 'member>T': null, 'T>member': null, 'admin>member': 'Write', 'T>other': null },
     access: { member: ALL_SEVEN, T: ALL_SEVEN, admin: 'None' },
     byName: ['Read:Basic'],
   },
@@ -84,7 +86,7 @@ const MODES = [
     title: 'team privileges only',
     creates: { none: null, member: null, T: 'T', other: null },
     own: false,
-    assigns: { 'member>T': 'Write', 'T>member': 'Read' },
+    assigns: { 'member>T': 'Write', 'T>member': null, 'admin>member': 'Write', 'T>other': null },
     access: { member: 'None', T: ALL_SEVEN, admin: 'None' },
     byName: [],
   },
@@ -134,7 +136,7 @@ for (const mode of MODES)
         }
     });
 
-    test('assigns a row it may write, and a row of its team only while it still reads it', async () => {
+    test('assigns a row it may write, also when it loses the row', async () => {
       for (const [change, right] of Object.entries(mode.assigns)) {
         const [from, to] = change.split('>');
         const id = await org.order(change, org.paths[from]);
@@ -173,6 +175,52 @@ for (const mode of MODES)
       assert.equal(org.ownerOf(id), 'member');
     });
   });
+
+describe('a member of a team whose role gives team privileges only at Global depth', () => {
+  let org;
+  before(async () => {
+    org = await startTeam(0, [], { depth: 'Global', rights: ['Create', 'Read'] });
+  });
+  after(() => org?.close());
+
+  test('creates a row for itself without an owner, and reads every row', async () => {
+    const made = await org.as('POST', 'x_orders', { x_name: 'mine' }, { prefer: 'return=representation' });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const { x_orderid, _createdby_value } = made.body;
+    assert.deepEqual([org.ownerOf(x_orderid), _createdby_value], ['member', org.uid.member]);
+    const foreign = await org.order('foreign', org.paths.admin);
+    for (const id of [x_orderid, foreign]) assert.equal((await org.as('GET', `x_orders(${id})`)).status, 200);
+    assert.deepEqual(await org.list('member'), ['foreign', 'mine']);
+    assert.equal(await org.access(org.paths.member, x_orderid), 'ReadAccess, CreateAccess');
+  });
+
+  test('creates a row for any owner', async (t) => {
+    // Mirage asks for Append and Assign when a create names an owner.
+    const wide = await startTeam(0, [], { depth: 'Global', rights: ['Create', 'Read', 'Append', 'Assign'] });
+    t.after(() => wide.close());
+    for (const owner of ['member', 'T', 'admin']) {
+      const { status, body } = await wide.as('POST', 'x_orders', { x_name: owner, ...wide.bind(owner) });
+      assert.equal(status, 204, JSON.stringify(body));
+      assert.equal(wide.ownerOf(wide.rows().at(-1).x_orderid), owner);
+    }
+  });
+
+  test('is listed with the privileges by name and depth, also without the Basic ones of teams', async () => {
+    const named = (rest) => `RetrieveUserPrivilegeByPrivilegeName(PrivilegeName='prvCreatex_order'${rest})`;
+    assert.deepEqual(await org.grantsOf('member', 'RetrieveUserPrivileges()'), []);
+    for (const rest of ['', ',ExcludeTeamBasic=true'])
+      assert.deepEqual(await org.grantsOf('member', named(rest)), ['Create:Global']);
+  });
+});
+
+// @test-kind unproven: team privileges only at Local and Deep depth are not recorded; the member keeps to the team's rows, the narrower reading
+test('a member of a team whose role gives team privileges only at Local depth keeps to the rows of the team', async (t) => {
+  const org = await startTeam(0, [], { depth: 'Local' });
+  t.after(() => org.close());
+  for (const owner of ['member', 'T', 'admin']) await org.order(owner, org.paths[owner]);
+  assert.deepEqual(await org.list('member'), ['T']);
+  org.refused(await org.as('POST', 'x_orders', { x_name: 'mine' }), 'Create', EMPTY);
+});
 
 describe('a member with team privileges only', () => {
   let org;
@@ -231,6 +279,7 @@ describe('a member with team privileges only', () => {
         PoaAccessRights: 'None',
         HsmAccessRights: 'None',
         GrantedAccessRights: 'None',
+        MinimumDepth: 1,
         EntityOwnershipTypeMask: 1,
         IsHsmEnabled: false,
       });
@@ -360,8 +409,11 @@ describe('a member with team privileges only', () => {
     assert.match(await soapCreate(pair('ownerid', team)), /<svc:CreateResult /);
     assert.equal(org.ownerOf(org.rows().at(-1).x_orderid), 'T');
     const id = await org.order('soap assign', org.paths.T);
-    assert.match(await soapAssign(id), /does not have ReadAccess/);
-    assert.equal(org.ownerOf(id), 'T');
+    assert.match(await soapAssign(id), /AssignResponse/);
+    assert.equal(org.ownerOf(id), 'member');
+    const kept = await org.order('soap assign', org.paths.admin);
+    assert.match(await soapAssign(kept), /does not have ReadAccess/);
+    assert.equal(org.ownerOf(kept), 'admin');
   });
 
   // @test-kind security: the recorded refusals hold for the service of a plug-in that runs as the member
@@ -404,14 +456,18 @@ describe('a member with team privileges only', () => {
     service('Create', entity(ours));
     const { x_orderid } = org.rows().at(-1);
     assert.equal(org.ownerOf(x_orderid), 'T');
-    assert.throws(() => service('Update', entity(mine, x_orderid)), denied('Read'));
-    assert.throws(
-      () => execute('Assign', { Target: reference('x_order', x_orderid), Assignee: mine.ownerid }),
-      denied('Read'),
-    );
-    assert.equal(org.ownerOf(x_orderid), 'T');
+    const give = (id) => execute('Assign', { Target: reference('x_order', id), Assignee: mine.ownerid });
+    const foreign = await org.order('foreign', org.paths.admin);
+    assert.throws(() => service('Update', entity(mine, foreign)), denied('Write'));
+    assert.throws(() => give(foreign), denied('Read'));
+    assert.equal(org.ownerOf(foreign), 'admin');
+    service('Update', entity(mine, x_orderid));
+    assert.equal(org.ownerOf(x_orderid), 'member');
     bulk(entity(ours));
-    assert.equal(org.rows().length, count + 2);
+    assert.equal(org.rows().length, count + 3);
+    const other = org.rows().at(-1).x_orderid;
+    give(other);
+    assert.equal(org.ownerOf(other), 'member');
   });
 
   // @test-kind contract: Learn "Event framework": PreValidation precedes the security checks, so the owner it leaves is the one checked

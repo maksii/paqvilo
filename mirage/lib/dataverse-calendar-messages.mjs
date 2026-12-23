@@ -1030,6 +1030,8 @@ const write = (api, fn) => api.change(() => api.store.transact(fn, { isolated: t
 const timeOf = (api) => api.clock?.() ?? Date.now();
 const callerRef = (c) => ref('systemuser', c.user.systemuserid);
 // The caller's right on a row, or on the table without one. A message works on the rows the caller could write directly.
+// A create needs the privilege here: the POST of a new activity tests the owner it names, and the instances of a series have
+// the series' owner, on whose row the caller's right is checked.
 const allow = (api, c, logical, operation, row = undefined) =>
   api.principals.authorize({
     user: c.user,
@@ -1037,6 +1039,7 @@ const allow = (api, c, logical, operation, row = undefined) =>
     operation,
     row,
     mapping: api.store.resolveMapping(logical),
+    privilegeOnly: operation === 'create',
   });
 // Platform columns and rows a message writes itself, after it checked the caller's rights.
 const created = (api, c, logical, data) => api.records.createInternal(c, logical, data, { authorized: true });

@@ -339,6 +339,14 @@ const byPrivilegeId = (a, b) => {
   if (a.PrivilegeId < b.PrivilegeId) return -1;
   return a.PrivilegeId > b.PrivilegeId ? 1 : 0;
 };
+// How an owner who does not read the table is refused; `team` is null for a user (an access team: live cov3-writes
+// writes.owner-access-team).
+function ownerRefusal(idx, team) {
+  if (team && Number(team.teamtype ?? 0) === ACCESS_TEAM) return { status: 400, innerCode: '0x80048340' };
+  return !team || idx.teamRoles.get(key(team.teamid))?.length
+    ? { status: 403, innerCode: '0x80040299' }
+    : { status: 400, innerCode: '0x80042f0a' };
+}
 const inBusinessUnit = (unit, unitId) => ` in Business Unit: ${unit.name} (Id=${unitId})`;
 const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -1801,7 +1809,11 @@ function rolesOf(idx, uid) {
 // Whether a role gives team privileges only (isinherited 0): its privileges reach team-owned rows and are not the members' own.
 const servesTeamOnly = (idx, roleId) => Number(idx.roles.get(roleId)?.isinherited ?? 1) === 0;
 
-/** Adds the grants a team's own roles give (privilege name -> { id, bu, depth, teamOnly }) to `into`. Members and the team subject share it. */
+/**
+ * Adds the grants a team's own roles give (privilege name -> { id, bu, depth, teamOnly, teamRows }) to `into`. Members and the
+ * team subject share it. `teamRows`: a grant of team privileges only that reaches the team's rows alone. Recorded for Basic; at
+ * Global such a grant reaches every row and a row of any owner. Local and Deep are not recorded and stay with the team's rows.
+ */
 function teamGrants(idx, teamId, into) {
   const bu = key(refId(idx.teamRows.get(teamId)?.businessunitid));
   for (const role of idx.teamRoles.get(teamId) ?? []) {
@@ -1810,7 +1822,8 @@ function teamGrants(idx, teamId, into) {
       const name = idx.privNames.get(g.privilegeId);
       if (!name) continue;
       if (!into.has(name)) into.set(name, []);
-      into.get(name).push({ id: teamId, bu, depth: g.mask, teamOnly, recordFilterId: g.recordFilterId });
+      const teamRows = teamOnly && g.mask !== DEPTH.Global;
+      into.get(name).push({ id: teamId, bu, depth: g.mask, teamOnly, teamRows, recordFilterId: g.recordFilterId });
     }
   }
   return into;
@@ -1959,26 +1972,34 @@ function directAdmits(idx, user, depth, row) {
   return buAdmits(idx, depth, rowBusinessUnit(idx, row), key(refId(user.businessunitid)));
 }
 
+// A list at Local or Deep selects the user's own rows by their business unit, so a row that still has the unit the user left is
+// read by its id and not listed (recorded for Local, between a move and the system job that refreshes the unit).
+function directLists(idx, user, depth, row) {
+  const own = key(refId(row.ownerid)) === key(user.systemuserid);
+  if (!own || depth < DEPTH.Local || depth >= DEPTH.Global) return directAdmits(idx, user, depth, row);
+  return buAdmits(idx, depth, rowBusinessUnit(idx, row), key(refId(user.businessunitid)));
+}
+
 // A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by the team's business unit, whoever owns the
 // row. Member inheritance (isinherited 1) gives the member `uid` the privilege as a role of its own would: its own rows and
 // those of its teams pass at every depth. The team as the subject passes no uid and gains no member's rows.
-// A role of team privileges only reaches just the team's rows; a record filter narrows those as it narrows any other grant.
+// A grant that keeps to the team's rows (teamRows) reaches just those; a record filter narrows them as any other grant.
 function teamAdmits(idx, team, row, logical, uid = null) {
   const owner = key(refId(row.ownerid));
-  if (team.teamOnly && owner !== team.id) return false;
+  if (team.teamRows && owner !== team.id) return false;
   if (team.depth === RECORD_FILTER_DEPTH)
     return recordFilterGrantAdmits(idx, null, [team.recordFilterId], logical, row);
-  if (team.teamOnly) return true;
+  if (team.teamRows) return true;
   if (team.depth >= DEPTH.Global || owner === team.id || (uid && ownsRow(idx, uid, row))) return true;
   if (team.depth < DEPTH.Local) return false;
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
 }
 
 // Whether a Create grant lets `user` create a row for this owner. The row has no columns yet, so a record filter is not tested;
-// the owner still has to be the team when the role gives team privileges only.
+// the owner still has to be the team when the grant keeps to the team's rows.
 function createAdmits(grant, row) {
   if (grant.parties) return grant.parties.every((party) => partyCreates(party, row, grant.parties[0].user));
-  if (grant.teamOnly && key(refId(row.ownerid)) !== grant.teamOnly) return false;
+  if (grant.teamRows && key(refId(row.ownerid)) !== grant.teamRows) return false;
   return grant.recordFilter === true || grant.admits(row);
 }
 // Under impersonation a row for the impersonated user counts as each party's own; for another owner both need the row.
@@ -2017,10 +2038,10 @@ function grantsNamed(idx, user, name, { hierarchy = false, logical = null } = {}
  * Whether one of `grants` (of grantsNamed) or a share gives the row's `right`. Under impersonation both users need the row,
  * each by a grant of its own or by a share with it or its teams: a share with one of them says nothing about the other.
  */
-function reachesRow(idx, user, grants, { row, logical, idColumn, right, shares = true }) {
+function reachesRow(idx, user, grants, { row, logical, idColumn, right, shares = true, listing = false }) {
   const tested = admissionRow(logical, row);
   const reaches = (party) =>
-    party.grants.some((g) => g.admits(tested)) ||
+    party.grants.some((g) => (listing && g.lists ? g.lists(tested) : g.admits(tested))) ||
     (shares && sharedWith(idx, key(party.user.systemuserid), row, idColumn, right));
   if (!user.impersonator) return reaches({ user, grants });
   return grants.some((grant) => grant.parties.every(reaches));
@@ -2034,7 +2055,12 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
   const depths = spellings.filter((s) => direct.has(s)).map((s) => direct.get(s));
   if (depths.length) {
     const depth = Math.max(...depths);
-    out.push({ depth, direct: true, admits: (row) => directAdmits(idx, user, depth, row) });
+    out.push({
+      depth,
+      direct: true,
+      admits: (row) => directAdmits(idx, user, depth, row),
+      lists: (row) => directLists(idx, user, depth, row),
+    });
   }
   // A record-filter grant reaches the rows its filters select: depth 0 here, so no caller reads it as a Global grant.
   const filterIds = new Set(spellings.flatMap((s) => [...(filtered.get(s) ?? [])]));
@@ -2050,7 +2076,7 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
       depth: grant.depth === RECORD_FILTER_DEPTH ? 0 : grant.depth,
       direct: false,
       recordFilter: grant.depth === RECORD_FILTER_DEPTH,
-      teamOnly: grant.teamOnly ? grant.id : null,
+      teamRows: grant.teamRows ? grant.id : null,
       admits: (row) => teamAdmits(idx, grant, row, logical, uid),
     });
   }
@@ -2241,12 +2267,16 @@ export function privilegeDeniedError(
     orgId = refId(user.organizationid);
   const privId = orgId ? privilegeId(orgId, name, store) : '';
   return new DataError(
-    `Principal user (Id=${uid}, type=8, roleCount=${roleCount}, privilegeCount=${privilegeCount}, accessMode=${user.accessmode ?? 0}), is missing ${name} privilege (Id=${privId}) on OTC=${objectTypeCode} for entity '${entity}' (LocalizedName='${displayName}'). context.Caller=${uid}. Consider adding missing privilege to one of the principal (user/team) roles for the request to succeed.`,
+    `Principal user (Id=${uid}, type=8, roleCount=${roleCount}, privilegeCount=${privilegeCount}, accessMode=${user.accessmode ?? 0}), is missing ${name} privilege (Id=${privId}) on OTC=${objectTypeCode} for entity '${entity}' (LocalizedName='${displayName}'). context.Caller=${uid}. Consider adding missed privilege to one of the principal (user/team) roles.`,
     403,
     'PrivilegeDenied',
     { innerCode: '0x80040220', privilege: name, entity },
   );
 }
+
+// The display name of a table in a refusal, as the organization's metadata gives it.
+const displayNameOf = (store, logical) =>
+  store?.recordPipeline?.organizationApi?.metadata?.displayName?.(logical) ?? logical;
 
 function privilegeDenied(idx, settings, user, logical, name, schema) {
   const uid = key(user.systemuserid);
@@ -2254,9 +2284,18 @@ function privilegeDenied(idx, settings, user, logical, name, schema) {
     roleCount: rolesOf(idx, uid).size,
     privilegeCount: privilegeCountOf(idx, uid),
     objectTypeCode: settings?.objectTypeCode?.(logical) ?? DEFAULT_OTC,
-    displayName: schema?.displayName ?? logical,
+    displayName: schema?.displayName ?? displayNameOf(settings?.store, logical),
     store: settings?.store,
   });
+}
+
+// The level a refusal advises (its name spelled as the platform spells it) and the minimum depth in the details: a row in the
+// user's unit, or in another one (recorded for both; how the two units relate is not).
+function levelOf(idx, user, logical, row) {
+  const unit = rowBusinessUnit(idx, admissionRow(logical, row));
+  return !unit || unit === key(refId(user.businessunitid))
+    ? { name: 'BusinessUnitLevel', depth: 1 }
+    : { name: 'ParentBusinesUnitLevel', depth: 2 };
 }
 
 const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
@@ -2281,6 +2320,7 @@ function accessDetails(idx, settings, { user, right, row, id, logical }) {
     PoaAccessRights: reached,
     HsmAccessRights: reached,
     GrantedAccessRights: reached,
+    MinimumDepth: levelOf(idx, user, logical, row).depth,
     EntityOwnershipTypeMask: ownerId ? 1 : undefined,
     IsHsmEnabled: idx.hierarchy.enabled,
   });
@@ -2290,12 +2330,12 @@ function accessDetails(idx, settings, { user, right, row, id, logical }) {
 function accessDenied(idx, settings, { user, operation, row, idColumn, logical }) {
   const right = OPERATION_RIGHT[operation] ?? operation;
   const id = row[idColumn] ?? EMPTY_ID;
-  const organization = settings.store.recordPipeline?.organizationApi;
-  const name = organization?.metadata?.displayName?.(logical) ?? logical;
-  const page = `${organization?.webOrigin ?? 'http://localhost'}/main.aspx?forceUCI=1&pagetype=entityrecord&etn=${logical}&id=${id}`;
+  const level = levelOf(idx, user, logical, row);
+  const name = displayNameOf(settings.store, logical);
+  const page = `${settings.store.recordPipeline?.organizationApi?.webOrigin ?? 'http://localhost'}/main.aspx?forceUCI=1&pagetype=entityrecord&etn=${logical}&id=${id}`;
   return new DataError(
     `user with id ${user.systemuserid} does not have ${right}Access right(s) for record with id ${id} of entity ${name}. ` +
-      'Consider assigning a role with the level BusinessUnitLevel to the user or team. For further troubleshooting, please work ' +
+      `Consider assigning a role with the level ${level.name} to the user or team. For further troubleshooting, please work ` +
       `with a system administrator to use the Access Checker tool on this record: ${page}. ` +
       `More details: ${accessDetails(idx, settings, { user, right, row, id, logical })}`,
     403,
@@ -2320,6 +2360,30 @@ export function assertTeamCanHoldRoles(store, teamId) {
     throw new DataError('An access team cannot be assigned security roles.', 400, 'InvalidRequest', {
       innerCode: '0x80048331',
     });
+}
+
+const NO_CALLER = '00000000-0000-0000-0000-000000000000';
+/**
+ * The platform's text for a disabled user (0x80040225, recorded): `impersonating` is the user on whose behalf that user was
+ * to act, `caller` the user who asks about it.
+ */
+export function disabledUserText(user, { impersonating = null, caller = NO_CALLER }) {
+  const licensed = user.islicensed === true ? 'True' : 'False',
+    acting = impersonating ? `ImpersonatingSystemUserId=${impersonating}. ` : '';
+  return (
+    `The specified user(Id = ${user.systemuserid}) is disabled. Consider enabling this user. Additional Details: ` +
+    `User IsDisabled=True, IsLicensed=${licensed}. ${acting}OriginalCaller=${caller} is different.`
+  );
+}
+/**
+ * Refuses work with a disabled user. The organization's own SYSTEM and integration users are disabled as they are and run its
+ * work.
+ */
+export function assertUserEnabled(store, user, origin) {
+  if (user.isdisabled !== true || user.fullname === 'SYSTEM') return;
+  const { systemuserid, integrationuserid } = organizationRecord(store) ?? {};
+  if ([systemuserid, integrationuserid].some((own) => own && sameId(refId(own), user.systemuserid))) return;
+  throw new DataError(disabledUserText(user, origin), 400, 'Disabled', { innerCode: '0x80040225', httpStatus: 400 });
 }
 
 /** A disabled user cannot join a team (0x80048d36). */
@@ -2379,8 +2443,9 @@ export function syncGroupMembership(store, user, groupIds = []) {
  * DoNotRemoveRolesOnChangeBusinessUnit = false) and, unless doNotMoveAllRecords, moves the business unit of the records the
  * user owns. A disabled business unit is refused (0x8004032d). systemColumns, a function of the mapping, supplies the
  * audit columns of each moved row (the caller as modifiedby); without it the rows keep their audit columns.
- * ponytail: ReassignPrincipal (owned records reassigned to another principal), the root default team membership and the
- * manager reparenting of reports are not modelled.
+ * The user leaves the default team of the old unit for the one of the new unit; its other teams stay (recorded).
+ * ponytail: a unit made at run time has no default team here, and users join none before a move. ReassignPrincipal (owned
+ * records reassigned to another principal) and the manager reparenting of reports are the caller's.
  */
 export function setBusinessUnit(store, { userId, businessUnitId, doNotMoveAllRecords = false, systemColumns } = {}) {
   return store.transact(() => {
@@ -2392,9 +2457,28 @@ export function setBusinessUnit(store, { userId, businessUnitId, doNotMoveAllRec
       unitRef = lookupRow(store, 'businessunit', unit.businessunitid);
     removeUserRoleAssignments(store, uid);
     if (!doNotMoveAllRecords) moveUserOwnedRecords(store, uid, unitRef, systemColumns);
+    moveToDefaultTeam(store, uid, key(refId(user.businessunitid)), key(unitRef.id));
     user.businessunitid = unitRef;
     return { systemuserid: uid, businessUnitId: unitRef.id };
   });
+}
+function moveToDefaultTeam(store, uid, from, to) {
+  if (from === to) return;
+  const defaultTeams = (unit) =>
+    rowsOf(store, 'team')
+      .filter((team) => team.isdefault === true && sameId(refId(team.businessunitid), unit))
+      .map((team) => key(team.teamid));
+  const left = defaultTeams(from),
+    memberships = rowsOf(store, 'teammembership');
+  for (let i = memberships.length - 1; i >= 0; i--)
+    if (sameId(refId(memberships[i].systemuserid), uid) && left.includes(key(refId(memberships[i].teamid))))
+      memberships.splice(i, 1);
+  for (const teamId of defaultTeams(to))
+    insertMissing(memberships, 'teammembershipid', {
+      teammembershipid: uuidV5(teamId, `member:${uid}`),
+      systemuserid: lookupRow(store, 'systemuser', uid),
+      teamid: lookupRow(store, 'team', teamId),
+    });
 }
 function removeUserRoleAssignments(store, uid) {
   const roles = rowsOf(store, 'systemuserroles');
@@ -2656,20 +2740,6 @@ export function createPrincipals(store, settings = {}) {
       return depth;
     },
 
-    /**
-     * An assignment of a row that a team of the user owns: the user must still read the row under its new owner, else 0x80048306
-     * naming ReadAccess (recorded). An owner who gives its own row away may lose it (Learn: Sharing and assigning).
-     */
-    assertReadsAssigned({ user, mapping, row, owner }) {
-      requireSubject(user);
-      const previous = key(refId(row.ownerid));
-      if (previous === key(refId(owner)) || !teamsOf(idx(), uidOf(user)).includes(previous)) return;
-      gate(user, mapping.logicalName, 'read', {
-        mapping,
-        row: { ...row, ownerid: owner, owningbusinessunit: null },
-      });
-    },
-
     /** The user acting as `user` under `caller`: privileges and rows are the intersection of both users' (see grantsNamed). */
     effectivePrincipal(caller, user) {
       requireSubject(caller);
@@ -2689,8 +2759,11 @@ export function createPrincipals(store, settings = {}) {
       return (row) => !row.localonly && (!filter || filter(row));
     },
 
-    /** The row filter of the caller's read grants on a table; null when none is needed. */
-    tableReadFilter({ user, entity, mapping, schema } = {}) {
+    /**
+     * The row filter of the caller's read grants on a table; null when none is needed. `single`: the filter of a read by id,
+     * which reaches the caller's own rows in every business unit (directLists).
+     */
+    tableReadFilter({ user, entity, mapping, schema, single = false } = {}) {
       requireSubject(user);
       const { m, grants } = gate(user, entity, 'read', { mapping, schema, filter: true });
       if (FOLLOWS_PARENT.has(m.logicalName)) {
@@ -2713,7 +2786,8 @@ export function createPrincipals(store, settings = {}) {
       if (grants.some((g) => g.direct && g.depth >= DEPTH.Global)) return null;
       const index = idx(),
         idColumn = m.idColumn ?? `${m.logicalName}id`;
-      return (row) => reachesRow(index, user, grants, { row, logical: m.logicalName, idColumn, right: 'Read' });
+      const listed = { logical: m.logicalName, idColumn, right: 'Read', listing: !single };
+      return (row) => reachesRow(index, user, grants, { row, ...listed });
     },
 
     /**
@@ -2763,20 +2837,24 @@ export function createPrincipals(store, settings = {}) {
 
     /**
      * One entry per role-privilege grant: direct roles at their depth, team roles at Basic; de-duplicated by privilege, business
-     * unit and depth. A team role of team privileges only is not the user's own: it is left out unless `teamOnly` (recorded).
+     * unit and depth. A team role of team privileges only is not the user's own: `teamOnly` says by the depth mask which of its
+     * grants are listed too. One at Global keeps that depth (recorded).
      */
-    retrieveUserPrivileges(userId, { teamOnly = false } = {}) {
+    retrieveUserPrivileges(userId, { teamOnly = () => false } = {}) {
       requireSubject(userId);
       const index = idx(),
         uid = uidOf(userId),
         out = [],
         seen = new Set();
       const emit = (roleId, fromTeam) => {
+        const ofTeamOnly = fromTeam && servesTeamOnly(index, roleId);
+        const listed = (mask) => !ofTeamOnly || teamOnly(mask);
+        const depthOf = (mask) => (fromTeam && !(ofTeamOnly && mask === DEPTH.Global) ? 'Basic' : depthName(mask));
         const businessUnitId = refId(index.roles.get(roleId)?.businessunitid) ?? null;
         for (const g of index.grants.get(roleId) ?? []) {
           const name = index.privNames.get(g.privilegeId);
-          if (!name || index.localPrivileges.has(g.privilegeId)) continue;
-          const Depth = fromTeam ? 'Basic' : depthName(g.mask);
+          if (!name || index.localPrivileges.has(g.privilegeId) || !listed(g.mask)) continue;
+          const Depth = depthOf(g.mask);
           const dedupe = `${g.privilegeId}|${businessUnitId}|${Depth}|${g.recordFilterId ?? ''}`;
           if (seen.has(dedupe)) continue;
           seen.add(dedupe);
@@ -2796,8 +2874,7 @@ export function createPrincipals(store, settings = {}) {
       };
       for (const roleId of index.direct.get(uid) ?? []) emit(roleId, false);
       for (const teamId of teamsOf(index, uid))
-        for (const roleId of index.teamRoles.get(teamId) ?? [])
-          if (teamOnly || !servesTeamOnly(index, roleId)) emit(roleId, true);
+        for (const roleId of index.teamRoles.get(teamId) ?? []) emit(roleId, true);
       // Native lists them by privilege id (live gaps ops.retrieve-user-privileges).
       return out.sort(byPrivilegeId);
     },
@@ -2856,29 +2933,43 @@ export function createPrincipals(store, settings = {}) {
       return flags.length ? flags.join(', ') : 'None';
     },
 
-    /** Refuse a team as the owner of a row of a table none of its roles reads (0x80042f0a; 0x80048340 for an access team). */
-    assertTeamReads({ team, mapping, caller, create = false, objectTypeCode = DEFAULT_OTC, displayName }) {
+    /**
+     * Refuses an owner none of whose roles reads the table, naming that owner and `caller` only as the caller (recorded): 403
+     * 0x80040299 for a user and for a team with roles, 400 0x80042f0a for a team without any and 0x80048340 for an access team.
+     * `create`: the text of a new row, which wraps the refusal and names the owner's business unit.
+     */
+    assertOwnerReads({ owner, mapping, caller, create = false, objectTypeCode = DEFAULT_OTC, displayName }) {
       const index = idx(),
         logical = mapping.logicalName,
         name = privilegeName('read', nounFor(logical)),
-        grants = teamGrants(index, key(team.teamid), new Map());
-      if (spellingsOf(index, name).some((spelling) => grants.get(spelling)?.length)) return;
-      const unitId = key(refId(team.businessunitid)),
+        id = key(owner.id),
+        team = owner.logical_name === 'team' ? index.teamRows.get(id) : null,
+        user = team ? null : index.users.get(id);
+      if (!team && !user) return;
+      const grants = team ? teamGrants(index, id, new Map()) : null;
+      const reads = team
+        ? spellingsOf(index, name).some((spelling) => grants.get(spelling)?.length)
+        : grantsNamed(index, user, name).length;
+      if (reads) return;
+      const unitId = key(refId((team ?? user).businessunitid)),
         unit = create ? rowOf(store, 'businessunit', unitId) : null,
         label = displayName ?? logical;
+      const principal = team
+        ? `Principal team (Id=${id}, type=9, teamType=${teamTypeOf(store, team.teamid)}, privilegeCount=${grants.size}, ` +
+          `MetadataCachePrivilegesCount=${index.privNames.size - index.localPrivileges.size}, businessUnitId=${unitId})`
+        : `Principal user (Id=${id}, type=8, roleCount=${rolesOf(index, id).size}, ` +
+          `privilegeCount=${privilegeCountOf(index, id)}, accessMode=${user.accessmode ?? 0})`;
       const message =
-        `${create ? 'Read Privilege Check For Owner failed with exception: ' : ''}Principal team (Id=${key(team.teamid)}, type=9, teamType=${teamTypeOf(store, team.teamid)}, ` +
-        `privilegeCount=${grants.size}, MetadataCachePrivilegesCount=${index.privNames.size - index.localPrivileges.size}, businessUnitId=${unitId}), is missing ${name} privilege (Id=${privilegeId(refId(caller.organizationid), name, store)}) ` +
+        `${create ? 'Read Privilege Check For Owner failed with exception: ' : ''}${principal}, is missing ${name} privilege (Id=${privilegeId(refId(caller.organizationid), name, store)}) ` +
         `on OTC=${objectTypeCode} for entity '${logical}' (LocalizedName='${label}')${create ? inBusinessUnit(unit, unitId) : ''}. ` +
         `context.Caller=${key(caller.systemuserid)}. Consider adding missed privilege to one of the principal (user/team) roles.`;
-      // An access team is refused with its own code, an owner team with the owner one (live cov3-writes
-      // writes.owner-access-team, gaps crud.owner-bind).
-      throw new DataError(message, 400, 'PrivilegeDenied', {
-        innerCode: teamTypeOf(store, team.teamid) === ACCESS_TEAM ? '0x80048340' : '0x80042f0a',
-        httpStatus: 400,
+      const { status, innerCode } = ownerRefusal(index, team);
+      throw new DataError(message, status, 'PrivilegeDenied', {
+        innerCode,
+        httpStatus: status,
         privilege: name,
         entity: logical,
-        messageArguments: [name, label, 'team', key(team.teamid), String(objectTypeCode), 'Caller'],
+        messageArguments: [name, label, team ? 'team' : 'user', id, String(objectTypeCode), 'Caller'],
       });
     },
 
