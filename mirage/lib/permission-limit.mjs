@@ -5,24 +5,24 @@ import { reportedLinkBudget } from './fetchxml-engine.mjs';
 export const PERMISSION_LIMIT_CODE = 'PERMISSION_LINK_BUDGET_EXCEEDED';
 /** The local bound on joined rows (fetchxml-engine.mjs). */
 const JOIN_ROWS_CODE = 'FETCH_JOIN_LIMIT_EXCEEDED';
-/** The text of a Liquid tag whose query failed at Dataverse (recorded 2026-12-23, two runs). */
+/** The text of Liquid for a query that failed at Dataverse (recorded 2026-12-23, two runs). */
 export const INVOCATION_FAILED = 'Exception has been thrown by the target of an invocation.';
 
 /**
  * What a visitor sees, one line for each kind of read. Liquid prints the text after "Liquid error: "; a grid answers 500
- * with it. A read with null keeps the text of the refused query: what the hosted site shows for it is not recorded.
+ * with it. A form has no text: it fails the whole page (failedFormPage).
  */
 const SHOWN = Object.freeze({
   // Recorded 2026-12-23, two runs each.
   fetchxml: () => INVOCATION_FAILED,
   list: reportedLinkBudget,
-  // Not recorded.
-  relation: null,
-  entityview: null,
-  form: null,
-  subgrid: null,
-  associate: null,
-  lookup: null,
+  // Recorded 2026-12-24, two runs each.
+  relation: reportedLinkBudget,
+  entityview: () => INVOCATION_FAILED,
+  subgrid: reportedLinkBudget,
+  lookup: reportedLinkBudget,
+  // Not recorded: the dialog that associates rows is answered by the service of the subgrids.
+  associate: reportedLinkBudget,
 });
 
 /** Whether a query was refused for its number of joins and filter links. */
@@ -32,6 +32,22 @@ export const exceedsPermissionLimit = (error) => error?.details?.permissionDiagn
 
 /** The text that a kind of read shows for a query over the limit, null when the text of the error stays. */
 export const limitText = (read, error) => SHOWN[read]?.(error.details) ?? null;
+
+/**
+ * The error of a form whose reads pass the limit. The portal answers 500 with its error page in place of the page, for every
+ * row (recorded 2026-12-24, two runs, an Edit form with the ID in the query string). `errorPage` asks for that page.
+ */
+export function failedFormPage(error) {
+  const { setting, limit, ordinaryLinks: countedJoins } = error.details.permissionDiagnostic;
+  const failure = new Error(reportedLinkBudget({ setting, limit, countedJoins }));
+  return Object.assign(failure, {
+    status: 500,
+    code: error.code,
+    dataverse: true,
+    errorPage: true,
+    details: error.details,
+  });
+}
 
 /** The finding that an error carries, null when the read that failed has reported it. */
 export const unreportedFinding = (error) =>

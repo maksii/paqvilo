@@ -644,7 +644,9 @@ telemetry scripts and stylesheet are not produced. An exported `Portal Generic E
 the same dialog, after the same server log: Mirage chooses the localized snippet, honors its Text or HTML type and skips
 Liquid. The hosted site observed had no such snippet, so its place in the dialog is inferred; another hosted site showed
 the snippet with `Error ID: [<id>]`, date and portal ID lines, which the newer dialog replaces. Other methods, statuses
-and API responses retain their normal response; without the setting the simulator diagnostic names the exception. [Power
+and API responses retain their normal response; without the setting the simulator diagnostic names the exception. One page
+has this error page without the setting too: a page whose form reads a table over
+[the limit of joins](dataverse-parity.md#joins-that-permissions-add). [Power
 Pages error log](https://learn.microsoft.com/en-us/power-pages/admin/view-portal-error-log).
 
 ## Golden-liquid conformance

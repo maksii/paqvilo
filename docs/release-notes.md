@@ -356,6 +356,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   with Dataverse's text. If a read now fails, the finding `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions:
   replace Parent permissions through the same lookup by one permission, or read the row with an OData list and
   `$filter`.
+- Over the same limit, a page with a basic form in Edit mode is now the portal's error page with status 500, for every row
+  of the table, and a subgrid already fails with 15 permissions, because its join to the parent row counts too. Mirage
+  printed an error text in place of the form, and "You don't have the appropriate permissions." for a row without a path. A relation of a Liquid
+  record, an `entityview`, a subgrid and a lookup dialog show the texts of the hosted site
+  ([what the visitor sees](../mirage/docs/dataverse-parity.md#joins-that-permissions-add)). Multistep forms, Read-only
+  forms and downloads follow, although they were not recorded. Correct a test that expects the earlier texts.
 - A portal Web API list answers 400 `9004010D` with `cdscode` `0x8004430d` when table permissions add more than 27 filter
   links, for example 28 Parent permissions of one step. A lookup in `$expand` counts as one more, and so do the permissions
   of its table. Mirage returned the rows. `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions; replace several of them

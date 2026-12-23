@@ -383,8 +383,33 @@ that fails, as the finding `PERMISSION_LINK_BUDGET_EXCEEDED` with the table, the
 permissions through the same lookup by one permission that covers them, or read the table with an OData list.
 
 Every portal read gives this finding: Liquid `fetchxml`, `entities`, the relation of a record, `entityview`, forms, lists,
-subgrids, lookup dialogs, downloads and the Web API. What a visitor sees for a relation, an `entityview`, a form, a subgrid and
-a lookup dialog over the limit is not recorded: Mirage shows the text of the refused query.
+subgrids, lookup dialogs, downloads and the Web API.
+
+The other reads fail like this (recorded 2026-12-24, two runs, with 16 Parent permissions through one lookup). "The text of
+Dataverse" is `Number of link entity: 16 exceed limit 15. isReport=False.`
+
+| Read                                         | What the visitor sees                                                                                                                                                                                            |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One-to-many relation of a Liquid record      | The page is 200. `{% assign %}` with the relation or a loop over it prints `Liquid error: ` and the text of Dataverse once. The assigned variable stays empty, and the record itself reads normally              |
+| `entityview`, alone or inside `entitylist`   | The page is 200. `records.size`, `total_records`, `total_pages` and a loop over `records` each print `Liquid error: Exception has been thrown by the target of an invocation.` `entityview.error` prints nothing |
+| Basic form in Edit mode, ID from the address | The whole page is the error page of the portal with status 500 and an error ID, for every row, whatever `pageErrorPresentation` says                                                                             |
+| Subgrid                                      | The form is shown. The data request answers 500 `{"InternalServerError":500,"Message":"<the text of Dataverse>"}`, and the grid shows the text in its red box                                                    |
+| Lookup dialog                                | The dialog opens. Its data request gives the same answer, and the text is in the same red box                                                                                                                    |
+
+With 15 such permissions the relation, the `entityview` and the form work, and the form of a row that no path allows says "You
+don't have the appropriate permissions." (recorded 2026-12-24, two runs). A subgrid has a join of its own to the parent row, so it
+fails with 15 (two runs) and works with 14 (seen once). A lookup dialog also works with 14 (seen once); that it works with 15
+is assumed, because its query has no join of its own.
+
+These cases over the limit were not recorded:
+
+- Multistep forms, Read-only forms and a form in a dialog answer the error page, as a basic form in Edit mode does.
+- The dialog that associates rows, and a download, answer as a subgrid does.
+- The members `pages`, `first_page`, `last_page` and `next_page` of an `entityview` print the error as `total_pages` does. Its
+  members that need no rows, such as `columns`, keep their values.
+- A relation prints its error also for a record without related rows. A many-to-many relation has a join of its own in Mirage,
+  so it fails with 15 permissions.
+- A calendar and a chart answer with Mirage's own error.
 
 A scoped read (every grant that applies is something other than Global) returns each row once. Subgrids, Liquid and the
 portal Web API `fetchXml` option send `distinct="true"`, whatever the query says, so overlapping permission paths add no

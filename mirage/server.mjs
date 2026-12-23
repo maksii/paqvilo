@@ -3390,6 +3390,10 @@ async function startSimulator(options) {
       auditRead('entity-read', entity, { id }, identity, () => rawReadProvider.get(entity, id, identity, readOptions)),
     query: (entity, params, identity) =>
       auditRead('entity-query', entity, params, identity, () => rawReadProvider.query(entity, params, identity)),
+    /** The check of one row that the portal sends with a read by ID; over the limit of joins it fails for every row. */
+    assertRecordCheck(entity, id, identity) {
+      if (config().mode !== 'live') store.assertRecordCheckQuery(entity, id, identity, { diagnostic: reportLimit });
+    },
   };
   // A native service answers a failed read with its text and no page prints it, so the finding is recorded here, once. A
   // refusal of the table permissions and a missing record are answers of the service.
@@ -4167,8 +4171,7 @@ async function startSimulator(options) {
       entity: mutableRenderInput((entity, id, _user, readOptions) =>
         observedLiquidEntityRead(async () => {
           const row = await readProvider.get(entity, id, currentIdentity(), readOptions);
-          if (row && config().mode !== 'live')
-            store.assertRecordCheckQuery(entity, id, currentIdentity(), { diagnostic: reportLimit });
+          if (row) readProvider.assertRecordCheck(entity, id, currentIdentity());
           return row;
         }, config().observed ?? source.observed),
       ),
@@ -11236,10 +11239,17 @@ async function startSimulator(options) {
     // Every server exception of a page request answers the observed error page (hosted session F3), with the answered status.
     const presentation = observedPageErrorResponse({
       method: req.method,
-      error: { status, code: err?.code, message: err?.message, dataverse: Boolean(err?.dataverse) },
+      error: {
+        status,
+        code: err?.code,
+        message: err?.message,
+        dataverse: Boolean(err?.dataverse),
+        errorPage: err?.errorPage,
+      },
       observed: siteObserved,
       portal,
-      languageId: siteObserved?.pageErrorPresentation === 'generic-error' ? errorLanguageId() : undefined,
+      languageId:
+        siteObserved?.pageErrorPresentation === 'generic-error' || err?.errorPage ? errorLanguageId() : undefined,
       requestPath: req.url?.split('?')[0],
       now: store.clock.now(),
     });

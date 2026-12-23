@@ -2133,7 +2133,8 @@ export async function executeGridQuery(model, request, context) {
   const addedLinks = linksBelow(fetch).flatMap((link, index) => (gridNodes.includes(link) ? [index] : []));
   const options = { ...languageOption, ...parentOptions, ...viewOptionsOf(kind, view, addedLinks, context) };
   const read = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
-  const { result, rows } = await readGridPage(fetch, read, kind);
+  const answer = readGridPage(fetch, read, kind);
+  const { result, rows, failure } = await (context.keepsFailure ? keptFailure(answer, context.keepsFailure) : answer);
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
   return {
@@ -2145,7 +2146,17 @@ export async function executeGridQuery(model, request, context) {
     moreRecords: Boolean(result.more_records) || itemCount > page * effectiveSize,
     page,
     pageSize: effectiveSize,
+    failure,
   };
+}
+/** The answer of a read, or no rows and its error when `keeps(error)` says that the caller shows the failure itself. */
+async function keptFailure(answer, keeps) {
+  try {
+    return await answer;
+  } catch (error) {
+    if (!keeps(error)) throw error;
+    return { result: {}, rows: [], failure: error };
+  }
 }
 
 /** Execute one native grid data request. */
@@ -2775,6 +2786,15 @@ function gridQueryFailure(error, secure) {
   // Mirage's own request refusals keep their answers.
   if (!secure.pcf || ['Invalid_Request', 'MissingPortalRequestVerificationToken'].includes(error?.code)) return null;
   return String(error?.message ?? 'Internal server error');
+}
+/** Answers a failed grid query with the platform's 500 body; false when Mirage's own answer stays. */
+function sendGridFailure(res, error, { secure, context, url }) {
+  const message = gridQueryFailure(error, secure);
+  if (message == null) return false;
+  const finding = unreportedFinding(error);
+  if (finding) context.recordDiagnostic?.({ ...finding, path: url.pathname });
+  sendJson(res, 500, { InternalServerError: 500, Message: message });
+  return true;
 }
 function sendError(res, error) {
   const status = error.status ?? error.statusCode ?? 500;
@@ -4303,12 +4323,8 @@ export function antiForgeryCookie(csrf) {
       try {
         data = await query();
       } catch (error) {
-        const message = gridQueryFailure(error, secure);
-        if (message == null) throw error;
-        const finding = unreportedFinding(error);
-        if (finding) context.recordDiagnostic?.({ ...finding, path: url.pathname });
-        sendJson(res, 500, { InternalServerError: 500, Message: message });
-        return true;
+        if (sendGridFailure(res, error, { secure, context, url })) return true;
+        throw error;
       }
       if (data.AccessDenied) {
         span?.event('permission', {
@@ -4490,11 +4506,18 @@ export function antiForgeryCookie(csrf) {
       const records = [];
       let page = 1;
       while (records.length < maximum) {
-        const data = await gridData(
-          model,
-          { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: true },
-          { ...context, secure, reportUncheckedRead: uncheckedReadReport(context, url) },
-        );
+        let data;
+        try {
+          data = await gridData(
+            model,
+            { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: true },
+            { ...context, secure, reportUncheckedRead: uncheckedReadReport(context, url) },
+          );
+        } catch (error) {
+          // Not recorded: too many joins answer as the data request of the same grid. Another failure keeps its answer.
+          if (passesLinkLimit(error) && sendGridFailure(res, error, { secure, context, url })) return true;
+          throw error;
+        }
         if (data.AccessDenied) {
           sendAccessDenied(res);
           return true;

@@ -97,7 +97,8 @@ const scriptJson = (value) =>
  * this page, the generic title and dialog (heading, `Error ID # [<id>]`, the UTC time) after the server log script. An
  * exported `Portal Generic Error` snippet replaces the heading inside the same dialog: inferred, F3 had no such snippet
  * (an earlier site showed the snippet with its own error id and portal id lines). The hosted telemetry scripts,
- * stylesheet, request values and native identifiers are not replayed; the error id is a fresh local UUID.
+ * stylesheet, request values and native identifiers are not replayed; the error id is a fresh local UUID. An error with
+ * `errorPage` answers this page on every site and for every method: the page itself is the recorded behaviour.
  */
 export function observedPageErrorResponse({
   method,
@@ -108,12 +109,9 @@ export function observedPageErrorResponse({
   requestPath = '/',
   now = Date.now(),
 } = {}) {
-  if (
-    observed?.pageErrorPresentation !== 'generic-error' ||
-    method !== 'GET' ||
-    (error?.status ?? error?.statusCode) !== 500
-  )
-    return null;
+  const selected =
+    error?.errorPage === true || (observed?.pageErrorPresentation === 'generic-error' && method === 'GET');
+  if (!selected || (error?.status ?? error?.statusCode) !== 500) return null;
   const id = randomUUID();
   const markup = errorSnippetMarkup(portal, languageId);
   const custom = Boolean(markup);

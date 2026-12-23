@@ -86,7 +86,8 @@ import {
 } from './native-postback.mjs';
 import { renderCalendarList } from './list-views.mjs';
 import { portalSearch } from './portal-search.mjs';
-import { LiquidError } from './liquid-engine.mjs';
+import { LiquidDrop, LiquidError } from './liquid-engine.mjs';
+import { exceedsPermissionLimit, failedFormPage, limitText } from './permission-limit.mjs';
 import { attributeTypeCode, attributeTypeCodeName } from './attribute-metadata.mjs';
 import { choiceColumnsOf, choiceTextRow } from './liquid.mjs';
 import { PCF_HOST_SCRIPT } from './code-components.mjs';
@@ -2738,6 +2739,33 @@ function nativeDatasetFallback(options, label, source) {
   return `<div role="alert" data-mirage-component="codecomponent">${escape(message)}</div>`;
 }
 
+/** The members of an entityview that need its rows. */
+const VIEW_RESULTS = new Set([
+  'records',
+  'total_records',
+  'total_pages',
+  'pages',
+  'first_page',
+  'last_page',
+  'next_page',
+]);
+/**
+ * An entityview whose query passes the limit of joins: each use of its results prints the error, `error` prints nothing and
+ * the rest of the tag renders (records, total_records, total_pages and error recorded 2026-12-24, two runs).
+ */
+class FailedEntityViewDrop extends LiquidDrop {
+  constructor(view, cause) {
+    super();
+    this.view = view;
+    this.cause = cause;
+  }
+  liquidGet(key) {
+    const name = String(key).toLowerCase();
+    if (VIEW_RESULTS.has(name)) throw new LiquidError(limitText('entityview', this.cause), { cause: this.cause });
+    return Object.hasOwn(this.view, name) ? this.view[name] : undefined;
+  }
+}
+
 async function renderEntityView(name, context, options) {
   const args = options.args ?? {};
   const parentList = context.entitylist?.id
@@ -2806,44 +2834,42 @@ async function renderEntityView(name, context, options) {
       config: options.config,
       secure: null,
       reportUncheckedRead: options.diagnostic,
+      keepsFailure: exceedsPermissionLimit,
     },
   );
   const total = query.accessDenied ? 0 : Math.max(query.itemCount, 0);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const layout = query.layout;
-  return {
-    context: {
-      entityview: {
-        id: query.view.id,
-        name: query.view.name,
-        entity_logical_name: model.entity,
-        primary_key_logical_name: model.idColumn,
-        language_code: 1033,
-        sort_expression: args.order || layout.SortExpression,
-        entity_permission_denied: Boolean(query.accessDenied),
-        columns: layout.Columns.filter((column) => column.Type === 0).map((column) => ({
-          logical_name: column.LogicalName,
-          name: column.Name,
-          width: column.Width,
-          sort_disabled: column.SortDisabled,
-          sort_enabled: !column.SortDisabled,
-          sort_ascending: `${column.LogicalName} ASC`,
-          sort_descending: `${column.LogicalName} DESC`,
-          attribute_type: attributeTypeCodeName(column.Metadata?.AttributeTypeName?.Value),
-        })),
-        records: (query.rows ?? []).map((row) => choiceTextRow(row, choiceColumnsOf(options.metadata, model.entity))),
-        page,
-        page_size: pageSize,
-        pages: Array.from({ length: totalPages }, (_, index) => index + 1),
-        total_pages: totalPages,
-        total_records: total,
-        first_page: totalPages ? 1 : null,
-        last_page: totalPages || null,
-        previous_page: page > 1 ? page - 1 : null,
-        next_page: page < totalPages ? page + 1 : null,
-      },
-    },
+  const entityview = {
+    id: query.view.id,
+    name: query.view.name,
+    entity_logical_name: model.entity,
+    primary_key_logical_name: model.idColumn,
+    language_code: 1033,
+    sort_expression: args.order || layout.SortExpression,
+    entity_permission_denied: Boolean(query.accessDenied),
+    columns: layout.Columns.filter((column) => column.Type === 0).map((column) => ({
+      logical_name: column.LogicalName,
+      name: column.Name,
+      width: column.Width,
+      sort_disabled: column.SortDisabled,
+      sort_enabled: !column.SortDisabled,
+      sort_ascending: `${column.LogicalName} ASC`,
+      sort_descending: `${column.LogicalName} DESC`,
+      attribute_type: attributeTypeCodeName(column.Metadata?.AttributeTypeName?.Value),
+    })),
+    records: (query.rows ?? []).map((row) => choiceTextRow(row, choiceColumnsOf(options.metadata, model.entity))),
+    page,
+    page_size: pageSize,
+    pages: Array.from({ length: totalPages }, (_, index) => index + 1),
+    total_pages: totalPages,
+    total_records: total,
+    first_page: totalPages ? 1 : null,
+    last_page: totalPages || null,
+    previous_page: page > 1 ? page - 1 : null,
+    next_page: page < totalPages ? page + 1 : null,
   };
+  return { context: { entityview: query.failure ? new FailedEntityViewDrop(entityview, query.failure) : entityview } };
 }
 
 // Only pages with the built-in container get this client, in the existing runtime script before
@@ -3057,7 +3083,11 @@ export async function renderComponent(kind, name, context, options) {
       501,
       'COMPONENT_UNSUPPORTED',
     );
-  return renderForm(kind, name, context, options);
+  try {
+    return await renderForm(kind, name, context, options);
+  } catch (error) {
+    throw exceedsPermissionLimit(error) ? failedFormPage(error) : error;
+  }
 }
 
 /** The lookup field and value a form's Set Entity Reference query parameter supplies, or null. */
@@ -5865,6 +5895,7 @@ async function activeSessionRead({ portal, store, readProvider, definition, iden
  */
 async function formRecordReads({ kind, readProvider, entity, mapping, id, identity, options, context }) {
   const postback = context.request?.method === 'POST';
+  await readProvider.assertRecordCheck?.(entity, id, identity);
   // A provider that does not run the portal read pipeline (a library caller's own reader) reads the record once.
   if (readProvider.sendsFormReadMessages !== true) return (await readProvider.get(entity, id, identity)) ?? null;
   if (postback && !options.nativePostbackState)

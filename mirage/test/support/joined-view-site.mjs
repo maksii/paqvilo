@@ -330,14 +330,15 @@ export async function joinedViewSite(
       const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
       return data('entity-grid-data.json', layoutOfView.Base64SecureConfiguration, request);
     },
-    /** The text of the CSV download of a list. */
+    /** The text of the CSV download of a list, or the answer that refuses it. */
     async download(key) {
       const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
       const columns = views[key].columns.map((LogicalName) => ({ LogicalName, Name: LogicalName, Type: 0 }));
-      const { body } = await data('download-as-csv', layoutOfView.Base64SecureConfiguration, {
+      const { status, body } = await data('download-as-csv', layoutOfView.Base64SecureConfiguration, {
         columns,
         viewName: key,
       });
+      if (!body.sessionKey) return { status, body };
       return (await get(`/_services/download-as-csv/${WEBSITE}?key=${body.sessionKey}`)).body;
     },
     async subgrid(key, request = {}) {

@@ -1134,8 +1134,6 @@ async function shownRead(kind, read) {
     throw text == null ? error : new LiquidError(text, { cause: error });
   }
 }
-/** The kind of read of a component tag, for the tags that read rows while the page renders. */
-const COMPONENT_READS = { entityform: 'form', webform: 'form', entityview: 'entityview' };
 class LazyFetchXmlQueryDrop extends LiquidDrop {
   constructor({ xml, preview, host, context, right, failure = null }) {
     super();
@@ -1746,10 +1744,7 @@ function componentTag(tag) {
       });
       const host = context.engine.portalHost;
       let result;
-      if (host.renderComponent)
-        result = await shownRead(COMPONENT_READS[tag], () =>
-          host.renderComponent(tag, args, context.snapshot(), host.portal),
-        );
+      if (host.renderComponent) result = await host.renderComponent(tag, args, context.snapshot(), host.portal);
       else {
         context.diagnostic('unsupported-platform-component', `No renderer for ${tag}`, { tag, args });
         // The alert is the tag's own platform output (render provenance: liquid-tag:<name> and its arguments).
@@ -3784,6 +3779,7 @@ export function createPortalRenderer(
         code: original?.code ?? 'liquid-render-error',
         message: error.message,
         dataverse: Boolean(original?.dataverse),
+        errorPage: original?.errorPage === true,
       };
       return failed;
     }
