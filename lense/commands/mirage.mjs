@@ -143,8 +143,9 @@ export const DEFAULT_PATHS = Object.freeze(miragePaths());
  * - The selection is --project F (with --portal P): the runtimes started for F (and P). Otherwise it is the catalogue
  *   site that --config/--site select (default: the working directory's paqvilo.config.yml and its defaultSite, every
  *   site with portals: all): the runtimes started for that site and, when the site maps a project (mirage.project),
- *   the runtimes started for that project. A project runtime started without a catalogue site belongs to F, and to
- *   the site that alone maps F when that site is selected (linkedProjectOwner); for a project no site maps, to F only.
+ *   the runtimes started for that project. A project runtime started without a catalogue site belongs to F and to
+ *   the site that alone maps F, not to the default site its record holds; of several sites that map F, to the default
+ *   one when it is among them; for a project no site maps, to F and as its record says (linkedOwner).
  *   A standalone runtime started with --runtime for a catalogue site belongs to that site; one started with --runtime
  *   without a catalogue site or project belongs to the selection without selectors (siteStandalonePids).
  * - stop with --port also selects the runtime recorded for the named site or project on that port when the files were
@@ -1589,7 +1590,7 @@ export async function mirageStatus(
     const isOwned = Boolean(owner && session.processAlive && owner.processIdentity && (await ours(owner)));
     sessions.push({
       ...session,
-      ...recordedSources(isOwned ? owner.identity : undefined, catalogueFile),
+      ...recordedSources(isOwned ? owner : undefined, catalogueFile),
       // A runtime this toolkit recorded as ready, whose process still has the recorded identity, stays ready when a
       // probe got no answer in time: a busy runtime answers late. Only an answer (or the process ending, which
       // removes the session) changes what is known about it.
@@ -1618,7 +1619,7 @@ export async function mirageStatus(
       adminUrl: entry.adminUrl ?? (entry.url ? adminUrlOf(entry.url) : null),
       appsUrl: entry.appsUrl,
       sourceDir: entry.sourceDir ?? null,
-      ...recordedSources(entry.identity, catalogueFile),
+      ...recordedSources(entry, catalogueFile),
       stateFile: entry.stateFile ?? null,
       simulation: entry.identity?.simulation ?? null,
       project: entry.project ?? null,
@@ -1635,13 +1636,15 @@ export async function mirageStatus(
   return sessions.sort((a, b) => a.pid - b.pid);
 }
 
-function recordedSources(identity, catalogueFile) {
-  const scope = catalogueFile ? { catalogueScope: identity?.scope } : {};
+function recordedSources(entry, catalogueFile) {
+  const identity = entry?.identity;
+  const owned = entry && catalogueFile ? ownerScope(entry, catalogueFile) : identity?.scope;
+  const scope = catalogueFile ? { catalogueScope: owned } : {};
   if (!identity?.sourceSelection)
-    return identity?.env ? { ...scope, site: identity.scope?.catalogueSite, env: identity.env } : scope;
+    return identity?.env ? { ...scope, site: owned?.catalogueSite, env: identity.env } : scope;
   return {
     ...scope,
-    site: identity.scope?.catalogueSite,
+    site: owned?.catalogueSite,
     env: identity.env,
     sourceSelection: identity.sourceSelection,
     solutionRoots: identity.solutionRoots,
@@ -2470,12 +2473,33 @@ function mappingSites(entry, configFile, repo) {
 }
 
 /**
- * The site of the selected catalogue that owns a project runtime besides the one its record names: the one site that
- * maps its project. Null when no or several sites map it, since the record then cannot say which of them it is.
+ * The catalogue site that owns a project runtime whose start named no site, in place of the default site its record
+ * holds: the one site that maps its project; of several, the recorded one when it maps the project too (the runtime
+ * took its settings), else none (`site: null`). Such a runtime also belongs to its project file. Null for every other
+ * runtime, which belongs to what its record says.
  */
-function linkedProjectOwner(entry, cfg) {
-  const mapped = mappingSites(entry, catalogueIdentity(cfg)?.configFile, cfg.sourceRoot);
-  return mapped.length === 1 ? mapped[0] : null;
+function linkedOwner(entry, configFile, repo) {
+  const mapped = mappingSites(entry, configFile, repo);
+  if (!mapped.length) return null;
+  if (mapped.length === 1) return { site: mapped[0] };
+  const recorded = entry.identity.scope?.catalogueSite;
+  return { site: mapped.includes(recorded) ? recorded : null };
+}
+
+/**
+ * The record's catalogue scope with its owner in place of the recorded default site (linkedOwner), for a reader of one
+ * catalogue such as the setup workspace; `catalogueSite: null` when no site owns it. A catalogue that cannot be read
+ * now leaves the record as it is.
+ */
+export function ownerScope(entry, configFile) {
+  const scope = entry.identity?.scope;
+  let owner = null;
+  try {
+    owner = scope ? linkedOwner(entry, configFile) : null;
+  } catch {
+    // The record stands.
+  }
+  return owner ? { ...scope, siteName: owner.site, catalogueSite: owner.site } : scope;
 }
 
 /**
@@ -2541,11 +2565,13 @@ async function selectedSessionPids(paths, cfg, kind, selectedProject = null, sel
     exactLegacyTarget,
     cfg,
   };
-  // A project runtime recorded without a catalogue scope (projectOnlyLaunch) belongs to its project file alone: a
-  // project selection owns it, a catalogue selection does not.
   const owns = (entry) => {
+    // A start that named no site: --project selects its runtime, a catalogue site only as its owner.
+    const owner = linkedOwner(entry, selectedCatalogue?.configFile, cfg.sourceRoot);
+    if (owner) return Boolean(selection.project) || owner.site === siteName;
+    // A project runtime recorded without a catalogue scope (projectOnlyLaunch) belongs to its project file alone: a
+    // project selection owns it, a catalogue selection does not.
     if (entry.project && entry.identity?.scope === null) return Boolean(selectedProject);
-    if (selectedProject && siteName && linkedProjectOwner(entry, cfg) === siteName) return true;
     return matchesCatalogueScope(entry, scopeContext);
   };
   return candidates.filter(owns).map((entry) => entry.pid);
@@ -4910,14 +4936,25 @@ const confirmsSource = (entry, { source, env, 'source-profile': sourceProfile })
   (sourceProfile === undefined || sourceProfile === (entry.identity?.sourceSelection?.name ?? 'default'));
 
 /**
+ * Whether the record confirms the --config and --site given. A start that named no site is confirmed for --site by its
+ * owner alone (linkedOwner); its record's default site is not one.
+ */
+function confirmsSite(record, cfg, args) {
+  const configFile = catalogueIdentity(cfg ?? {})?.configFile ?? (args.config && path.resolve(args.config));
+  const owner = linkedOwner(record, configFile, cfg?.sourceRoot);
+  if (!owner) return confirmsCatalogue(record, args);
+  if (args.site) return args.site === owner.site;
+  return owner.site !== null || confirmsCatalogue(record, args);
+}
+
+/**
  * Whether the ownership record confirms every selector given, on the command line or as PAQVILO_REPO. What a record
  * does not say is not confirmed: a stop never ends a runtime on a selector it could not check.
  */
 function confirmsSelection(entry, cfg, args) {
   const record = memberRecord(entry, args.site ?? catalogueIdentity(cfg ?? {})?.siteName);
-  const owner = cfg ? linkedProjectOwner(record, cfg) : null;
   return (
-    ((owner !== null && (!args.site || args.site === owner)) || confirmsCatalogue(record, args)) &&
+    confirmsSite(record, cfg, args) &&
     confirmsRepository(record, cfg, args) &&
     confirmsProject(record, args) &&
     confirmsSource(record, args) &&
@@ -5155,12 +5192,26 @@ function standaloneNextArguments(cfg, args) {
   return parts;
 }
 
+/**
+ * The catalogue selection of a printed stop command. A start that named no site can have run for another site than the
+ * default one (the site that maps its project), so the default is not named then: --project names the runtime.
+ */
+function stopHintScope(cfg, args, project) {
+  const scope = hintScope(cfg, args);
+  if (!project || args.site || !cfg.configFile || !fsSync.existsSync(cfg.configFile)) return scope;
+  const mapped = sitesMappingProject(loadCatalogue({ config: cfg.configFile, repo: cfg.sourceRoot }), project);
+  if (!mapped.length || mapped.includes(cfg.catalogueSite ?? cfg.siteName)) return scope;
+  return withoutSelectors(scope, ['--site']);
+}
+
 function sessionStopArguments(cfg, args, session) {
   const launch = session.launch;
   // A project runtime recorded without a catalogue scope (projectOnlyLaunch) is selected by its project file alone.
   const projectOnly =
     launch.project && projectOnlyLaunch(cfg, args, { configFile: launch.project, runtime: launch.runtime });
-  const parts = projectOnly ? [...(args.repo ? ['--repo', path.resolve(args.repo)] : [])] : hintScope(cfg, args);
+  const parts = projectOnly
+    ? [...(args.repo ? ['--repo', path.resolve(args.repo)] : [])]
+    : stopHintScope(cfg, args, launch.project);
   if (launch.project) {
     parts.push('--project', launch.project);
     if (launch.portal) parts.push('--portal', launch.portal);

@@ -155,11 +155,15 @@ that `--config` and `--site` name (default `./paqvilo.config.yml` and its defaul
 sets `portals: all` or `PAQVILO_PORTALS=all`), plus the runtimes of the project that site maps with `mirage.project`. A
 runtime started with `--project` and no `--config`, for a project no site maps, belongs to its project file only.
 
-A runtime started with `--project` and no `--site` also belongs to the one site that maps that project file (compared as
-a real path), so `stop --site` finds it although its record names the catalogue's default site or none. It does not
-when two or more sites map the file: select it with `--project` then. A runtime started with `--site` belongs to the site
-named. A runtime started by an earlier version has no note of `--site`; one recorded for the default site counts as
-started without it.
+A runtime started with `--project` and no `--site` belongs to its project file and to the one site that maps that file
+(compared as a real path), so `stop --site` finds it although its record names the catalogue's default site or none. The
+default site does not select it, with or without `--site default-site`: it is listed under `others` there. When two or
+more sites map the file, select it with `--project`; only the default site it was recorded for also selects it, when
+that site is one of them, since the runtime took its settings. A project that no site maps keeps its record: a runtime
+recorded for the default site is still selected there. The printed stop command of such a runtime names no `--site`. The
+setup page shows it as the preview of the site that owns it. A runtime started with `--site` belongs to the site named.
+A runtime started by an earlier version has no note of `--site`; one recorded for the default site counts as started
+without it.
 
 `status`, `stop` and the list of runtimes outside a selection name such a runtime by the site that maps its project, not
 by the default site its record holds (`site` in `--json`, `[site]` in text). When several sites map the file, the project

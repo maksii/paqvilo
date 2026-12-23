@@ -90,8 +90,10 @@ export function failureReason(step, result) {
 }
 
 /** Whether an owned preview runs `site` of the catalogue `file` in this environment and source profile. */
-function runsSelection({ identity }, { file, site, env, profile }) {
-  const scope = identity?.scope;
+function runsSelection(owner, { file, site, env, profile }, ownerScope) {
+  const { identity } = owner;
+  // The site that owns the runtime: a start that named none can have run for another one than the recorded default.
+  const scope = ownerScope(owner, file);
   return (
     Boolean(scope?.configFile) &&
     path.relative(file, scope.configFile) === '' &&
@@ -112,12 +114,13 @@ export async function stopSelectedPreview(
   { file, site, limit = delay(STOP_LIMIT_MS, undefined, { ref: false }), lifecycle },
 ) {
   const { miragePaths, ownedSessions, stopOwnedSessions } = lifecycle ?? (await import('../commands/mirage.mjs'));
+  const { ownerScope } = await import('../commands/mirage.mjs');
   const paths = miragePaths(null, { config: file });
   const chosen = since
     ? (owner) => Date.parse(owner.startedAt) >= Date.parse(since)
     : (owner) => owner.pid === pid && URL.parse(owner.url)?.port === port;
   const pids = (await ownedSessions(paths))
-    .filter((owner) => chosen(owner) && runsSelection(owner, { file, site, env, profile }))
+    .filter((owner) => chosen(owner) && runsSelection(owner, { file, site, env, profile }, ownerScope))
     .map((owner) => owner.pid);
   if (!pids.length) {
     // The start that was ended has left no preview.

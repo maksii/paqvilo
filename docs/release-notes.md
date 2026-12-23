@@ -628,7 +628,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   names it and exits 2.
 - `mirage status` and `mirage stop` with `--site` now find a runtime started with `--project` and no `--site` when that
   site alone maps the project with `mirage.project`, and name it by that site (or by the project file when several sites
-  map it) instead of the default site.
+  map it) instead of the default site. The default site no longer selects such a runtime unless it maps the project: stop
+  it with `--site` of the site that maps it, or with `--project`. The setup page shows it under that site too.
 - `mirage demo` answers an argument error beside `--help --json` with the JSON failure document on stdout.
 - `--browser-profile` selects the browser profile in every command. `lense list` prints the ports of Mirage-only sites and
   linked project files, and `mirage whoami` asks port 8787 for a site without a `port`.

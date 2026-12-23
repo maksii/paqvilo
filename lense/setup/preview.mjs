@@ -313,6 +313,8 @@ const samePath = (a, b) => Boolean(a && b) && path.relative(a, b) === '';
 const seenReady = new Map();
 
 function sessionSite(sites, session, kind) {
+  // A runtime that no site owns (ownerScope) is no site's preview, also when a folder matches.
+  if (kind !== 'project' && session.catalogueScope?.catalogueSite === null) return undefined;
   const recorded =
     kind === 'project' ? session.portal : (session.catalogueScope?.catalogueSite ?? session.catalogueScope?.siteName);
   if (recorded) return sites.find((item) => item.id === recorded);

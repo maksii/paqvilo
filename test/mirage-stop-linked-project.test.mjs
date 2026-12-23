@@ -1,9 +1,15 @@
-// @test-kind contract: mirage status and stop --site find the runtime of the project that site maps with mirage.project, and no runtime of another site, against runtime doubles in this process.
+// @test-kind contract: mirage status and stop --site find the runtime of the project that site maps with mirage.project, and no runtime of another site, also not of the default site its record holds, against runtime doubles and ownership records in this process.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import http from 'node:http';
+import { once } from 'node:events';
+import { processIdentity, miragePaths } from '../lense/commands/mirage.mjs';
+import { previewSessions } from '../lense/setup/preview.mjs';
+import { stopSelectedPreview } from '../lense/setup/preview-command.mjs';
 import { workspace, alive, stopped, portalProject } from './helpers/mirage-in-process.mjs';
+import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 
 /**
  * A folder with a one-portal project file and a catalogue whose default site is `fabrikam`. `linked` names the sites
@@ -135,15 +141,15 @@ const sameCheckout = {
   project: (work) => ({ ...portal(work), portals: [{ id: 'first', path: path.join(work.defaults, 'portal') }] }),
 };
 
-/** What the status of the recorded default site and the others list of another site name the runtime. */
-async function named({ work, config }) {
+/** What the status of `selection` (a site) and the others list of another site name the runtime. */
+async function named({ work, config }, ...selection) {
   const output = async (...args) => {
     const result = await work.run(['mirage', ...args]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     return result.stdout;
   };
   const report = async (...args) => JSON.parse(await output(...args, '--json'));
-  const selected = ['status', '--config', config, '--site', 'fabrikam'];
+  const selected = ['status', '--config', config, ...selection];
   const outside = ['status', '--config', config, '--site', 'northwind'];
   return {
     status: (await report(...selected)).sessions.map((item) => item.site),
@@ -158,7 +164,7 @@ test('status, stop and the other runtimes name the site that maps the project, n
   const { work, config, file, bySite } = fixture;
   const session = await work.start(['--project', file, '--port', '0']);
   const record = await fs.readFile(ownershipFile(file), 'utf8');
-  const seen = await named(fixture);
+  const seen = await named(fixture, '--site', 'contoso');
   assert.deepEqual(seen.status, ['contoso']);
   assert.match(seen.statusText, /^ready[^\n]* {2}\[contoso\] {2}http/);
   const [other] = seen.others;
@@ -184,7 +190,7 @@ test('a runtime whose project two sites map is named by that project file', asyn
   const { work, file, link } = fixture;
   await work.start(['--project', file, '--port', '0']);
   await link(['contoso', 'northwind']);
-  const seen = await named(fixture);
+  const seen = await named(fixture, '--project', file);
   assert.deepEqual(seen.status, [null]);
   const [other] = seen.others;
   assert.equal(other.site, null);
@@ -199,10 +205,134 @@ test('a runtime started for a named site keeps that name', async (t) => {
   const fixture = await linkedProject(t, sameCheckout);
   const { work, file, bySite } = fixture;
   await work.start([...bySite('fabrikam'), '--project', file, '--port', '0']);
-  const seen = await named(fixture);
+  const seen = await named(fixture, '--site', 'fabrikam');
   assert.deepEqual(seen.status, ['fabrikam']);
   assert.deepEqual(
     seen.others.map((item) => item.site),
     ['fabrikam'],
   );
+});
+
+for (const [age, rewrite] of [
+  ['this version', async () => {}],
+  ['an earlier version', asEarlierRecord],
+])
+  test(`the recorded default site does not select another site's runtime recorded by ${age}`, async (t) => {
+    const { work, config, file, run, bySite } = await linkedProject(t, sameCheckout);
+    const session = await work.start(['--project', file, '--port', '0']);
+    await rewrite(ownershipFile(file));
+    const port = new URL(session.url).port;
+    assert.deepEqual(await run('status', ...bySite('fabrikam')), []);
+    const report = await work.run(['mirage', 'stop', ...bySite('fabrikam')]);
+    assert.equal(report.status, 0, report.stdout + report.stderr);
+    assert.match(report.stdout, /^No toolkit-owned Mirage session for fabrikam\. 1 other .+--site contoso/);
+    // Without selectors the folder's default site is selected, and --port does not make it the owner.
+    assert.deepEqual(await run('stop', '--config', config), []);
+    assert.deepEqual(await run('stop', ...bySite('fabrikam'), '--port', port), []);
+    assert.deepEqual(await run('stop', ...bySite('fabrikam'), '--project', file), []);
+    await alive(session);
+    assert.deepEqual(await run('stop', ...bySite('contoso'), '--port', port), [session.pid]);
+    await stopped(session);
+  });
+
+test('the stop command a start prints does not name the default site of another site’s runtime', async (t) => {
+  const { work, config, file } = await linkedProject(t, sameCheckout);
+  const session = await work.start(['--project', file, '--port', '0']);
+  assert.match(session.stop, /--project /);
+  assert.doesNotMatch(session.stop, /--site/);
+  await work.replay(session.stop);
+  await stopped(session);
+  // A runtime that is reused prints a command that stops it too.
+  const first = await work.start(['--config', config, '--site', 'fabrikam', '--project', file, '--port', '0']);
+  const reused = await work.start(['--project', file, '--port', '0']);
+  assert.equal(reused.pid, first.pid);
+  await work.replay(reused.stop);
+  await stopped(first);
+});
+
+test('--project selects a runtime that named no site after the default site changed', async (t) => {
+  const { work, config, file, run } = await linkedProject(t, sameCheckout);
+  const session = await work.start(['--project', file, '--port', '0']);
+  const catalogue = JSON.parse(await fs.readFile(config, 'utf8'));
+  await fs.writeFile(config, JSON.stringify({ ...catalogue, defaultSite: 'northwind' }));
+  assert.deepEqual(await run('status', '--project', file), [session.pid]);
+  assert.deepEqual(await run('stop', '--project', file), [session.pid]);
+  await stopped(session);
+});
+
+test('with two mapping sites the default one keeps the runtime that took its settings', async (t) => {
+  const fixture = await linkedProject(t, { ...sameCheckout, linked: ['fabrikam', 'contoso'] });
+  const { work, file, run, bySite } = fixture;
+  const session = await work.start(['--project', file, '--port', '0']);
+  assert.deepEqual(await run('stop', ...bySite('contoso')), []);
+  assert.deepEqual(await run('stop', ...bySite('northwind')), []);
+  await alive(session);
+  assert.deepEqual(await run('stop', ...bySite('fabrikam')), [session.pid]);
+  await stopped(session);
+});
+
+test('a runtime whose project two other sites map belongs to no site, only to its project file', async (t) => {
+  const { work, config, file, link, run, bySite } = await linkedProject(t, sameCheckout);
+  const session = await work.start(['--project', file, '--port', '0']);
+  await link(['contoso', 'northwind']);
+  for (const site of ['fabrikam', 'contoso', 'northwind'])
+    assert.deepEqual(await run('stop', ...bySite(site)), [], site);
+  assert.deepEqual(await run('stop', '--config', config), []);
+  await alive(session);
+  assert.deepEqual(await run('stop', '--project', file), [session.pid]);
+});
+
+/** A loopback stand-in for a preview, recorded for this process as a `--project` start without --site records one. */
+async function recordedPreview(t, { config, file }) {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ pageCount: 1 }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  ownedFixture(t).add(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const paths = miragePaths(null, { config });
+  const { pid } = process;
+  const discovery = path.join(paths.discoveryRoot, `session-${pid}.json`);
+  const sourceDir = path.join(path.dirname(config), 'portal');
+  const identity = {
+    project: file,
+    scope: { version: 1, configFile: config, siteName: 'fabrikam', catalogueSite: 'fabrikam' },
+    selected: { configFile: null, site: null },
+  };
+  const record = { pid, url, discovery, project: file, sourceDir, processIdentity: processIdentity(pid), identity };
+  await fs.mkdir(paths.discoveryRoot, { recursive: true });
+  await fs.mkdir(path.dirname(paths.ownershipFile), { recursive: true });
+  await fs.writeFile(discovery, JSON.stringify({ pid, url, sourceDir, project: file }));
+  await fs.writeFile(paths.ownershipFile, JSON.stringify({ sessions: [record] }));
+  return { record, sourceDir };
+}
+
+test('the setup workspace shows and stops the runtime as the preview of the site that maps its project', async (t) => {
+  const { config, file, link } = await linkedProject(t, sameCheckout);
+  const { record, sourceDir } = await recordedPreview(t, { config, file });
+  const sites = ['fabrikam', 'contoso', 'northwind'].map((id) => ({ id, sourceDir }));
+  const shown = async () => (await previewSessions({ kind: 'config', file: config, sites })).map((item) => item.site);
+  assert.deepEqual(await shown(), ['contoso']);
+  const stops = [];
+  const lifecycle = {
+    miragePaths: () => ({}),
+    ownedSessions: async () => [record],
+    stopOwnedSessions: async ({ pids }) => {
+      stops.push(pids);
+      return { stopped: pids.map((pid) => ({ pid })) };
+    },
+  };
+  const stop = (site) =>
+    stopSelectedPreview({ pid: record.pid, port: new URL(record.url).port }, { file: config, site, lifecycle });
+  await assert.rejects(stop('fabrikam'), /The selected preview changed/);
+  await stop('contoso');
+  assert.deepEqual(stops, [[record.pid]]);
+  // No site owns it once two other sites map its project: it is no site's preview, whatever folder it serves.
+  await link(['contoso', 'northwind']);
+  assert.deepEqual(await shown(), [null]);
 });
