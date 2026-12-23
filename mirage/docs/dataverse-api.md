@@ -1158,10 +1158,15 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   - Real-time: the steps run after the operation, inside it. Stop Canceled refuses the write with 400 `0x80040265` and
     the Stop message, and a failing step with 400 `0x80040265` and the step's own message; either rolls back. A
     successful real-time run leaves no workflow log row.
-  - Run-as: a real-time run with run-as owner writes as the workflow owner; with run-as calling user it writes as the
-    request's user, on behalf of the principal that called (an impersonating application, `createdonbehalfby`). An
-    event-started background run writes as the owner whatever run-as says. Its system job is owned by the workflow owner
-    and created by SYSTEM. An on-demand run writes as the user who started it (Learn; not hosted-checked).
+  - Run-as: a real-time run that a write starts writes as the workflow owner with run-as owner; with run-as calling user
+    it writes as the request's user, on behalf of the principal that called (an impersonating application,
+    `createdonbehalfby`). An event-started background run writes as the owner whatever run-as says; `InitiatingUserId` in
+    its custom activities is the user of the write. Its system job is owned by the workflow owner and created by SYSTEM.
+  - Run-as on demand: an `ExecuteWorkflow` run, background or real-time, acts as the user who starts it, also when
+    another user owns the workflow and when run-as says owner. The job of a background run is owned by the starting user
+    and created by SYSTEM. When an application impersonates that user, only rows of a real-time run have
+    `createdonbehalfby`. Recorded 2026-12-23, two runs, with a user that has Read on `workflow` and
+    `prvWorkflowExecution`.
   - A calling-user run started by a portal write runs as the identity the portal writes as (Learn "Power Pages
     connectivity to a Microsoft Dataverse": the site's application user, an older site SYSTEM): under enhanced
     authorization the visitor's mapped user; in the standard model the observed application user
@@ -1221,9 +1226,7 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   is refused with 400 `0x80040265` and rolls back. Inside a background job Depth 16 is the last; the job that passes it
   ends Failed (3/31) with -2147204734 (`0x80044182`) and what earlier jobs wrote stays. The text is "This workflow job was
   canceled because the workflow that started it included an infinite loop. …".
-- Not recorded, local model: an on-demand run started by a user who does not own the workflow, and a loop of workflows
-  without a plug-in, which ends in the same way as one with a plug-in. Runs that a write of another user starts are
-  recorded: see Run-as above.
+- Not recorded, local model: a loop of workflows without a plug-in, which ends in the same way as one with a plug-in.
 - ExecuteWorkflow answers 200 with the job for a background workflow and 204 for a real-time one (hosted).
 - Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The
   first-branch choice when several wait branches hold, string comparison without case, and the Resume of a failed step

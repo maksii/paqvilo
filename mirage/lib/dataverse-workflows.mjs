@@ -10,8 +10,9 @@ import { cloneStateData } from './state-clone.mjs';
 //    supported subset (classic-workflow-xaml.mjs; mode 'xaml'), else a placeholder that ends a background job Canceled
 //    (WORKFLOW_PLACEHOLDER, with WORKFLOW_XAML_UNSUPPORTED naming the first step outside the subset). An interpreted run
 //    writes through the records pipeline as its run-as user (Learn "Overview of using workflow processes", security
-//    context: an event-started background run as the owner, an on-demand one as the user who started it, a real-time one
-//    as the owner or the calling user per runas). Its writes are one store transaction, as a handler's are.
+//    context: an event-started background run as the owner, an event-started real-time one as the owner or the calling user
+//    per runas, an on-demand one of either kind as the user who started it). Its writes are one store transaction, as a
+//    handler's are.
 //  - A cloud flow (category 5) runs its exported definition through flow-runtime, as a job. Its activation is the workflow
 //    row's statecode, which workflowsWithActivation copies onto the exported flow map (the portal trigger path reads that map).
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
@@ -804,18 +805,17 @@ function stopCanceled(store, api, run, message, startedon) {
   return message;
 }
 
-// The run-as user's id (Learn "Overview of using workflow processes", security context): a real-time run as the calling user
-// when runas is 1 (Calling User) and as the owner otherwise; a background run as run.caller, which is the owner for an
-// event-started job (stageBackgroundRuns) and the starting user for ExecuteWorkflow.
-// Hosted runs (summary-F6 OPS-01d): a real-time run with runas 1 (calling user) writes as the request's user, on behalf of
-// the principal that called (an impersonating application: createdonbehalfby); with runas 0 as the workflow owner, on
-// behalf of no one. An event-started background run writes as the owner whatever runas says; an on-demand run as the
-// user who started it (Learn "Overview of using workflow processes"; not hosted-checked).
-// A calling-user run without a calling user fails (runAsContext) instead of running as the owner.
+// The run-as user's id. Recorded for hosted runs (summary-F6 OPS-01d; on demand 2026-12-23, two runs):
+//  - on demand (ExecuteWorkflow), background or real-time: the user who started it, whatever runas says;
+//  - event-started, real-time: the request's user when runas is 1 (calling user), else the workflow owner on behalf of no one;
+//  - event-started, background: the workflow owner whatever runas says (run.caller, from stageBackgroundRuns).
+// A real-time run as the request's user writes on behalf of the principal that called (an impersonating application:
+// createdonbehalfby). One without a calling user fails (runAsContext) instead of running as the owner.
+const asCallingUser = (run) => run.realtime && (run.onDemand || Number(run.row.runas) === 1);
 function runAsUserId(store, run) {
   const callerId = idOf(run.caller?.systemuserid);
   if (!run.realtime) return callerId || definitionOwnerId(store, run.row);
-  if (Number(run.row.runas) !== 1) return definitionOwnerId(store, run.row);
+  if (!asCallingUser(run)) return definitionOwnerId(store, run.row);
   return (run.portal && portalApplicationUserId(store)) || idOf(run.user?.systemuserid) || callerId;
 }
 
@@ -840,7 +840,7 @@ function runAsContext(api, run) {
   if (!user || user.isdisabled === true)
     throw failure(`The classic workflow's run-as user ${userId || '(none)'} is not available.`);
   const onBehalf =
-    run.realtime && Number(run.row.runas) === 1 && run.caller?.systemuserid && !sameId(run.caller.systemuserid, userId)
+    asCallingUser(run) && run.caller?.systemuserid && !sameId(run.caller.systemuserid, userId)
       ? userById(api, idOf(run.caller.systemuserid))
       : null;
   return organizationPrincipalContext(store, user, onBehalf ? { caller: onBehalf } : {});
@@ -1615,7 +1615,10 @@ async function executeWorkflow(api, config, c, workflowId, body = {}) {
   const jobId = await startClassicRun(api, config, {
     row,
     target: { logicalName: regarding.logicalName, id: regarding.id, row: target },
-    caller,
+    // The impersonated user starts the workflow: a background job is that user's alone, a real-time run writes on behalf of
+    // the user who sent the request.
+    caller: realtime ? caller : (c.user ?? caller),
+    user: c.user,
     inputs,
     regarding,
     realtime,
@@ -1632,7 +1635,7 @@ async function executeWorkflow(api, config, c, workflowId, body = {}) {
 // whose work runs on a later tick, after the job id is assigned (its id).
 async function startClassicRun(api, config, run) {
   const { store } = api;
-  run = { ...run, messageName: EXECUTE_MESSAGE };
+  run = { ...run, messageName: EXECUTE_MESSAGE, onDemand: true };
   if (run.realtime) {
     await attempt(api, config, { ...run, jobId: null });
     return null;
@@ -1997,6 +2000,12 @@ function runErrorPatch(api, run, error) {
   };
 }
 
+// The user whose write started a background run: its IWorkflowContext.InitiatingUserId (recorded 2026-12-23, two runs).
+function startingUser(event) {
+  const id = event.executionUserId ?? event.identity?.systemUserId;
+  return id ? { systemuserid: id } : null;
+}
+
 async function runBackgroundJob(api, config, { id, payload, event }, span) {
   const { store } = api;
   const stamp = () => stampOf(api);
@@ -2027,6 +2036,7 @@ async function runBackgroundJob(api, config, { id, payload, event }, span) {
       row: definition,
       target: { logicalName: logical, id: rowId, row: event.row },
       caller: { systemuserid: payload.callerId },
+      user: startingUser(event),
       inputs: payload.inputs ?? {},
       regarding: { logicalName: logical, id: rowId },
       realtime: false,

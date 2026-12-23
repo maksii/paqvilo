@@ -1072,6 +1072,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Background workflow jobs now have `depth`, `correlationid` and `retrycount`; one CorrelationId goes through jobs,
   child workflows and nested steps, and `MessageName` in custom activities is the message that started the run.
 - `ExecuteWorkflow` of a real-time workflow now answers 204 without a body instead of 200 with an empty id.
+- A workflow that `ExecuteWorkflow` starts now runs as the user who starts it: a real-time one also with run-as owner, and
+  a background one that an application starts for another user as that user. Before, these wrote as the workflow owner and
+  as the application. Give the starting user the privileges that the steps need.
 - Canceling a waiting workflow job by hand sets its `friendlymessage`, and the `workflowlog` rows of a wait now show
   running (1), waiting (5) and canceled (4).
 

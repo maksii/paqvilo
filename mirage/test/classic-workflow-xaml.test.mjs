@@ -653,6 +653,66 @@ test('the run-as user of an interpreted run follows runas for real-time runs and
   );
 });
 
+// @test-kind observation: a user that neither owns the workflow nor sends the request starts each kind of run (recorded
+// 2026-12-23, two runs: MSCRMCallerID names the starting user)
+test('a run on demand acts as the user who starts it, whatever runas says', async (t) => {
+  const note = (name) => workflowXaml(createRow('x_note', { x_name: { type: 'String', value: name } }));
+  const onDemand = { ondemand: true };
+  const onUpdate = { triggeronupdateattributelist: 'x_count' };
+  const { store, request, settle, jobs } = await fixture(t, [
+    fact(WF(70), note('background on demand'), { mode: 0, ...onDemand }),
+    fact(WF(71), note('real-time on demand, caller'), { mode: 1, runas: 1, ...onDemand }),
+    fact(WF(72), note('real-time on demand, owner'), { mode: 1, runas: 0, ...onDemand }),
+    fact(WF(73), note('background'), { mode: 0, ...onUpdate }),
+    fact(WF(74), note('real-time, caller'), { mode: 1, runas: 1, ...onUpdate }),
+    fact(WF(75), note('real-time, owner'), { mode: 1, runas: 0, ...onUpdate }),
+  ]);
+  const sender = (await request('GET', '/WhoAmI')).json.UserId;
+  const owner = store.tableRows('systemuser')[0].systemuserid;
+  const root = store.tableRows('businessunit').find((row) => !row.parentbusinessunitid).businessunitid;
+  const role = store.tableRows('role').find((row) => row.name === 'System Administrator').roleid;
+  const starter = '6d000000-0000-4000-8000-000000000777';
+  const user = await request('POST', '/systemusers', {
+    systemuserid: starter,
+    firstname: 'Invented',
+    lastname: 'Starter',
+    domainname: 'starter@contoso.example',
+    'businessunitid@odata.bind': `/businessunits(${root})`,
+  });
+  assert.equal(user.status, 204, JSON.stringify(user.json));
+  const given = await request('POST', `/systemusers(${starter})/systemuserroles_association/$ref`, {
+    '@odata.id': `https://contoso.crm.dynamics.com/api/data/v9.2/roles(${role})`,
+  });
+  assert.equal(given.status, 204, JSON.stringify(given.json));
+
+  const asStarter = { MSCRMCallerID: starter };
+  for (const [n, status] of [
+    [70, 200],
+    [71, 204],
+    [72, 204],
+  ]) {
+    const path = `/workflows(${WF(n)})/Microsoft.Dynamics.CRM.ExecuteWorkflow`;
+    const started = await request('POST', path, { EntityId: WIDGET }, asStarter);
+    assert.equal(started.status, status, JSON.stringify(started.json));
+  }
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 6 }, asStarter)).status, 204);
+  await settle();
+
+  const names = { [sender]: 'sender', [owner]: 'owner', [starter]: 'starter' };
+  const who = (value) => names[value?.id ?? value] ?? value ?? null;
+  const rows = store.tableRows('x_note').map((row) => [row.x_name, [who(row.createdby), who(row.createdonbehalfby)]]);
+  assert.deepEqual(Object.fromEntries(rows), {
+    'background on demand': ['starter', null],
+    'real-time on demand, caller': ['starter', 'sender'],
+    'real-time on demand, owner': ['starter', 'sender'],
+    background: ['owner', null],
+    'real-time, caller': ['starter', 'sender'],
+    'real-time, owner': ['owner', null],
+  });
+  assert.equal(who(jobs(WF(70))[0].ownerid), 'starter');
+  assert.equal(who(jobs(WF(73))[0].ownerid), 'owner');
+});
+
 // A standard-model portal /_api write of x_count, through the internal record pipeline the portal Web API and forms call.
 const portalWrite = (store, data) =>
   store.recordPipeline.updateInternal(
