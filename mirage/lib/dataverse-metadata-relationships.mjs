@@ -24,6 +24,7 @@ import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from 
 import { pickLabel } from './solution-xml.mjs';
 import { SCHEMA_NAME, attributeExists, schemaNameError } from './dataverse-metadata-tables.mjs';
 import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
+import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -850,6 +851,7 @@ export function createManyToMany(api, body) {
     isCustomizable: true,
     intersect: { entity: intersect, from: attr2, to: attr1 },
   };
+  resyncMessageFilters(api); // the intersect table's sdkmessagefilter rows come with it, as with any table
   logMetadataChange(api, 'add', 'entity', intersect);
   logMetadataChange(api, 'add', 'relationship', l1, schemaName);
   return schemaName;
@@ -912,6 +914,7 @@ export function dropRelationship(api, schema) {
     revokeTablePrivileges(api.store, orgId(api), intersect);
     delete mappings(api)[intersect];
     delete api.store.state.tables?.[intersect];
+    resyncMessageFilters(api);
     logMetadataChange(api, 'delete', 'entity', intersect);
     return;
   }

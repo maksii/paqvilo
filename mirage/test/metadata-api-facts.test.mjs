@@ -52,7 +52,8 @@ async function project(t) {
   const time = { ahead: 0 };
   const start = (standalone, options = {}) =>
     site.start({ standalone, clock: () => Date.now() + time.ahead, ...options });
-  return { ...site, time, start };
+  const written = async () => (await fs.stat(site.stateFile, { bigint: true })).mtimeNs;
+  return { ...site, time, start, written };
 }
 
 async function organization(...call) {
@@ -116,6 +117,14 @@ async function changeColumns(sim, time) {
 const NAME_KEY = { EntityLogicalName: 'new_item', EntityKeyLogicalName: 'new_namekey' };
 const nameKeyOf = (sim) => organization(sim, 'GET', `${definition('new_item')}/Keys(LogicalName='new_namekey')`);
 
+const itemAccounts = {
+  '@odata.type': `${TYPE}ManyToManyRelationshipMetadata`,
+  SchemaName: 'new_item_account',
+  Entity1LogicalName: 'new_item',
+  Entity2LogicalName: 'account',
+  IntersectEntityName: 'new_item_account',
+};
+
 async function createTables(sim) {
   await organization(sim, 'POST', 'EntityDefinitions', {
     '@odata.type': `${TYPE}EntityMetadata`,
@@ -148,13 +157,7 @@ async function createTables(sim) {
       },
     });
   }
-  await organization(sim, 'POST', 'RelationshipDefinitions', {
-    '@odata.type': `${TYPE}ManyToManyRelationshipMetadata`,
-    SchemaName: 'new_item_account',
-    Entity1LogicalName: 'new_item',
-    Entity2LogicalName: 'account',
-    IntersectEntityName: 'new_item_account',
-  });
+  await organization(sim, 'POST', 'RelationshipDefinitions', itemAccounts);
 }
 
 const expand = '$expand=Attributes,Keys,OneToManyRelationships,ManyToOneRelationships,ManyToManyRelationships';
@@ -225,10 +228,9 @@ for (const [standalone, steps] of [
       assert.deepEqual(factsOf(sim), facts);
       // From here on unchanged sources cause no write.
       await sim.reload();
-      const written = async () => (await fs.stat(site.stateFile, { bigint: true })).mtimeNs;
-      const saved = await written();
+      const saved = await site.written();
       await sim.reload();
-      assert.equal(await written(), saved);
+      assert.equal(await site.written(), saved);
       assert.deepEqual(await definitions(sim, NAMES), before);
     });
 
@@ -297,6 +299,25 @@ for (const [standalone, steps] of [
     const after = await definitions(sim, SOURCE_TABLES);
     for (const name of SOURCE_TABLES) assert.deepEqual(after[name].Attributes, before[name].Attributes);
     assert.deepEqual(after.new_item.Keys, before.new_item.Keys);
+  });
+
+  test(`${host}: the message filters of an N:N relationship come and go with it`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone);
+    const filters = () =>
+      organization(sim, 'GET', "sdkmessagefilters?$filter=primaryobjecttypecode eq 'new_item_account'").then(
+        ({ value }) => value,
+      );
+    assert.deepEqual(await filters(), []);
+    await organization(sim, 'POST', 'RelationshipDefinitions', itemAccounts);
+    const created = await filters();
+    assert.equal(created.length, 1);
+    const saved = await site.written();
+    await sim.reload();
+    assert.deepEqual(await filters(), created);
+    assert.equal(await site.written(), saved, 'the first reload of unchanged sources writes nothing');
+    await organization(sim, 'DELETE', "RelationshipDefinitions(SchemaName='new_item_account')");
+    assert.deepEqual(await filters(), []);
   });
 
   test(`${host}: a translated table label replaces the source's one of its language`, async (t) => {
