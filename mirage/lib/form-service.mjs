@@ -31,6 +31,7 @@ import {
   formRichTextField,
 } from './platform.mjs';
 import { dateTimeBehavior, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
+import { wallToUtc } from './portal-query-time-zone.mjs';
 import { standardFields } from './dataverse-standard.mjs';
 import {
   nativeFormActions,
@@ -544,9 +545,29 @@ function refusesEmptyRequired(field) {
   return !SAVED_EMPTY.has(kind) || (kind === 'lookup' && field.lookupStyle === 'dropdown');
 }
 
-// The server also takes a DateOnly column's midnight in UTC and saves its date (hosted capture 2026-12-22). Another time
-// with a Z and an offset are not captured.
-const utcMidnightDate = (value) => /^(\d{4}-\d{2}-\d{2})T00:00:00\.0000000Z$/.exec(value)?.[1] ?? null;
+// The server takes a date only as a round-trip time with seven decimals, with or without a Z or an offset; no decimals,
+// three decimals and a bare date are refused in every kind of date column (recorded live 2026-12-22 and 2026-12-23, basic
+// forms that insert and edit, two equal runs each). An offset gives the UTC time first. A DateOnly column then saves the
+// date and a time-zone independent one the time. A user-local column reads that time, like one without a zone, in `zone`:
+// minutes east of UTC, or a function of the instant, so summer time follows the posted date. Only a Z is UTC there.
+// Answers the value to save, or null for a refused text.
+const ROUND_TRIP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}(Z|[+-]\d{2}:\d{2})?$/;
+// The zone in which portal queries read a time without a zone: observed.portalQueryTimeZone, else the fixed offset of the
+// settings, UTC by default. Where the hosted server takes the zone of a posted date from is not recorded.
+function postedDateZone(store) {
+  const settings = store?.querySettings?.({ portalRequest: true });
+  return settings?.userLocalTimeZone ?? Number(settings?.timeZoneOffsetMinutes ?? 0);
+}
+function postedDate(value, behavior, zone) {
+  const text = ROUND_TRIP.exec(value);
+  const parsed = text && parseDateValue(value);
+  if (!parsed) return null;
+  const ms = behavior === 'UserLocal' && text[1] !== 'Z' ? wallToUtc(parsed.ms, zone) : parsed.ms;
+  // A zone can move a time beyond the years a date holds.
+  const utc = /^(?!0000)(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/.exec(new Date(ms).toISOString());
+  if (!utc) return null;
+  return behavior === 'DateOnly' ? utc[1] : `${utc[1]}T${utc[2]}Z`;
+}
 
 function validateFormAttachmentCount({ count, existing, limit, required, component, text }) {
   const invalid = (code, message) => {
@@ -2632,20 +2653,13 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         // not the Web API's ISO date/date-time literals. Server-assigned on-save
         // dates have already been typed and do not come from that control.
         const behavior = field.dateTimeBehavior ?? field.behavior ?? (nativeDateOnly(field) ? 'DateOnly' : 'UserLocal');
-        const clockDateOnly = behavior === 'DateOnly' && field.prepopulateType === 100000001;
-        const native = clockDateOnly
-          ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z?$/
-          : behavior === 'UserLocal' // NOSONAR: preserve lazy branch evaluation and coercion
-            ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/
-            : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}$/;
-        const utcDate = behavior === 'DateOnly' ? utcMidnightDate(value) : null;
-        if (
-          typeof value !== 'string' ||
-          !parseDateValue(value) ||
-          (!assigned.has(key) && !native.test(value) && !utcDate)
-        )
+        const saved = assigned.has(key)
+          ? parseDateValue(value) && value
+          : postedDate(value, behavior, postedDateZone(store));
+        if (typeof value !== 'string' || !saved)
           invalid(field, 'FormFieldInvalid', field.validationMessage || dateFormatMessage(field.label));
-        else if (utcDate) values[Object.keys(values).find((name) => canonical(name) === key) ?? field.name] = utcDate;
+        else if (saved !== value)
+          values[Object.keys(values).find((name) => canonical(name) === key) ?? field.name] = saved;
       }
     }
     // Server-side counterparts of the native regular-expression and length validators.

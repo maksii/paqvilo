@@ -167,8 +167,8 @@ test('observed Liquid top conversion drops the authored limit in eager and defer
   }
 });
 
-// @test-kind contract: opt-in Liquid top conversion retains invalid-attribute diagnostics and leaves Web API top applied.
-test('observed Liquid top conversion preserves invalid inputs and leaves Web API and positive counts independent', async (t) => {
+// @test-kind observation: hosted session F1 webapi-top-2 (two runs) and a second site answered every row for a valid top beside a selected order column on /_api; the Liquid diagnostics of an invalid top are Mirage's own
+test('Liquid keeps positive counts and the diagnostics of an invalid top, and the Web API drops a valid top', async (t) => {
   const { url: origin } = await startInventory(t, { observed: { ...lazyNative, liquidFetchTop: 'drop-valid' } });
   const one = JSON.parse(await liquidBody(origin, 'one'));
   assert.deepEqual([one.totalCount, one.moreRecords], [1, true]);
@@ -179,15 +179,18 @@ test('observed Liquid top conversion preserves invalid inputs and leaves Web API
   assert.match(await liquidBody(origin, 'outOfRangeTop'), /Liquid error: The 'top' attribute can't exceed 5000/);
   const api = await fetch(`${origin}/_api/x_items?fetchXml=${encodeURIComponent(fetchXml(' top="1"'))}`);
   assert.equal(api.status, 200);
-  assert.equal((await api.json()).value.length, 1);
+  assert.equal((await api.json()).value.length, 3);
 });
 
 // @test-kind contract: accepting count zero in Liquid preserves separate query validation on other inputs and surfaces.
 test('negative and malformed Liquid counts and the portal Web API zero still fail validation', async (t) => {
   const { url: origin } = await startInventory(t);
-  const omittedTop = JSON.parse(await liquidBody(origin, 'omittedTop'));
-  assert.deepEqual([omittedTop.totalCount, omittedTop.totalRecordCount, omittedTop.hasTop], [1, -1, true]);
-  assert.match(await liquidBody(origin, 'zeroTop'), /Liquid error: The FetchXML top attribute can't be combined/);
+  // A valid top is dropped without a setting too (the two developer fixture captures above, hosted session F1 liquid-top-2).
+  // The count is the one of the same query without top.
+  for (const variant of ['omitted', 'omittedTop', 'zeroTop']) {
+    const answer = JSON.parse(await liquidBody(origin, variant));
+    assert.deepEqual([answer.totalCount, answer.totalRecordCount, answer.hasTop], [3, 3, false], variant);
+  }
   assert.match(
     await liquidBody(origin, 'negative'),
     /Liquid error: The 'count' attribute value '-1' is not a valid integer/,

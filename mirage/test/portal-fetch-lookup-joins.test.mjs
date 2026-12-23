@@ -136,7 +136,7 @@ test('configured lookup display names follow the current related primary name un
       fetchTag('absentPhonetic', absentPhonetic, 'cardid', 'subjectidyominame'),
     ].join(''),
     webApi: {
-      card: 'categoryid,categoryidname,categoryidyominame,sortyominame,subjectidname,subjectidyominame,titlename',
+      card: 'cardid,categoryid,categoryidname,categoryidyominame,sortyominame,subjectidname,subjectidyominame,titlename',
     },
     mappings: {
       contact: {

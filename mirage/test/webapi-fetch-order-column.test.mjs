@@ -70,16 +70,13 @@ test('a column that is not listed is refused as an order and never returned', as
   assert.equal(answer.json.value, undefined);
 });
 
-// @test-kind unproven: only the plain query was recorded, its context with a value in the first row (2026-12-22); top and distinct leave the column out, and so does the context without that value, as recorded for a direct Dataverse Web API read
-test('top and distinct answer the selected columns only, and the context names the column after the key', async (t) => {
+// @test-kind observation+unproven: recorded live 2026-12-22, two equal runs: top is dropped and keeps the column, distinct leaves it out, and the context names it when the first row has a value; the context without that value is as recorded for a direct Dataverse Web API read
+test('distinct answers the selected columns only, top changes nothing, and the context names the column after the key', async (t) => {
   const read = await start(t);
   const ordered = (direction) => `${CODE}<order attribute="x_rank" descending="${direction}"/>`;
-  for (const head of [' top="3"', ' distinct="true"'])
-    assert.deepEqual(
-      cells(await read(ordered(true), head)).map((row) => row[1]),
-      [undefined, undefined, undefined],
-      head,
-    );
+  const ranks = async (head) => cells(await read(ordered(true), head)).map((row) => row[1]);
+  assert.deepEqual(await ranks(' top="3"'), [2, 1, undefined]);
+  assert.deepEqual(await ranks(' distinct="true"'), [undefined, undefined, undefined]);
   assert.match((await read(ordered(true))).json['@odata.context'], /\(x_code,x_orderid,x_rank\)$/);
   assert.match((await read(ordered(false))).json['@odata.context'], /\(x_code,x_orderid\)$/);
 });

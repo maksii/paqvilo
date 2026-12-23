@@ -157,9 +157,17 @@ takes its marks from the locale data (uncaptured).
   recorded. With live data, a record the portal's Web API answers with 404 is left to the portal's own save.
 
 - **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
-  {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is. A DateOnly column takes
-  `2026-12-22T00:00:00.0000000Z` and saves the date, and refuses `2026-12-22` alone. Other times with a `Z` and offsets are
-  not recorded; Mirage refuses them, except in a column that defaults to the current time.
+  {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is.
+- **Posted dates.** Every kind of date column takes only a round-trip time with seven decimals:
+  `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset such as `+02:00`. `2026-12-22` alone, and a time without
+  decimals or with three, are refused. Other numbers of decimals are not recorded and are refused too. An offset is
+  turned into the UTC time first. A DateOnly column saves the date of that time, and a time-zone independent column the
+  time. A user-local column takes a time with `Z` as UTC and reads every other one, also after an offset, in the
+  portal's time zone, with the summer time of the posted date. Name that zone in `observed.portalQueryTimeZone`; without it
+  Mirage uses `settings.timeZoneOffsetMinutes`, which is UTC by default. Where the hosted portal takes its zone from is not
+  recorded. The answer to a post
+  keeps the posted text, saved or refused, and a new page shows the saved date: with a `Z` only in a user-local column.
+  This was recorded for basic forms that create and edit a row; multistep forms use the same rule.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range

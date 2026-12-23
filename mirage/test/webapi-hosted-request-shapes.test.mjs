@@ -145,7 +145,7 @@ async function portal(t, { observed = HOSTED, settings = [], permissions, extraM
 // @test-kind observation: signed-in demo sl-dec21 sl-cache, repeated keyed read after a Dataverse update and a different projection
 test('a site can serve an earlier keyed read after an external update, until the portal writes', async (t) => {
   const observed = { ...HOSTED, webApiReadCache: { seconds: 300, externalUpdates: 'stale' } };
-  const { app, call } = await portal(t, { observed });
+  const { app, call } = await portal(t, { observed, settings: [['Webapi/x_item/fields', 'x_itemid,x_name,x_doc']] });
   const key = `/_api/x_items(${ITEM})`;
   const read = () => call('GET', key + '?$select=x_name');
   const first = await read();
@@ -376,7 +376,8 @@ test('the observed read cache answers a repeated URL whatever its include-annota
 });
 
 // dec17-portal settings-use-fields-from-view after.a and after.b (spare): with UseFieldsFromView the key in $filter was
-// refused naming the key, while the view's columns were served.
+// refused naming the key, while the view's columns were served. An explicit list without the key answers the same 403
+// 90040101 (recorded live 2026-12-23, two runs).
 test('with the view columns a $filter on an unlisted primary key is refused naming the key', async (t) => {
   const { app } = await portal(t);
   const policyFor = (fromView) =>
@@ -393,12 +394,12 @@ test('with the view columns a $filter on an unlisted primary key is refused nami
       'x_item',
     );
   const query = new URLSearchParams({ $select: 'x_name', $filter: `x_itemid eq ${ITEM}` });
-  assert.throws(
-    () => policyFor(true).assertQuery(query),
-    (error) =>
-      error.status === 403 && error.message === 'Attribute x_itemid in table x_item is not enabled for Web Api.',
-  );
-  assert.doesNotThrow(() => policyFor(false).assertQuery(query));
+  for (const fromView of [true, false])
+    assert.throws(
+      () => policyFor(fromView).assertQuery(query),
+      (error) =>
+        error.status === 403 && error.message === 'Attribute x_itemid in table x_item is not enabled for Web Api.',
+    );
 });
 
 // dec17-portal serverlogic-get, serverlogic-post-body and serverlogic-unknown-and-unmapped-method (demo runs a and b): the

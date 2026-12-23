@@ -253,14 +253,18 @@ test('the link of a joined table stays as written outside the recorded case', ()
   assert.equal(alone.entities.map((row) => row.name).join(','), 'W1,W2');
 });
 
-// @test-kind contract: a count, page or top the author wrote stays as written, and only a granted query of the Liquid tag gets the page
+// @test-kind contract+observation: a count or page the author wrote stays as written, a top is replaced by the page (recorded live 2026-12-22, two equal runs), and only a granted query of the Liquid tag gets the page
 test('authored paging, refused queries and other portal reads keep their attributes', () => {
   const store = siteStore();
-  for (const attributes of [' count="1"', ' count="0"', ' page="2"', ' top="1"'])
+  for (const attributes of [' count="1"', ' count="0"', ' page="2"'])
     assert.equal(
       fetchTag(store.fetchXml(query(attributes), reader, liquid).xml),
       `<fetch mapping="logical"${attributes}>`,
     );
+  assert.equal(
+    fetchTag(store.fetchXml(query(' top="1"'), reader, liquid).xml),
+    '<fetch mapping="logical" count="5000" page="1">',
+  );
   const refused = store.previewPermissionFetchXml(query(), { contactId: 'other', roles: [] }, liquid);
   assert.equal(refused.permissionGranted, false);
   assert.equal(fetchTag(refused.xml), '<fetch mapping="logical">');

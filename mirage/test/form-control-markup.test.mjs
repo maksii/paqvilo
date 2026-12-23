@@ -318,7 +318,7 @@ test('read-only form: MakeControlsReadonly marks labels, validators, summary and
   // body); crmentityformview-datetime.js builds the picker group in the browser.
   assert.match(
     html,
-    /<input name="[^"]*\$birthdate" type="text" id="birthdate" class="datetime form-control " data-ui="datetimepicker" data-type="date" data-attribute="birthdate" data-behavior="TimeZoneIndependent" value="[^"]*" readonly="readonly"><\/div>/,
+    /<input name="[^"]*\$birthdate" type="text" value="[^"]*" id="birthdate" class="datetime form-control " data-ui="datetimepicker" data-type="date" data-attribute="birthdate" data-behavior="TimeZoneIndependent" readonly="readonly"><\/div>/,
   );
   assert.doesNotMatch(html, /data-sim-date|_datepicker_description|class="datetimepicker"/);
   // No default button: no keypress handler, and an empty actions container.

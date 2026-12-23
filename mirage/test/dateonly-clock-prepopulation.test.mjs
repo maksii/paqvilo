@@ -118,18 +118,20 @@ const postDay = (options, value) =>
     { ...options, nativePostback: true },
   );
 
-// @test-kind contract: a TimeZoneIndependent column, and a DateOnly column with a time other than midnight, refuse a UTC suffix, which no capture shows to be accepted; the failed save changes nothing.
-test('unqualified DateOnly/TZI/constant source cannot admit a posted UTC suffix; failed saves preserve rows', async () => {
-  for (const [config, value] of [
-    [{ prepopulateType: null }, '2030-01-02T05:00:00.0000000Z'],
-    [{ behavior: 'TimeZoneIndependent' }, '2030-01-02T00:00:00.0000000Z'],
-    [{ behavior: 'TimeZoneIndependent' }, '2030-01-02T05:00:00.0000000Z'],
-    [{ prepopulateType: constant }, '2030-01-02T05:00:00.0000000Z'],
+// @test-kind observation: hosted Power Pages captures (2026-12-22 and 2026-12-23, recorded twice): a DateOnly column saves the date of a posted UTC time and a TimeZoneIndependent column the time; a UTC suffix without seven decimals is refused and saves nothing. The constant default is the local model.
+test('unqualified DateOnly/TZI/constant source saves a posted UTC suffix; failed saves preserve rows', async () => {
+  for (const [config, value, saved] of [
+    [{ prepopulateType: null }, '2030-01-02T05:00:00.0000000Z', '2030-01-02'],
+    [{ behavior: 'TimeZoneIndependent' }, '2030-01-02T00:00:00.0000000Z', '2030-01-02T00:00:00Z'],
+    [{ behavior: 'TimeZoneIndependent' }, '2030-01-02T05:00:00.0000000Z', '2030-01-02T05:00:00Z'],
+    [{ prepopulateType: constant }, '2030-01-02T05:00:00.0000000Z', '2030-01-02'],
   ]) {
     const { options, store } = await fixture(config);
     const before = store.snapshot();
-    await assert.rejects(postDay(options, value), (error) => error.code === 'FormFieldInvalid');
+    await assert.rejects(postDay(options, value.replace('.0000000', '')), (error) => error.code === 'FormFieldInvalid');
     assert.deepEqual(store.snapshot(), before);
+    await postDay(options, value);
+    assert.equal(store.snapshot().tables.sample_widget[0].sample_day, saved);
   }
 });
 

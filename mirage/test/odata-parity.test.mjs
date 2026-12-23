@@ -21,7 +21,7 @@ const settingsYaml = (settings) =>
 const SETTINGS = {
   'Webapi/account/enabled': 'true',
   'Webapi/account/fields':
-    'name,revenue,industrycode,primarycontactid,_primarycontactid_value,statecode,statuscode,createdon,modifiedon,accountnumber,description,employees,account_tags,contact_customer_accounts,openedon',
+    'accountid,name,revenue,industrycode,primarycontactid,_primarycontactid_value,statecode,statuscode,createdon,modifiedon,accountnumber,description,employees,account_tags,contact_customer_accounts,openedon',
   'Webapi/contact/enabled': 'true',
   'Webapi/contact/fields': 'fullname,parentcustomerid,_parentcustomerid_value,birthdate,emailaddress1',
   'Webapi/tag/enabled': 'true',
@@ -32,6 +32,8 @@ const SETTINGS = {
   'Webapi/adx_contentsnippet/fields': 'adx_name',
   'Webapi/error/innererror': 'true',
 };
+// The same lists with the key of the contact table, for the tests that name it in a $select or a $filter.
+const KEYED_CONTACTS = { ...SETTINGS, 'Webapi/contact/fields': `contactid,${SETTINGS['Webapi/contact/fields']}` };
 const fixture = () => ({
   mappings: {
     account: {
@@ -913,10 +915,11 @@ test('observed collection expansions use SQL GUID order before applying $top', a
     parentcustomerid: { id: G(1), logical_name: 'account', name: 'Contoso' },
   }));
   const observed = await start(t, {
+    settings: KEYED_CONTACTS,
     state: structuredClone(state),
     observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked child order fixture' },
   });
-  const standard = await start(t, { state: structuredClone(state) });
+  const standard = await start(t, { settings: KEYED_CONTACTS, state: structuredClone(state) });
   async function children(server, options = '', list = false) {
     const account = list ? '/_api/accounts' : `/_api/accounts(${G(1)})`;
     const filter = list ? '&$filter=accountid eq ' + G(1) : '';
@@ -946,7 +949,7 @@ test('keyed nested collection links require a visible child beyond the requested
     evidence: 'Child paging controls',
   };
   const settings = {
-    ...SETTINGS,
+    ...KEYED_CONTACTS,
     'Webapi/account/fields': SETTINGS['Webapi/account/fields'].replace(',contact_customer_accounts', ''),
   };
   const { json } = await start(t, { observed, settings });
@@ -1035,7 +1038,7 @@ test('a keyset site follows every signed page of a nested child collection', asy
   };
   const state = fixture();
   state.tables.contact[2].parentcustomerid = state.tables.contact[0].parentcustomerid;
-  const { json } = await start(t, { observed, state });
+  const { json } = await start(t, { settings: KEYED_CONTACTS, observed, state });
   const expand = 'contact_customer_accounts($select=contactid,fullname;$top=1;$expand=parentcustomerid($select=name))';
   const first = await json(`/_api/accounts(${G(1)})?$select=name&$expand=${expand}`);
   assert.equal(first.status, 200);
@@ -1107,7 +1110,7 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
   };
   const three = fixture();
   three.tables.contact[2].parentcustomerid = three.tables.contact[0].parentcustomerid;
-  const { json } = await start(t, { observed, state: three });
+  const { json } = await start(t, { settings: KEYED_CONTACTS, observed, state: three });
   const url = `/_api/accounts(${G(1)})?$select=name&$expand=contact_customer_accounts($select=contactid,fullname;$top=1;$expand=parentcustomerid($select=name))`;
   const key = 'contact_customer_accounts@odata.nextLink';
   const first = await json(url);
@@ -1164,7 +1167,7 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
     { id: 'accounts', entity: 'account', scope: 'global', roles: ['Reader'], operations: ['read'] },
     { id: 'own', entity: 'contact', scope: 'self', roles: ['Reader'], operations: ['read'] },
   ];
-  const scoped = await start(t, { observed, state });
+  const scoped = await start(t, { settings: KEYED_CONTACTS, observed, state });
   const visible = await scoped.json(url);
   assert.equal(visible.status, 200);
   assert.deepEqual(
@@ -1172,7 +1175,8 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
     [G(11)],
   );
   assert.equal(Object.hasOwn(visible.body, key), false);
-  assert.equal(Object.hasOwn((await shared.json(url)).body, key), false);
+  const single = await start(t, { settings: KEYED_CONTACTS });
+  assert.equal(Object.hasOwn((await single.json(url)).body, key), false);
 });
 
 // @test-kind observation: Linked Power Pages 2026-12-15, parallel-list and list-children with inverse lookups, keyed controls and plain list expansions.
@@ -1218,9 +1222,10 @@ test('observed list expansions back to the parent suppress synthetic link metada
 // @test-kind observation: Linked Power Pages 2026-12-15, parent-children and parent-both, keyed lookups with nested inverse collections.
 test('observed keyed lookups keep sibling fields but return an empty expanded inverse collection', async (t) => {
   const { json } = await start(t, {
+    settings: KEYED_CONTACTS,
     observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested lookup fixture' },
   });
-  const standard = await start(t);
+  const standard = await start(t, { settings: KEYED_CONTACTS });
   const lookup = '/_api/contacts(' + G(11) + ')?$select=fullname&$expand=parentcustomerid($select=name;$expand=';
   const suffix = 'contact_customer_accounts($select=fullname))';
   for (const prefix of ['', 'primarycontactid($select=fullname),']) {

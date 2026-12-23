@@ -63,95 +63,20 @@
     "/body/rows/0/pqf1_amount": "Security decision: a hosted site returns every column a provider answers, outside Webapi/<table>/fields and $select; Mirage applies the column list to provider rows and reports WEBAPI_PROVIDER_COLUMNS_HOSTED_EXPOSED (hosted session F1 follow-up 2026-11-27).",
     "/body/rows/0/pqf1_amount@OData.Community.Display.V1.FormattedValue": "Security decision: a hosted site returns every column a provider answers, outside Webapi/<table>/fields and $select; Mirage applies the column list to provider rows and reports WEBAPI_PROVIDER_COLUMNS_HOSTED_EXPOSED (hosted session F1 follow-up 2026-11-27)."
   },
-  "upstream-fields-star#expanded-name-star:select-listed-expand-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-lookup-star:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
   "upstream-fields-star#listed-lookup-value-star:count-path": {
     "/error/innererror/message": "The inner error of the site ends with the .NET stack of the exception; Mirage leaves the stack out (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-lookup-value-star:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
   },
   "upstream-fields-star#listed-lookup-value:count-path": {
     "/error/innererror/message": "The inner error of the site ends with the .NET stack of the exception; Mirage leaves the stack out (recorded 2026-12-22, two runs)."
   },
-  "upstream-fields-star#listed-lookup-value:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-lookup:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-space-star:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
   "upstream-fields-star#listed-star:count-path": {
     "/error/innererror/message": "The inner error of the site ends with the .NET stack of the exception; Mirage leaves the stack out (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-star:filter-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-star:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed-star:select-listed-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
   },
   "upstream-fields-star#listed:count-path": {
     "/error/innererror/message": "The inner error of the site ends with the .NET stack of the exception; Mirage leaves the stack out (recorded 2026-12-22, two runs)."
   },
-  "upstream-fields-star#listed:filter-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#listed:select-listed-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#star-comma:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
   "upstream-fields-star#star-listed:count-path": {
     "/error/innererror/message": "The inner error of the site ends with the .NET stack of the exception; Mirage leaves the stack out (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#star-listed:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
-  },
-  "upstream-fields-star#star-twice:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
   },
   "upstream-fields-star#star:create-listed-unknown": {
     "/error/innererror/message": "Mirage names the unknown column in its own words; the hosted wrapper text needs observed.webApiErrorDetails odata-wrapper, and Mirage never appends the .NET stack trace of a hosted site."
@@ -164,10 +89,5 @@
   },
   "upstream-fields-star#star:update-unknown": {
     "/error/innererror/message": "Mirage names the unknown column in its own words; the hosted wrapper text needs observed.webApiErrorDetails odata-wrapper, and Mirage never appends the .NET stack trace of a hosted site."
-  },
-  "upstream-fields-star#unknown-star:select-id": {
-    "/status": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/error": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs).",
-    "/body": "The primary key is refused in $select and $filter when the list does not name it; Mirage admits it (recorded 2026-12-22, two runs)."
   }
 }

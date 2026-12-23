@@ -50,6 +50,9 @@ async function request(store, path, headers = {}, observed, settings = {}) {
   return events;
 }
 
+// The list of a site whose pages name the primary key.
+const KEYED_WIDGET = { 'Webapi/widget/fields': 'widgetid,title' };
+
 test('read responses wait for the SDK observation persistence boundary, including raw properties and 304', async () => {
   for (const [path, headers, expected] of [
     ['/_api/widgets?$select=title', {}, 200],
@@ -177,7 +180,7 @@ test('an evidenced global metadata version is preserved as an opaque string in t
     }),
   );
   const source = '<fetch><entity name="widget"><attribute name="widgetid"/></entity></fetch>';
-  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source));
+  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source), {}, {}, KEYED_WIDGET);
   assert.equal(response[0].status, 200);
   assert.equal(response[1].body['@Microsoft.Dynamics.CRM.globalmetadataversion'], '9007199254740993');
   assert.throws(() => observedConfig({ webApiGlobalMetadataVersion: '1' }), /evidence/);
@@ -259,7 +262,7 @@ test('native API permits structural join keys while retaining their projection, 
   const portal = {
     settings: {
       'Webapi/widget/enabled': 'true',
-      'Webapi/widget/fields': 'title',
+      'Webapi/widget/fields': 'widgetid,title',
       'Webapi/detail/enabled': 'true',
       'Webapi/detail/fields': 'detailid',
     },
@@ -332,7 +335,7 @@ test('native empty FetchXML responses retain counts while omitting the selected-
   store.setObserved({ tablePermissionQueryPipeline: 'native-classic', evidence: 'Invented empty wire fixture' });
   const source =
     '<fetch returntotalrecordcount="true"><entity name="widget"><attribute name="widgetid"/><filter><condition attribute="title" operator="eq" value="Missing"/></filter></entity></fetch>';
-  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source));
+  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source), {}, {}, KEYED_WIDGET);
   assert.equal(response[0].status, 200);
   assert.deepEqual(response[1].body.value, []);
   assert.equal(response[1].body['@odata.context'], 'http://localhost/_api/$metadata#widgets');
@@ -400,6 +403,7 @@ test('observed FetchXML applies structural order to the row and omits empty cont
       {
         webApiReadResponse: 'jsonnet-indented',
       },
+      KEYED_WIDGET,
     );
     assert.equal(response.status, 200);
     return body;

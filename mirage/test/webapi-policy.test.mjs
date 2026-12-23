@@ -807,6 +807,7 @@ test('HTTP optional profile default inherits table grants while explicit sensiti
   }
   response = await request('/_api/contacts?$select=fullname,secret');
   assert.equal(response.status, 403, 'an explicit $select of the column without Read stays refused');
+  app.portal.settings['Webapi/contact/fields'] = 'contactid,fullname,secret';
   response = await request('/_api/contacts?$select=contactid,fullname');
   assert.equal(response.status, 200);
   assert.equal((await response.json()).value[0].secret, undefined);
@@ -971,7 +972,7 @@ test('HTTP Web API field gates cover projection, selects, filters, expands, Fetc
   );
   await fs.writeFile(
     path.join(directory, 'sitesetting.yml'),
-    Object.entries(settings)
+    Object.entries({ ...settings, 'Webapi/contact/fields': 'contactid,fullname,company,companyid' })
       .map(([name, value]) => `- adx_name: ${name}\n  adx_value: '${value}'`)
       .join('\n'),
   );

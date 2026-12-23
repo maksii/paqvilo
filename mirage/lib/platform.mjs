@@ -4114,8 +4114,11 @@ function prepopulateValue(row, identity, now) {
           field.prepopulateType === 100000001 &&
           current === field.prepopulate &&
           (mode === FORM_MODE.insert || record?.[field.name] == null);
+        // A form that is shown again keeps the posted text (recorded live 2026-12-23, saved or refused, insert and edit).
+        const posted = postback?.values?.[field.name];
         let iso;
-        if (parsed)
+        if (typeof posted === 'string' && posted === scalar) iso = posted;
+        else if (parsed)
           iso = new Date(parsed.ms)
             .toISOString()
             .replace(/\.\d{3}Z$/, '.0000000' + (behavior === 'UserLocal' || clockDefault ? 'Z' : ''));
@@ -4127,7 +4130,7 @@ function prepopulateValue(row, identity, now) {
         // The server renders the bound text box alone; the platform's
         // crmentityformview-datetime.js builds the picker group, which the local date
         // controls runtime (date-controls.mjs) reproduces from the same attributes.
-        return `<input name="${nameAttr(field)}" type="text" id="${attr(field.id)}" class="datetime form-control${css}" data-ui="datetimepicker" data-type="${dateOnly ? 'date' : 'datetime'}" data-attribute="${attr(field.id)}" data-behavior="${attr(behavior)}"${valueAttr(iso)}${disabled ? ' readonly="readonly"' : ''}${field.required && !disabled && bs.v5 ? ' required="" aria-invalid="true" onfocus="validateRequiredField(this.id);"' : ''}>`;
+        return `<input name="${nameAttr(field)}" type="text"${valueAttr(iso)} id="${attr(field.id)}" class="datetime form-control${css}" data-ui="datetimepicker" data-type="${dateOnly ? 'date' : 'datetime'}" data-attribute="${attr(field.id)}" data-behavior="${attr(behavior)}"${disabled ? ' readonly="readonly"' : ''}${field.required && !disabled && bs.v5 ? ' required="" aria-invalid="true" onfocus="validateRequiredField(this.id);"' : ''}>`;
       }
       case 'richtext':
         return richTextInput(field, current, {

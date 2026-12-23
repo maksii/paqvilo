@@ -2874,6 +2874,7 @@ function authorPortalFetch(store, xml) {
   try {
     return preparePortalFetchXml(xml, {
       linkTypes: store.observed?.webApiFetchXmlLinkTypes,
+      dropValidTop: true,
       authoring: store.observed?.portalFetchXmlAuthoring,
     });
   } catch (error) {

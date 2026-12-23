@@ -143,7 +143,7 @@ import {
   customTablePermissionDefinition,
 } from './custom-table-permission.mjs';
 import { rebindPermissionQuery } from './permission-query-mutation.mjs';
-import { preparePortalFetchXml } from './portal-fetchxml.mjs';
+import { assertPortalAggregateOrders, preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { zoneOffsetFunction } from './portal-query-time-zone.mjs';
 import { providerFetchQuery, providerODataFetch, providerODataRequest } from './portal-provider-query.mjs';
 import {
@@ -9860,7 +9860,7 @@ export class DataStore {
     return preparePortalFetchXml(xml, {
       linkTypes: identity.admin ? undefined : linkTypes,
       profile: webapi ? 'webapi' : 'liquid',
-      dropValidTop: !webapi && options.liquidTag === true && this.observed?.liquidFetchTop === 'drop-valid',
+      dropValidTop: options.authoredPortalFetchXml ? !identity.admin : options.liquidTag === true,
       authoring: identity.admin ? null : this.observed?.portalFetchXmlAuthoring,
     });
   }
@@ -10179,7 +10179,9 @@ export class DataStore {
       zeroCountUsesDefault: options.portalRequest === true && options.liquidTag === true && profile !== 'webapi',
       dataverseWebApi: options.dataverseWebApi === true && options.portalRequest !== true,
       addsOrderColumns:
-        options.portalRequest === true ? options.authoredPortalFetchXml === true : options.dataverseWebApi === true,
+        options.portalRequest === true
+          ? options.authoredPortalFetchXml === true || options.liquidTag === true
+          : options.dataverseWebApi === true,
       portalFileNames: options.portalRequest === true && options.authoredPortalFetchXml === true,
       preferredPage: options.preferredPage === true,
       limits: options.noBackendAdmission
@@ -10212,6 +10214,7 @@ export class DataStore {
     const validated = options.fetchCache
       ? options.fetchCache.plan(JSON.stringify([xml, planOptions]), buildPlan)
       : buildPlan();
+    if (options.portalRequest === true && options.liquidTag === true) assertPortalAggregateOrders(validated);
     // Syntax and admission errors precede table lookup, including an unmapped root. Specialize the validated
     // plan without mutating the render cache; the count attribute has already passed integer validation.
     const rootMapping = this.resolveMapping(validated.root.attrs.name);

@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { nativeFormControlIds } from '../../lib/native-postback.mjs';
 import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
 
@@ -42,6 +43,7 @@ export async function requiredColumnsSite(t, { fields = [], observed = {} } = {}
     sourceDir: root,
     port: 0,
     watch: false,
+    observed,
     initial: {
       version: 1,
       mappings: {
@@ -62,7 +64,6 @@ export async function requiredColumnsSite(t, { fields = [], observed = {} } = {}
         identity: { roles: [] },
         live: {},
         endpoints: [],
-        observed,
         componentSchemas: {
           order: { entity: 'x_order', fields: columns },
           steps: {
@@ -78,4 +79,26 @@ export async function requiredColumnsSite(t, { fields = [], observed = {} } = {}
   });
   ownedFixture(t).add(() => app.close());
   return { app, orders: () => app.store.snapshot().tables.x_order };
+}
+
+/** Posts one form as its page would after the client validators are gone. */
+export async function submitOrder(app, kind, values) {
+  const basic = kind === 'entityform';
+  const ids = nativeFormControlIds(kind, basic ? 'order' : 'steps');
+  const response = await fetch(app.url + (basic ? '/' : '/steps/'), {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams([
+      ['__EVENTTARGET', ids.buttons + (basic ? 'InsertButton' : 'NextButton')],
+      ['__EVENTARGUMENT', ''],
+      ['__RequestVerificationToken', app.csrf],
+      ...Object.entries({ x_code: 'A-1', x_depotcode: '', x_depot: '', ...values }).map(([name, value]) => [
+        ids.names + name,
+        value,
+      ]),
+      [ids.names + 'x_depot_entityname', values.x_depot ? 'x_depot' : ''],
+    ]),
+  });
+  return { status: response.status, location: response.headers.get('location'), html: await response.text() };
 }

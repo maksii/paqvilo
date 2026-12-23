@@ -15,7 +15,7 @@ test('permission source changes apply atomically and failed reload retains the a
   );
   await fs.writeFile(
     path.join(directory, 'sitesetting.yml'),
-    '- adx_name: Webapi/contact/enabled\n  adx_value: true\n- adx_name: Webapi/contact/fields\n  adx_value: fullname\n',
+    '- adx_name: Webapi/contact/enabled\n  adx_value: true\n- adx_name: Webapi/contact/fields\n  adx_value: contactid,fullname\n',
   );
   await fs.writeFile(path.join(directory, 'Home.webpage.copy.html'), '<p>{{user.fullname}}</p>');
   await fs.writeFile(path.join(directory, 'Role.webrole.yml'), 'adx_webroleid: reader\nadx_name: Reader\n');

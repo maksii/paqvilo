@@ -406,7 +406,7 @@ export function webApiPolicy(
     portal.webApiEntities?.[mapping.logicalName]?.fields?.[name]?.dataverseType ??
     (seeded ? mapping.fields?.[name]?.dataverseType : undefined);
   // An enabled table without a column list allows no columns: every column a
-  // request names fails with 90040101 (the primary key stays readable).
+  // request names fails with 90040101 (a row still carries its primary key).
   // The `*` value is unsupported on every hosted site from 14 September 2026 unless an
   // admin exemption applies (troubleshoot: migrate-web-api-wildcard), so requests for
   // such a table fail by default. A site observed with an exemption
@@ -518,14 +518,12 @@ export function webApiPolicy(
   // A response always carries the primary key; a request that names a column needs it listed.
   const allowed = (name) =>
     !reserved(name) && (name === mapping.idColumn || columnListed(name)) && columnAllowed(name, 'read');
-  // Through an expansion into a table that is not enabled, the key is a column like any other: it needs listing
-  // (dec17-portal r10-spare-expand-ab-1797681411644 expand-single-and-collection-top:key, before, listed.a/b and restored:
-  // $expand=pqpcf_contact($select=contactid) answered 403 naming contactid, and 200 once the contact list named it).
-  const keyReadable = !expansion || settingOn(settings[prefix + 'enabled']);
-  const readable = (name) =>
-    !reserved(name) &&
-    ((name === mapping.idColumn && keyReadable && !inheritedColumn(name)) || columnListed(name)) &&
-    columnAllowed(name, 'read');
+  // To a request that names it the key is a column like any other: $select and $filter on a key the list does not name
+  // answered 403 90040101 (recorded live 2026-12-23, two runs), and so did $expand with the key in its $select, whether the
+  // related table is enabled or not (same runs; dec17-portal r10-spare-expand-ab-1797681411644
+  // expand-single-and-collection-top:key). $filter on a key that the Power Pages Web API Columns view leaves out answers
+  // the same (dec17-portal settings-use-fields-from-view, after.a and after.b).
+  const readable = (name) => !reserved(name) && columnListed(name) && columnAllowed(name, 'read');
   // Power Pages answers 400 InvalidAttribute (90040100) for a column the table
   // doesn't have and 403 AttributePermissionIsMissing (90040101) for a real but
   // disallowed column. A column is known from field metadata, relationships,
@@ -644,8 +642,7 @@ export function webApiPolicy(
     // A list that names no column of the table reads as All Columns (recorded live 2026-12-23: x_nosuchcolumn,*).
     if (listed.length && !columns.length) allColumnsDenied(mapping);
     // The list decides here; column permissions are checked as for any read (the F1 lists had none).
-    const listedColumn = (name) =>
-      !reserved(name) && ((name === mapping.idColumn && !inheritedColumn(name)) || columnListed(name));
+    const listedColumn = (name) => !reserved(name) && columnListed(name);
     for (const column of columns) if (!listedColumn(column)) notEnabled(column, deniedTable(column));
     assertActivityColumns(columns, mapping, portal, inherited);
   };
@@ -672,20 +669,6 @@ export function webApiPolicy(
     return (
       ['choice', 'multichoice', 'boolean'].includes(fieldKind(definition)) || /^(?:statecode|statuscode)$/i.test(base)
     );
-  };
-  // An aggregated FetchXML attribute is checked against the list itself, so the primary key, readable otherwise, is
-  // refused when the list does not name it (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599
-  // fetchxml-aggregate-check-order only-aggregate-unlisted, spare-more2-a-1797640261018 and spare-more2-b-1797640448536
-  // fetchxml-aggregate-unlisted-column: aggregate="count" on the unlisted key answered 403 90040101).
-  const assertAggregated = (name) => {
-    if (fetchLookup(name)) return assertFetch(name);
-    if (reserved(name))
-      denied('Private simulator columns are not available through the public Web API.', 'WebApiPrivateField', 403, {
-        attribute: name,
-        table: mapping.logicalName,
-      });
-    assertExists(name);
-    if (!(columnListed(name) && columnAllowed(name, 'read'))) notEnabled(name, deniedTable(name));
   };
   const assertFetch = (name) => {
     const generated = fetchLookup(name);
@@ -781,13 +764,6 @@ export function webApiPolicy(
       );
     path(field);
   };
-  const filteredPath = (segments) => {
-    // With the columns taken from the Power Pages Web API Columns view, a $filter on the primary key that neither the
-    // view nor the list names is refused, naming the key (dec17-portal settings-use-fields-from-view, after.a and after.b).
-    const key = segments.length === 1 && String(segments[0]?.name ?? segments[0]) === mapping.idColumn;
-    if (fromView && key && !columnListed(mapping.idColumn)) notEnabled(mapping.idColumn, mapping.logicalName);
-    path(segments, { lambda: true });
-  };
   /** The columns that a $select names, each checked. */
   const selectedColumns = (select) => {
     const selection = select
@@ -828,7 +804,7 @@ export function webApiPolicy(
           parseODataExpression(filter, { dialect: 'dataverse', aliases, extendedFunctionsNotImplemented: true }),
         )
       : [];
-    for (const segments of filterPaths) filteredPath(segments);
+    for (const segments of filterPaths) path(segments, { lambda: true });
     // The portal's column check reads the text of a parameter alias used in $filter as a column name: a string value
     // that names no enabled column is refused by that text (dec17-portal spare-more2-a-1797640261018 and
     // spare-more2-b-1797640448536 filter-parameter-alias: startswith(pqpcf_name,@p1) with @p1='PQGap-…' answered 403
@@ -1202,7 +1178,6 @@ export function webApiPolicy(
     assert,
     assertFetch,
     assertFetchAttribute,
-    assertAggregated,
     assertSelectLess,
     selectLessColumns,
     singleValuedLookup,
@@ -1263,7 +1238,6 @@ function linkPolicy(portal, store, node) {
         if (!joinsByRelationship(store, mapping, name)) refuse(name);
       },
       assertFetch: refuse,
-      assertAggregated: refuse,
     };
   }
 }
@@ -1364,15 +1338,16 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   // The aggregated attributes of an entity are checked before its other children, whatever their order (dec17-portal
   // spare-more3-a-1797646605273 and spare-more3-b-1797646665599 fetchxml-aggregate-check-order groupby-first and
   // aggregate-first: with the groupby column and the counted key both unlisted, each order named the counted key).
+  // An unlisted key is refused there as any unlisted column is (dec17-portal spare-more2-a-1797640261018 and
+  // spare-more2-b-1797640448536 fetchxml-aggregate-unlisted-column: aggregate="count" on it answered 403 90040101).
   function assertAggregatedChildren(node, policy) {
-    if (policy.assertAggregated)
-      for (const child of node.children)
-        if (
-          child.name === 'attribute' &&
-          child.attrs.aggregate &&
-          !(ignoredNames && policy.virtualName?.(child.attrs.name))
-        )
-          policy.assertAggregated(child.attrs.name);
+    for (const child of node.children)
+      if (
+        child.name === 'attribute' &&
+        child.attrs.aggregate &&
+        !(ignoredNames && policy.virtualName?.(child.attrs.name))
+      )
+        policy.assertFetch(child.attrs.name);
   }
   const refusesAllColumns = (policy) =>
     policy.disabled || (allAttributesRefused && policy.fields && !policy.fields.includes('*'));
