@@ -60,6 +60,9 @@ async function savedState(folder) {
   );
 }
 
+/** The watcher that silentWatchers() can silence: Windows has one of its own. */
+const portableWatcher = (roots, options, rest) => watchSources(roots, options, { ...rest, platform: 'linux' });
+
 /** Starts with a watcher whose first comparison of the watched files is done: it belongs to the start, not to an edit. */
 async function startCompared(site, options) {
   let watcher;
@@ -219,7 +222,7 @@ test('a web file edit that only the comparison after the start finds has its ear
   const site = await writeSite(t);
   silentWatchers(t);
   let watcher;
-  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const sourceWatcher = (...watched) => (watcher = portableWatcher(...watched));
   const app = await site.start('state', { watch: true, sourceWatcher });
   const gate = holdReload(t, site);
   const next = await reloadEvents(t, app);
@@ -238,7 +241,7 @@ test('a late notice of a folder that did not change since the start causes no re
   const site = await writeSite(t);
   const watchers = silentWatchers(t);
   let watcher;
-  const sourceWatcher = (...watched) => (watcher = watchSources(...watched));
+  const sourceWatcher = (...watched) => (watcher = portableWatcher(...watched));
   const app = await site.start('state', { watch: true, sourceWatcher });
   await watcher.check();
   const inner = watchers.findLast((item) => item.roots.includes(path.join(site.dir, 'portal')));
@@ -474,7 +477,7 @@ test('an edit looks at the changed file only, and an added file or a requested r
   for (const pass of ['edit', 'again']) assert.deepEqual(large[pass], small[pass], pass);
   assert.ok(!large.edit.some((entry) => /content-snippets|web-pages|web-templates/.test(entry)), large.edit.join());
   for (const pass of ['first', 'added', 'requested'])
-    assert.ok(large[pass].filter((entry) => entry.includes('content-snippets/s')).length >= 40, pass);
+    assert.ok(large[pass].filter((entry) => entry.includes(path.join('content-snippets', 's'))).length >= 40, pass);
 });
 
 test('a file the watcher does not report is compared by every reload', guarded, async (t) => {
