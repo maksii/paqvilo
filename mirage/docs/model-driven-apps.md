@@ -41,7 +41,7 @@ configured `solutionRoots` appears in the app picker.
   page keeps its owning app's context.
 - The area selector shows the app's authored sitemap groups. Relative `main.aspx` entity-list entries keep their table
   and saved view, including the view's filter. Area selection, view preferences, recent items and pins are stored in
-  the local browser, keyed by app, table and view. Returning from a record restores the table, view, keyword, filters,
+  the local browser, keyed by app, table and view. Open tabs keep each other's changes. Returning from a record restores the table, view, keyword, filters,
   page and area.
 
 The shell first loads a compact app and navigation index and fetches table metadata on demand; refresh and staff

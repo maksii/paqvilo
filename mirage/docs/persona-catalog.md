@@ -122,7 +122,7 @@ labels and hints, tags and full description. Facet values combine with OR within
 duplicated Default/Pinned/Recent cards. **Has web roles** hides entries without effective roles. Share filters as
 `#access?q=reviewer&tag=own&role=Reviewer`.
 
-Pin cards with the star. Five recent choices are remembered per browser/source. The configured default appears first in
+Pin cards with the star. Five recent choices are remembered per browser/source. Open tabs keep each other's pins. The configured default appears first in
 a Default row and in its own group. Selecting a browser persona does not change another visitor's session.
 
 Expand **Persona catalogue & local runtimes** to edit personas, groups/subgroups, contexts and scenarios. Editors offer

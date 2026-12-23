@@ -39,8 +39,9 @@ const read = (key) => {
 const write = (key, value) => {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    /* optional browser preference */
+    return false; // optional browser preference
   }
 };
 const storageKey = (report) => `paqvilo:persona-picker:${report.scope ?? 'local'}`;
@@ -73,6 +74,7 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
   const { index, byKey, contexts } = pickerIndex(report);
   const mode = root.dataset.personaMode;
   const preferences = read(storageKey(report));
+  let pinsStored = true;
   let selected = root.querySelector('[data-selected="true"]')?.dataset.personaRow ?? null;
   let state = { q: '', roles: [], accounts: [], groups: [], tags: [], hideNoRoles: false, ...filters };
   let rows = [],
@@ -272,11 +274,15 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
   const togglePin = (button) => {
     const key = button.dataset.personaPin;
     const hadFocus = document.activeElement === button;
-    const pinned = new Set(preferences.pinned ?? []);
-    if (pinned.has(key)) pinned.delete(key);
+    const unpin = preferences.pinned.includes(key);
+    // Another tab or picker may have saved since this one read the lists: apply the one change to the stored lists.
+    // After a failed write the pins live in this picker only, so they are not read again.
+    if (pinsStored) Object.assign(preferences, read(storageKey(report)));
+    const pinned = new Set(preferences.pinned);
+    if (unpin) pinned.delete(key);
     else pinned.add(key);
     preferences.pinned = [...pinned];
-    write(storageKey(report), preferences);
+    pinsStored = write(storageKey(report), preferences);
     shortcuts();
     update();
     if (hadFocus && !button.isConnected) {

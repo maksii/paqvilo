@@ -470,3 +470,30 @@ test('pickers of a focused profile show all groups on request and open a link to
   await groupSwitch.click();
   await count('60 of 60');
 });
+
+test('personas pinned in two open sign-in pages are all kept', async (t) => {
+  const { app } = await personaFixture(t);
+  const context = await browser.newContext();
+  ownedFixture(t).add(() => context.close());
+  const pages = [await context.newPage(), await context.newPage()];
+  const pins = (page) =>
+    page.evaluate(() => {
+      const key = Object.keys(localStorage).find((name) => name.startsWith('paqvilo:persona-picker:'));
+      return key ? JSON.parse(localStorage.getItem(key)).pinned : [];
+    });
+  for (const page of pages) {
+    await page.goto(app.url + '/SignIn');
+    await page.locator('[data-persona-query]').waitFor();
+  }
+  const [a, b] = pages;
+  const pin = async (page, key) => {
+    await page.locator('[data-persona-query]').fill(key);
+    await page.locator(`[data-persona-pin="${key}"]`).first().click();
+    await page.locator(`[data-persona-shortcuts="pinned"] [data-persona-row="${key}"]`).first().waitFor();
+  };
+  await pin(a, 'person-1');
+  // The browser hands the write to the other page some time after it was made: wait for it before the other page pins.
+  await b.waitForFunction(() => Object.values({ ...localStorage }).some((text) => text.includes('person-1')));
+  await pin(b, 'person-2');
+  assert.deepEqual(await pins(b), ['person-1', 'person-2']);
+});

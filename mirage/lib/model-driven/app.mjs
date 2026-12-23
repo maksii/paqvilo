@@ -79,6 +79,8 @@ function pageTraceHeaders() {
     spanId: $('meta[name="mirage-trace-parent"]')?.content,
   });
 }
+// Keys whose last write failed: their value lives in this page only.
+const unstored = new Set();
 const storage = {
   get(key, fallback) {
     try {
@@ -90,9 +92,16 @@ const storage = {
   set(key, value) {
     try {
       localStorage.setItem('mirage.apps.' + key, JSON.stringify(value));
+      unstored.delete(key);
     } catch {
-      /* Session remains usable when browser storage is unavailable. */
+      unstored.add(key); // Session remains usable when browser storage is unavailable.
     }
+  },
+  /** Another tab may have saved since this page read `current`: apply the one change to the stored value. */
+  change(key, current, apply) {
+    const value = apply(unstored.has(key) ? current : storage.get(key, current));
+    storage.set(key, value);
+    return value;
   },
 };
 let catalogue,
@@ -1108,8 +1117,9 @@ async function navigate(
   await loadRoute({ reload });
 }
 function remember(entry) {
-  recent = [entry, ...recent.filter((item) => item.url !== entry.url)].slice(0, 12);
-  storage.set('recent', recent);
+  recent = storage.change('recent', recent, (stored) =>
+    [entry, ...stored.filter((item) => item.url !== entry.url)].slice(0, 12),
+  );
   renderNavigation();
 }
 function renderNavigation() {
@@ -1411,10 +1421,11 @@ function showRecordCommands() {
       isPinned ? 'Unpin' : 'Pin',
       () => {
         const url = location.pathname + location.search;
-        pinned = isPinned
-          ? pinned.filter((item) => item.url !== url)
-          : [...pinned, { url, label: record?.[table.nameColumn] ?? table.singular, app: app.uniqueName }];
-        storage.set('pinned', pinned);
+        const entry = { url, label: record?.[table.nameColumn] ?? table.singular, app: app.uniqueName };
+        pinned = storage.change('pinned', pinned, (stored) => [
+          ...stored.filter((item) => item.url !== url),
+          ...(isPinned ? [] : [entry]),
+        ]);
         closeDialog();
         renderNavigation();
       },
@@ -1602,8 +1613,10 @@ function refreshCommandRules(mode, { preserve = false } = {}) {
   return started;
 }
 const preferenceKey = () => `view.${app.uniqueName}.${table.entity}.${query.view}`;
-function savePreferences() {
-  storage.set(preferenceKey(), { columns: query.columns, filters: query.filters, widths: query.widths });
+/** Another tab may have changed another choice of this view, so a change replaces only its own part of what is stored. */
+function savePreferences(change) {
+  const { columns, filters, widths } = query;
+  storage.change(preferenceKey(), { columns, filters, widths }, change);
 }
 /** A User Local column shown as a date whose day the form reads in the browser's zone: the lists show that same day, while the
  * server, which knows no browser, formats the day of UTC. */
@@ -1863,7 +1876,7 @@ function appendGridFilterSummary(content) {
     button('Clear filters', () => {
       query.filters = [];
       query.page = 1;
-      savePreferences();
+      savePreferences((stored) => ({ ...stored, filters: query.filters }));
       return loadGrid();
     }),
   );
@@ -2276,7 +2289,11 @@ function editColumns() {
         query.columns = chosen;
         if (resetWidths) query.widths = undefined;
         query.page = 1;
-        savePreferences();
+        savePreferences(({ widths, ...stored }) => ({
+          ...stored,
+          columns: chosen,
+          widths: resetWidths ? undefined : widths,
+        }));
         closeDialog();
         await loadGrid();
       },
@@ -2328,7 +2345,7 @@ function columnMenu(trigger, name) {
       else if (value === 'right') {
         query.columns = [...current.columns];
         [query.columns[index], query.columns[index + 1]] = [query.columns[index + 1], query.columns[index]];
-        savePreferences();
+        savePreferences((stored) => ({ ...stored, columns: query.columns }));
         await loadGrid();
       } else if (value === 'width') {
         const body = document.createElement('label');
@@ -2346,8 +2363,9 @@ function columnMenu(trigger, name) {
             'Apply',
             async () => {
               if (!input.reportValidity()) return;
-              query.widths = { ...query.widths, [name]: Number(input.value) };
-              savePreferences();
+              const width = { [name]: Number(input.value) };
+              query.widths = { ...query.widths, ...width };
+              savePreferences((stored) => ({ ...stored, widths: { ...stored.widths, ...width } }));
               closeDialog();
               await loadGrid();
             },
@@ -2580,7 +2598,7 @@ function editFilters(initialField) {
         if (valueControls.some((control) => !(control.primary ?? control.element).reportValidity())) return;
         query.filters = filters;
         query.page = 1;
-        savePreferences();
+        savePreferences((stored) => ({ ...stored, filters }));
         closeDialog();
         await loadGrid();
       },

@@ -908,11 +908,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Power Fx collections, `Patch`, `Remove`, `Sort`, `LookUp` and `Text` behave more like the platform.
 - Model-driven forms, grids and views keep dates in every time zone, do not block a save on hidden required columns, and
   keep the order of linked columns.
+- Recent and pinned items, and the columns, widths and filters of a view, no longer replace what another open tab saved.
 
 #### Administration
 
 - A warning that a page or a grid repeats on every request, such as `PERMISSION_JOIN_WITHOUT_READ`, no longer pushes the
   other findings out of the list of 300. Findings about reads without a table permission now say what to do.
+- Pinned and recent personas of open tabs no longer replace each other, in the administration and on the sign-in pages.
 - Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a permission decision.
 - In a Power Pages preview, **Tweaks → Data presets** finds and reviews a preset. **Apply now** replaces its sections for
   everyone using that runtime. Check [where edits are saved](../mirage/docs/sim-administration.md#data-presets) first.
