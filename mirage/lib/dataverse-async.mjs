@@ -656,10 +656,6 @@ async function invokeOutcome(op, call, decimals) {
     const result = await op.handle(call);
     const output = { ...(result?.backgroundOutputs ?? result?.body) };
     delete output['@odata.context'];
-    // An output the operation left unset is null on the monitor, not the Web API's default (live cov9-cross
-    // cross.background-status-monitor-get: StringsReply null).
-    for (const [name, value] of Object.entries(result?.sdkOutputs?.values ?? {}))
-      if (value === null && name in output) output[name] = null;
     return { backgroundoperationstatuscode: STATUS.Succeeded, outputparameters: keyValues(output, decimals) };
   } catch (error) {
     return {

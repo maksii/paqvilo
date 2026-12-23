@@ -855,9 +855,18 @@ service root, and the type of its key. A reference beside another output answers
 operation has run by then.
 
 The response has no `id`, `logical_name` or `name`. Read the key column, for example `body.x_rowid`; a flow reads
-`outputs('<action>')?['body/x_rowid']`. SOAP and the SDK answer an `EntityReference` under the output's name. A
-background operation (`Prefer: respond-async`) also keeps the output's name, with the key column, `id` and
-`logical_name`; no recording shows that form.
+`outputs('<action>')?['body/x_rowid']`. SOAP and the SDK answer an `EntityReference` under the output's name.
+
+A background operation (`Prefer: respond-async`) keeps every output under its name, in the order of the outputs, a lone
+one too. The status monitor and the column `outputparameters` hold the same value (recorded 2026-12-23, two runs):
+
+| Output                             | Stored value                                                                                    |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A reference, table declared or not | `"Row":{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_rowid":"<id>"}`                        |
+| An entity                          | `"Item":{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_name":"…"}`, its type and its columns |
+| Without a value                    | `"Row":null`                                                                                    |
+
+A lone entity follows the same rule, but was recorded only beside other outputs. An entity collection was not recorded.
 
 ### Add-on messages
 

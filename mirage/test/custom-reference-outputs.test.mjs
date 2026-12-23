@@ -19,6 +19,7 @@ const MISSING = id(99);
 const STRING = 10;
 const INTEGER = 7;
 const REFERENCE = 5;
+const ENTITY = 3;
 
 // Each API with its outputs in the order they are declared: [name, type, declared table].
 const APIS = [
@@ -40,6 +41,15 @@ const APIS = [
       ['Count', INTEGER],
     ],
   },
+  {
+    name: 'x_RefItem',
+    outputs: [
+      ['Row', REFERENCE, 'x_row'],
+      ['Item', ENTITY, 'x_row'],
+      ['Text', STRING],
+    ],
+  },
+  { name: 'x_ItemOne', outputs: [['Item', ENTITY, 'x_row']] },
 ];
 // The forms in which a handler states a reference: the SDK value, a stored lookup and the Web API's own.
 const FORMS = {
@@ -51,8 +61,10 @@ const handlerOf =
   ({ outputs }) =>
   ({ inputs }) => {
     const [form, row] = String(inputs.Mode ?? `lookup ${ROW}`).split(' ');
+    if (form === 'unset') return { outputs: {} };
     const reference = form === 'null' ? null : FORMS[form](row);
-    const values = { [REFERENCE]: reference, [STRING]: 'hello', [INTEGER]: 7 };
+    const item = form === 'null' ? null : { '@odata.type': '#Microsoft.Dynamics.CRM.x_row', x_name: 'Fabrikam' };
+    const values = { [REFERENCE]: reference, [ENTITY]: item, [STRING]: 'hello', [INTEGER]: 7 };
     return { outputs: Object.fromEntries(outputs.map(([name, type]) => [name, values[type]])) };
   };
 
@@ -258,23 +270,53 @@ test('server logic and a flow action read the answer of the Web API', async (t) 
   assert.deepEqual((await perform('x_RefTwo', {})).body, { Text: 'hello', Row: { x_rowid: ROW } });
 });
 
-// @test-kind contract: no recording shows a reference among the outputs of a background operation, so they keep their names and the members earlier versions answered
-test('a background operation keeps a lone reference under its output name', async (t) => {
-  const { token, act } = await start(t);
-  const queued = await act('x_RefOne', `lookup ${ROW}`, { prefer: 'respond-async' });
+// The stored result of a queued call: the monitor's text without its layout, and the columns of its row.
+async function stored({ token, send, act }, name, Mode) {
+  const queued = await act(name, Mode, { prefer: 'respond-async' });
   assert.equal(queued.status, 202, queued.text);
-  const read = async () =>
-    (await fetch(queued.headers.get('location'), { headers: { authorization: `Bearer ${token}` } })).json();
+  const location = queued.headers.get('location');
+  const read = async () => (await fetch(location, { headers: { authorization: `Bearer ${token}` } })).json();
   let monitor = await read();
   while (monitor.backgroundOperationStateCode !== 3) {
     await new Promise((resolve) => setImmediate(resolve));
     monitor = await read();
   }
-  assert.deepEqual(monitor.Row, {
-    '@odata.type': '#Microsoft.Dynamics.CRM.x_row',
-    x_rowid: ROW,
-    id: ROW,
-    logical_name: 'x_row',
-    name: 'Contoso',
-  });
+  const row = await send(
+    'GET',
+    `backgroundoperations(${location.split('/').pop()})?$select=inputparameters,outputparameters`,
+  );
+  return { monitor: JSON.stringify(monitor), output: row.json.outputparameters, input: row.json.inputparameters };
+}
+const DONE = '"backgroundOperationStateCode":3,"backgroundOperationStatusCode":30}';
+const TYPED = `{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_rowid":"${ROW}"}`;
+
+// @test-kind observation: recorded 2026-12-23 (two agreeing runs): the status monitor and the outputparameters column of a background operation whose custom API answers an EntityReference, with and without a declared table and with a name on the reference
+test('a background operation stores a reference as its type and key under the output name', async (t) => {
+  const host = await start(t);
+  for (const name of ['x_RefOne', 'x_RefAny'])
+    for (const form of Object.keys(FORMS)) {
+      const result = await stored(host, name, `${form} ${ROW}`);
+      assert.equal(result.monitor, `{"Row":${TYPED},${DONE}`, `${name} ${form}`);
+      assert.equal(result.output, `[{"Key":"Row","Value":${TYPED}}]`, `${name} ${form}`);
+      assert.equal(result.input, `[{"Key":"Mode","Value":"${form} ${ROW}"}]`);
+    }
+  for (const form of ['null', 'unset'])
+    assert.equal((await stored(host, 'x_RefOne', form)).monitor, `{"Row":null,${DONE}`, form);
+});
+
+// @test-kind observation: recorded 2026-12-23 (two agreeing runs): the monitor of a background operation with a reference, an entity and a text output, set and not set
+test('a background operation keeps several outputs in their order, an entity with its type', async (t) => {
+  const host = await start(t);
+  const item = '{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_name":"Fabrikam"}';
+  assert.equal((await stored(host, 'x_RefItem')).monitor, `{"Row":${TYPED},"Item":${item},"Text":"hello",${DONE}`);
+  assert.equal((await stored(host, 'x_RefItem', 'unset')).monitor, `{"Row":null,"Item":null,"Text":null,${DONE}`);
+});
+
+// @test-kind unproven: a lone entity output follows the recorded lone reference and the entity beside other outputs; it was not recorded alone
+test('a background operation keeps a lone entity under its output name', async (t) => {
+  const host = await start(t);
+  const item = '{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_name":"Fabrikam"}';
+  const result = await stored(host, 'x_ItemOne');
+  assert.equal(result.monitor, `{"Item":${item},${DONE}`);
+  assert.equal(result.output, `[{"Key":"Item","Value":${item}}]`);
 });

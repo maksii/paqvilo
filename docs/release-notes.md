@@ -447,6 +447,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An action or function whose only output is an `EntityReference` answers the row itself; a null one answers 204. Read the
   key column, for example `body.x_rowid`, not `id`, `logical_name`, `name` or the output's name. With
   `odata.metadata=full`, a reference beside another output answers 500; ask for minimal metadata.
+- The stored result of a custom API call with `Prefer: respond-async` holds a reference as `@odata.type` and the key
+  column, without `id`, `logical_name` and `name`. Every output, also a lone entity, is under its own name and in the
+  order of the outputs. Read the key column.
 - A custom API or process action argument that names no key of its row is refused with 400 `0x80060888`. Pass the key
   column, an alternate key or `@odata.id`.
 - A custom API step or handler that tests whether an optional parameter was sent compares its value with the default or

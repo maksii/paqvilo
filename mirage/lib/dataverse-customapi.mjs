@@ -667,13 +667,13 @@ function loneReference(store, c, property, value) {
 }
 
 // The outputs by name; an output the handler leaves out is the native default.
-const namedOutputs = (c, properties, outputs, referenceOf) =>
+const namedOutputs = (store, c, properties, outputs) =>
   Object.fromEntries(
     structuralFirst(properties).map((p) => {
       const type = typeOf(p.type);
       const value = outputs[p.uniquename];
       if (value === undefined) return [p.uniquename, httpOutputDefault(type)];
-      if (type === 'EntityReference' && isReference(value)) return [p.uniquename, referenceOf(p, value)];
+      if (type === 'EntityReference' && isReference(value)) return [p.uniquename, referencedRow(store, p, value)];
       return [p.uniquename, httpOutputValue(type, value, c.decimalScales)];
     }),
   );
@@ -694,20 +694,32 @@ function responseBody(store, c, row, properties, outputs = {}) {
   }
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
-    ...namedOutputs(c, properties, outputs, (property, value) => referencedRow(store, property, value)),
+    ...namedOutputs(store, c, properties, outputs),
   };
 }
 
-// A background operation keeps its outputs by name, a lone reference too. No recording shows the form of a reference
-// there, so it stays the one earlier versions answered: type, key column, `id`, `logical_name` and `name`.
+// An entity among the outputs of a background operation: its type and the columns it carries. One without an id has no key.
+const backgroundRow = (store, value) => {
+  const table = String(value['@odata.type'] ?? '').replace(/^#?(?:Microsoft\.Dynamics\.CRM\.)?/, '');
+  const column = store.state.mappings[table]?.idColumn ?? `${table}id`;
+  const columns = { ...value };
+  delete columns['@odata.type'];
+  if (columns[column] === INPUT_DEFAULTS.Guid) delete columns[column];
+  return { ...(table ? rowTypeOf({ logical_name: table }) : {}), ...columns };
+};
+// A background operation keeps its outputs by name and in their own order, a lone one too. A reference is its type and key,
+// whether or not the property declares the table (recorded 2026-12-23, two runs).
 const backgroundOutputs = (store, c, properties, outputs) =>
-  properties.some((p) => typeOf(p.type) === 'EntityReference')
-    ? namedOutputs(c, properties, outputs, (_property, value) => ({
-        ...rowTypeOf(value),
-        ...rowKeyOf(store, value),
-        ...value,
-      }))
-    : undefined;
+  Object.fromEntries(
+    properties.map((p) => {
+      const type = typeOf(p.type);
+      const value = outputs[p.uniquename] ?? null;
+      if (type === 'EntityReference' && isReference(value))
+        return [p.uniquename, { ...rowTypeOf(value), ...rowKeyOf(store, value) }];
+      if (type === 'Entity' && isObject(value)) return [p.uniquename, backgroundRow(store, value)];
+      return [p.uniquename, httpOutputValue(type, value, c.decimalScales)];
+    }),
+  );
 
 // Runs the trusted handler as one store transaction in the change slot: a throw or a timeout rolls its writes back.
 // The invocation lifetime fences late SDK/API continuations after completion or
