@@ -7,14 +7,14 @@ import { classifyInventoryPath, maskingRuleOf } from './solution-inventory.mjs';
 import { DEPTH } from './dataverse-security.mjs';
 
 const LANGUAGE = '1033';
-const lower = (value) => String(value ?? '').toLowerCase();
-const guid = (value) => lower(value).replace(/[{}]/g, '');
-const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value);
-const element = (name, attrs = {}, text = '', children = []) => ({ name, attrs, text: String(text), children });
+export const lower = (value) => String(value ?? '').toLowerCase();
+export const guid = (value) => lower(value).replace(/[{}]/g, '');
+export const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value);
+export const element = (name, attrs = {}, text = '', children = []) => ({ name, attrs, text: String(text), children });
 
-const childNamed = (node, name) => node.children.find((item) => lower(item.name) === lower(name));
+export const childNamed = (node, name) => node.children.find((item) => lower(item.name) === lower(name));
 const attributeNamed = (node, name) => Object.keys(node.attrs).find((item) => lower(item) === lower(name));
-const read = (node, ...names) =>
+export const read = (node, ...names) =>
   names
     .map((name) => childNamed(node, name)?.text.trim() ?? node.attrs[attributeNamed(node, name)])
     .find((text) => text !== undefined);
@@ -26,7 +26,7 @@ function write(node, names, text) {
   else if (attribute) node.attrs[attribute] = String(text);
   else node.children.push(element(names[0], {}, text));
 }
-const listOf = (node, name) => {
+export const listOf = (node, name) => {
   if (!childNamed(node, name)) node.children.push(element(name));
   return childNamed(node, name);
 };
@@ -169,7 +169,7 @@ export function deletedSecurityOf(root, state) {
 
 const MASKING_NAME = { maskingrule: 'name', attributemaskingrule: 'uniquename' };
 // The name is a folder of the archive.
-const folder = (name) => String(name).replace(/[\\/:*?"<>|]|^\.+/g, '_');
+export const folder = (name) => String(name).replace(/[\\/:*?"<>|]|^\.+/g, '_');
 
 // The row of a masking file: the one its import wrote, also when it was renamed since, or else the one of that name.
 function maskingRowOf(state, table, name) {
@@ -182,7 +182,7 @@ function maskingRowOf(state, table, name) {
   );
 }
 
-function writeLabel(node, name, text) {
+export function writeLabel(node, name, text) {
   if (text == null) return;
   const item = listOf(node, name);
   if ((read(item, 'default') ?? '') === text) return;
@@ -197,7 +197,7 @@ function writeLabel(node, name, text) {
   label.attrs.description = text;
   item.attrs.default = text;
 }
-function writeValues(node, values) {
+export function writeValues(node, values) {
   for (const [name, text] of values) if (text != null && read(node, name) !== String(text)) write(node, [name], text);
 }
 const customizable = (row) => ((row.iscustomizable?.Value ?? row.iscustomizable) === false ? 0 : 1);

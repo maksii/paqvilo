@@ -431,9 +431,10 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
 - `MSCRM.BypassCustomPluginExecution` needs `prvBypassCustomPlugins`; `MSCRM.BypassBusinessLogicExecution` and
   `MSCRM.BypassBusinessLogicExecutionStepIds` need `prvBypassCustomBusinessLogic`. Both privileges are System
   Administrator only. See [bypass](dataverse-plugins.md#bypass-and-business-logic-ownership).
-- `MSCRM.SuppressDuplicateDetection: false` turns the duplicate check on. `MSCRM.SolutionUniqueName` records metadata
-  writes, and writes of roles, column security profiles, masking rules and their links, as solution components. `MSCRM.MergeLabels: true` keeps the label languages a metadata write does not name;
-  without it the write replaces them. `Consistency` is accepted as a no-op.
+- `MSCRM.SuppressDuplicateDetection: false` turns the duplicate check on. `MSCRM.SolutionUniqueName` adds
+  the component that a request writes to that solution, see
+  [components of a request](#components-that-a-request-adds). `MSCRM.MergeLabels: true` keeps the label languages a
+  metadata write does not name; without it the write replaces them. `Consistency` is accepted as a no-op.
 - An update or upsert by key repeats the key text of the request in `Location` and `OData-EntityId`, also when the row now
   holds another key value.
 - A 200 JSON response uses Brotli for `Accept-Encoding: gzip, deflate, br`. If both `br` and `gzip` have weights
@@ -844,6 +845,27 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   asynchronous import ends Failed (31) with the same code and text. Its `message` leaves out the fault detail Dataverse
   adds. Other entries of `MissingDependencies` are not checked.
   Nothing is refused when this or an earlier zip holds a plug-in package, whose types the zip does not list.
+
+#### Components that a request adds
+
+A create or update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds what it writes to that solution,
+and `ExportSolution` then writes it. The Organization Service takes the same name as the `SolutionUniqueName` parameter of `Create`, `Update`, `Upsert`,
+the table, column, relationship and choice requests, `CopySystemForm` and the role privilege requests.
+`InsertOptionValue`, `UpdateOptionValue`, `InsertStatusValue` and `OrderOption` take it as their own parameter.
+
+- These join: tables, columns, choices, relationships, web resources, forms, views, workflows and cloud flows, app
+  modules, site maps, plug-in assemblies and steps, environment variable definitions and values, connection references,
+  custom APIs with their parameters and response properties, roles, column security profiles, masking rules and their
+  links. A plug-in type is written with its assembly, and a step image with its step.
+- A managed solution is ignored. A name that no solution has answers 404. That answer is recorded for a table and used
+  for the other components; Microsoft documents only that it is an error.
+- A column of a table that is not in the solution is written as that table with only this column (root component
+  behaviour 1).
+- Custom APIs with their parts, connection references and masking rules get no `solutioncomponent` row, because their
+  component type is not recorded.
+- The layout of forms, views, cloud flows, plug-in assemblies and steps follows recorded exports, and that of a custom
+  API follows the Microsoft documentation. No export of the other rows is recorded: they have the layout that Mirage
+  reads. The secure configuration of a step and the connection of a connection reference are not exported.
 
 ### Custom APIs
 

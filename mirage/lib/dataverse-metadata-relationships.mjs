@@ -201,8 +201,8 @@ function projectMappingManagedFlags(state, logical, mapping, has, mark) {
 }
 
 // Solution membership. A metadata write that names a solution in the MSCRM.SolutionUniqueName header adds the components it
-// creates to that solution: state.dataverse.solutionComponents[uniqueName] = [{ kind, logical, name }]. The components are
-// the "add" entries the write appended to metadataLog (kinds: entity, attribute, relationship, optionset).
+// creates or changes to that solution: state.dataverse.solutionComponents[uniqueName] = [{ kind, logical, name }]. The components are
+// the entries the write appended to metadataLog (kinds: entity, attribute, relationship, optionset).
 // A DELETE ignores the solution header: one that names no solution still deletes (live cov12-operations 1797711799942
 // r12-solution-header-unknown-on-put-and-delete: the PUT 404, the DELETE 204 and its gone read 404).
 export const solutionHeadersOf = (c) => (c.method === 'DELETE' ? undefined : c.headers);
@@ -232,23 +232,40 @@ export function addSolutionComponents(api, solution, entries, options) {
   addSolutionComponentRows(api, solution, entries, options);
 }
 
-// The component types of the security tables. No recording shows the type of a masking rule or of its link.
-export const SECURITY_COMPONENT_TYPE = {
+// The tables whose rows are solution components, with their component type (Learn "Solution Component", componenttype). The
+// types without a number differ between organizations or are not recorded. A plug-in type and a step image are no components of
+// their own: they come with their assembly and their step (Learn "Register a plug-in").
+export const RECORD_COMPONENT_TYPE = {
   role: 20,
+  savedquery: 26,
+  workflow: 29,
+  systemform: 60,
+  webresource: 61,
+  sitemap: 62,
   fieldsecurityprofile: 70,
+  appmodule: 80,
+  pluginassembly: 91,
+  sdkmessageprocessingstep: 92,
+  environmentvariabledefinition: 380,
+  environmentvariablevalue: 381,
   maskingrule: undefined,
   attributemaskingrule: undefined,
+  customapi: undefined,
+  customapirequestparameter: undefined,
+  customapiresponseproperty: undefined,
+  connectionreference: undefined,
 };
 /**
- * Adds a security row that a request wrote to the unmanaged solution the request names; a managed one is ignored (Learn
- * "Use optional parameters"). A masking rule or its link gets no solutioncomponent row: it is noted under the id of the solution.
+ * Adds a component row that a request wrote to the unmanaged solution the request names; a managed one is ignored (Learn
+ * "Use optional parameters", which also says that a name of no solution is an error; the answer is the one recorded for metadata
+ * writes). A row without a known type gets no solutioncomponent row: it is noted under the id of the solution.
  */
 export function joinSolution(api, c, table, id) {
-  if (!Object.hasOwn(SECURITY_COMPONENT_TYPE, table)) return;
-  const name = solutionHeaderOf(c?.headers);
+  if (!Object.hasOwn(RECORD_COMPONENT_TYPE, table)) return;
+  const name = namedSolution(api, c?.headers);
   const solution = name && solutionRowOf(api.store, name);
   if (!solution || solution.ismanaged === true) return;
-  const type = SECURITY_COMPONENT_TYPE[table];
+  const type = RECORD_COMPONENT_TYPE[table];
   addSolutionComponents(api, type ? name : solution.solutionid, [{ kind: table, logical: table, name: id, id, type }], {
     defaultSolution: Boolean(type),
   });
@@ -340,30 +357,35 @@ export function assertUnpatched(store, row) {
   });
 }
 
-// Runs a synchronous metadata write and records the components it created under the request's solution header, if any.
-export function withSolutionMembership(api, headers, fn) {
-  const before = lastMetadataSeq(api);
+// The solution a write names in its header, or null. A name of no solution refuses the write (live cov4-operations 1797644103755
+// r4-solution-header-unknown-solution), as does a base solution that has patches.
+function namedSolution(api, headers) {
   const solution = solutionHeaderOf(headers);
-  if (solution) {
-    const solutions = api.store.state.tables.solution ?? [];
-    // A header naming no solution is refused before the write (live cov4-operations 1797644103755
-    // r4-solution-header-unknown-solution).
-    const known = [
-      DEFAULT_SOLUTION,
-      ...solutions.map((s) => s.uniquename),
-      ...(schemaOfApi(api)?.layers ?? []).map((layer) => layer.solution),
-    ];
-    if (!known.some((name) => lower(name) === lower(solution)))
-      throw notFound(`The given solution unique name (${solution}) is not valid`);
-    const base = solutions.find((s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null);
-    if (base) assertUnpatched(api.store, base);
-  }
+  if (!solution) return null;
+  const solutions = api.store.state.tables.solution ?? [];
+  const known = [
+    DEFAULT_SOLUTION,
+    ...solutions.map((s) => s.uniquename),
+    ...(schemaOfApi(api)?.layers ?? []).map((layer) => layer.solution),
+  ];
+  if (!known.some((name) => lower(name) === lower(solution)))
+    throw notFound(`The given solution unique name (${solution}) is not valid`);
+  const base = solutions.find((s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null);
+  if (base) assertUnpatched(api.store, base);
+  return solution;
+}
+
+// Runs a synchronous metadata write and records the components it created, or else the ones it changed, under the request's
+// solution header, if any. updates: false leaves out what a write changes beside its own definition (a key changes its table).
+export function withSolutionMembership(api, headers, fn, { updates = true } = {}) {
+  const before = lastMetadataSeq(api);
+  const solution = namedSolution(api, headers);
   const result = fn();
-  if (solution) {
-    const added = (api.store.state.dataverse?.metadataLog ?? []).filter(
-      (entry) => entry.seq > before && entry.op === 'add',
-    );
-    addSolutionComponents(api, solution, added);
+  if (solution && solutionRowOf(api.store, solution)?.ismanaged !== true) {
+    const written = (op) =>
+      (api.store.state.dataverse?.metadataLog ?? []).filter((entry) => entry.seq > before && entry.op === op);
+    const added = written('add');
+    addSolutionComponents(api, solution, added.length || !updates ? added : written('change'));
   }
   return result;
 }
@@ -1532,13 +1554,19 @@ function relationshipCreate(api, c) {
   return createdDefinition(c, 'RelationshipDefinitions', relationshipId(api, schemaName));
 }
 
+// These actions name the solution in a parameter of their own (Learn "InsertOptionValue Action", SolutionUniqueName).
+const withSolutionParameter = (c) =>
+  c.body?.SolutionUniqueName
+    ? { ...c, headers: { ...c.headers, 'mscrm.solutionuniquename': c.body.SolutionUniqueName } }
+    : c;
+
 /** Operations for the registry: unbound actions. Each checks its privilege, then runs in one store transaction. */
 export function metadataWriteOperations(api) {
   const op = (name, privilege, fn) => ({
     name,
     kind: 'action',
     binding: 'unbound',
-    handle: async (c) => runMetadataWrite(api, c, privilege, fn),
+    handle: async (c) => runMetadataWrite(api, withSolutionParameter(c), privilege, fn),
   });
   return [
     op('CreateCustomerRelationships', 'prvCreateAttribute', (c) => ({

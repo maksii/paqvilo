@@ -50,7 +50,8 @@ function fromSource(row, layer) {
   }
 }
 
-function contentOf(api, row) {
+/** The content (base64) of a web resource whose row holds none, or null. */
+export function contentOf(api, row) {
   for (const layer of (api.store.state.dataverse?.solutionAssets?.layers ?? []).toReversed()) {
     const entry = layer.entries.find(({ name }) => isContentOf(row, name));
     if (entry) return entry.content;

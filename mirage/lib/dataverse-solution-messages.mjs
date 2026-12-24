@@ -25,7 +25,7 @@ import { organizationRecord } from './organization-context.mjs';
 import {
   requireMetadataPrivilege,
   addSolutionComponents,
-  SECURITY_COMPONENT_TYPE,
+  RECORD_COMPONENT_TYPE,
   componentObjectId,
   solutionRowOf,
   SOLUTION_COMPONENT_TYPE,
@@ -189,8 +189,8 @@ const componentOf = (components, id, type) => {
   if (!found) throw notFound(`The solution component ${id} of type ${type} does not exist.`, 'NotFound');
   return found;
 };
-// A flow, web resource, form, view, role or column security profile created as a record is a component without an imported payload.
-const RECORD_COMPONENTS = { ...PAYLOAD_COMPONENTS, ...SECURITY_COMPONENT_TYPE };
+// A component created as a record (a flow, web resource, form, role, plug-in step, ...) is one without an imported payload.
+const RECORD_COMPONENTS = { ...PAYLOAD_COMPONENTS, ...RECORD_COMPONENT_TYPE };
 function recordComponents(store, id, type) {
   const kind = Object.keys(RECORD_COMPONENTS).find((name) => RECORD_COMPONENTS[name] === Number(type));
   const idColumn = kind === 'systemform' ? 'formid' : `${kind}id`;

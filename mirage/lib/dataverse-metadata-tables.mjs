@@ -1643,7 +1643,7 @@ export async function handleMetadataWrite(c) {
     api.change(() =>
       api.store.transact(() => {
         reapplyCustomColumns(api.store);
-        return withSolutionMembership(api, solutionHeadersOf(c), fn);
+        return withSolutionMembership(api, solutionHeadersOf(c), fn, { updates: method === 'PUT' });
       }),
     );
   const dispatched = dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey, body, write });

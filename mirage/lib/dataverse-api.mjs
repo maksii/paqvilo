@@ -223,7 +223,8 @@ function requestHeadBytes(req) {
   for (let at = 0; at + 1 < raw.length; at += 2) size += Buffer.byteLength(`${raw[at]}: ${raw[at + 1]}\r\n`);
   return size;
 }
-// SuppressDuplicateDetection is handled by record validation; SolutionUniqueName, MergeLabels and Consistency have no local effect.
+// SuppressDuplicateDetection is handled by record validation, SolutionUniqueName by dataverse-solutions.mjs and the metadata
+// writes; MergeLabels and Consistency have no local effect.
 // Names a browser or client may use for the listeners: the TLS certificate's subjectAltNames and the listener's own host.
 const TLS_HOST_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 

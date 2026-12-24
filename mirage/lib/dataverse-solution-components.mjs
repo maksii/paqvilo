@@ -499,7 +499,8 @@ const putXml = (node, name, text, { inner = false } = {}) => {
   else node.children.push(replacement);
 };
 
-function reflectAppMembers(node, app, state) {
+/** Writes the present members of an app into its element. */
+export function reflectAppMembers(node, app, state) {
   const appUnique = guid(app.appmoduleidunique ?? app.appmoduleid);
   const rows = (state.tables?.appmodulecomponent ?? []).filter((row) => guid(row.appmoduleidunique) === appUnique);
   const container = child(node, 'AppModuleComponents') ??
@@ -608,10 +609,17 @@ function reflectPayloadFields(node, table, row) {
   if (table === 'workflow') putText(node, 'Xaml', row.xaml);
 }
 
+/** The app site map element with the content of its row: the whole element for an imported map, a SiteMap once it was edited. */
+export function siteMapElement(node, xml) {
+  const content = parseSolutionXml(xml);
+  if (content.name === 'AppModuleSiteMap') return content;
+  return { ...node, children: [...node.children.filter((item) => item.name !== 'SiteMap'), content] };
+}
+
 function reflectPayloadRow(node, table, row, state) {
   if (table === 'appmodule' && row.appmodulexml) node = parseSolutionXml(row.appmodulexml);
   if (table === 'appmodule') reflectAppMembers(node, row, state);
-  if (table === 'sitemap' && row.sitemapxml) node = parseSolutionXml(row.sitemapxml);
+  if (table === 'sitemap' && row.sitemapxml) node = siteMapElement(node, row.sitemapxml);
   reflectPayloadName(node, row);
   reflectPayloadFields(node, table, row);
   return node;
@@ -690,12 +698,13 @@ function filterCustomizationEntities(root, state) {
 /**
  * The files of an export. sourceRoot: the customizations of the Solution source the solution was loaded from, and sourceFiles
  * its other files; the entries and changes go on top. solutionId: the solution whose added security components are written too.
+ * writeRecords(root, files) writes the component rows that joined it, and answers the files.
  */
 export function mergeSolutionCustomizationEntries(
   entries,
   generatedXml,
   state,
-  { sourceRoot = null, sourceFiles = [], solutionId = null } = {},
+  { sourceRoot = null, sourceFiles = [], solutionId = null, writeRecords = (_root, files) => files } = {},
 ) {
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
@@ -734,7 +743,10 @@ export function mergeSolutionCustomizationEntries(
   filterCustomizationEntities(root, state);
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
   writePresentSecurity(root, state, solutionId);
-  const files = [...sourceFiles.filter(({ name }) => !retained.has(lower(name))), ...retained.values()];
+  const files = writeRecords(root, [
+    ...sourceFiles.filter(({ name }) => !retained.has(lower(name))),
+    ...retained.values(),
+  ]);
   return [
     ...presentMaskingFiles(files, state, solutionId),
     { name: 'customizations.xml', data: Buffer.from(serializeXml(reflectSolutionPayloadRows(root, state))) },

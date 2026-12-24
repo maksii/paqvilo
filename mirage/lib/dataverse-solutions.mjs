@@ -47,6 +47,8 @@ import {
   mergeSolutionCustomizationEntries,
 } from './dataverse-solution-components.mjs';
 import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
+import { isDeletedRecord, writeJoinedRecords } from './solution-record-export.mjs';
+import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
@@ -381,9 +383,7 @@ function stateColumnXml(name, field) {
   ].join('')}</attribute>`;
 }
 
-function entityXml(mapping, logical, names, formulas) {
-  const dm = mapping.dataverseMetadata ?? {};
-  const labels = dm.labels ?? {};
+function memberColumnsXml(mapping, logical, names, formulas) {
   const attributes = [];
   for (const name of names) {
     const field = mapping.fields?.[name];
@@ -393,6 +393,13 @@ function entityXml(mapping, logical, names, formulas) {
     if (!primary && ATTRIBUTE_ODATA[field.dataverseType] === undefined && !isExportedLookup(name, field)) continue;
     attributes.push(attributeXml(mapping, logical, name, { primary, formulas }));
   }
+  return attributes;
+}
+
+function entityXml(mapping, logical, names, formulas) {
+  const dm = mapping.dataverseMetadata ?? {};
+  const labels = dm.labels ?? {};
+  const attributes = memberColumnsXml(mapping, logical, names, formulas);
   for (const name of ['statecode', 'statuscode'])
     if (mapping.fields?.[name] && isStateColumn(mapping, name))
       attributes.push(stateColumnXml(name, withEditedOptions(mapping, name, mapping.fields[name])));
@@ -805,6 +812,33 @@ function importedRoots(entries, roots) {
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
 
+const imageConfigsXml = (mapping, logical, columns) =>
+  columns
+    .filter(
+      (name) => mapping.fields?.[name]?.dataverseType === 'image' && mapping.fields[name].canStoreFullImage === true,
+    )
+    .map(
+      (name) =>
+        `<AttributeImageConfig>${el('attributelogicalname', name)}${el('parententitylogicalname', logical)}${el('canstorefullimage', 1)}</AttributeImageConfig>`,
+    );
+
+// A column whose table is not in the solution: the table comes with this column only, and the root component says that its
+// other parts are left out (Learn "Solution Component", rootcomponentbehavior 1).
+function addColumnsOfOtherTables(state, attributes, tables, { roots, entities, source, formulas, imageConfigs }) {
+  for (const [logical, columns] of attributes) {
+    const mapping = state.mappings?.[logical];
+    if (!mapping || tables.has(logical) || source?.tables.has(logical)) continue;
+    const nodes = memberColumnsXml(mapping, logical, columns, formulas);
+    if (!nodes.length) continue;
+    const label = mapping.dataverseMetadata?.labels?.DisplayName?.[DEFAULT_LCID] ?? logical;
+    entities.push(
+      `<Entity><Name LocalizedName="${esc(label)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}"><attributes>${nodes.join('')}</attributes></entity></EntityInfo></Entity>`,
+    );
+    imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
+    roots.push(`<RootComponent type="1" schemaName="${esc(logical)}" behavior="1" />`);
+  }
+}
+
 function addArchiveTable(state, logical, intersect, attributes, { roots, entities, source, formulas, imageConfigs }) {
   const mapping = state.mappings?.[logical];
   if (!mapping || intersect.tables.has(logical)) return;
@@ -817,11 +851,7 @@ function addArchiveTable(state, logical, intersect, attributes, { roots, entitie
       ? sourceTableChangesXml(state, mapping, logical, sourced, members, formulas)
       : entityXml(mapping, logical, columns, formulas),
   );
-  for (const name of columns)
-    if (mapping.fields?.[name]?.dataverseType === 'image' && mapping.fields[name].canStoreFullImage === true)
-      imageConfigs.push(
-        `<AttributeImageConfig>${el('attributelogicalname', name)}${el('parententitylogicalname', logical)}${el('canstorefullimage', 1)}</AttributeImageConfig>`,
-      );
+  imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
   roots.push(`<RootComponent type="1" schemaName="${esc(logical)}" behavior="0" />`);
 }
 
@@ -844,12 +874,15 @@ function addSolutionArchiveComponent(state, entry, intersect, attributes, parts)
   }
 }
 
-const ROW_ROOT_TYPES = new Set([20, 26, 29, 60, 61, 62, 70, 80]);
+const ROW_ROOT_TYPES = new Set([20, 26, 29, 60, 61, 62, 70, 80, 91, 92, 380, 381]);
 const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 26, 29, 60, 61, 62, 80]);
-function addSolutionMemberRoots(state, solutionId, roots) {
+function addSolutionMemberRoots(store, solutionId, roots) {
+  const { state } = store,
+    rowsOf = (table) => store.tableRows(table, { readOnly: true });
   for (const member of state.tables.solutioncomponent ?? []) {
     if (!sameGuid(member.solutionid, solutionId) || !ROW_ROOT_TYPES.has(member.componenttype)) continue;
     if (isDeletedSecurity(state, member.componenttype, member.objectid)) continue;
+    if (isDeletedRecord({ state, rowsOf }, member.componenttype, member.objectid)) continue;
     roots.push(`<RootComponent type="${member.componenttype}" id="{${esc(member.objectid)}}" behavior="0" />`);
   }
 }
@@ -889,18 +922,11 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const declared = declaredSets(api);
   const seen = new Set();
   const uniqueEntries = { seen, tables: intersect };
-  for (const entry of entries)
-    addSolutionArchiveComponent(state, entry, uniqueEntries, attributes, {
-      roots,
-      entities,
-      relationships,
-      optionSets,
-      source,
-      declared,
-      imageConfigs,
-      formulas,
-    });
-  addSolutionMemberRoots(state, row.solutionid, roots);
+  const parts = { roots, entities, relationships, optionSets, source, declared, imageConfigs, formulas };
+  for (const entry of entries) addSolutionArchiveComponent(state, entry, uniqueEntries, attributes, parts);
+  const tables = new Set(entries.filter(({ kind }) => kind === 'entity').map(({ logical }) => lower(logical)));
+  addColumnsOfOtherTables(state, attributes, tables, parts);
+  addSolutionMemberRoots(api.store, row.solutionid, roots);
   latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
   const retained = solutionAssetLayers(state, { solutionIds: [row.solutionid] }).flatMap((layer) =>
     layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
@@ -957,6 +983,13 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     sourceRoot: source?.root,
     sourceFiles: source?.files,
     solutionId: row.solutionid,
+    writeRecords: (root, present) =>
+      writeJoinedRecords(root, present, {
+        state,
+        solution: row,
+        rowsOf: (table) => api.store.tableRows(table, { readOnly: true }),
+        contentOf: (item) => contentOf(api, item),
+      }),
   });
   for (const formula of formulas.values())
     if (!files.some(({ name }) => lower(name) === lower(formula.name))) files.push(formula);

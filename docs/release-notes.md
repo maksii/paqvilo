@@ -939,6 +939,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `ExportSolution` writes roles, column security profiles, masking rules and their links as they are now. Before, it wrote
   them as they were imported, so an import of the export undid a change. It also writes the ones that a request added to
   the Solution with [`MSCRM.SolutionUniqueName`](../mirage/docs/dataverse-api.md#security-messages-and-field-security).
+- Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
+  parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
+  also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection
+  references and custom APIs. Before, only metadata, roles and masking rules did. A Solution name that does not exist is
+  refused.
 - Solution import and export keep more column properties and file and image limits. Several layers of one component apply
   as one, with the later layer in effect.
 - CSV imports, bulk deletes, duplicate detection, `Restore`, recurring bulk delete schedules and `ExecuteWorkflow`-style

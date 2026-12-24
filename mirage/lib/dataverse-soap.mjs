@@ -39,7 +39,7 @@ import { fieldKind, isDateOnlyField } from './dataverse-values.mjs';
 import { decimalParts, decimalText, isExactNumeric, parseNumericLiteral } from './exact-numeric.mjs';
 import { FORMATTED } from './webapi-format.mjs';
 import { fileColumnKind, isFileCompanion } from './dataverse-files.mjs';
-import { metadataRequests } from './dataverse-soap-metadata.mjs';
+import { metadataRequests, solutionHeaders } from './dataverse-soap-metadata.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { tableTypeCode } from './record-filter.mjs';
 import { convertSdkQuery } from './plugin-query-conversion.mjs';
@@ -431,6 +431,7 @@ async function web(
         ...(s.suppressDuplicateDetection === undefined
           ? {}
           : { 'mscrm.suppressduplicatedetection': String(s.suppressDuplicateDetection) }),
+        ...solutionHeaders(s),
         ...(method === 'GET' && s.sessionToken ? { 'mscrm.sessiontoken': s.sessionToken } : {}),
         ...headers,
       },
@@ -1230,8 +1231,18 @@ function validateRequiredInputs(name, params) {
   }
 }
 
+// The record messages that take the SolutionUniqueName parameter (Learn "Use optional parameters").
+const SOLUTION_RECORD_MESSAGES = new Set(['Create', 'Update', 'Upsert', 'Delete']);
+// The operations that take it beside the parameters they declare (the same page).
+const SOLUTION_OPERATIONS = new Set([
+  'AddPrivilegesRole',
+  'CopySystemForm',
+  'RemovePrivilegeRole',
+  'ReplacePrivilegesRole',
+]);
+
 function validateSimpleSettings(params) {
-  for (const key of ['partitionId', 'SessionToken'])
+  for (const key of ['partitionId', 'SessionToken', 'SolutionUniqueName'])
     if (params.get(key) != null && params.get(key).type !== 'string') throw invalid(`${key} requires a String value.`);
   if (params.get('UnMaskedData') != null && params.get('UnMaskedData').type !== 'boolean')
     throw invalid('UnMaskedData requires a Boolean value.');
@@ -1278,6 +1289,7 @@ function prepareRequest(base, name, params) {
     'BypassBusinessLogicExecutionStepIds',
     'SuppressDuplicateDetection',
     ...(['Retrieve', 'RetrieveMultiple'].includes(name) ? ['UnMaskedData'] : []),
+    ...(SOLUTION_RECORD_MESSAGES.has(name) ? ['SolutionUniqueName'] : []),
   ]);
   validateRequestInputs(name, params, inputs, optional);
   validateRequiredInputs(name, params);
@@ -1290,6 +1302,7 @@ function prepareRequest(base, name, params) {
     ...bypassed(base, params),
     partitionId: params.get('partitionId')?.value,
     sessionToken: params.get('SessionToken')?.value,
+    solutionUniqueName: params.get('SolutionUniqueName')?.value,
     unmask,
     suppressDuplicateDetection: suppression?.value,
   };
@@ -1573,6 +1586,16 @@ function contractOf(name, params) {
   return byTarget ? undefined : contract;
 }
 
+const operationHeaders = (s, name) => (SOLUTION_OPERATIONS.has(name) ? solutionHeaders(s) : {});
+// The parameters of the operation itself: without the optional ones of any request and the bound record.
+const ownParametersOf = (name, params, contract) =>
+  [...params].filter(
+    ([key]) =>
+      !SYSTEM_PARAMETERS.has(key) &&
+      key !== contract?.bound?.[1] &&
+      (key !== 'SolutionUniqueName' || !SOLUTION_OPERATIONS.has(name)),
+  );
+
 // A registered Web API action or function named by RequestName (the generic OrganizationRequest). A request whose Target is an
 // entity reference (or a reference collection) runs the operation bound to that table first, as the SDK's bound messages do;
 // otherwise the unbound one runs. Actions read the body and functions the parameters, so both carry the values. An entity
@@ -1590,10 +1613,9 @@ async function registryRequest(s, name, params) {
   const binding = bindOp ? bound.binding : 'unbound';
   const action = op.kind === 'action';
   const types = parameterTypesOf(op);
+  const own = ownParametersOf(name, params, contract);
   const plainValues = Object.fromEntries(
-    [...params]
-      .filter(([key]) => !SYSTEM_PARAMETERS.has(key) && key !== contract?.bound?.[1])
-      .map(([key, value]) => [key, declaredValue(types.get(key), plainOf(s, value), value)]),
+    own.map(([key, value]) => [key, declaredValue(types.get(key), plainOf(s, value), value)]),
   );
   const values = contract?.body ? contract.body(plainValues) : plainValues;
   let target;
@@ -1614,7 +1636,7 @@ async function registryRequest(s, name, params) {
     url: new URL(`/api/data/${s.version}/${path}`, s.origin),
     origin: s.origin,
     version: s.version,
-    headers: {},
+    headers: operationHeaders(s, name),
     body: values,
     params: values,
     target,
