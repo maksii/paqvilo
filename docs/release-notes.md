@@ -298,8 +298,9 @@ Then check the lists below for what your project uses.
   table permissions or a plug-in to keep a visitor from choosing a row.
 - A lookup row the visitor may not read brings the form back with a permission message. An ID without a row, or a
   drop-down value that was not offered, answers the 500 error page. Correct tests that expect another result.
-- A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
-  client check. Check both on the server, for example in a plug-in.
+- A form with an empty required file or image is saved, and so is one with an empty required lookup when page script
+  removed the client check. Check them on the server, for example in a plug-in. A required text that holds only blanks is
+  refused.
 - Attach File refuses files as a hosted site does. A block that the server refuses leaves Submit disabled until the page
   is loaded again, and an empty note on the record; Mirage deleted the note and gave Submit back. Uploads of an empty file
   answer 400 `AU00010`, of a file over the form's size `AU00038` (before `FormAttachmentTooLarge`), and of an extension

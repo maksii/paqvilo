@@ -154,11 +154,15 @@ takes its marks from the locale data (uncaptured).
   | File                                                                    | saved empty; the page has no validator for it either             | hosted capture, basic form |
   | Yes/no                                                                  | the control posts its preselected No, which is saved as false    | hosted capture, basic form |
   | Multiline text, email, decimal, float, money, choices, drop-down lookup | refused like text                                                | hosted capture, basic form |
-  | Rich text, image                                                        | refused like text                                                | local, unrecorded          |
+  | Rich text in its plain box                                              | refused like text, blanks too; `<p></p>` is saved                | hosted capture, both forms |
+  | Rich text editor                                                        | refused like text                                                | hosted capture, basic form |
+  | Image                                                                   | saved without an image; the page has no validator for it either  | hosted capture, basic form |
 
-  The capture used columns that are business required. Mirage applies the same rule to a column made required by form
-  metadata ("Field is Required", "Force All Fields Required"). To enforce a file, or a lookup that page script may hide, check it on
-  the server, for example in a plug-in.
+  The captures used columns that are business required, and "Field is Required" in form metadata for text, rich text and
+  image columns. Mirage applies the same rule to every column that form metadata makes required ("Field is Required",
+  "Force All Fields Required"). Dataverse has no business-required image column: only form metadata can mark one, and that
+  adds the class `required` to its label and nothing else. To enforce a file, an image, or a lookup that page script may
+  hide, check it on the server, for example in a plug-in.
 
 - **Lookup values.** The save checks the record a changed lookup names, not the lookup's view, as recorded on a hosted
   basic form (insert and edit alike):

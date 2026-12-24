@@ -1244,8 +1244,9 @@ function fieldValidators(field, { linksEnabled, numberCopyLocale }) {
   // CellTemplate instantiates validators unless the field itself is read-only; a read-only
   // form keeps them.
   if ((field.fieldReadOnly ?? field.readOnly) || field.hidden) return [];
-  // A required file column has no validator and is saved empty (hosted capture 2026-12-22, two runs).
-  if (field.control === 'file') return [];
+  // A required file or image column has no validator and is saved empty (hosted captures 2026-12-22 and 2026-12-24, two
+  // runs each).
+  if (['file', 'image'].includes(field.control)) return [];
   const validators = [];
   const label = field.label ?? field.name;
   const id = field.name;

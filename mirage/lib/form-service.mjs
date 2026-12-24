@@ -537,10 +537,12 @@ export function formAttachmentFileProblem(
 }
 
 // Whether the server refuses an empty required column, by control kind. The page's own validators check every kind first;
-// a post reaches this rule only when page script removed them. Hosted captures cover every kind but an image, rich text and a
-// yes/no control without a value, which always posts one; those are refused, which is this simulator's choice. The platform
-// saves a lookup chosen in a dialog and a file column empty; a file column has no client validator either.
-const SAVED_EMPTY = new Set(['lookup', 'file']);
+// a post reaches this rule only when page script removed them. Hosted captures cover every kind but a yes/no control
+// without a value, which always posts one; it is refused, which is this simulator's choice. The platform saves a lookup
+// chosen in a dialog, a file and an image column empty; a file and an image column have no client validator either.
+const SAVED_EMPTY = new Set(['lookup', 'file', 'image']);
+// A text of blanks is empty for the required validator (recorded for a multiline box; ASP.NET trims every text).
+const blankText = (value) => typeof value === 'string' && !value.trim();
 function refusesEmptyRequired(field) {
   const kind = nativeControlKind(field);
   return !SAVED_EMPTY.has(kind) || (kind === 'lookup' && field.lookupStyle === 'dropdown');
@@ -2612,7 +2614,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     const requiredEmpty =
       field.richText && !/<img\b/i.test(String(value ?? ''))
         ? empty(richTextRequiredText(value, validationWork))
-        : removals.has(field.name) || (empty(scalar(value)) && !uploads.has(field.name));
+        : removals.has(field.name) || ((empty(scalar(value)) || blankText(scalar(value))) && !uploads.has(field.name));
     if (field.required && !field.hidden && !field.readOnly && requiredEmpty && refusesEmptyRequired(field))
       invalid(field, 'FormFieldRequired', field.requiredMessage || `${field.label} is a required field.`);
     // An unchanged lookup of an edit form is not checked: it is not written either.
