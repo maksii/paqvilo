@@ -1116,13 +1116,25 @@ function applyChanged(store, { kind, applied, defined }, id, body) {
   return Object.keys(said).some(isChanged) ? security.apply(store, id, security.only(body, isChanged)) : applied;
 }
 
+// Applies a definition to the component of `record`, unless a person changed that one: then only an import with `unstated` does.
+function applyDefinition(store, record, id, { body, managed, imported, unstated }) {
+  const security = SECURITY_LAYERS[record.kind];
+  const present = Boolean(security.row(store, id));
+  const { applied } = record;
+  const customized = applied != null && present && !isUnchanged(applied, security.signature(store, id));
+  if (present && unstated) record.applied = applyStated(store, record.kind, id, { applied, body, unstated });
+  else if (!customized)
+    record.applied = present && !imported ? applyChanged(store, record, id, body) : security.apply(store, id, body);
+  if (!imported) record.defined = security.parts(id, body);
+  record.activeOnTop = customized && !(managed && unstated); // a managed definition that won over the change has none on top
+}
+
 // A managed definition is a layer on the component's stack; it is applied unless the component was changed after its last
 // import (an unmanaged layer on top, activeOnTop), which stays. A component whose row is gone comes back whole: a role without
 // its privileges, or a column without its mask, is not what the Solution defines. An unmanaged definition is applied the same
 // way but adds no layer. `unstated` (the columns that the definition does not name) marks one that wins over a change: what it
 // names is applied, and the rest stays.
 function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body, imported, unstated = null }) {
-  const security = SECURITY_LAYERS[kind];
   let dataverse = store.state.dataverse;
   if (dataverse == null) {
     dataverse = {};
@@ -1141,13 +1153,7 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     activeOnTop: false,
     seq: 0,
   });
-  const present = Boolean(rowOfId(store, securityTableOf(kind), id));
-  const customized = record.applied != null && present && !isUnchanged(record.applied, security.signature(store, id));
-  if (present && unstated) record.applied = applyStated(store, kind, id, { applied: record.applied, body, unstated });
-  else if (!customized)
-    record.applied = present && !imported ? applyChanged(store, record, id, body) : security.apply(store, id, body);
-  if (!imported) record.defined = security.parts(id, body);
-  record.activeOnTop = customized && !(managed && unstated); // a managed definition that won over the change has none on top
+  applyDefinition(store, record, id, { body, managed, imported, unstated });
   const entry = { solutionid, version: null, body, seq: 0 };
   const at = record.stack.findIndex((item) => sameId(item.solutionid, solutionid));
   if (managed) {
@@ -1168,13 +1174,16 @@ function nameConflicts(store, table, imported) {
   }
   return [...named.values()]
     .filter((rows) => rows.length > 1 && rows.some((row) => imported.has(key(row[`${table}id`]))))
-    .map((rows) => ({
-      code: 'SOLUTION_SECURITY_NAME_CONFLICT',
-      severity: 'warning',
-      [table === 'role' ? 'role' : 'profile']: rows[0].name,
-      ids: rows.map((row) => row[`${table}id`]),
-      message: `${rows.length} ${SECURITY_LABEL[table]}s are named ${rows[0].name} and have different ids: ${rows.map((row) => row[`${table}id`]).join(', ')}. Each stays a component of its own, and a setting that names one can mean either. Give them different names, or the same id if they are one.`,
-    }));
+    .map((rows) => {
+      const ids = rows.map((row) => row[`${table}id`]);
+      return {
+        code: 'SOLUTION_SECURITY_NAME_CONFLICT',
+        severity: 'warning',
+        [table === 'role' ? 'role' : 'profile']: rows[0].name,
+        ids,
+        message: `${rows.length} ${SECURITY_LABEL[table]}s are named ${rows[0].name} and have different ids: ${ids.join(', ')}. Each stays a component of its own, and a setting that names one can mean either. Give them different names, or the same id if they are one.`,
+      };
+    });
 }
 
 /** Whether a Solution source defines anything that importSolutionSecurity imports. */
