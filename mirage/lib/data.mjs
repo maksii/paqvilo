@@ -8808,7 +8808,8 @@ export class DataStore {
       if (
         isElastic(m)
           ? this.rowIndex(m, rows, row[m.idColumn], { partitionId: row.partitionid, scoped: true }) >= 0
-          : this.rowPositions(m, rows, row[m.idColumn], { scoped: true }).length > 0
+          : // A row the platform adds names its own new id (generatedIdentity): the kept index answers without a rebuild.
+            this.rowPositions(m, rows, row[m.idColumn], { scoped: !options.generatedIdentity }).length > 0
       )
         throw new DataError('A record with matching key values already exists.', 412, 'DuplicateRecord', {
           innerCode: '0x80040237',

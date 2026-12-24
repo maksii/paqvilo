@@ -274,3 +274,26 @@ test('an instance of a flow without readable stages can be finished', async (t) 
   const refused = await post(id(90), P1);
   assert.deepEqual([refused.status, refused.error.code], [400, '0x80060458'], 'no stage is known');
 });
+
+// @test-kind contract: the work of a create does not grow with the number of stored instances
+test('a new row finds its instance and a free id without a pass over all instances', async (t) => {
+  const { store, order } = await start(t);
+  const count = 2000;
+  let reads = 0;
+  store.state.tables.x_flow = Array.from({ length: count }, (_, n) => {
+    const row = { activestageid: P1, traversedpath: P1, statecode: 0, statuscode: 1 };
+    const counted = (value) => ({ enumerable: true, configurable: true, get: () => ((reads += 1), value) });
+    return Object.defineProperties(row, {
+      businessprocessflowinstanceid: counted(id(100000 + n)),
+      bpf_x_orderid: counted(id(200000 + n)),
+    });
+  });
+  await order(id(91)); // builds the indexes
+  assert.ok(reads >= count, `${reads} reads build the indexes`);
+  const before = [reads, store.work.rowsVisited];
+  await order(id(92));
+  await order(id(93));
+  assert.equal(store.state.tables.x_flow.length, count + 3);
+  const [read, visited] = [reads - before[0], store.work.rowsVisited - before[1]];
+  assert.ok(read < count && visited < count, `${read} reads, ${visited} rows visited`);
+});

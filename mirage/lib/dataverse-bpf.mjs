@@ -202,11 +202,10 @@ function startable(api, id) {
 function insertInstance(api, { workflowid, stages, primaryentity, mapping, logical }, target, options = {}) {
   const pk = mapping.idColumn ?? 'businessprocessflowinstanceid';
   const rows = api.store.tableRows(logical);
-  const taken = new Set(rows.map((row) => String(row[pk]).toLowerCase()));
   let ordinal = rows.length;
   let rowId;
   do rowId = uuidV5(workflowid, `instance:${target}:${++ordinal}`);
-  while (taken.has(rowId));
+  while (api.store.rowIndex({ ...mapping, idColumn: pk }, rows, rowId) >= 0);
   return api.records.createInternal(
     { identity: { admin: true } },
     logical,
@@ -218,7 +217,7 @@ function insertInstance(api, { workflowid, stages, primaryentity, mapping, logic
       traversedpath: stages[0].id,
       [lookupOf(primaryentity)]: target,
     },
-    { authorized: true, ...options },
+    { authorized: true, writeOptions: { generatedIdentity: true }, ...options },
   );
 }
 const lookupOf = (primaryentity) => `bpf_${primaryentity}id`;
@@ -337,7 +336,13 @@ function checkInstanceWrite(api, mapping, info) {
 function storedInstance(store, mapping, flow, data) {
   const lookup = lookupOf(lower(flow.primaryentity));
   const record = writtenId(data, lookup);
-  return (record && store.tableRows(mapping.logicalName).find((row) => bare(row[lookup]) === record)) || null;
+  if (!record) return null;
+  const rows = store.tableRows(mapping.logicalName);
+  const keyOf = (row) => bare(row?.[lookup]) || null;
+  const scan = () => rows.flatMap((row, index) => (keyOf(row) === record ? [index] : []));
+  // Indexed: every new record asks, however many instances there are.
+  const [at] = store.indexedPositions(rows, `instance\u0000${lookup}`, { keyOf, key: record, scan });
+  return rows[at] ?? null;
 }
 
 function moveInstance(stages, stage, data, existing) {
