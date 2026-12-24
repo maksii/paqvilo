@@ -426,7 +426,7 @@ const LOCAL_CHOICES = new Set(
   reportentity_managedtype rollupfield_isstatefromparent socialinsightsconfiguration_enabled
   socialinsightsconfiguration_termsaccepted sourcecontrolbranchbonfiguration_statuscode systemuser_deletestate
   systemuser_isuserlicensed systemuser_isusersynced team_type theme_defaultstatus workflow_throttlingbehaviortype
-  workqueue_queuetype`.split(/s+/),
+  workqueue_queuetype`.split(/\s+/),
 );
 
 function addAttributeOptionSet(attr, logical, name, type, column, optionSets, complain) {
@@ -839,6 +839,9 @@ function parseArgs(argv) {
   return options;
 }
 
+/** Whether the text of a checked-in file holds the generated data. The commit hook lays the file out in its own way. */
+export const sameFile = (text, file) => text !== '' && JSON.stringify(JSON.parse(text)) === JSON.stringify(file);
+
 export async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
   if (options.help) {
@@ -860,11 +863,11 @@ export async function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify(stats));
   if (options.check) {
     const current = fs.existsSync(options.out) ? fs.readFileSync(options.out, 'utf8') : '';
-    if (current !== text) {
+    if (!sameFile(current, file)) {
       console.error(`${options.out} differs from the regenerated file.`);
       return 1;
     }
-    console.log(`${options.out} matches the generator output (${text.length} bytes).`);
+    console.log(`${options.out} matches the generator output.`);
     return 0;
   }
   fs.writeFileSync(options.out, text);

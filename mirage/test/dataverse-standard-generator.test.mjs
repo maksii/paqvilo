@@ -17,6 +17,7 @@ import {
   loadPages,
   main,
   parseEntityPage,
+  sameFile,
 } from '../../scripts/dataverse-standard-tables.mjs';
 import { makeTemporaryDirectorySync } from '../testing/owned-fixture.mjs';
 
@@ -125,6 +126,18 @@ test('buildStandardFile merges both sides and keeps only relationships inside th
   assert.equal(file.optionSets.fx_sharedcategory.isGlobal, true);
   assert.equal(stats.excludedColumns, 1);
   assert.equal(stats.relationships, 1);
+});
+
+test('a choice that Learn lists as global but an organization has as local stays local', () => {
+  const page = fixture.replaceAll('fx_sharedcategory', 'team_type');
+  assert.equal(parseEntityPage(page, 'fx_widget').optionSets.team_type.isGlobal, false);
+});
+
+test('a check compares the data of the checked-in file and not its layout', () => {
+  const { file } = buildStandardFile({ fx_widget: fixture }, { commit: COMMIT });
+  assert.equal(sameFile(JSON.stringify(file, null, 2), file), true);
+  assert.equal(sameFile(JSON.stringify({ ...file, commit: 'other' }), file), false);
+  assert.equal(sameFile('', file), false);
 });
 
 test('unmapped Learn types are reported as problems, not guessed', () => {
