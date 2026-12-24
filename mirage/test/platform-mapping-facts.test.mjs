@@ -430,7 +430,10 @@ for (const prefix of Object.keys(MODELS)) {
     const site = await siteTableProject(t, prefix);
     const mappings = { [role]: { fields: { x_packed: { dataverseType: 'int', type: 'number', label: 'Packed' } } } };
     await site.write({
-      'pack.mjs': `export default { id: 'contoso', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => (${JSON.stringify({ packed: { name: 'Packed', description: 'Invented', mappings, tables: {} } })}) };`,
+      'presets.json': JSON.stringify({ packed: { name: 'Packed', description: 'Invented', mappings, tables: {} } }),
+      'pack.mjs': `import fs from 'node:fs';
+const presets = JSON.parse(fs.readFileSync(new URL('presets.json', import.meta.url), 'utf8'));
+export default { id: 'contoso', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => presets };`,
     });
     const packed = { dataPacks: [{ module: path.join(site.root, 'pack.mjs') }], preset: 'packed' };
     const sim = await site.start(packed);
