@@ -175,7 +175,7 @@ the site and no session cookie:
 - The answers have no content type and are not to be cached. `X-Responded-JSON` names the status 401 and the site's
   `/SignIn?ReturnUrl=...`.
 
-Three requests are answered without admission. They hold nothing of the site:
+Three requests are answered without admission when they carry no cookie. They hold nothing of the site:
 
 | Request                          | Answer                                                                             |
 | -------------------------------- | ---------------------------------------------------------------------------------- |
@@ -184,7 +184,8 @@ Three requests are answered without admission. They hold nothing of the site:
 | `GET /favicon.ico`, no such file | 404, a short text                                                                  |
 
 This was recorded on two hosted private sites (2026-12-24, three runs). Where something was not recorded, the address
-stays closed: a `favicon.ico` that the site has, `HEAD` of the other two addresses, `HEAD` of the status page with
+stays closed: a request with any cookie (an ended admission or a portal sign-in, for example), a `favicon.ico` that the
+site has, `HEAD` of the other two addresses, `HEAD` of the status page with
 `XMLHttpRequest`, and other spellings of the three. A site with `observed.servicesAbout: not-served` refuses the status
 page too. A hosted site sometimes answers the missing `favicon.ico` with a longer page; Mirage always sends the text.
 

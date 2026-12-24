@@ -4,7 +4,7 @@
 //     200 with the refusal in X-Responded-JSON for any other path
 //   any other value, or none: 302 to the sign-in, whatever Accept says
 // All without a body or a content type, and not to be cached. The platform's own addresses (/_services/, /_portal/,
-// /resource/, ...) are refused like a page, except the three of answeredWithoutAdmission.
+// /resource/, ...) are refused like a page, except the three of answeredWithoutAdmission for a request without a cookie.
 import { documentNavigation } from './admin-origin.mjs';
 
 // Mirage's own addresses on the portal listener; a hosted site has none of them.
@@ -45,9 +45,11 @@ export function privateSiteChallenge(req, pathname) {
 
 /**
  * The address that a private site answers without admission: 'about', 'token', 'favicon' (only where the site has no such
- * file), or null. Exactly the recorded requests: GET, and HEAD of the status page without X-Requested-With.
+ * file), or null. Exactly the recorded requests: GET, and HEAD of the status page without X-Requested-With, all without
+ * any cookie. What a visitor with a cookie gets (an ended admission, a portal session) is not recorded: the refusal.
  */
 export function answeredWithoutAdmission(req, pathname) {
+  if (req.headers.cookie) return null;
   const address = ANSWERED.get(pathname) ?? null;
   if (req.method === 'GET') return address;
   return req.method === 'HEAD' && address === 'about' && !fromScript(req) ? address : null;

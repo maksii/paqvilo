@@ -38,9 +38,9 @@ test('private-site admission uses a separate local Entra session and only its ap
   const browser = client(app);
   for (const route of ['/', '/_api/contacts']) await assertSentToSignIn(await browser.request(route), idp, route);
   // Recorded 2026-12-24 on two Power Pages sites, three runs that agree: /resource/ is refused like a page, and the
-  // anti-forgery fragment is answered without admission. Both were a local 401 here before.
+  // anti-forgery fragment is answered without admission to a visitor without a cookie. Both were a local 401 here before.
   await assertSentToSignIn(await browser.request('/resource/powerappsportal/img/Lock.png'), idp);
-  assert.equal((await browser.request('/_layout/tokenhtml')).status, 200);
+  assert.equal((await client(app).request('/_layout/tokenhtml')).status, 200);
   const contactSession = app.signIn('alex');
   await assertSentToSignIn(await browser.request('/', { headers: { cookie: contactSession.cookieHeader } }), idp);
 
@@ -243,6 +243,15 @@ async function visitors(t, options = {}) {
   return { app, idp, write, contacts, cookies };
 }
 
+// The visitor of the recording of the three open addresses sent no cookie at all.
+const withoutCookie = (site) => ({ ...site, cookies: { none: '' } });
+/** The visitors with a cookie: not recorded there. */
+const withCookie = (site) => {
+  const { none: _none, ...cookies } = site.cookies; // NOSONAR: binding is excluded from the rest object
+  // What the refusal itself and the open anti-forgery fragment leave in a browser.
+  return { ...site, cookies: { ...cookies, zone: 'timeZoneCode=105', token: '__RequestVerificationToken=invented' } };
+};
+
 /** Each request of each visitor without admission, with `headers` added; nothing is written. */
 async function unadmitted(site, requests, headers, check) {
   const rows = site.contacts();
@@ -394,12 +403,13 @@ const STATUS_PAGE = [
   '<!-- Page OK -->',
 ].join('\r\n');
 
-// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: /_services/about, /_layout/tokenhtml and a missing /favicon.ico are answered without admission, with and without X-Requested-With, and hold only this. The request-binding cookie is Mirage's own (lib/portal-request-tokens.mjs)
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: /_services/about, /_layout/tokenhtml and a missing /favicon.ico are answered without admission, with and without X-Requested-With, and hold only this. Every request of the recording was sent without a cookie. The request-binding cookie is Mirage's own (lib/portal-request-tokens.mjs)
 test('a private site answers three addresses without admission and gives nothing of the site there', async (t) => {
-  const site = await visitors(t, {
+  const all = await visitors(t, {
     // A mock of the address does not speak to a visitor without admission.
     endpoints: [{ path: '/_services/about', method: 'GET', status: 200, body: { invented: 'mock' } }],
   });
+  const site = withoutCookie(all);
   for (const headers of [{}, SCRIPT, { ...SCRIPT, 'sec-fetch-site': 'same-origin' }]) {
     await unadmitted(site, [['GET', '/_services/about']], headers, async (answer, message) => {
       assert.equal(answer.status, 200, message);
@@ -434,6 +444,15 @@ test('a private site answers three addresses without admission and gives nothing
     assert.equal(answer.headers.get('content-length'), '276', message);
     assert.equal(await answer.text(), '', message);
   });
+});
+
+// @test-kind security: the three addresses were recorded without any cookie (2026-12-24); a visitor with an unknown or ended admission, a portal session or another cookie of the site is refused there as everywhere else
+test('a visitor with a cookie and without admission is refused at the three addresses too', async (t) => {
+  const site = withCookie(await visitors(t));
+  const requests = ['/_services/about', '/_layout/tokenhtml', '/favicon.ico'].map((route) => ['GET', route]);
+  requests.push(['HEAD', '/_services/about']);
+  await unadmitted(site, requests, {}, (answer, message) => assertRefused(site, answer, message));
+  await unadmitted(site, requests, SCRIPT, (answer, message) => assertRefused(site, answer, message, { script: true }));
 });
 
 // @test-kind security: only the recorded requests are answered without admission; a neighbouring address, another method, a favicon that exists, a site without the status page and a token from the open address open nothing

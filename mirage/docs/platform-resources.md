@@ -93,7 +93,7 @@ styles still control the authored layout. None of this establishes visual parity
     folder with `/` without it; with it, the sign-in redirect for an anonymous visitor and 403 for a signed-in one.
     `/bin/` answers an empty 404. With `observed.hostDirectories: portal` the site answers these paths as any other.
   - `/_services/about` answers the platform's fixed status page. With `observed.servicesAbout: not-served` the site
-    answers it as any other path. A private site answers it without admission.
+    answers it as any other path. A private site answers it without admission to a request without a cookie.
   - `/xrm-adx/js/jquery-ui[-<version>][.min].js` answers 200 with an empty body and no content type, and a document
     without the platform bundles gets the dialog adapter instead. A name the platform serves as a file is left out:
     `jquery-ui-1.13.2.min.js` is answered as with `dialog-adapter`, and a captured platform file of such a name that
