@@ -800,10 +800,11 @@ other accounts. This was recorded on 2026-12-24, in two runs that agree. The por
 plus the id. Creates and associations differ:
 
 - A new row without a parent is always admitted ([Parent-scope create](#parent-scope-create)).
-- The right on the parent row comes only from an active permission on the parent table. Directly below the inactive permission
-  nothing grants it, so every request that sets or removes the parent lookup answers 403 `90040106`. One level further
-  down, the permission on the parent table is active and covers all of its rows, so a row can be moved to any of them. A row
-  with an empty lookup is still refused with 403 `90040102`.
+- The right on the parent row comes only from an active permission on the parent table. Any active one serves, for the rows
+  that it reaches: with a second Global permission that gives only Append, every association is open. Without one,
+  nothing grants the right directly below the inactive permission, so every request that sets or removes the parent lookup
+  answers 403 `90040106`. One level further down, the permission on the parent table is active and covers all of its rows,
+  so a row can be moved to any of them. A row with an empty lookup is still refused with 403 `90040102`.
 
 A permission in the middle of the chain without a web role of its own matters only when its own parent is inactive. With an
 active parent the visitor still reads the own rows of the lowest table. This also holds with `childPermissionRoles:
@@ -886,9 +887,10 @@ may empty the lookup of an own row with `DELETE <navigation>/$ref` or a `PATCH` 
 longer reach that row. A `PATCH` with `"<navigation>@odata.bind": null` answers 500 `9004010A` and changes nothing.
 
 An association needs a right on each side: **Append** on the table that the lookup names, and **Append To** on the table that
-holds the lookup. The other way round it answers 403 `90040106`. Both rows must be within the reach of these permissions.
-A `PATCH` or `PUT` of a row out of reach answers 403 `90040102` first, and a `DELETE` of its `$ref` 403 `90040106`
-(recorded 2026-12-24, two runs).
+holds the lookup. The other way round it answers 403 `90040106`. Append may come from any active permission on the
+referenced table, for the rows that this permission reaches. A row that the visitor may not write answers 403 `90040102` to
+a `PATCH` and to a `PUT` of its `$ref`, and 403 `90040106` to a `DELETE` of its `$ref` and as the target of another row's
+lookup (recorded 2026-12-24, two runs). A move between two parents with different rights is not recorded.
 
 #### OData permission queries
 

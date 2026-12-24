@@ -683,22 +683,62 @@ for (const [name, level, change, expected] of [
     assert.deepEqual(result, expected);
   });
 
+const secondAppend = (records, table) => {
+  records.second = permission('48', 'Second', table, 'global', { ...only('append'), adx_read: false });
+};
+/** Every association is open; only the bind of null is refused. */
+const OPEN_ASSOCIATIONS = {
+  ...EVERY,
+  create: every(204, 204, 204),
+  move: moves(204, 204, 204),
+  empty: NOT_READ,
+  ref: every(204, 204, 204),
+  drop: { own: 204, foreign: 204 },
+  plain: { own: 204, foreign: 204 },
+  item: every(204, 204, 204),
+  named: every(204, 204, 204),
+};
+for (const [name, level, change, expected] of [
+  [
+    'the parent of the steps is inactive, with a second permission on its table',
+    'step',
+    (records) => secondAppend(records, 'x_acct'),
+    OPEN_ASSOCIATIONS,
+  ],
+  ['the parent of the parts is inactive', 'leaf', middleInactive, ASSOCIATED.below],
+  [
+    'the parent of the parts is inactive, with a second permission on its table',
+    'leaf',
+    (records) => {
+      middleInactive(records);
+      secondAppend(records, 'x_step');
+    },
+    OPEN_ASSOCIATIONS,
+  ],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: the right on the referenced row comes from any active permission on its table, here a second Global one with Append alone
+  test(`any active permission on the referenced table serves an association (${name})`, async (t) => {
+    const { result } = await writes(t, associating(change), level, { lookups: true });
+    assert.deepEqual(result, expected);
+  });
+
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: Append To on the referenced table or Append on the holder does not serve an association, 403 90040106
 test('the rights of an association do not serve the other side', async (t) => {
-  for (const change of [
-    ({ items }) => Object.assign(items, only('appendto')),
-    ({ steps }) => Object.assign(steps, only('write', 'append')),
+  const step = rowId('item', 'own');
+  for (const [change, table, row, name, target] of [
+    [({ items }) => Object.assign(items, only('appendto')), 'x_step', step, 'x_item', '55'],
+    [({ refs }) => Object.assign(refs, only('write', 'append')), 'x_ref', refId('own'), 'x_step', step],
   ]) {
     const records = associating((all) => {
       allActive(all);
       change(all);
     });
     const { app, write } = await start(t, await writeExport(t, records), { initial: writableState(LEVELS.step) });
-    const before = JSON.stringify(app.store.state.tables.x_step);
-    const body = { 'x_item@odata.bind': `/x_items(${id('55')})` };
-    const answer = await write('PATCH', `x_steps(${id(rowId('item', 'own'))})`, body);
+    const before = JSON.stringify(app.store.state.tables[table]);
+    const body = { [`${name}@odata.bind`]: `/${name}s(${id(target)})` };
+    const answer = await write('PATCH', `${table}s(${id(row)})`, body);
     assert.deepEqual([answer.status, answer.body.error.code], [403, ASSOCIATE]);
-    assert.equal(JSON.stringify(app.store.state.tables.x_step), before);
+    assert.equal(JSON.stringify(app.store.state.tables[table]), before);
   }
 });
 
