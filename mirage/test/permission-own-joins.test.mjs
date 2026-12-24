@@ -30,7 +30,7 @@ const foreign = `x_children(${id('bf')})?$select=x_name`;
 const names = ({ body }) => body.value.map((row) => row.x_name);
 
 /** A and B are children of the visitor's parents P1 and P2, X is not; `count` Parent permissions, changed by `edit`. */
-function openSite(t, count, { edit = () => {}, liquid = {}, roles } = {}) {
+function openSite(t, count, { edit = () => {}, liquid = {}, roles, observed } = {}) {
   const numbers = Array.from({ length: count }, (_, index) => index + 1);
   const table = (entitySet, idColumn, relationships = {}) => ({
     entitySet,
@@ -79,7 +79,7 @@ function openSite(t, count, { edit = () => {}, liquid = {}, roles } = {}) {
   };
   edit(state);
   const columns = { x_parent: 'x_parentid,x_name', x_child: 'x_childid,x_name', x_line: 'x_lineid,x_name' };
-  return openPathSite(t, state, { columns, liquid, listed: 'x_child', roles });
+  return openPathSite(t, state, { columns, liquid, listed: 'x_child', roles, observed });
 }
 
 test('own joins to the parent table count with their permission filters beside thirteen and fourteen permissions', async (t) => {
@@ -186,4 +186,41 @@ test('Parent permissions without a web role of their own answer as with the role
   assert.deepEqual(names(await api(byFetch('x_children', joined(0)))), ['A', 'B']);
   assert.equal(await text('/rows/'), '[A::;B::;]');
   assert.equal((await list()).body.ItemCount, 2);
+});
+
+const filters = (count) =>
+  count
+    ? `<filter type="and">${'<link-entity name="x_team" from="x_teamid" to="x_team" link-type="any"/>'.repeat(count)}</filter>`
+    : '';
+const teams = (count) => '<link-entity name="x_team" from="x_teamid" to="x_team" link-type="outer"/>'.repeat(count);
+
+// @test-kind observation: recorded live 2026-12-24, two runs: own joins and own link filters of a fetchXml query beside fourteen Parent permissions
+for (const pipeline of [undefined, 'native-classic'])
+  test(`a query that passes a limit by itself fails otherwise than one with its permissions (${pipeline ?? 'default'})`, async (t) => {
+    const observed = pipeline && { tablePermissionQueryPipeline: pipeline };
+    const { api, findings } = await openSite(t, 14, { observed });
+    const ask = (parents, more) => api(byFetch('x_children', joined(parents).replace('</entity>', `${more}</entity>`)));
+    for (const more of [filters(13), teams(1)]) assert.deepEqual(names(await ask(0, more)), ['A', 'B']);
+    for (const count of [14, 27]) assert.deepEqual(await ask(0, filters(count)), refused, `${count} filters`);
+    for (const count of [2, 14, 15]) assert.deepEqual(await ask(0, teams(count)), refused, `${count} joins`);
+    assert.deepEqual(await ask(0, teams(10) + filters(17)), refused);
+    for (const more of [teams(14), filters(22)]) assert.deepEqual(await ask(1, more), refused);
+    assert.deepEqual(await findings('PortalQueryAdmissionFailure'), []);
+    for (const count of [28, 29]) assert.deepEqual(await ask(0, filters(count)), failedCheck, `${count} filters`);
+    assert.deepEqual(await ask(0, teams(10) + filters(18)), failedCheck);
+    for (const count of [16, 20, 24, 26]) assert.deepEqual(await ask(0, teams(count)), failedCheck, `${count} joins`);
+    for (const count of [15, 16, 18, 20]) assert.deepEqual(await ask(1, teams(count)), failedCheck, `${count} and 1`);
+    const [{ message }] = await findings('PortalQueryAdmissionFailure');
+    assert.match(message, /^The joins and filter links of the query itself pass a limit/);
+  });
+
+// @test-kind observation: recorded live 2026-12-24, two runs: the same limits on a table that a Global permission opens, where no permission adds a join or filter
+test('the limits of a query itself hold without any permission path', async (t) => {
+  const { api } = await openSite(t, 1, {
+    edit: ({ permissions }) => permissions.push(grant('all', 'x_child', 'global')),
+  });
+  const ask = (more) => api(byFetch('x_children', joined(0).replace('</entity>', `${more}</entity>`)));
+  for (const more of [teams(15), filters(27), teams(10) + filters(17)])
+    assert.deepEqual(names(await ask(more)), ['A', 'B', 'X']);
+  for (const more of [teams(16), filters(28)]) assert.deepEqual(await ask(more), failedCheck);
 });

@@ -1330,8 +1330,8 @@ test('a user-configured mapping publishes a lookup alias only when Solution meta
   assert.equal(seededFields.includes('_x_parentid_value'), true);
 });
 
-// @test-kind contract: observed.fetchLinkBudgetError selects the link-budget error text for every portal Web API FetchXML
-// budget overflow, including an authored query whose own joins exceed the budget (mirage/docs/dataverse-parity.md)
+// @test-kind contract: observed.fetchLinkBudgetError selects the link-budget error text of the finding for an authored
+// query whose own joins exceed the budget; the answer is the generic 500 (mirage/docs/dataverse-parity.md)
 test('observed fetchLinkBudgetError governs an authored FetchXML query that exceeds the link budget on its own', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-link-budget-'));
   ownedFixture(t).remove(async () => {
@@ -1359,8 +1359,12 @@ test('observed fetchLinkBudgetError governs an authored FetchXML query that exce
     });
     try {
       const response = await fetch(app.url + '/_api/contacts?fetchXml=' + encodeURIComponent(xml));
-      assert.equal(response.status, 400);
-      return JSON.stringify(await response.json());
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), {
+        error: { code: '9004010A', message: 'An unexpected error occurred while processing the request' },
+      });
+      const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+      return diagnostics.find(({ code }) => code === 'PortalQueryAdmissionFailure').message;
     } finally {
       await app.close();
     }

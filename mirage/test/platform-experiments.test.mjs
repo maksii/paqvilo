@@ -195,7 +195,7 @@ async function isolatedRuntimeConfiguration(t) {
     auth = (sim) => ({ headers: { cookie: sim.signIn(id).cookieHeader } }),
     answer = await fetch(a.url + query, auth(a));
   assert.equal(answer.status, 200, await answer.text());
-  assert.equal((await fetch(b.url + query, auth(b))).status, 400);
+  assert.equal((await fetch(b.url + query, auth(b))).status, 500);
   const p = {
     id: 'scenario-a',
     name: 'Scenario A',

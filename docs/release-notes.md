@@ -1073,6 +1073,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The `@odata.nextLink` of an expanded collection carries the filter of the table permissions, and a many-to-many
   expansion has that link too. The hosted site refuses this link with 403, and so does Mirage. The new finding
   `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.
+- The portal Web API answers 500 `9004010A` to a `fetchXml` query with more than 15 joins, or more than 27 joins and filter
+  links, of its own. It answered 400 `9004010D`, which stays for a query that only table permissions push over the limit.
 - With `odataPermissionQueryPipeline: "native-classic"`, a list whose query is not recorded is answered by the `modeled`
   pipeline and reported as `ODATA_PERMISSION_QUERY_MODELED`. It answered 501, for example for a table with two permissions or
   for `not (...)` in `$filter`. The [refusals that stay](../mirage/docs/dataverse-parity.md#odata-permission-queries) are

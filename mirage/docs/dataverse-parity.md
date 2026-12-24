@@ -690,11 +690,13 @@ link over the limit. The joins outside every filter come first, so 20 joins and 
 join each stop at `Number of link entity: 14, Number of link filter: 14 exceed limit 27.` (measured twice in one session). The
 `details` of the error have the full counts. The setting applies on every path that
 checks the budget: portal Web API queries (including an authored query that exceeds the budget on its own, which is
-refused before permission expansion), Liquid `fetchxml` and plug-in query conversion. In the
-[native-classic profile](#native-classic-profile) the portal Web API refuses an authored query that exceeds the budget on
-its own with the generic 500 `9004010A` ("An unexpected error occurred while processing the request", no `innererror`)
-in either mode; a query that only the permission joins push over the budget keeps the 400 `9004010D` with the selected
-text in `innererror`. The `fetchxml` tag never shows this text when permission joins push the query over the budget
+refused before permission expansion), Liquid `fetchxml` and plug-in query conversion.
+
+The portal Web API answers a `fetchXml` query that passes a limit by itself, with more than 15 joins or more than 27 joins and
+filter links of its own, with the generic 500 `9004010A` ("An unexpected error occurred while processing the request", no
+`innererror`) in either mode. The finding of the failed request names the limit as the reason. A query that only the joins
+and filters of the permissions push over a limit keeps the 400 `9004010D` with the selected text in `innererror`. Both are
+recorded 2026-12-24 in two runs, with 14 Parent permissions, and the 500 also on a table that a Global permission opens. The `fetchxml` tag never shows this text when permission joins push the query over the budget
 ([default query shape](#default-query-shape)).
 
 `paqvilo mirage query-inventory --portal <dir> [--json]` counts the literal `{% fetchxml %}` blocks in exported web

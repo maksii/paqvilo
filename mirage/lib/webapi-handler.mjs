@@ -3116,15 +3116,12 @@ function authorPortalFetch(store, xml) {
   }
 }
 
-// A query beyond the limits of the native permission query fails its admission, before any table permission.
-function fetchReadFailure(store, deps, cause) {
-  if (
-    !deps.identity?.admin &&
-    store.observed?.tablePermissionQueryPipeline === 'native-classic' &&
-    cause.details?.innerCode === '0x8004430d'
-  )
+// A query whose own joins and filter links pass a limit fails its admission, before any table permission (recorded
+// 2026-12-24, two runs, beside 14 Parent permissions). The text is for the developer; the answer does not have it.
+function fetchReadFailure(deps, cause) {
+  if (!deps.identity?.admin && cause.details?.innerCode === '0x8004430d')
     return new DataError(
-      'An unexpected error occurred while processing the request',
+      `The joins and filter links of the query itself pass a limit, without those of table permissions. ${cause.message}`,
       500,
       'PortalQueryAdmissionFailure',
       { phase: 'native-api-admission' },
@@ -3136,7 +3133,7 @@ function admitReadableFetchTables(store, xml, deps) {
   try {
     admitFetchTables(store, xml, deps);
   } catch (error) {
-    throw fetchReadFailure(store, deps, error);
+    throw fetchReadFailure(deps, error);
   }
 }
 
@@ -3152,7 +3149,7 @@ function prepareFetchProjection(t, deps, store, xml, mapping, nativePolicy) {
       structuralJoinFields: nativePolicy,
     });
   } catch (cause) {
-    throw fetchReadFailure(store, deps, cause);
+    throw fetchReadFailure(deps, cause);
   }
 }
 
