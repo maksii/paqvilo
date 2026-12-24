@@ -149,9 +149,10 @@ async function downloadFixture(t, { rows, maximumResults, anonymousReadable, typ
         }
       : {}),
   };
-  // A read grant of the child table with no web role, which anonymous visitors hold too.
+  // Read grants of the child table and of the table of the form with no web role, which anonymous visitors hold too.
   if (anonymousReadable)
-    state.permissions.push({ id: 'child-read', entity: 'child', scope: 'global', operations: ['read'] });
+    for (const entity of ['child', 'parent'])
+      state.permissions.push({ id: `${entity}-read`, entity, scope: 'global', operations: ['read'] });
   for (const [name, contents] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(directory, name)), { recursive: true });
     await fs.writeFile(path.join(directory, name), contents);

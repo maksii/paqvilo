@@ -279,6 +279,8 @@ with 403 `90040120`.
 - An Excel download shows only values that the rows of its grid hold. A column that the request adds stays empty. A masked
   column shows what the grid shows. This is a safeguard of Mirage; what a hosted site answers to such a request is not
   recorded.
+- A CSV or Excel download of a subgrid checks the row of the form as the subgrid does, and refuses a visitor who may not read
+  that row. The answer of a hosted site to such a download is not recorded.
 - A calendar over an outer join shows each row of the listed table. Over an inner join it shows the rows with a joined row, also
   one that the visitor may not read, and one event for each pair. The iCalendar address has the same events, with one `UID`
   for all pairs of a row. Without a range it asks for ten years before to ten years after now (recorded 2026-12-24, two runs).

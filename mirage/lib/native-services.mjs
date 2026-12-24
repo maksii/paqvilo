@@ -2315,6 +2315,16 @@ export async function gridData(model, request, context) {
   };
 }
 
+/**
+ * Whether the visitor may not read the row whose form holds the subgrid. The data request and the downloads check it. The
+ * check is the platform's own: a hosted subgrid data request sends only the related table's RetrieveMultiple (hosted F2
+ * runs a/b subgrid, form-read-messages.mjs), so the check runs no read steps.
+ */
+async function hidesParent(model, secure, { readProvider, identity }) {
+  if (model.kind !== 'subgrid' || !model.definition || !secure.parent) return false;
+  return !(await readProvider.get(model.schema.entity, secure.parent, identity, { skipPluginRead: true }));
+}
+
 // A download cell: the formatted value, or the display value of strings, ids and choices columns.
 const downloadText = (attribute) =>
   chooseLazily(
@@ -4465,16 +4475,7 @@ export function antiForgeryCookie(csrf) {
         page: Math.max(1, Number(body.page) || 1),
         pageSize: Number(body.pageSize) || null,
       });
-      if (model.kind === 'subgrid' && model.definition && secure.parent) {
-        // The parent check is the platform's own: a hosted subgrid data request sends only the related table's
-        // RetrieveMultiple (hosted F2 runs a/b subgrid, form-read-messages.mjs), so the check runs no read steps.
-        if (
-          !(await context.readProvider.get(model.schema.entity, secure.parent, context.identity, {
-            skipPluginRead: true,
-          }))
-        )
-          return (sendSubgridAccessDenied(res), true);
-      }
+      if (await hidesParent(model, secure, context)) return (sendSubgridAccessDenied(res), true);
       const query = () =>
         gridData(model, body, {
           ...context,
@@ -4661,6 +4662,7 @@ export function antiForgeryCookie(csrf) {
       const secure = unprotectConfiguration(body.base64SecureConfiguration);
       if (canonical(secure.w) !== websiteId) fail('Invalid_Request', 403, 'Invalid_Request');
       const model = modelFor(secure, context);
+      if (await hidesParent(model, secure, context)) return (sendAccessDenied(res), true);
       // ADX downloads ignore the request's page and pageSize: page 1 of up to
       // Grid/Download/MaximumResults records (default 5000), read in 5000-record fetch pages.
       const maximum = Math.max(
