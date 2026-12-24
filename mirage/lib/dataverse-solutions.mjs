@@ -40,6 +40,7 @@ import {
   latestSolutionAssetEntries,
   solutionAssetLayers,
 } from './dataverse-solution-assets.mjs';
+import { dropCoveredAssetLayers } from './solution-asset-coverage.mjs';
 import {
   solutionDocumentComponents,
   applySolutionPayloads,
@@ -2082,7 +2083,9 @@ async function importArchive(api, archive, { overwrite, publishWorkflows, jobId,
           const members = apply(api, archive, { overwrite, origin, version, caller }, log);
           created = members.filter((member) => member.kind === 'key' && member.created);
           const solution = recordSolution(api, archive, members);
-          appendSolutionAssetLayer(api.store.state, solution.solutionid, archive.assetEntries ?? [], archive.solution);
+          const files = archive.assetEntries ?? [];
+          dropCoveredAssetLayers(api.store.state, solution.solutionid, files);
+          appendSolutionAssetLayer(api.store.state, solution.solutionid, files, archive.solution);
           // Security roles, field security profiles and masking rules: the same import as the Solution source seed (dataverse-security.mjs).
           const name = archive.solution.uniqueName;
           const inventory = mergeInventory((archive.inventory ?? []).map((record) => ({ ...record, solution: name })));

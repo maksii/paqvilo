@@ -989,9 +989,10 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
 - An export has the changed names, collection names and descriptions of a table, also of a standard table.
 - Model-driven apps come from selected Solution sources or imported archives and share the API store: app, form and view
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.
-- Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
-  256 and 256 MiB. An import runs no script, assembly, control or workflow XAML; it keeps them and an export writes them
-  again. An imported custom API adds no `customapi` row. `PublishWorkflows` does not activate imported workflows;
+- Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; the files of the
+  imports, which are kept for later exports, to 256 imports and 256 MiB. The files of a former import go once the next
+  import of the same solution has everything that they have. An import runs no script, assembly, control or workflow XAML;
+  it keeps them and an export writes them again. An imported custom API adds no `customapi` row. `PublishWorkflows` does not activate imported workflows;
   it decides the state of plug-in steps only. Export-settings flags are not modelled.
 - The rows of a Solution source have `ismanaged` as those of an import have it: true when a managed solution among the
   sources has the component, else false. This goes for forms, views, web resources, apps, site maps, processes, plug-in
