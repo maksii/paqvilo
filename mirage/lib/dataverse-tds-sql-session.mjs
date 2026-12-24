@@ -19,14 +19,21 @@ const LANGUAGES = [
 export const DEFAULT_LANGUAGE = LANGUAGES[0];
 const DATE_ORDERS = new Set(['mdy', 'dmy', 'ymd', 'ydm', 'myd', 'dym']);
 
-const nameIn = (date, language, options) => {
+// One format per language above and part of a date, made when it is first used: making one is slow.
+const formats = new Map();
+function formatOf(locale, part) {
+  const key = `${locale} ${part}`;
+  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat(locale, { timeZone: 'UTC', [part]: 'long' }));
+  return formats.get(key);
+}
+const nameIn = (date, language, part) => {
   const { locale, capital } = LANGUAGES.find(({ name }) => name === language) ?? DEFAULT_LANGUAGE;
-  const text = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }).format(date);
+  const text = formatOf(locale, part).format(date);
   return capital ? text[0].toUpperCase() + text.slice(1) : text;
 };
 /** The names DATENAME gives a date in the language of the batch. */
-export const monthName = (date, language) => nameIn(date, language, { month: 'long' });
-export const dayName = (date, language) => nameIn(date, language, { weekday: 'long' });
+export const monthName = (date, language) => nameIn(date, language, 'month');
+export const dayName = (date, language) => nameIn(date, language, 'weekday');
 
 /** The settings a batch starts with. rowLimit 0 is no limit; skips: whether statements are read and not run. */
 export const defaultSettings = () => ({

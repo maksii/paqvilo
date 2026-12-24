@@ -71,17 +71,17 @@ function checkFrame(key, { orderBy, frame }) {
 
 /**
  * Sets env.windows (call -> value) of every unit. evaluate(node, env) reads an expression, keyOf(value) is the equality key
- * of PARTITION BY, compare(a, b, order) orders entries by their keys, as ORDER BY does, and aggregate(call, values, env)
- * is the value of an aggregate over the values of its argument.
+ * of PARTITION BY, compare(a, b, order) orders entries by their keys, as ORDER BY does, and moving(call, values, env) answers
+ * (from, to) => the value of an aggregate over that part of the values of its argument, for frames that move forward.
  */
-export async function evalWindows(calls, units, { evaluate, keyOf, compare, aggregate }) {
+export async function evalWindows(calls, units, { evaluate, keyOf, compare, moving }) {
   for (const { env } of units) env.windows = new Map();
   for (const call of calls) {
     const order = call.over.orderBy.map((term) => ({ desc: term.direction === 'DESC' }));
     for (const rows of await partitionsOf(call, units, { evaluate, keyOf })) {
       rows.sort((a, b) => compare(a, b, order));
       const same = (a, b) => compare(a, b, order) === 0;
-      const valueOf = await rowValues(call, rows, { evaluate, aggregate, peers: peersOf(rows, same) });
+      const valueOf = await rowValues(call, rows, { evaluate, moving, peers: peersOf(rows, same) });
       for (const [i, row] of rows.entries()) row.env.windows.set(call, await valueOf(i));
     }
   }
@@ -113,7 +113,7 @@ function peersOf(rows, same) {
 }
 
 // The value of a call for the row at a position of its ordered partition.
-async function rowValues(call, rows, { evaluate, aggregate, peers }) {
+async function rowValues(call, rows, { evaluate, moving, peers }) {
   switch (call.name.toUpperCase()) {
     case 'ROW_NUMBER':
       return (i) => BigInt(i + 1);
@@ -130,7 +130,7 @@ async function rowValues(call, rows, { evaluate, aggregate, peers }) {
     case 'LAST_VALUE':
       return framed(call, peers, ([, last]) => evaluate(call.args[0], rows[last].env));
     default:
-      return overFrames(call, rows, { evaluate, aggregate, peers });
+      return overFrames(call, rows, { evaluate, moving, peers });
   }
 }
 
@@ -146,16 +146,22 @@ const framed = (call, peers, valueOf) => (i) => {
   return frame[0] > frame[1] ? null : valueOf(frame);
 };
 
-// ponytail: every frame is aggregated anew, so a running total is quadratic in its partition; add and remove rows as the
-// frame moves if large partitions ever need it. The query time limit bounds it.
-async function overFrames(call, rows, { evaluate, aggregate, peers }) {
+// An aggregate reads the values without NULL. Neither end of a frame moves back from one row to the next, and rows whose
+// frames hold the same values share the answer.
+async function overFrames(call, rows, { evaluate, moving, peers }) {
   const values = [];
-  for (const { env } of rows) values.push(call.star ? 1 : await evaluate(call.args[0], env));
+  const before = [0]; // how many values stand before each row
+  for (const { env } of rows) {
+    const value = call.star ? 1 : await evaluate(call.args[0], env);
+    if (value !== null && value !== undefined) values.push(value);
+    before.push(values.length);
+  }
+  const valueOf = moving(call, values, rows[0].env);
   let known = null;
   return async (i) => {
     const [first, last] = frameOf(call, peers, i);
-    if (known?.first !== first || known.last !== last)
-      known = { first, last, value: await aggregate(call, values.slice(first, last + 1), rows[i].env) };
+    const [from, to] = first > last ? [0, 0] : [before[first], before[last + 1]];
+    if (known?.from !== from || known.to !== to) known = { from, to, value: await valueOf(from, to) };
     return known.value;
   };
 }

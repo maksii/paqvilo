@@ -57,6 +57,16 @@ import {
   tableOf,
   unpivotKept,
 } from './dataverse-tds-sql-sources.mjs';
+import {
+  digitCount,
+  INT_BOUNDS,
+  isDec,
+  KIND_OF_TYPE,
+  movingAggregate,
+  plainAggregate,
+  scaleUp,
+  toNumber,
+} from './dataverse-tds-sql-aggregates.mjs';
 import { applySetting, defaultSettings } from './dataverse-tds-sql-session.mjs';
 import { checkWindows, evalWindows, windowCalls, WINDOW_FUNCTIONS } from './dataverse-tds-sql-window.mjs';
 import {
@@ -108,7 +118,6 @@ const TUPLE_BUDGET = 1000000;
 
 const lower = (value) => String(value).toLowerCase();
 const isNull = (value) => value === null || value === undefined;
-const isDec = (value) => value !== null && typeof value === 'object' && 'decimal' in value;
 const queryOf = (node) => (node.type === 'Select' || node.type === 'SetOperation' ? node : node.query);
 
 // Yields every YIELD_STEPS steps, then checks the abort signal (error 3617).
@@ -1166,38 +1175,20 @@ async function stringAgg(node, group, st) {
   return aggregateOf(node, values, group.env, st);
 }
 
-// The value of an aggregate over the values of its argument. env types the argument.
+// How the aggregates read the values of an argument. env types it.
+const aggregateOptions = ({ args: [arg] }, env, st) => ({
+  compare: (a, b) => compareValues(a, b, st.ctx),
+  typeOf: () => typeOf(arg, env, st),
+  infer: inferMeta,
+});
+
+// The value of an aggregate over the values of its argument.
 function aggregateOf(node, values, env, st) {
   const name = node.name.toUpperCase();
   let vals = values.filter((value) => !isNull(value));
   if (node.distinct || name === 'APPROX_COUNT_DISTINCT') vals = distinctValues(vals, st);
   if (name === 'APPROX_COUNT_DISTINCT') return BigInt(vals.length);
-  if (name === 'COUNT') return vals.length;
-  if (name === 'COUNT_BIG') return BigInt(vals.length);
-  if (!vals.length) return null;
-  if (name === 'CHECKSUM_AGG') return vals.reduce((sum, value) => sum ^ castValue(value, 'int'), 0);
-  if (name === 'MIN' || name === 'MAX') return extremeOf(name, vals, st);
-  if (name.startsWith('VAR') || name.startsWith('STDEV')) return deviationOf(name, vals);
-  return sumOrAvg(name, vals, typeOf(node.args[0], env, st) ?? inferMeta(vals));
-}
-
-function extremeOf(name, vals, st) {
-  let best = vals[0];
-  for (const v of vals) {
-    const c = compareValues(v, best, st.ctx);
-    if (name === 'MIN' ? c < 0 : c > 0) best = v;
-  }
-  return best;
-}
-
-function deviationOf(name, vals) {
-  const xs = vals.map((v) => toNumber(v));
-  const n = xs.length;
-  const sample = name === 'VAR' || name === 'STDEV';
-  if (sample && n < 2) return null;
-  const mean = xs.reduce((sum, x) => sum + x, 0) / n;
-  const variance = xs.reduce((sum, x) => sum + (x - mean) ** 2, 0) / (sample ? n - 1 : n);
-  return name.startsWith('STDEV') ? Math.sqrt(variance) : variance;
+  return plainAggregate(name, vals, aggregateOptions(node, env, st));
 }
 
 // GROUPING(expr): 1 in a row that WITH ROLLUP adds over all values of the expression, else 0.
@@ -1222,41 +1213,6 @@ function checkSummed(node, env, st) {
   }
   for (const [key, value] of Object.entries(node))
     if (key !== 'query' && key !== 'subquery') checkSummed(value, env, st);
-}
-
-// SUM and AVG by the argument's static kind: int and bigint stay integral (AVG divides as integers),
-// decimal and money are exact, anything else is float.
-function sumOrAvg(name, vals, meta) {
-  const avg = name === 'AVG';
-  const kind = meta.type === 'null' ? 'int' : (KIND_OF_TYPE[meta.type] ?? 'float');
-  if (kind === 'int' || kind === 'bigint') return integerSumOrAvg(vals, kind, avg);
-  if (kind === 'decimal') return decimalSumOrAvg(vals, meta, avg);
-  const total = vals.reduce((t, v) => t + toNumber(v), 0);
-  return avg ? total / vals.length : total;
-}
-
-function integerSumOrAvg(vals, kind, avg) {
-  const sum = vals.reduce(
-    (total, value) => total + (typeof value === 'boolean' ? BigInt(Number(value)) : BigInt(value)),
-    0n,
-  );
-  const result = avg ? sum / BigInt(vals.length) : sum;
-  const [min, max] = INT_BOUNDS[kind];
-  if (result < min || result > max) fail(8115, `Arithmetic overflow error converting expression to data type ${kind}.`);
-  return kind === 'bigint' ? result : Number(result);
-}
-
-function decimalSumOrAvg(vals, meta, avg) {
-  const parts = vals.map((value) => parseDecimal(isDec(value) ? value.decimal : String(value)));
-  const scale = Math.max(meta.scale ?? 0, ...parts.map((part) => part.scale));
-  const total = parts.reduce((sum, part) => sum + scaleUp(part.coef, part.scale, scale), 0n);
-  if (!avg) {
-    if (digitCount(total) > 38) fail(8115, 'Arithmetic overflow error converting numeric to data type numeric.');
-    return { decimal: formatDecimal({ coef: total, scale }) };
-  }
-  const resultScale = meta.type === 'money' ? 4 : Math.max(scale, 6);
-  const coef = (total * 10n ** BigInt(resultScale - scale)) / BigInt(vals.length);
-  return { decimal: formatDecimal({ coef, scale: resultScale }) };
 }
 
 // ---- Grouping checks. Errors are raised before any row is produced.
@@ -1553,10 +1509,15 @@ async function windowValues(nodes, units, st) {
     },
     keyOf: (value) => keyOf(value, st),
     compare: (a, b, order) => compareEntries(a, b, order, st),
-    aggregate: async (call, values, env) => {
-      st.steps += values.length;
-      await tick(st);
-      return aggregateOf(call, values, env, st);
+    moving: (call, values, env) => {
+      const work = (steps) => {
+        st.steps += steps;
+      };
+      const valueOf = movingAggregate(call.name.toUpperCase(), values, { ...aggregateOptions(call, env, st), work });
+      return async (from, to) => {
+        await tick(st);
+        return valueOf(from, to);
+      };
     },
   });
 }
@@ -1995,14 +1956,6 @@ const or3 = (a, b) => {
   return false;
 };
 
-function toNumber(value) {
-  if (typeof value === 'number') return value;
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  if (typeof value === 'bigint') return Number(value);
-  if (isDec(value)) return Number(value.decimal);
-  return Number(value);
-}
-
 // Comparison with UNKNOWN for NULL operands. Ordering and collation come from compareValues.
 // tA and tB are the operands' static types, used when a string meets varbinary.
 function compareOp(op, a, b, st, tA = null, tB = null) {
@@ -2038,23 +1991,10 @@ function compareOp(op, a, b, st, tA = null, tB = null) {
 // of the operands (int < bigint < decimal < float); a string takes the kind of the other operand.
 // `ma` and `mb` are the operands' static types (see typeOf); a float column divides as float even when integral.
 const NUM_RANK = { int: 0, bigint: 1, decimal: 2, float: 3 };
-const INT_BOUNDS = { int: [-(2n ** 31n), 2n ** 31n - 1n], bigint: [-(2n ** 63n), 2n ** 63n - 1n] };
 const BITWISE = new Set(['&', '|', '^']);
 const OP_NAME = { '*': 'multiply', '/': 'divide', '%': 'modulo', '-': 'subtract', '+': 'add' };
 
 // Kind of an operand: from its static type when known, else from the JS value.
-const KIND_OF_TYPE = {
-  int: 'int',
-  smallint: 'int',
-  tinyint: 'int',
-  bit: 'int',
-  bigint: 'bigint',
-  decimal: 'decimal',
-  numeric: 'decimal',
-  money: 'decimal',
-  float: 'float',
-  real: 'float',
-};
 const numKind = (v, meta) => {
   if (meta && KIND_OF_TYPE[meta.type]) return KIND_OF_TYPE[meta.type];
   if (typeof v === 'boolean') return 'int';
@@ -2062,8 +2002,6 @@ const numKind = (v, meta) => {
   if (isDec(v)) return 'decimal';
   return Number.isInteger(v) ? 'int' : 'float';
 };
-const digitCount = (coef) => (coef < 0n ? -coef : coef).toString().length;
-const scaleUp = (coef, from, to) => coef * 10n ** BigInt(to - from);
 // Rescales an exact coefficient to fewer places, rounding half away from zero (SQL decimal cap).
 function scaleDown(coef, from, to) {
   if (to >= from) return scaleUp(coef, from, to);

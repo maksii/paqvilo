@@ -1082,6 +1082,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `STRING_SPLIT`, `sys.tables` and `INFORMATION_SCHEMA.TABLES`. Row and column security apply to each.
 - New: window functions (`ROW_NUMBER`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`) and
   aggregates with `OVER`, partitions and frames. `RANK`, `DENSE_RANK` and `NTILE` are refused, as in Dataverse.
+- Aggregates with `OVER` stay fast over large tables: a frame that moves from row to row is not read again. `STDEV` and
+  `VAR`, and a sum of a `float` column whose frame does not start at the first row, still read each frame.
 - New: `SET` options, which hold until the end of the batch, and table, join and query hints, which are ignored.
 - `EnableTDSEndpoint` in `orgdborgsettings` of the organization row switches the endpoint off and on. A `PATCH` of
   `orgdborgsettings` keeps the elements it leaves out. The text is read as XML, and CDATA is stored as plain text. A text
