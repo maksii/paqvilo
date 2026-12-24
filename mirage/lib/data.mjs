@@ -9547,18 +9547,18 @@ export class DataStore {
   elasticUpsertRecordAsync(entity, id, data, identity = {}, options = {}) {
     return this.awaitRecordSteps(this.elasticUpsertSteps(entity, id, data, identity, options));
   }
+  /** The place of the row that an elastic upsert replaces, -1 for a new one. */
+  upsertIndex(mapping, rows, key, data, options) {
+    if (key.columns && key.id == null) return -1;
+    const partitionId = key.partitionid ?? options.partitionId ?? data.partitionid;
+    return this.rowIndex(mapping, rows, key.id, { ...options, partitionId });
+  }
   *elasticUpsertSteps(entity, id, data, identity = {}, options = {}) {
     const mapping = this.resolveMapping(entity);
     this.assertWritable(mapping.logicalName);
     const rows = (this.state.tables[mapping.logicalName] ??= []);
     const key = this.upsertKey(mapping, id);
-    const index =
-      key.columns && key.id == null
-        ? -1
-        : this.rowIndex(mapping, rows, key.id, {
-            ...options,
-            partitionId: key.partitionid ?? options.partitionId ?? data.partitionid,
-          });
+    const index = this.upsertIndex(mapping, rows, key, data, options);
     const previous = index < 0 ? null : rows[index];
     this.assertPrecondition(mapping, previous, options);
     if (!previous && options.ifMatch != null) throw new DataError('Record not found', 404, 'NotFound');

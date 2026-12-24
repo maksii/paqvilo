@@ -187,17 +187,17 @@ async function run(portal, [send, , id]) {
     customers: portal.rows('x_customer').length,
   };
 }
-const assertWritten = (result, parent, label) => {
+function assertWritten(result, parent, label) {
   assert.ok(result.status < 300, `${label}: ${result.status} ${result.text ?? ''}`);
   assert.equal(result.parent, parent, label);
-};
-const assertKept = (result, way, label) => {
+}
+function assertKept(result, way, label) {
   const [, , id, , status = 403] = way;
   assert.equal(result.status, status, `${label}: ${result.text ?? ''}`);
   assert.equal(result.parent, id === TICKET ? CUSTOMER : null, label);
   assert.equal(result.row === undefined, id !== TICKET, `${label}: no new row stays`);
   assert.equal(result.customers, 2, `${label}: no new parent stays`);
-};
+}
 
 test('with enhanced authorization every way needs the permission of the mapped user', async (t) => {
   const portal = await site(t, 3);

@@ -283,6 +283,7 @@ test('no other way writes a hidden link', async () => {
   assert.equal(stored().child.x_cust ?? null, null);
 });
 
+// @test-kind security: a new parent posted to a stored child is refused with the recorded 404 without the update permission, and neither the parent nor the link stays
 test('a new parent posted to a stored child needs the update permission and stays only with its link', async () => {
   for (const lookup of LOOKUPS)
     for (const parent of [null, A, X]) {
