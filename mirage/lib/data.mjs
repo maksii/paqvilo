@@ -8686,10 +8686,10 @@ export class DataStore {
    * lookup bind on create and update, single- and collection-valued $ref and a many-to-many $ref: either missing grant
    * is 403 90040106 "...associate or disassociate table <related> to <request table>".
    */
-  assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly = false } = {}) {
+  assertAssociationPermissions(mapping, row, targetMapping, target, identity) {
     for (const [logical, operation, record, related] of [
       [mapping.logicalName, 'appendTo', row, targetMapping.logicalName],
-      ...(sourceOnly ? [] : [[targetMapping.logicalName, 'append', target, mapping.logicalName]]),
+      [targetMapping.logicalName, 'append', target, mapping.logicalName],
     ]) {
       const check = () => {
         try {
@@ -9604,7 +9604,7 @@ export class DataStore {
     const latest = rows[index];
     // A row created through the collection of its parent has the rights of a child of it before the link is stored.
     const reached = options.createdLink ? { ...latest, ...options.createdLink } : latest;
-    const checked = authorizedWrite && !this.createsThroughParent(options);
+    const checked = authorizedWrite && !this.writesThroughParent(options);
     if (checked) this.assertAllowed(mapping.logicalName, 'update', reached, identity);
     const merged = clone(latest);
     for (const key of new Set([...stagedDefaults, ...Object.keys(target)])) {
@@ -10282,9 +10282,10 @@ export class DataStore {
     // A portal $ref removing a web role membership checks the association rights only (hosted session F1, AUTH-03c).
     if (options.associationOnly === true) return context;
     // After the association check (native order): Write on the request's row.
-    this.assertAssociationSourceWrite(mapping, row, identity, {
-      named: !relationship.intersect || this.siteMembership(edgeMapping.logicalName),
-    });
+    if (relationship.intersect || !this.unlinksThroughParent(options))
+      this.assertAssociationSourceWrite(mapping, row, identity, {
+        named: !relationship.intersect || this.siteMembership(edgeMapping.logicalName),
+      });
     // Another export-derived intersect is read-only locally; the web role memberships are stored on their first change
     // (storeSiteMembership).
     if (relationship.intersect && (this.liveData() || !this.siteMembership(edgeMapping.logicalName)))
@@ -10293,11 +10294,23 @@ export class DataStore {
   }
   /**
    * Whether a write creates a row through the one-to-many collection of its parent. The portal checks the parent row then
-   * and not the table permissions of the new row's table (recorded 2026-12-24, two runs). Enhanced authorization was not
-   * recorded and checks both.
+   * and not the table permissions of the new row's table: Write, and neither Append nor Append To (recorded 2026-12-24, two
+   * runs). Enhanced authorization was not recorded and checks both.
    */
   createsThroughParent(options) {
     return options.createdRow === true && !this.enhancedAuthorization();
+  }
+  /**
+   * Whether a write removes a child row from the one-to-many collection of its parent. The portal asks for Append To on the
+   * parent and Append on the child, and for Write on neither (recorded 2026-12-24, two runs). Without association
+   * enforcement, or with enhanced authorization, which was not recorded, Write stays required.
+   */
+  unlinksThroughParent(options) {
+    return options.removedLink === true && this.associationEnforced() && !this.enhancedAuthorization();
+  }
+  /** Whether a write through the collection of a parent does without Write on the child row. */
+  writesThroughParent(options) {
+    return this.createsThroughParent(options) || this.unlinksThroughParent(options);
   }
   /**
    * Write on the row whose collection a request changes. The portal reports its absence as 403 90040103 "...create records
@@ -10313,11 +10326,7 @@ export class DataStore {
     }
   }
   authorizeAssociation({ mapping, row, targetMapping, target, relationship, nativeIntersect, options, identity }) {
-    if (!relationship.intersect && this.createsThroughParent(options)) {
-      if (this.associationEnforced())
-        this.assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly: true });
-      return;
-    }
+    if (!relationship.intersect && this.createsThroughParent(options)) return;
     if (!nativeIntersect) return this.assertBindingTarget(mapping, row, targetMapping, target, identity);
     try {
       this.assertAssociationPermissions(mapping, row, targetMapping, target, identity);
@@ -10366,7 +10375,7 @@ export class DataStore {
     const { row, stored: target, targetMapping, relationship, associate, identity, options } = context;
     if (relationship.to === targetMapping.idColumn)
       throw new DataError('Collection mapping cannot reassign a target primary key', 400, 'InvalidAssociation');
-    const throughParent = this.createsThroughParent(options);
+    const throughParent = this.writesThroughParent(options);
     if (!throughParent) this.assertAllowed(targetMapping.logicalName, 'update', context.target, identity);
     let value;
     if (associate) value = clone(row[relationship.from]);
@@ -10391,6 +10400,7 @@ export class DataStore {
       bypassCustomAsync: options.bypassCustomAsync === true,
       bypassStepIds: options.bypassStepIds,
       ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
+      ...(options.removedLink === true ? { removedLink: true } : {}),
       ...(options.createdRow === true ? { createdRow: true, createdLink: { [relationship.to]: value } } : {}),
     });
   }

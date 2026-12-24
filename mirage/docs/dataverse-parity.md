@@ -1057,11 +1057,13 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
 - `$id` works as the absolute address of the row on the portal without percent-encoding, as `$pages.webAPI` sends it (recorded
   on another site). `encodeURIComponent` around it, or `<child set>(<child id>)`, gives the 400. The form with the key of the
   child has no such limit.
-- The `DELETE` needs Write and Append To on the parent row and Append and Write on the child row.
+- The `DELETE` needs Append To on the parent row and Append on the child row. Without either it answers 403 `90040106`. Write
+  on neither row is asked (recorded 2026-12-24, two runs).
 - The `POST` checks the table permission on the parent, and not the one on the child table. A visitor without Create on the
   child table, or without any permission on it, gets 204 and the row is created (recorded 2026-12-24, two runs). The same
   visitor gets 403 `90040103` for a `POST` to the child's own set. Without any permission on the child table the `DELETE`
-  answers 403 `90040106`. Mirage asks for Read, Write and Append To on the parent row.
+  answers 403 `90040106`. Of the rights on the parent row the `POST` needs Write. It asks for neither Append nor Append To
+  (the same recording). Mirage asks for Read as well, which is not recorded.
 - The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` (warning) reports such a create, once for each relationship. Check which web
   roles have Write on the parent table.
 
@@ -1410,7 +1412,7 @@ record to the specified record, Append To appends the specified record to anothe
 update, a single- or collection-valued `$ref` and a many-to-many `$ref` need Append To on the table of the request (the
 row holding the lookup, or the URL row of a `$ref`) and Append on the related table; the related table needs no Web API
 settings and no Read. Either missing grant is 403 `90040106` "You don’t have permission to associate or disassociate
-table <related> to <request table>". A collection-valued `$ref` then needs Write on its URL row (403 `90040103` "You
+table <related> to <request table>". A `POST` of a collection-valued `$ref` then needs Write on its URL row (403 `90040103` "You
 don’t have permission to create records for <table> table."), and a `$ref` navigation must be a listed Web API field
 (403 `90040101`, checked after the permissions). These are the hosted answers,
 observed through a site's `/_api`. A lookup that a create sets by a deep insert is checked like a

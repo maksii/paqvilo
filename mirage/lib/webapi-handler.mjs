@@ -4613,7 +4613,8 @@ async function reference(t) {
       : referenced(t.url.searchParams.get('$id') ?? undefined, '$id').id;
   if (!assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId })) return sendNoContent(t);
   assertReferenceAddress(t, { mapping, id, rel, navigation, targetId });
-  await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false, options));
+  const unlink = { ...options, removedLink: !rel.intersect };
+  await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false, unlink));
   return sendNoContent(t);
 }
 
@@ -4627,6 +4628,7 @@ function assertReferenceAddress(t, { mapping, id, rel, navigation, targetId }) {
   if (/[?&](?:\$|%24)id=https?:\/\//i.test(t.url.search)) return;
   t.store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
     portalRequest: true,
+    removedLink: true,
   });
   throw badRequest(
     '$id must be the absolute address of the row, not percent-encoded.',

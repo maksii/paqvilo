@@ -182,39 +182,42 @@ test('the lookup of the child: a bind of null fails, its $ref and the plain null
 
 const without = (right) => RIGHTS.filter((name) => name !== right);
 
-// @test-kind security: a create through the collection of a parent requires each right on the parent, and a refused one stores no row
-test('a POST to a collection needs every right of the parent', async (t) => {
-  for (const [grants, expected] of [
-    [{ folder: without('update') }, noCreate('x_folder').slice(0, 2)],
-    [{ folder: without('appendTo') }, noLink('x_note', 'x_folder').slice(0, 2)],
-    [{ folder: without('read') }, [403, '90040120']],
-  ]) {
-    const { write, notes } = await start(t, grants);
-    const answer = await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' });
-    assert.deepEqual(answer.slice(0, 2), expected, JSON.stringify(grants));
-    assert.deepEqual(notes(), BEFORE);
-  }
+// @test-kind security+unproven: a create through the collection of a parent without Read on the parent was not recorded; it stays refused and stores no row
+test('a POST to a collection needs Read on the parent', async (t) => {
+  const { write, notes } = await start(t, { folder: without('read') });
+  const answer = await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' });
+  assert.deepEqual(answer.slice(0, 2), [403, '90040120']);
+  assert.deepEqual(notes(), BEFORE);
 });
 
-// @test-kind observation: recorded 2026-12-24, two runs: with all rights on the parent, the table permissions of the child decide a create in its own set and an unlink, and not a create through the collection of the parent (mirage/docs/dataverse-parity.md)
-test('a POST to a collection does not ask for a permission on the child table, and a finding says so', async (t) => {
+// @test-kind observation: recorded 2026-12-24, two runs: of the rights on both tables, a create through the collection of a parent needs Write on the parent, an unlink through it Append To on the parent and Append on the child, and a create in the set of the child Create on the child (mirage/docs/dataverse-parity.md)
+test('the rights that writes through a collection need, and the finding of a create without its own', async (t) => {
+  const [link, own] = [noLink('x_note', 'x_folder'), noCreate('x_note').slice(0, 2)];
   for (const observed of PIPELINES)
-    for (const [note, unlinked, plain, found] of [
-      [[], noLink('x_note', 'x_folder'), noCreate('x_note').slice(0, 2), 1],
-      [without('create'), [204], noCreate('x_note').slice(0, 2), 1],
-      [RIGHTS, [204], [204], 0],
+    for (const [grants, created, unlinked, plain, found] of [
+      [{}, [204], [204], [204], 0],
+      [{ note: [] }, [204], link, own, 1],
+      [{ note: without('create') }, [204], [204], own, 1],
+      [{ note: without('append') }, [204], link, [204], 0],
+      [{ note: without('appendTo') }, [204], [204], [204], 0],
+      [{ note: without('update') }, [204], [204], [204], 0],
+      [{ folder: without('append') }, [204], [204], [204], 0],
+      [{ folder: without('appendTo') }, [204], link, [204], 0],
+      [{ folder: without('update') }, noCreate('x_folder'), [204], [204], 0],
     ]) {
-      const { write, notes, findings } = await start(t, { note, observed });
-      assert.deepEqual(await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' }), [204]);
-      assert.equal(notes().new, OWN);
+      const label = JSON.stringify(grants);
+      const { write, notes, findings } = await start(t, { ...grants, observed });
+      assert.deepEqual(await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' }), created, label);
       const reported = await findings('WEBAPI_COLLECTION_CREATE_UNCHECKED');
-      assert.equal(reported.length, found);
+      assert.equal(reported.length, found, label);
       for (const { table, readTable, path: address } of reported)
         assert.deepEqual([table, readTable, address], ['x_note', 'x_folder', '/_api/x_folders(<id>)/x_notes']);
-      assert.deepEqual(await write('DELETE', `x_folders(${OWN})/x_notes(${id('71')})/$ref`), unlinked);
-      assert.equal(notes().own, unlinked.length === 1 ? null : OWN);
-      assert.deepEqual((await write('POST', 'x_notes', { x_name: 'plain' })).slice(0, 2), plain);
-      assert.equal('plain' in notes(), plain.length === 1);
+      assert.deepEqual(await write('DELETE', `x_folders(${OWN})/x_notes(${id('71')})/$ref`), unlinked, label);
+      assert.deepEqual((await write('POST', 'x_notes', { x_name: 'plain' })).slice(0, 2), plain, label);
+      const stored = { ...BEFORE, own: unlinked.length === 1 ? null : OWN };
+      if (created.length === 1) stored.new = OWN;
+      if (plain.length === 1) stored.plain = undefined;
+      assert.deepEqual(notes(), stored, label);
     }
 });
 
@@ -226,18 +229,10 @@ test('a POST to a collection refuses a body that names a foreign parent', async 
   assert.deepEqual(notes(), BEFORE);
 });
 
-// @test-kind security: an unlink through the collection of a parent requires each right on the parent and on the child, and never changes the child of another parent
-test('a DELETE of a collection reference needs every right of the parent and of the child', async (t) => {
-  for (const [grants, note] of [
-    [{}, id('72')],
-    [{ folder: without('update') }, id('71')],
-    [{ folder: without('appendTo') }, id('71')],
-    [{ note: without('append') }, id('71')],
-    [{ note: without('update') }, id('71')],
-  ]) {
-    const { write, notes } = await start(t, grants);
-    const [status] = await write('DELETE', `x_folders(${OWN})/x_notes(${note})/$ref`);
-    assert.equal(status, 403, JSON.stringify(grants));
-    assert.deepEqual(notes(), BEFORE);
-  }
+// @test-kind security: an unlink through the collection of a parent never changes the child of another parent
+test('a DELETE of a collection reference keeps the child of another parent', async (t) => {
+  const { write, notes } = await start(t);
+  const answer = await write('DELETE', `x_folders(${OWN})/x_notes(${id('72')})/$ref`);
+  assert.deepEqual(answer, noLink('x_note', 'x_folder'));
+  assert.deepEqual(notes(), BEFORE);
 });
