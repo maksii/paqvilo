@@ -466,8 +466,20 @@ parent, as on a hosted site. `page.breadcrumbs` ends below the nearest ancestor 
 above it are missing too, Home included. Under `/x/p1/p2/p3/p4/` with an unreadable `p2`, `p3` has an empty list and no
 parent, and `p4` has only `p3`. This was recorded on 2026-12-24 with a draft and with a Restrict Read rule on `p2`. A page
 under a restricted page opens only with a Grant Change rule; a Restrict Read rule of its own does not open it.
-`sitemap.current` and the other nodes of the site map were not recorded: their `parent` and `breadcrumbs` end at the same
-page.
+`sitemap.current` and the other nodes of the site map end at the same page, `children` leaves an unreadable page out, and
+`is_sitemap_ancestor` is false for `p2` and the pages above it.
+
+`sitemap['/path/']` answers with the node that the visitor may read (recorded on 2026-12-24):
+
+| Path                                 | Node                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| A page that the visitor may read     | The page. Below an unreadable page it has no `parent` and empty `breadcrumbs`  |
+| A page that the visitor may not read | The page of the site marker `Access Denied`: its `title`, its `url`, and so on |
+| No page                              | The page of the site marker `Page Not Found`                                   |
+
+So `{% if sitemap[path] %}` does not tell whether a page exists. Compare the `url` of the node with the path. Not recorded:
+a site without these two pages, a path with a query or a language code, and the path of a file. Mirage has no node there.
+Nor is the name that a lookup column such as `page.adx_parentpageid` gives an unreadable page: Mirage leaves it empty.
 
 Header and footer output caching follows `Header/OutputCache/Enabled` and `Footer/OutputCache/Enabled` (literally
 `true`; the site template ships `True`, an upgraded site without the settings renders every request). A hosted site

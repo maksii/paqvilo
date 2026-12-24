@@ -263,7 +263,12 @@ Then check the lists below for what your project uses.
   value with the symbol of the row's currency and the decimals of the named column, as on a hosted site. See
   [Filters and HTML](../mirage/docs/liquid-parity.md#filters-and-html).
 - `page.breadcrumbs` ends below the nearest ancestor that the visitor may not read, as on a hosted site: the pages above
-  it, Home included, are missing too. The `parent` and `breadcrumbs` of `sitemap.current` end there as well.
+  it, Home included, are missing too. The `parent` and `breadcrumbs` of `sitemap.current` end there as well, and
+  `is_sitemap_ancestor` is false for them.
+- `sitemap['/path/']` answers with the site's Access Denied page for a page that the visitor may not read, and with its Page
+  Not Found page for a path without a page, as on a hosted site. Before, it gave the title of the unreadable page, and
+  nothing. Change `{% if sitemap[path] %}` to compare the `url` of the node. See
+  [Pages and web links](../mirage/docs/liquid-parity.md#pages-and-web-links).
 - `snippets.editable` is empty, as on a hosted site: neither `if snippets.editable` nor `== false` holds. Use
   `page.editable`, or the wrapper of `{% editable %}`. That wrapper writes `data-languageContext` with a
   capital C; change a test that compares the text of the page.

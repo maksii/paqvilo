@@ -28,7 +28,7 @@ import { multiChoiceText } from './webapi-format.mjs';
 import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
 import { portalPagesById, portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
 import { enhancedArticlePageError, enhancedContentAccessLevels } from './content-access-levels.mjs';
-import { siteSetting, servicePages } from './redirects.mjs';
+import { exportedPageFor, languageRoute, siteSetting, servicePages } from './redirects.mjs';
 import { reconcileFooterLogos } from './footer-capture.mjs';
 import { reconcileHeaderNotifications } from './header-notification-capture.mjs';
 import { headerNotificationQueries } from './extensions.mjs';
@@ -60,6 +60,7 @@ import {
   LiquidHash,
   LiquidDrop,
   lookupMember,
+  ownKey,
   Tag,
   Block,
   RawBlock,
@@ -2302,9 +2303,11 @@ export function createPortalRenderer(
     isSitemapCurrent: (url, context) => sameUrl(url, context.engine.portalHost.currentPath(context)),
     isSitemapAncestor: (url, context) => {
       const current = context.engine.portalHost.currentPath(context);
-      return (
-        Boolean(url) && !sameUrl(url, current) && normalizePortalPath(current).startsWith(normalizePortalPath(url))
-      );
+      if (!url || sameUrl(url, current) || !normalizePortalPath(current).startsWith(normalizePortalPath(url)))
+        return false;
+      // The way up ends below a page that the visitor may not read (recorded 2026-12-24, two runs).
+      const page = context.environments[0].get('page');
+      return !page?.breadcrumbs || [...page.breadcrumbs, page].some((node) => sameUrl(node.url, url));
     },
     metafilters: (entityList, query) => metafilterGroupsFor(entityList, query),
     localizeRecordType: (logicalName) => logicalName,
@@ -2704,11 +2707,15 @@ export function createPortalRenderer(
     return known?.id === id ? known : pages.find((page) => page.id === id);
   }
 
-  function pageEntityReference(id, logicalName) {
+  // `readable` tells whether the visitor may read a page: a reference to another one has no name. What a hosted site prints
+  // there is not recorded.
+  function pageEntityReference(id, logicalName, readable) {
     const lower = String(id).toLowerCase();
     let name;
-    if (logicalName === 'adx_webpage') name = pageById(lower)?.name;
-    else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
+    if (logicalName === 'adx_webpage') {
+      const target = pageById(lower);
+      name = target && readable(target) ? target.name : null;
+    } else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_pagetemplate') name = portal.pageTemplates?.find((t) => t.id === lower)?.name;
@@ -2736,13 +2743,14 @@ export function createPortalRenderer(
     return shown && shown !== imported ? shown : shortcut.title;
   }
 
-  function decoratePageNode(base, isCurrent, languageId) {
+  function decoratePageNode(base, isCurrent, languageId, readable) {
     const p = localizedPortalPage(base, languageId);
     const attributes = {};
     for (const [key, value] of Object.entries(p.metadata ?? {})) {
       if (key.startsWith('_')) continue;
       const target = ENTITY_REFERENCE_FIELDS[key];
-      attributes[key] = target && typeof value === 'string' ? pageEntityReference(value, target) : liquidValue(value);
+      attributes[key] =
+        target && typeof value === 'string' ? pageEntityReference(value, target, readable) : liquidValue(value);
     }
     addPageAttributePrefixes(attributes);
     const copy = sourceIndex(languageId).source(p.metadata, 'copy');
@@ -2773,6 +2781,24 @@ export function createPortalRenderer(
     Object.defineProperty(node, LIQUID_PROPERTIES, { value: PAGE_PROPERTIES });
     Object.defineProperty(node, LIQUID_HIDDEN, { value: PAGE_HOST_KEYS });
     return node;
+  }
+
+  // A path that no page has. The answer for a file, a path with a query and one with a language code is not recorded.
+  const isPathWithoutPage = (path) =>
+    /^\/[^?#]*$/.test(path) &&
+    !(portal.webFiles ?? []).some((file) => file.url && sameUrl(file.url, path)) &&
+    !languageRoute(portal, { pathname: path, search: '' }, 'POST');
+  /** The `sitemap` object: its members and one node for each path; `missing` is the node for a path without a page. */
+  function siteMapDrop({ nodeAt, missing, ...members }) {
+    const liquidGet = (key) => {
+      const name = ownKey(members, key);
+      if (name !== undefined) return members[name];
+      if (!key.startsWith('/')) return undefined;
+      const page = exportedPageFor(portal, key.endsWith('/') ? key : `${key}/`);
+      if (page) return nodeAt(page);
+      return isPathWithoutPage(key) ? missing : undefined;
+    };
+    return Object.defineProperty({ ...members }, 'liquidGet', { value: liquidGet });
   }
 
   function createWebsiteContext(language, returnUrl) {
@@ -2811,7 +2837,11 @@ export function createPortalRenderer(
     const languageId = language.selected?.id ?? null;
     const identity = Object.hasOwn(extra, 'user') ? extra.user : options.user;
     const user = identity?.id === null && !identity.contactId && !identity.authenticated ? null : (identity ?? null);
-    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId);
+    const accessOptions = { now: clock(), languageId, previewCookie: extra.previewCookie };
+    // One decision per page for the whole render: navigation, breadcrumbs, web links and editing rights share them.
+    const access = visitorAccess(portal, identity, accessOptions);
+    const readable = (target) => access.target(target).allowed;
+    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId, readable);
     const current = decorate(page, true);
     current.breadcrumbs = [];
     let parent = portal.pages.find((p) => p.id === page.parentId);
@@ -2898,25 +2928,21 @@ export function createPortalRenderer(
       diagnostics: context.__diagnostics,
       sourceIndex: sourceIndex(languageId),
     });
-    const accessOptions = { now: clock(), languageId, previewCookie: extra.previewCookie };
-    // One decision per page for the whole render: navigation, breadcrumbs, web links and editing rights share them.
-    const access = visitorAccess(portal, identity, accessOptions);
     const rights = editingRights(identity, context.user, access);
     context.__editRights = rights;
     // The way up from a page ends below the nearest ancestor that the visitor may not read: the pages above it are missing
-    // too, Home included (recorded 2026-12-24 for page.breadcrumbs and page.parent, with a draft and with a restricted
-    // page, two runs each). The nodes of the site map were not recorded and end there as well.
+    // too, Home included (recorded 2026-12-24 for page and for the nodes of the site map, with a draft and with a
+    // restricted page, two runs each).
     const pagesById = portalPagesById(portal);
     const readablePage = (id) => {
       const found = pagesById.get(id);
-      return found && access.target(found).allowed ? found : null;
+      return found && readable(found) ? found : null;
     };
     current.breadcrumbs = current.breadcrumbs.slice(
       current.breadcrumbs.findLastIndex((crumb) => !readablePage(crumb.id)) + 1,
     );
     const visible = (p) =>
-      !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) &&
-      access.target(p).allowed;
+      !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) && readable(p);
     const pagesByParent = Map.groupBy(portal.pages, (p) => p.parentId);
     const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p)]));
     for (const p of portal.pages) {
@@ -2982,17 +3008,24 @@ export function createPortalRenderer(
     current.available_languages = language.languages
       .filter((item) => Object.hasOwn(page.translations ?? {}, item.id))
       .map((item) => languageDrop(item, language.pathAndQuery));
-    context.sitemap = {
+    // The path of a page that the visitor may not read answers with the node of the site's Access Denied page, and a path
+    // without a page with that of its Page Not Found page (recorded 2026-12-24, two runs). A site without such a page was
+    // not recorded: nothing there.
+    const services = servicePages(portal);
+    const nodeAt = (p) => nodes.get((readable(p) ? p : services.accessDenied)?.id);
+    context.sitemap = siteMapDrop({
       root: nodes.get(portal.pages.find((p) => p.url === '/')?.id) ?? current,
       current: nodes.get(page.id),
       ancestors: current.breadcrumbs,
       ...Object.fromEntries(
         portal.pages.flatMap((p) => [
-          [p.url, nodes.get(p.id)],
-          [p.url.replace(/\/$/, ''), nodes.get(p.id)],
+          [p.url, nodeAt(p)],
+          [p.url.replace(/\/$/, ''), nodeAt(p)],
         ]),
       ),
-    };
+      nodeAt,
+      missing: nodes.get(services.notFound?.id),
+    });
     const sitemapMarker = (target) => {
       if (target?.id) return { ...nodes.get(target.id), url: target.url };
       if (target?.url) return { url: target.url };
