@@ -388,6 +388,10 @@ HTTP Response; a request-triggered run cannot invent one. The trigger body is th
 (see [Dataverse provider](#dataverse-provider)) plus `SdkMessage`, so `triggerOutputs()?['body/_<lookup>_value']` reads
 the lookup id.
 
+A trigger for added rows only (`message` 1) with select columns never runs. Power Automate turns the flow on, but its subscription
+fails with `0x80040203` (recorded 2026-12-24, two runs). Mirage reports `FLOW_TRIGGER_SUBSCRIPTION_FAILED` with that text once per
+flow. Triggers for deleted rows, or for added or deleted ones, with select columns are not recorded and run here.
+
 **Trigger conditions.** Source `conditions: [{ expression: '@...' }]` (at most 100) run before a run is created, for
 every trigger host. Each must evaluate to boolean true; false creates no run history or effects
 ([Microsoft](https://learn.microsoft.com/en-us/power-automate/customize-triggers)) and reports `FLOW_TRIGGER_SKIPPED`.

@@ -640,6 +640,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The filter rows of a Dataverse flow trigger compare text with letter case, and a row without a value meets neither
   `startswith(...)` nor `not startswith(...)`. Correct the case of the texts, and add `or <column> eq null` where empty
   rows must start the flow.
+- A flow that starts for added rows only and has select columns no longer runs: Power Automate refuses its subscription. The
+  finding `FLOW_TRIGGER_SUBSCRIPTION_FAILED` names it. Remove the select columns, or include modified rows.
 - A lookup or owner given as a bare ID is refused and nothing is written. Write `<navigation>@odata.bind` and list that
   name in `Webapi/<table>/fields`, exactly as the page sends it, for example `x_Region`. The portal compares these names
   case-sensitively. A listed lookup name answers 400 `9004010D`, an unlisted one 403 `90040101`, and `ownerid` 400

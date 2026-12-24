@@ -288,6 +288,15 @@ function flowTriggerLimitExceeded(chain, runs, limits) {
     chain.depth >= Math.min(limits.maxDepth ?? 8, FLOW_MAX_DEPTH) || runs > Math.min(limits.maxChainRuns ?? 100, 1000)
   );
 }
+// Findings about the definition of a flow, reported once per flow.
+const DEFINITION_FINDINGS = new Set(['FLOW_TRIGGER_SUBSCRIPTION_FAILED', 'FLOW_TRIGGER_FILTER_IGNORED']);
+// A trigger for added rows only takes no select columns: the flow turns on, but its subscription fails and it never runs
+// (recorded 2026-12-24, two runs). "Deleted" and "added or deleted" with select columns are not recorded and run here.
+const SUBSCRIPTION_FAULT = Object.freeze({
+  code: '0x80040203',
+  message: 'To use FilteringAttributes, your trigger must include an Update event',
+});
+const subscriptionFails = (trigger) => trigger.message === 1 && trigger.selectColumns.length > 0;
 function checkTriggerActivation(item, workflow, record) {
   if (workflow.active === true) return;
   if (item.configuration?.activation !== 'local-enabled')
@@ -392,6 +401,16 @@ function stageFlowItem(event, item, context) {
   )
     return;
   if (skipConfiguredFlow(item, workflow, note)) return;
+  if (subscriptionFails(trigger)) {
+    note('FLOW_TRIGGER_SUBSCRIPTION_FAILED', {
+      operationKey: item.key,
+      severity: 'warning',
+      name: workflow.name ?? item.name ?? null,
+      error: SUBSCRIPTION_FAULT,
+      message: `The trigger has select columns but runs only for added rows. Power Automate turns such a flow on and never runs it: "${SUBSCRIPTION_FAULT.message}". Remove the select columns, or choose a change type that includes modified rows.`,
+    });
+    return;
+  }
   // A root event (no chain) starts its own chain, so the rows of one bulk commit never share one chain budget.
   const chain = event.chain ?? { id: (store.ids ?? systemIds).uuid(), depth: 0 },
     // A chain this process no longer counts (a run of it waited and was resumed after a restart) goes on from its recorded runs.
@@ -449,7 +468,13 @@ export function createFlowTriggerRunner({
   let closed = false,
     closing = false,
     stopSequence = Infinity;
-  const record = (code, entry) => diagnostic({ code, ...entry });
+  const told = new Set();
+  const record = (code, entry) => {
+    const finding = code + ' ' + entry.operationKey;
+    if (DEFINITION_FINDINGS.has(code) && told.has(finding)) return;
+    told.add(finding);
+    diagnostic({ code, ...entry });
+  };
   // The human facts of a trigger finding (Findings): the flow's display name, the trigger table and a sentence.
   const flowFacts = (workflow, item, entity, status) => {
     const name = workflow?.name ?? item.name ?? item.processId ?? item.key;

@@ -74,3 +74,24 @@ test('a change set that is rolled back starts no run', async (t) => {
   assert.equal((await changeSet(part(2, 'POST', 'x_rows', { x_name: 'Second' }))).status, 200);
   assert.deepEqual(messages(await host.starts()), ['Create', 'Create']);
 });
+
+test('a trigger for added rows only never runs with select columns, and one finding tells why', async (t) => {
+  const host = await rowTriggerHost(t, { message: 1, columns: 'x_note' });
+  await host.create({ x_name: 'Invented', x_note: 'one' });
+  await host.create({ x_name: 'Invented', x_note: 'two' });
+  assert.deepEqual([messages(await host.starts()), host.runs().length], [[], 0]);
+  assert.deepEqual(
+    host.notes.map(({ code, severity, name, error }) => ({ code, severity, name, error })),
+    [
+      {
+        code: 'FLOW_TRIGGER_SUBSCRIPTION_FAILED',
+        severity: 'warning',
+        name: 'Invented row flow',
+        error: {
+          code: '0x80040203',
+          message: 'To use FilteringAttributes, your trigger must include an Update event',
+        },
+      },
+    ],
+  );
+});
