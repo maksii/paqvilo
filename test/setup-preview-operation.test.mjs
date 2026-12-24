@@ -6,6 +6,8 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { previewOperation, runPreviewOperation } from '../lense/setup/preview.mjs';
@@ -19,7 +21,7 @@ import {
 import { runStep, targetOf } from '../lense/setup/quick.mjs';
 import { startSetupServer } from '../lense/setup/server.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
-import { isAlive, processIdentity } from '../lense/process-identity.mjs';
+import { isAlive, lockHost, processIdentity } from '../lense/process-identity.mjs';
 
 // `paqvilo mirage dev|start` exports MIRAGE_SETUP_RUNTIME to its child; inherited here it would rename restart commands.
 delete process.env.MIRAGE_SETUP_RUNTIME;
@@ -319,6 +321,76 @@ test('of two operations requested at once only one begins', async (t) => {
   assert.equal(second.reason?.status, 409);
   const ended = await settled(() => previewOperation(file, configuration));
   assert.deepEqual([ended.state, ended.pid], ['done', first.value.pid], ended.message);
+});
+
+/**
+ * Another setup process that requests a stop. It is held where it has found no running operation, until `go` exists or
+ * its folder is gone. `answer`: what the request gave, as text.
+ */
+async function otherSetupProcess({ at, owner, file }) {
+  await fs.writeFile(
+    at('other.mjs'),
+    `import fs from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runPreviewOperation } from ${JSON.stringify(new URL('../lense/setup/preview.mjs', import.meta.url).href)};
+const identity = async () => {
+  fs.writeFileSync('held', '');
+  while (fs.existsSync('held') && !fs.existsSync('go')) await delay(10);
+  return null;
+};
+const request = { kind: 'catalogue', file: ${JSON.stringify(file)}, site: 'api', action: 'stop' };
+const { state, status, message } = await runPreviewOperation({
+  ...request,
+  configuration: { identity, revision: async () => null },
+}).catch((error) => error);
+console.log(state ?? \`\${status} \${message}\`);
+`,
+  );
+  const child = spawn(process.execPath, [at('other.mjs')], { cwd: at('.'), stdio: ['ignore', 'pipe', 'inherit'] });
+  const closed = once(child, 'close');
+  owner.add(async () => {
+    child.kill('SIGKILL');
+    await closed;
+  });
+  let answer = '';
+  child.stdout.setEncoding('utf8').on('data', (text) => (answer += text));
+  await until(() => fsSync.existsSync(at('held')) || child.exitCode !== null);
+  assert.equal(child.exitCode, null, answer);
+  return { child, closed, answer: () => closed.then(() => answer.trim()) };
+}
+
+test('of two setup processes on one folder that get a request at once only one begins its operation', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site()}` });
+  const other = await otherSetupProcess(work);
+  await assert.rejects(operationOf(work, 'stop'), {
+    status: 409,
+    message: /^Another preview operation is beginning\. Retry shortly/,
+  });
+  await fs.writeFile(work.at('go'), '');
+  assert.equal(await other.answer(), 'running');
+  const ended = await settled(() => previewOperation(work.file, work.configuration));
+  assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+});
+
+test('what a killed setup process or runner left never blocks the next operation, and goes with it', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site()}` });
+  const target = work.at('.paqvilo/setup/preview-operation.json');
+  const next = async () => {
+    await fs.writeFile(`${target}.6d1f4a52-0c1e-4b7e-9a53-1f0c2b7d9e11.tmp`, '{"action":');
+    await operationOf(work, 'stop');
+    const ended = await settled(() => previewOperation(work.file, work.configuration));
+    assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+    assert.deepEqual(await fs.readdir(path.dirname(target)), [path.basename(target)]);
+  };
+  const { child, closed } = await otherSetupProcess(work);
+  child.kill('SIGKILL');
+  await closed;
+  assert.equal(JSON.parse(await fs.readFile(`${target}.lock`, 'utf8')).pid, child.pid);
+  await next();
+  // Another program has the PID of the ended process now: it started after the lock was taken.
+  const reused = { pid: process.pid, at: 0, ticks: '1', host: lockHost() };
+  await fs.writeFile(`${target}.lock`, JSON.stringify(reused));
+  await next();
 });
 
 test('an operation whose record is half written is still running, and no other one begins', async (t) => {

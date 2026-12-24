@@ -367,6 +367,7 @@ function projectLocalRule(file) {
 }
 
 const SAVE_LOCK_STALE_MS = 30_000;
+const SAVING = { state: 'Configuration is being saved.', work: 'save', again: 'save again' };
 
 // The save lock has the record and the rule of the Mirage ownership lock (lense/commands/mirage.mjs): it is removed
 // when its process has gone, and a live save holds it however long its work takes. A save does not wait, it answers
@@ -378,10 +379,12 @@ const SAVE_LOCK_STALE_MS = 30_000;
 // such a lock, which no process can be shown to hold, is removed. One remover at a time re-reads the lock first, so a
 // lock another save has just created is never removed. A lock taken on another host (another operating system or
 // machine sharing the folder) is never judged here and answers busy, naming that host.
-async function openSaveLock(lockFile, options) {
+// A preview operation takes the same lock while it begins (preview.mjs). With `checkHolderAtOnce` a live holder is
+// checked whatever the age of its lock.
+export async function openSetupLock(lockFile, options, { state, work, again } = SAVING) {
   if (await createHeld(lockFile, options)) return;
   const holder = await lockHolder(lockFile, options);
-  const longHeld = (lock) => lock.ageMs > SAVE_LOCK_STALE_MS;
+  const longHeld = (lock) => (options.checkHolderAtOnce && lock.pid !== null) || lock.ageMs > SAVE_LOCK_STALE_MS;
   const verdict = await lockVerdict(holder, longHeld(holder), options);
   if (holder.missing) {
     let refusal;
@@ -390,7 +393,7 @@ async function openSaveLock(lockFile, options) {
     };
     if (await createHeld(lockFile, { ...options, refused })) return;
     if ((await lockHolder(lockFile, options)).missing)
-      throw new Error(`Could not create ${lockFile}: the folder refuses new files. Make it writable and save again.`, {
+      throw new Error(`Could not create ${lockFile}: the folder refuses new files. Make it writable and ${again}.`, {
         cause: refusal,
       });
   } else if (verdict === 'gone') {
@@ -399,7 +402,7 @@ async function openSaveLock(lockFile, options) {
     if (broken.removed && (await createHeld(lockFile, options))) return;
   }
   throw setupError(
-    `Configuration is being saved.${lockOwnershipNote(verdict, holder)} Retry shortly; if no save is running, remove ${lockFile}.`,
+    `${state}${lockOwnershipNote(verdict, holder)} Retry shortly; if no ${work} is running, remove ${lockFile}.`,
     409,
   );
 }
@@ -635,7 +638,7 @@ const placeholder = (value) => {
 export class SetupStore {
   constructor({ directory = process.cwd(), config, project, processEnv = process.env, runGit = run, lock = {} } = {}) {
     this.runGit = runGit;
-    // How the save lock reads other processes and reports a lock it could not remove (see openSaveLock).
+    // How the save lock reads other processes and reports a lock it could not remove (see openSetupLock).
     this.lock = { warn: (message) => console.error(message), ...lock };
     this.kind = config || !project ? 'catalogue' : 'project';
     this.file = path.resolve(directory, config ?? project ?? 'paqvilo.config.yml');
@@ -1092,7 +1095,7 @@ export class SetupStore {
     let temporary, sharedChanges;
     try {
       for (const lockFile of locks) {
-        await openSaveLock(lockFile, this.lock);
+        await openSetupLock(lockFile, this.lock);
         held.push(lockFile);
       }
       const before = await this.files();

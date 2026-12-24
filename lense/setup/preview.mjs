@@ -9,9 +9,11 @@ import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
+import { releaseHeld } from '../commands/mirage.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 import { copiedPath } from './quick.mjs';
+import { openSetupLock } from './store.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -494,6 +496,15 @@ async function runningStart(file) {
 
 /** The operation files whose next operation this process is beginning. */
 const beginning = new Set();
+const BEGINNING = { state: 'Another preview operation is beginning.', work: 'preview operation', again: 'try again' };
+const warn = (message) => console.error(message);
+/** Removes what runners that were killed while they wrote the record `target` have left. No runner may be running. */
+async function removeUnfinishedRecords(target) {
+  const [folder, name] = [path.dirname(target), path.basename(target)];
+  for (const entry of await fs.readdir(folder))
+    if (entry.startsWith(`${name}.`) && entry.endsWith('.tmp'))
+      await fs.rm(path.join(folder, entry), { force: true }).catch(() => {});
+}
 const operationRunning = () =>
   Object.assign(new Error('Another preview operation is still running; wait for it to finish.'), { status: 409 });
 
@@ -508,7 +519,15 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
   if (beginning.has(target)) throw operationRunning();
   beginning.add(target);
   try {
-    return await beginOperation({ kind, file, site, action, selection, configuration, target });
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    // So would two setup processes. From here to its record, an operation is known by this lock.
+    const lock = `${target}.lock`;
+    await openSetupLock(lock, { warn, checkHolderAtOnce: true }, BEGINNING);
+    try {
+      return await beginOperation({ kind, file, site, action, selection, configuration, target });
+    } finally {
+      await releaseHeld(lock, warn);
+    }
   } finally {
     beginning.delete(target);
   }
@@ -521,7 +540,7 @@ async function beginOperation({ kind, file, site, action, selection, configurati
   // The start that this stop was meant for has just finished: its preview has to be chosen now.
   if (action === 'stop' && selection && !selection.stop && !cancels)
     throw Object.assign(new Error('The start has just finished. Refresh, then stop the preview.'), { status: 409 });
-  await fs.mkdir(path.dirname(target), { recursive: true });
+  if (!cancels) await removeUnfinishedRecords(target);
   // The state before the start: whether it reads what is saved while it runs is not known.
   const carried = {
     configuration: path.basename(file),
