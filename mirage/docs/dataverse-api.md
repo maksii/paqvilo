@@ -998,6 +998,9 @@ These answers are as recorded on an organization without the Dynamics 365 schedu
 - A deleted instance, by `DELETE` or by `CreateException` with `IsDeleted` true, leaves its start in the series'
   `deletedexceptionslist` and is not made again. Deleting it a second time with `CreateException` answers 400
   `0x8004e106`. `Reschedule` with new times makes all instances again, the deleted one too, and keeps the mark.
+- `Reschedule` of a canceled series with new times answers 200 and makes its first 15 instances again, all canceled
+  (2/4); the series stays canceled. That is two of three recorded runs. The third answered 404 `0x80040217` for a system
+  job; the cause is not known, so Mirage does not do that.
 - `CreateException` finds the instance by the `seriesid` of the `Target` and `OriginalStartDate`, and answers its `id`.
   With `IsDeleted` false the instance takes the columns of the `Target` and becomes an exception
   (`instancetypecode` 3); a time that is not sent stays. A date without an occurrence answers 500 `0x8004e109`.

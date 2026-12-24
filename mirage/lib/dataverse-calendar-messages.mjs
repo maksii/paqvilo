@@ -1518,7 +1518,10 @@ const unmadeUntil = (api, master, untilMs) =>
 async function expandBy(api, c, master, count, unfinished = null) {
   const { unmade, ends } = unmadeOccurrences(api, master, count + 1);
   // The platform writes them, whatever the caller (a portal visitor, a job) may create itself.
-  await makeInstances(api, { ...c, identity: { ...c.identity, admin: true } }, master, unmade.slice(0, count));
+  // The new instances of a canceled series are canceled too (Reschedule, recorded 2026-12-23, two of three runs; the third
+  // answered 404 for a system job).
+  const state = Number(master.statecode) === CANCELED.statecode ? CANCELED : {};
+  await makeInstances(api, { ...c, identity: { ...c.identity, admin: true } }, master, unmade.slice(0, count), state);
   const left = unmade.length > count;
   const finished = ends ? EXPANDED.full : EXPANDED.partial;
   setSeries(api, master.activityid, {
@@ -1603,7 +1606,7 @@ const markDeleted = (api, master, startMs) =>
   setSeries(api, master.activityid, { deletedexceptionslist: deletedList(deletedOccurrences(master).add(startMs)) });
 
 // Makes the instance of each occurrence, with the series' text, regarding record, parties and owner. Returns their ids.
-async function makeInstances(api, c, master, occurrences) {
+async function makeInstances(api, c, master, occurrences, state = {}) {
   const { store } = api;
   const owner = ownerColumns(store, master.ownerid ?? callerRef(c));
   const parties = copiedParties(store, master.activityid, SERIES);
@@ -1616,6 +1619,7 @@ async function makeInstances(api, c, master, occurrences) {
       seriesid: master.activityid,
       originalstartdate: iso(startMs),
       instancetypecode: INSTANCE.instance,
+      ...state,
     });
     keepTimes(store, activityid, startMs, endMs);
     await setParties(api, c, APPOINTMENT, activityid, parties);

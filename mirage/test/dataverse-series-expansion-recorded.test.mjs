@@ -56,7 +56,7 @@ async function start(t, state = emptyState()) {
     (
       await send(
         'GET',
-        `appointments?$select=scheduledstart,scheduledend,originalstartdate,instancetypecode,subject,seriesid&$filter=seriesid eq ${series}&$orderby=scheduledstart`,
+        `appointments?$select=scheduledstart,scheduledend,originalstartdate,instancetypecode,subject,seriesid,statecode,statuscode&$filter=seriesid eq ${series}&$orderby=scheduledstart`,
       )
     ).json.value;
   const starts = async (series) => (await instances(series)).map((row) => row.scheduledstart);
@@ -236,6 +236,25 @@ test('CreateException finds the instance by its original start and stores the co
     '0x8004e109',
     'Invalid seriesid or original start date.',
   ]);
+});
+
+// @test-kind observation: recorded 2026-12-23, two of three runs; the third one answered 404 for a system job and is not modelled
+test('Reschedule of a canceled series makes 15 canceled instances at the new times', async (t) => {
+  const { send, create, instances, master, reschedule, runJobs } = await start(t);
+  const series = await create(ENDLESS);
+  const old = (await instances(series)).map((row) => row.activityid);
+  const cancel = { statecode: 2, statuscode: 4 };
+  assert.equal((await send('PATCH', `recurringappointmentmasters(${series})`, cancel)).status, 204);
+  assert.equal((await reschedule(series, { starttime: at(5, '14:00'), endtime: at(5, '15:00') })).status, 200);
+  await runJobs();
+  const made = await instances(series);
+  assert.deepEqual(
+    made.map((row) => [row.scheduledstart, row.statecode, row.statuscode]),
+    Array.from({ length: 15 }, (_, n) => [at(5 + n, '14:00'), 2, 4]),
+  );
+  assert.ok(made.every((row) => !old.includes(row.activityid)));
+  const { statecode, statuscode } = await master(series);
+  assert.deepEqual([statecode, statuscode], [2, 4]);
 });
 
 // @test-kind unproven: the recording has no unreadable list and no instance without a start; the delete is not refused for them
