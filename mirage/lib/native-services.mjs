@@ -807,7 +807,11 @@ async function calendarEventRows(model, route, url, context, { from, to }) {
     const query = await executeGridQuery(
       model,
       { viewId: route.view, page, pageSize, allowLargePages: true, search: url.searchParams.get('search') ?? '' },
-      { ...context, calendarWindow: { from, to }, reportUncheckedRead: uncheckedReadReport(context, url) },
+      {
+        ...context,
+        calendarWindow: { from, to, feed: route.kind === 'events' },
+        reportUncheckedRead: uncheckedReadReport(context, url),
+      },
     );
     if (query.accessDenied) return null;
     const matching = calendarEvents(query.rows, {
@@ -1187,11 +1191,13 @@ const JOINED_TABLE_READS = {
   subgrid: 'unchecked',
   entityview: 'unchecked',
   lookup: 'unchecked', // the dialog of a basic form (recorded 2026-12-24, two runs)
-  associate: null,
+  associate: 'unchecked', // the dialog of a many-to-many subgrid (recorded 2026-12-24, two runs), as the next two
+  excelDownload: 'unchecked', // of a list
+  calendarFeed: 'unchecked', // of a list
   view: null, // the portal search
   codeComponent: null, // a dataset code component, which can send conditions of its own
-  calendar: null,
-  download: null,
+  calendar: null, // the iCalendar address
+  download: null, // a CSV download, and every download of another grid
 };
 
 /** The grids that read a table joined inside a join as they read one joined to the listed table (recorded 2026-12-24, two runs). */
@@ -1200,8 +1206,10 @@ const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview']);
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
   if (context.secure?.pcf) return 'codeComponent';
-  if (context.calendarWindow) return 'calendar';
-  return request.download ? 'download' : model.kind;
+  const isList = model.kind === 'list';
+  if (context.calendarWindow) return isList && context.calendarWindow.feed ? 'calendarFeed' : 'calendar';
+  if (request.download) return isList && request.download === 'excel' ? 'excelDownload' : 'download';
+  return model.kind;
 }
 
 /** What the store must know about the view of a grid. `addedLinks` are the positions of the links that the grid added. */
@@ -4569,6 +4577,7 @@ export function antiForgeryCookie(csrf) {
         1,
         Math.floor(Number(siteSetting(context.portal, 'Grid/Download/MaximumResults')) || 5000),
       );
+      const format = normalized === 'download-as-excel' ? 'excel' : 'csv';
       const records = [];
       let page = 1;
       while (records.length < maximum) {
@@ -4576,7 +4585,7 @@ export function antiForgeryCookie(csrf) {
         try {
           data = await gridData(
             model,
-            { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: true },
+            { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: format },
             { ...context, secure, reportUncheckedRead: uncheckedReadReport(context, url) },
           );
         } catch (error) {
@@ -4595,7 +4604,6 @@ export function antiForgeryCookie(csrf) {
       const columns = (Array.isArray(body.columns) ? body.columns : []).filter(
         (column) => column?.LogicalName && column.Type !== 1 && column.Type !== 2,
       );
-      const format = normalized === 'download-as-excel' ? 'excel' : 'csv';
       const table = downloadTable(records.slice(0, maximum), columns, { format, context, model });
       const key = randomUUID();
       const downloads = downloadsOf(context);

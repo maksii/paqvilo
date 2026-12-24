@@ -350,29 +350,47 @@ test('reads of a joined table that are not recorded stay closed', async (t) => {
   assert.deepEqual(answer(await site.list('back')), [['F1', 'F3/F1'], 2]);
 });
 
-// @test-kind security+unproven: only lists, subgrids, entityview and lookup dialogs are recorded, so no other grid asks the store to open its joins
-test('only a list, a subgrid, an entityview and a lookup dialog ask to read joined tables unchecked', async () => {
+/** The view that each query of a grid of this kind asks the store to read with its joins open, null for a checked one. */
+async function askedOpen(kind, request = {}, extra = {}) {
   const views = [{ id: 'v', name: 'View', fetchXml: joinedViews.x_case.fetchXml, fields: [] }];
   const base = { entity: 'x_ref', idColumn: 'x_refid', settings: {}, userFilters: {}, filter: {}, views };
   const related = { cell: { id: 'Grid' }, relationship: { many: true }, calendar: { start: 'x_start', end: 'x_end' } };
-  const asked = async (kind, request = {}, extra = {}) => {
-    const given = [];
-    const readProvider = {
-      fetchXml: async (_xml, _identity, options) => {
-        given.push(options?.portalView ?? null);
-        return { entities: [] };
-      },
-    };
-    const context = { portal: { website: {} }, store: {}, identity: {}, metadata: null, config: {}, readProvider };
-    await executeGridQuery({ ...base, ...related, kind }, request, { ...context, ...extra });
-    return given;
+  const given = [];
+  const readProvider = {
+    fetchXml: async (_xml, _identity, options) => {
+      given.push(options?.portalView ?? null);
+      return { entities: [] };
+    },
   };
+  const context = { portal: { website: {} }, store: {}, identity: {}, metadata: null, config: {}, readProvider };
+  await executeGridQuery({ ...base, ...related, kind }, request, { ...context, ...extra });
+  return given;
+}
+const FEED = { calendarWindow: { from: 0, to: 1, feed: true } };
+const PCF = { secure: { pcf: true } };
+
+// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download, the iCalendar address, a download or a calendar of another grid, the portal search and a dataset code component
+test('only the recorded grids ask to read joined tables unchecked', async () => {
   for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
-    assert.deepEqual(await asked(kind), [{ name: 'View' }], kind);
+    assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
   // The portal search reads views of the kind "view".
-  for (const kind of ['associate', 'view']) assert.deepEqual(await asked(kind), [null], kind);
-  assert.deepEqual(await asked('list', { download: true }), [null]);
+  assert.deepEqual(await askedOpen('view'), [null]);
+  for (const download of [true, 'csv']) assert.deepEqual(await askedOpen('list', { download }), [null], `${download}`);
   // A dataset code component sends conditions of its own, which could test every column of the joined rows.
-  assert.deepEqual(await asked('list', {}, { secure: { pcf: true } }), [null]);
-  assert.deepEqual(await asked('list', {}, { calendarWindow: { from: 0, to: 1 } }), [null]);
+  assert.deepEqual(await askedOpen('list', {}, PCF), [null]);
+  assert.deepEqual(await askedOpen('list', { download: 'excel' }, PCF), [null]);
+  assert.deepEqual(await askedOpen('list', {}, { ...PCF, ...FEED }), [null]);
+  // The iCalendar address.
+  assert.deepEqual(await askedOpen('list', {}, { calendarWindow: { from: 0, to: 1 } }), [null]);
+  for (const kind of ['subgrid', 'entityview', 'lookup', 'associate', 'view']) {
+    assert.deepEqual(await askedOpen(kind, { download: 'excel' }), [null], `Excel download of ${kind}`);
+    assert.deepEqual(await askedOpen(kind, {}, FEED), [null], `calendar feed of ${kind}`);
+  }
+});
+
+// @test-kind security+observation: recorded 2026-12-24, two agreeing runs, for a visitor whose Liquid and Web API reads leave the foreign value empty; list-joined-columns.test.mjs shows the rows
+test('an associate dialog, the Excel download and the calendar feed of a list ask to read joined tables unchecked', async () => {
+  assert.deepEqual(await askedOpen('associate'), [{ name: 'View' }]);
+  assert.deepEqual(await askedOpen('list', { download: 'excel' }), [{ name: 'View' }]);
+  assert.deepEqual(await askedOpen('list', {}, FEED), [{ name: 'View' }]);
 });
