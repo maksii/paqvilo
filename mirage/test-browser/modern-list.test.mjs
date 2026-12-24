@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of the modern list's own grid adapter on an invented list; no reproduced capture of the hosted grid is cited
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -8,6 +9,7 @@ import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { PAGES_CLIENT_API_SCRIPT } from '../lib/platform.mjs';
 import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
+import { reloadAsVisitor, takeDeleteOff } from './shared-browser.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const SITE = '77777777-7777-4777-8777-777777777701';
@@ -65,6 +67,7 @@ async function launch(t, { operations = ['read'], features = false, spacer = fal
     }
   const files = {
     'website.yml': `adx_websiteid: ${SITE}\nadx_name: Invented lists`,
+    'webrole.yml': '- adx_webroleid: visitors\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true',
     'Home.webpage.yml':
       'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: list',
     'ListPage.pagetemplate.yml': 'adx_pagetemplateid: list\nadx_webtemplateid: listcontent',
@@ -262,4 +265,20 @@ test('a modern list searches, sorts, switches views and runs the delete action t
     false,
   );
   assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: a modern list shows its error view for a refused Delete, also for the one that a visitor who is not signed in gets as 200 with the 403 in X-Responded-JSON (that answer was recorded 2026-12-24 on a Power Pages site, two runs)
+test('a modern list shows an error for a refused Delete of a visitor who is not signed in', async (t) => {
+  const { page, app } = await launch(t, { operations: ['read', 'delete'], features: true });
+  const modern = page.locator('#modern [data-pp-modern-list]');
+  await modern.locator('tbody tr').nth(2).waitFor();
+  await reloadAsVisitor(page, app);
+  await modern.locator('tbody tr').nth(2).waitFor();
+  await takeDeleteOff(app);
+  const refused = page.waitForResponse((response) => response.url().includes('/_services/entity-grid-delete/'));
+  page.once('dialog', (dialog) => dialog.accept());
+  await modern.locator('tbody tr').nth(1).locator('[data-action-type="4"]').click();
+  assert.equal((await refused).status(), 200);
+  await page.locator('#modern .view-error:not([hidden])').waitFor();
+  assert.equal(app.store.tableRows('x_item').length, 7);
 });

@@ -333,7 +333,12 @@ Then check the lists below for what your project uses.
   test whether the Target contains the lookup.
 - The `FilterCriteria` of a Delete or Deactivate action of a basic form only hides the button, as on a live site. Whoever
   holds the table right can send the request for any row in its reach, where Deactivate answered 403 before. Protect the
-  rows with table permissions. The start names such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
+  rows with table permissions. The start names such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`. Both
+  requests also work on tables that no form or list offers: check who holds Delete and Write, Anonymous Users included.
+- A refused Delete or Deactivate request of `/_services/` answers as a live site. A signed-in contact gets 403 with the
+  text of the portal in `Message` and without `InnerError`. A visitor who is not signed in gets **200** with that text and
+  the 403 in `X-Responded-JSON`. A request without `X-Requested-With: XMLHttpRequest` gets the 500 error page. Correct
+  clients and tests that take the status 200 for a success; the trace still names the missing permission.
 - The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
   row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
   criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, and

@@ -3010,6 +3010,7 @@ async function startSimulator(options) {
     const routed = trace.getStore();
     const refusal = { code: 'PRIVATE_SITE_ACCESS_REQUIRED', message: 'Private site admission is required.' };
     if (routed) routed.httpError = refusal;
+    // Recorded without a language code, unlike the address that signInAddress() (lib/redirects.mjs) writes.
     const signIn = `${localOrigin}/SignIn?ReturnUrl=${encodeURIComponent(url.pathname + url.search)}`;
     return answerPrivateSiteScript(res, url.pathname, signIn);
   };

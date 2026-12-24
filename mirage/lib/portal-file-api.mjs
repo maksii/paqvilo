@@ -222,8 +222,18 @@ async function unconfiguredRoute(route, req, res, url, deps) {
 // azure-file-initialize-disabled, demo runs a and b, and r9-spare-azure-ab-1797673826655 enabled.a and .b); the document
 // also the platform default policy with a fresh nonce.
 function disabledInitialize(req, res, deps) {
+  sendPlatformError(req, res, deps.portal);
+  return true;
+}
+
+/**
+ * The platform's error page (500), also for the services of native-services.mjs. Of a refused Delete or Deactivate and of
+ * an iCalendar address the status, the content type and the page are recorded (2026-12-24, two runs), and they agree with
+ * the recording above; the other headers are read there only.
+ */
+export function sendPlatformError(req, res, portal) {
   res.writeHead(500, {
-    ...siteHeaders(deps.portal ?? {}, { freshNonce: true }),
+    ...siteHeaders(portal ?? {}, { freshNonce: true }),
     ...correlationHeaders(500, { method: req.method }),
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-cache, no-store, must-revalidate',
@@ -231,7 +241,6 @@ function disabledInitialize(req, res, deps) {
     expires: '-1',
   });
   res.end(platformErrorDocument());
-  return true;
 }
 
 // The portal Web API's anti-forgery rule (webapi-handler.mjs assertAntiForgeryToken).

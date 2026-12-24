@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { parseCookies } from './auth-session.mjs';
 import { normalizeThumbprint } from './implicit-grant-settings.mjs';
 import { CONTEXT_LANGUAGE_COOKIE } from './portal-languages.mjs';
+import { respondedJson } from './private-site-challenge.mjs';
 
 /*
  * OAuth 2.0 implicit grant endpoints of the portal:
@@ -203,7 +204,7 @@ function respondAnonymous(req, res, url, origin) {
     res.writeHead(200, {
       ...NO_CACHE,
       'content-length': '0',
-      'x-responded-json': JSON.stringify({ status: 401, headers: { location } }).replaceAll('/', String.raw`\/`),
+      'x-responded-json': respondedJson(401, location),
     });
     res.end();
   } else {

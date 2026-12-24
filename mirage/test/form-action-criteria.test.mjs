@@ -33,6 +33,7 @@ async function start(t, criterion) {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        'x-requested-with': 'XMLHttpRequest',
         ...(token ? { __RequestVerificationToken: token } : {}),
         ...(roles ? signInHeaders(app, CONTACT, { roles }) : {}),
       },
@@ -127,7 +128,14 @@ for (const [title, criterion] of [
         ['not signed in', { roles: null }],
         ['no anti-forgery token', { token: null }],
       ]) {
-        assert.equal((await post(action, options)).status, 403, `${action}: ${refusal}`);
+        const refused = await post(action, options);
+        // The site answers a visitor who is not signed in with 200 and the 403 in this header.
+        const responded = JSON.parse(refused.headers.get('x-responded-json') ?? '{}').status;
+        assert.deepEqual(
+          [refused.status, responded],
+          options.roles === null ? [200, 403] : [403, undefined],
+          `${action}: ${refusal}`,
+        );
         assert.deepEqual(rows(), before, `${action}: ${refusal}`);
       }
       const answer = await post(action);

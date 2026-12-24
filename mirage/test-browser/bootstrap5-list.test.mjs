@@ -1,7 +1,7 @@
 // @test-kind unproven: invented Bootstrap 5 list exercises toolbar, access, paging and sort behavior without a linked capture
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openPortalPage, sharedBrowser } from './shared-browser.mjs';
+import { openPortalPage, reloadAsVisitor, sharedBrowser, takeDeleteOff } from './shared-browser.mjs';
 import { account, accountListPage } from './account-list-fixture.mjs';
 
 const chrome = sharedBrowser({ headless: true });
@@ -40,12 +40,13 @@ async function launch(
       { Type: 'CrmEntityFormView-DeleteAction', ButtonLabel: [{ LCID: 1033, Value: 'Delete' }] },
     ],
   };
-  const { page, grid, errors, url } = await accountListPage(t, chrome.browser, {
+  const { app, page, grid, errors, url } = await accountListPage(t, chrome.browser, {
     prefix: 'bootstrap5-list-browser-',
     site: SITE,
     contact: CONTACT,
     setting: '5e300000-0000-4000-8000-000000000011',
     files: {
+      'webrole.yml': '- adx_webroleid: visitors\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true',
       'Create.webpage.yml': `adx_webpageid: ${CREATE}\nadx_name: Create\nadx_partialurl: create\nadx_parentpageid: home\nadx_pagetemplateid: list`,
       'Accounts.list.yml': `adx_entitylistid: ${LIST}\nadx_name: Accounts\nadx_entityname: account\nadx_pagesize: 3\nadx_searchenabled: ${search}\nadx_webpageforcreate: ${CREATE}\nadx_createbuttonlabel: New account${configured ? `\nadx_settings: '${JSON.stringify(settings)}'` : ''}`,
     },
@@ -64,7 +65,7 @@ async function launch(
     (request) => request.url().includes('/_services/entity-grid-data.json/') && gridBodies.push(request.postDataJSON()),
   );
   await openPortalPage(page, url);
-  return { page, grid, errors, gridBodies };
+  return { app, page, grid, errors, gridBodies };
 }
 
 test('Bootstrap 5 lists: platform toolbar, record cells, row menus, pager and empty search', async (t) => {
@@ -141,6 +142,35 @@ test('Bootstrap 5 lists: platform toolbar, record cells, row menus, pager and em
   assert.equal(await grid.locator('.view-pagination li').count(), 4);
   assert.deepEqual(errors, []);
 });
+
+for (const visitor of [false, true])
+  // @test-kind contract: a grid shows the message of a refused Delete, also of the one that a visitor who is not signed in gets as 200 (the answers were recorded 2026-12-24 on a Power Pages site, two runs)
+  test(`Bootstrap 5 lists: a refused Delete of a ${visitor ? 'visitor' : 'contact'} shows the message of the portal`, async (t) => {
+    const { app, page, grid, errors } = await launch(t);
+    await grid.locator('tbody tr').first().waitFor();
+    const count = app.store.tableRows('account').length;
+    if (visitor) {
+      await reloadAsVisitor(page, app);
+      await grid.locator('tbody tr a.delete-link').first().waitFor({ state: 'attached' });
+    }
+    await takeDeleteOff(app);
+    const answer = page.waitForResponse((response) => response.url().includes('/_services/entity-grid-delete/'));
+    await grid
+      .locator('tbody tr a.delete-link')
+      .first()
+      .evaluate((link) => link.click());
+    await grid.locator('.modal-delete.show').waitFor();
+    await grid.locator('.modal-delete .modal-footer button.primary').click();
+    assert.equal((await answer).status(), visitor ? 200 : 403);
+    const alert = page.locator('.notifications .alert-danger');
+    await alert.waitFor();
+    assert.match(
+      await alert.innerText(),
+      /Permission Denied\. You do not have the appropriate Table Permissions to delete this record\./,
+    );
+    assert.equal(app.store.tableRows('account').length, count);
+    assert.deepEqual(errors, []);
+  });
 
 // A list without search or grid settings: the record-count announcer still follows the grid and the
 // dialogs carry the platform defaults.

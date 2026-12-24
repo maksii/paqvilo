@@ -28,17 +28,21 @@ export function privateSiteChallenge(req, pathname) {
   return wantsDocument(req) ? 'redirect' : null;
 }
 
+/**
+ * The value of X-Responded-JSON: the status that a script would have got, and the sign-in address. The site writes each
+ * slash of the JSON escaped.
+ */
+export const respondedJson = (status, location) =>
+  JSON.stringify({ status, headers: { location } }).replaceAll('/', String.raw`\/`);
+
 /** The answer to a script; `signIn` is the site's sign-in address with its return URL. */
 export function answerPrivateSiteScript(res, pathname, signIn) {
   const api = pathname.replace(/\/{2,}/g, '/').startsWith('/_api/');
-  // The site writes each slash of the JSON escaped.
-  const responded = () =>
-    JSON.stringify({ status: 401, headers: { location: signIn } }).replaceAll('/', String.raw`\/`);
   res.writeHead(api ? 401 : 200, {
     'cache-control': 'no-cache, no-store, must-revalidate',
     pragma: 'no-cache',
     expires: '-1',
-    ...(api ? {} : { 'x-responded-json': responded() }),
+    ...(api ? {} : { 'x-responded-json': respondedJson(401, signIn) }),
     'content-length': '0',
   });
   res.end();

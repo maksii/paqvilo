@@ -296,8 +296,16 @@
       /* keep the transport message */
     }
     const error = new Error(message);
-    error.status = xhr?.status;
+    error.status = respondedStatus(xhr);
     return error;
+  }
+  // A visitor who is not signed in gets a refusal as 200, with the real status in X-Responded-JSON.
+  function respondedStatus(xhr) {
+    try {
+      return Number(JSON.parse(xhr?.getResponseHeader?.('x-responded-json') || '{}').status) || xhr?.status;
+    } catch {
+      return xhr?.status;
+    }
   }
   function sendJQueryPost($, url, body, value, { json, form, jsonType, multipart, global }) {
     return new Promise((resolve, reject) => {
@@ -320,7 +328,7 @@
         cache: false,
         global,
       })
-        .done((data) => resolve(data))
+        .done((data, _status, xhr) => (respondedStatus(xhr) >= 400 ? reject(errorOf(xhr)) : resolve(data)))
         .fail((xhr, _status, thrown) => reject(errorOf(xhr, thrown)));
     });
   }
@@ -330,7 +338,8 @@
     if (!form) xhr.setRequestHeader('__RequestVerificationToken', value);
   }
   function completeXhrPost(xhr, resolve, reject, json) {
-    if (xhr.status >= 200 && xhr.status < 300) {
+    const status = respondedStatus(xhr);
+    if (status >= 200 && status < 300) {
       if (!json || !xhr.responseText) return resolve(null);
       try {
         resolve(JSON.parse(xhr.responseText));
@@ -435,17 +444,24 @@
         // NOSONAR: read actual attributes, not inherited dataset properties
         // NOSONAR: actual attributes exclude inherited dataset values
         () => location.reload(),
-        () => location.reload(),
+        // LOCAL MODEL: what the page of a live site shows after a refusal is not recorded.
+        (error) => {
+          const dialog = row.querySelector('.modal-delete.in, .modal-delete.show');
+          if (dialog) hideModal(dialog);
+          notify(row, error.message);
+        },
       );
     if (!button.classList.contains('delete-link')) return submit();
     const modal = row.querySelector('section.modal-delete, div.modal-delete');
     if (!modal) return submit();
     const primary = modal.querySelector('.modal-footer button.primary');
-    if (primary)
+    if (primary) {
+      primary.disabled = false;
       primary.onclick = () => {
         primary.disabled = true;
         void submit();
       };
+    }
     showModal(modal);
   }
   document.addEventListener('click', (event) => {

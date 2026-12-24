@@ -205,6 +205,22 @@ export async function openPortalPage(page, url, options) {
   return response;
 }
 
+/** Loads the page again for a visitor who is not signed in and holds the rights of the signed-in contact. */
+export async function reloadAsVisitor(page, app) {
+  await app.store.transact(() => {
+    for (const permission of app.store.state.permissions) permission.roles.push('Anonymous Users');
+  });
+  await page.context().clearCookies();
+  await page.reload();
+}
+
+/** Takes the right to delete off every permission. */
+export const takeDeleteOff = (app) =>
+  app.store.transact(() => {
+    for (const permission of app.store.state.permissions)
+      permission.operations = permission.operations?.filter((operation) => operation !== 'delete');
+  });
+
 /** Waits until the ready handlers the page's scripts have registered so far have run (see `openPortalPage`). */
 export async function readyHandlersRan(page) {
   await page.evaluate(

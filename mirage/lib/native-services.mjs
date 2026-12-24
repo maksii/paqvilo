@@ -17,7 +17,9 @@ import { normalizePortalPath, portalField } from './importer.mjs';
 import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
 import { assertPlatformCondition } from './dataverse-condition-checks.mjs';
 import { byActionIndex, gridItemActions } from './grid-item-actions.mjs';
-import { siteSetting } from './redirects.mjs';
+import { signInAddress, siteSetting } from './redirects.mjs';
+import { sendPlatformError } from './portal-file-api.mjs';
+import { respondedJson } from './private-site-challenge.mjs';
 import {
   closeActivityValues,
   notesFilter,
@@ -75,7 +77,6 @@ import {
   CALENDAR_RANGE_ERRORS,
   parseCalendarPath,
 } from './list-views.mjs';
-import { platformErrorDocument } from './page-error-presentation.mjs';
 import { CALENDAR_TEMPLATES } from './entitylist-calendar-templates.mjs';
 import { clientDateControlsRuntime } from './date-controls.mjs';
 import { readFileSync } from 'node:fs';
@@ -781,7 +782,7 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     }
     sendCalendarJson(res, { success: 1, result: events });
   } catch (error) {
-    sendCalendarFailure(res, error, { route, context, url });
+    sendCalendarFailure(req, res, error, { route, context, url });
   }
   return true;
 }
@@ -793,10 +794,13 @@ function downloadRange(now) {
 }
 
 /** The feed answers a field of a joined table with a text of its own, the iCalendar address with the error page (recorded 2026-12-24, two runs). */
-function sendCalendarFailure(res, error, { route, context, url }) {
+function sendCalendarFailure(req, res, error, { route, context, url }) {
   if (error.code !== CALENDAR_JOINED_COLUMN) return sendError(res, error);
   context.recordDiagnostic?.({ code: error.code, severity: 'warning', message: error.message, path: url.pathname });
-  if (route.kind === 'icalendar') return sendErrorPage(res, error);
+  if (route.kind === 'icalendar') {
+    res[HTTP_ERROR] = { code: error.code, message: error.message };
+    return sendPlatformError(req, res, context.portal);
+  }
   sendCalendarJson(res, { success: 0, error: 'There was a problem loading data for this calendar.' });
 }
 
@@ -2936,11 +2940,27 @@ function sendError(res, error) {
   sendJson(res, status, { Message: message, InnerError: { Message: message, Code: error.code ?? 'Error' } });
 }
 
-/** The site's error page (500), as a service answers a failure that it does not handle. */
-function sendErrorPage(res, { code, message }) {
-  res[HTTP_ERROR] = { code, message };
-  res.writeHead(500, { 'content-type': 'text/html; charset=utf-8', ...PAGE_HEADERS });
-  res.end(platformErrorDocument());
+/**
+ * A Delete or Deactivate that no table permission allows (recorded 2026-12-24, two runs). A script of a signed-in
+ * contact gets 403 with the portal's text. For a visitor who is not signed in the site turns the 403 into its sign-in
+ * answer: 200 with the same text, and the 403 in X-Responded-JSON. Without X-Requested-With both get the error page.
+ * Another value of X-Requested-With was not recorded and gets the 403.
+ */
+function sendPortalRefusal(req, res, url, { portal, identity, origin }, error) {
+  res[HTTP_ERROR] = { code: error.code, message: error.message };
+  const requestedWith = req.headers['x-requested-with'];
+  if (requestedWith === undefined) return sendPlatformError(req, res, portal);
+  const refusal = { Message: error.portalRefusal };
+  if (identity?.contactId || identity?.id || requestedWith !== 'XMLHttpRequest')
+    return sendJson(res, error.status, refusal, {}, platformJson);
+  const text = platformJson(refusal);
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'private',
+    'x-responded-json': respondedJson(error.status, signInAddress(portal, url, { origin })),
+    'content-length': Buffer.byteLength(text),
+  });
+  res.end(text);
 }
 
 function verifyToken(req, csrf) {
@@ -3165,6 +3185,16 @@ const RECORD_ACTION_ROUTES = Object.freeze({
   'action-generate-quote': 'generate-quote',
 });
 const APPROPRIATE_PERMISSIONS = "You don't have the appropriate permissions.";
+const DELETE_PERMISSION = 'Permission Denied. You do not have the appropriate Table Permissions to delete this record.';
+
+/** Runs the write of the Delete or the Deactivate service; sendPortalRefusal answers a missing table permission. */
+async function withPortalRefusal(portalRefusal, write) {
+  try {
+    await write();
+  } catch (error) {
+    throw error?.code === 'PermissionDenied' ? Object.assign(error, { portalRefusal }) : error;
+  }
+}
 
 async function runRecordActionService(key, body, context) {
   const spec = NATIVE_STATE_ACTIONS[key];
@@ -4614,7 +4644,9 @@ export function antiForgeryCookie(csrf) {
           return true;
         }
       }
-      await context.change(() => writeOperation(context, 'delete', entity, id));
+      await withPortalRefusal(DELETE_PERMISSION, () =>
+        context.change(() => writeOperation(context, 'delete', entity, id)),
+      );
       res.writeHead(204);
       res.end();
       return true;
@@ -4637,12 +4669,15 @@ export function antiForgeryCookie(csrf) {
         metadata: context.metadata,
         store: context.store,
       });
-      await context.change(() =>
-        writeOperation(context, 'update', entity, id, {
-          statecode: state,
-          statuscode: resolved?.statuscode ?? defaultStatus(context.metadata, entity, state),
-        }),
-      );
+      const write = () =>
+        context.change(() =>
+          writeOperation(context, 'update', entity, id, {
+            statecode: state,
+            statuscode: resolved?.statuscode ?? defaultStatus(context.metadata, entity, state),
+          }),
+        );
+      // The refusal of Activate is not recorded.
+      await (state ? withPortalRefusal(APPROPRIATE_PERMISSIONS, write) : write());
       res.writeHead(204);
       res.end();
       return true;
@@ -4745,7 +4780,8 @@ export function antiForgeryCookie(csrf) {
     return false;
   } catch (error) {
     span?.fail(error);
-    sendError(res, error);
+    if (error.portalRefusal) sendPortalRefusal(req, res, url, context, error);
+    else sendError(res, error);
     return true;
   }
 }

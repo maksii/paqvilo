@@ -401,6 +401,22 @@ takes its marks from the locale data (uncaptured).
   Deactivate request for any row in its reach, whether the button is shown or hidden. The request names no form, asks no
   criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports
   such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
+- **Both requests work on every table for which the contact holds Delete (Delete) or Write (Deactivate), also when no
+  form or list of the site offers the action.** With these rights on Anonymous Users they work for a visitor who is not
+  signed in (recorded 2026-12-24, two runs). Give these rights only to roles that may delete or change the rows.
+- Without the right the row stays as it is, and the answer depends on the sign-in (recorded 2026-12-24, two runs). The
+  `Message` of Delete is `Permission Denied. You do not have the appropriate Table Permissions to delete this record.`
+  and that of Deactivate `You don't have the appropriate permissions.`, with the apostrophe as `\u0027`.
+
+  | `X-Requested-With: XMLHttpRequest` | Signed-in contact       | Visitor who is not signed in                                                      |
+  | ---------------------------------- | ----------------------- | --------------------------------------------------------------------------------- |
+  | sent                               | 403 with the message    | **200** with the message, and `X-Responded-JSON` with 403 and the sign-in address |
+  | not sent                           | 500 with the error page | 500 with the error page                                                           |
+
+  A client must read `X-Responded-JSON`: the 200 is a refusal. The local grids and forms do, and show it as an error; what
+  a live page shows is not recorded. The refusals of Activate and of the other services are not recorded and keep their
+  local answer.
+
 - The request of Activate, of a workflow and of the table-specific actions under a criterion is not recorded. Mirage
   checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
   `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML

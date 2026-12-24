@@ -369,6 +369,12 @@ export function resolveUnmatchedRoute(portal, url, { readable, urlHistory = fals
       };
 }
 
+/** The site's sign-in address with its language code, and the address the visitor came from as the return URL. */
+export function signInAddress(portal, url, { origin = '', languageCode, returnUrl } = {}) {
+  const code = languageCode ?? portal.language?.code ?? urlLanguages(portal)[0]?.code;
+  return `${origin}${code ? '/' + code : ''}${loginPath(portal)}?ReturnUrl=${escapeDataString(returnUrl ?? url.pathname + url.search)}`;
+}
+
 /**
  * Outcome for a page or web file the persona may not read: anonymous visitors are
  * redirected (302) to the absolute <origin>/<language code>/signin?ReturnUrl=<path
@@ -385,11 +391,10 @@ export function deniedPageRoute(portal, url, identity, access = {}, { origin = '
   const authenticated = Boolean(identity?.contactId ?? identity?.id);
   const { accessDenied, notFound } = servicePages(portal);
   if (!authenticated) {
-    const code = languageCode ?? portal.language?.code ?? urlLanguages(portal)[0]?.code;
     return {
       kind: 'redirect',
       status: 302,
-      location: `${origin}${code ? '/' + code : ''}${loginPath(portal)}?ReturnUrl=${escapeDataString(returnUrl ?? url.pathname + url.search)}`,
+      location: signInAddress(portal, url, { origin, languageCode, returnUrl }),
       source: 'sign-in',
       code: access.code,
       ...(accessDenied ? { page: accessDenied } : {}),

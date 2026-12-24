@@ -543,7 +543,8 @@
           LogicalName: configuration().EntityName ?? layout.EntityName,
           Id: id,
         });
-        if (!response.ok) {
+        // A visitor who is not signed in gets the refusal as 200 with the real status in this header.
+        if (!response.ok || response.headers.get('x-responded-json')) {
           show('.view-error');
           return;
         }
