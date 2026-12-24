@@ -366,6 +366,9 @@ test('AddPrivilegesRole counts a privilege the caller holds under the other spel
   // The holder's role holds prvWriteRole and the lower-case background-operation privileges (seeded spelling) at Global.
   const holderRole = await makeRole(store, 'Background Holder');
   await grantTo(store, holderRole, 'prvWriteRole', DEPTH.Global);
+  // Adding a privilege needs these two as well (recorded 2026-12-23, two runs).
+  await grantTo(store, holderRole, 'prvReadSolution', DEPTH.Global);
+  await grantTo(store, holderRole, 'prvWriteSolution', DEPTH.Global);
   await grantTo(store, holderRole, 'prvReadbackgroundoperation', DEPTH.Global);
   await grantTo(store, holderRole, 'prvWritebackgroundoperation', DEPTH.Global);
   await store.transact(() =>

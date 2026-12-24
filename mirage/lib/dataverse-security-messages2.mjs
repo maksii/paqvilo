@@ -1017,11 +1017,17 @@ export function install(api) {
         // A new role takes only what the caller holds, as a role update does (AddPrivilegesRole).
         const unit = refId(c.user.businessunitid);
         const names = new Map(tableOf(store, 'privilege').map((row) => [key(row.privilegeid), row.name]));
-        const [missing] = api.principals.missingGrants(
+        const missing = api.principals.missingGrants(
           c.user,
-          [...masks].map(([id, { mask }]) => ({ name: names.get(id), mask, recordFilterId: null, unit: key(unit) })),
+          [...masks].map(([id, { mask }]) => ({
+            id,
+            name: names.get(id),
+            mask,
+            recordFilterId: null,
+            unit: key(unit),
+          })),
         );
-        if (missing) throw roleUpdateDenied(missing.name);
+        if (missing.length) throw roleUpdateDenied(c.user, 'AddPrivileges', missing);
         const roleId = randomUUID();
         await write(() => {
           tableOf(store, 'role').push({

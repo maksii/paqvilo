@@ -17,6 +17,7 @@ import {
   assertTeamCanHoldRoles,
   businessUnitOf,
   grantAccess,
+  listsPrivilege,
   ownerColumns,
   ownershipOf,
   privilegeName,
@@ -265,40 +266,48 @@ function revokeGrants(store, roleId, privilegeId) {
   );
 }
 
-// RoleUpdateValidationFailure (0x80048d3c): a role update may add, raise, lower or remove a privilege only at a depth the caller holds.
-export function roleUpdateDenied(name) {
-  return new DataError(
-    `The caller does not hold the privilege ${name} at the depth this role update needs.`,
-    403,
-    'PrivilegeDenied',
-    {
-      innerCode: '0x80048d3c',
-    },
+// Names listed in the refusal of a role or of its privileges. One was recorded; the limit and more than one are not.
+const MISSING_LISTED = 5;
+// The common end of the two refusals below (recorded 2026-12-23, two runs): who tried what, and the privileges it lacks.
+function lackedPrivileges(user, action, missing) {
+  const listed = missing.slice(0, MISSING_LISTED);
+  return (
+    `Calling user (systemuserid=${user.systemuserid}, UserBU=${refId(user.businessunitid) ?? ''}) attempted ` +
+    `action='${action}' doesn't have ${missing.length} privilege(s). Please add missing privilege(s) to user either by ` +
+    'assigning a role with those privileges or by adding user to a team with the privileges for the action to succeed. ' +
+    `First ${listed.length} missed role privilege(s) in format PrivilegeName(PrivilegeId)/Depth/BusinessUnitId are: ` +
+    `${listed.map((g) => `${g.name}(${g.id})/${depthName(g.mask)}/${g.unit} \r\n`).join('')}.`
   );
 }
 
-// Names listed in the refusal of a role assignment.
-const MISSING_LISTED = 5;
-// AssignRoleValidationFailure (0x80048d3b), with the text of Learn's web service error codes. The action word, the number of
-// listed privileges and the 403 are not observed.
-function roleAssignmentDenied(user, action, missing) {
-  const listed = missing
-    .slice(0, MISSING_LISTED)
-    .map((g) => `${g.name}(${g.id})/${depthName(g.mask)}/${g.unit}`)
-    .join(',');
-  return new DataError(
+// RoleUpdateValidationFailure (0x80048d3c): a role update may add, raise, lower or remove a privilege only at a depth the
+// caller holds. The action AddPrivileges is recorded; the other two are named after their messages.
+export const roleUpdateDenied = (user, action, missing) =>
+  new DataError(
+    'Add/Update/Removal of privilege(s) on a Role requires calling user to have the privilege(s) being modified. ' +
+      lackedPrivileges(user, action, missing),
+    403,
+    'PrivilegeDenied',
+    { innerCode: '0x80048d3c' },
+  );
+
+// AssignRoleValidationFailure (0x80048d3b).
+const roleAssignmentDenied = (user, action, missing) =>
+  new DataError(
     'Assigning or Removing a role of User/Team requires the calling user to have all the privilege(s) of a role being ' +
       'assigned/removed. Refer to the following link for more details: https://go.microsoft.com/fwlink/?linkid=2248640. ' +
-      `Calling user (systemuserid=${user.systemuserid}, UserBU=${refId(user.businessunitid) ?? ''}) attempted ` +
-      `action='${action}' doesn't have ${missing.length} privilege(s). Please add missing privilege(s) to user either by ` +
-      'assigning a role with those privileges or by adding user to a team with the privileges for the action to succeed. ' +
-      `First ${Math.min(missing.length, MISSING_LISTED)} missed role privilege(s) in format ` +
-      `PrivilegeName(PrivilegeId)/Depth/BusinessUnitId are: ${listed}.`,
+      lackedPrivileges(user, action, missing),
     403,
     'PrivilegeDenied',
     { innerCode: '0x80048d3b' },
   );
-}
+// The action such a refusal names. The ones that take a role from a user or a member from a team are named after the others.
+const LINK_ACTIONS = {
+  systemuserroles_association: { give: 'PreAssignUserRoleChecks', take: 'PreRemoveUserRoleChecks' },
+  teamroles_association: { give: 'PreAssignTeamRoleChecks', take: 'PreRemoveTeamRoleChecks' },
+  teammembership_association: { give: 'PreAddMembersChecks', take: 'PreRemoveMembersChecks' },
+};
+const linkAction = (link, associate) => LINK_ACTIONS[link][associate ? 'give' : 'take'];
 
 // A caller gives or takes a role only when it holds each of the role's privileges, at the depth and from the business unit
 // `unit` the role reaches there (Learn "Assign a security role to a user": no role with more privileges than the assigner's).
@@ -309,16 +318,27 @@ function assertCallerHoldsRoles(api, c, roleIds, unit, action) {
   const missing = api.principals.missingGrants(c.user, api.principals.roleGrants(roleIds, unit));
   if (missing.length) throw roleAssignmentDenied(c.user, action, missing);
 }
+// Giving or taking a role needs prvAssignRole besides the rights on the two rows (recorded 2026-12-23, two runs).
+function assertCallerAssignsRoles(api, c) {
+  if (limitedByRoles(c) && !(api.principals.privileges(c.user).get('prvAssignRole') > 0))
+    throw api.principals.deniedError(c.user, 'prvAssignRole', 'role');
+}
 const rolesOfTeam = (store, teamId) =>
   tableOf(store, 'teamroles')
     .filter((link) => sameId(refId(link.teamid), teamId))
     .map((link) => refId(link.roleid));
 const unitOfRow = (store, logical, id) =>
   refId(tableOf(store, logical).find((row) => sameId(row[`${logical}id`], id))?.businessunitid) ?? null;
-// Members of an owner team gain what its roles give, so adding or removing one needs those privileges too (Learn
-// "Manage teams"). The code is the role assignment's; its use here is a guess.
-const assertCallerHoldsTeamRoles = (api, c, teamId, action) =>
-  assertCallerHoldsRoles(api, c, rolesOfTeam(api.store, teamId), unitOfRow(api.store, 'team', teamId), action);
+// Members of an owner team gain what its roles give, so adding one needs those privileges too (recorded 2026-12-23, two
+// runs). Removing one from a team with other privileges is not recorded; it follows the same rule here.
+const assertCallerHoldsTeamRoles = (api, c, teamId, associate) =>
+  assertCallerHoldsRoles(
+    api,
+    c,
+    rolesOfTeam(api.store, teamId),
+    unitOfRow(api.store, 'team', teamId),
+    linkAction('teammembership_association', associate),
+  );
 
 // The many-to-many links that hand a role's privileges on: the intersect table and the navigation property (the same name on
 // both sides), and the tables each links.
@@ -335,11 +355,11 @@ const LINK_TABLES = {
 
 // One pair of a link: { systemuser | team, role | systemuser } ids.
 function assertRoleLink(api, c, link, ids, associate) {
-  const action = associate ? 'Assign' : 'Remove';
-  if (link === 'teammembership_association') return assertCallerHoldsTeamRoles(api, c, ids.team, action);
+  if (link === 'teammembership_association') return assertCallerHoldsTeamRoles(api, c, ids.team, associate);
+  assertCallerAssignsRoles(api, c);
   if (link === 'teamroles_association' && associate) assertTeamCanHoldRoles(api.store, ids.team);
   const holder = link === 'teamroles_association' ? 'team' : 'systemuser';
-  assertCallerHoldsRoles(api, c, [ids.role], unitOfRow(api.store, holder, ids[holder]), action);
+  assertCallerHoldsRoles(api, c, [ids.role], unitOfRow(api.store, holder, ids[holder]), linkAction(link, associate));
   if (holder === 'systemuser' && associate) assertRoleOfUnit(api.store, ids);
 }
 
@@ -410,13 +430,15 @@ const boundUnit = (data) =>
 
 // A new user, team or role can carry its links: the same rule holds for them.
 function assertCreatedLinks(api, c, logical, data) {
-  const { store } = api;
-  const roles = (navigation, unit) => assertCallerHoldsRoles(api, c, boundIds(data, navigation), unit, 'Assign');
+  const roles = (link, unit) => {
+    const ids = boundIds(data, link);
+    if (ids.length) assertCallerAssignsRoles(api, c);
+    assertCallerHoldsRoles(api, c, ids, unit, linkAction(link, true));
+  };
   if (logical === 'team') roles('teamroles_association', boundUnit(data));
   if (logical !== 'systemuser') return;
   roles('systemuserroles_association', boundUnit(data));
-  for (const teamId of boundIds(data, 'teammembership_association'))
-    assertCallerHoldsRoles(api, c, rolesOfTeam(store, teamId), unitOfRow(store, 'team', teamId), 'Assign');
+  for (const teamId of boundIds(data, 'teammembership_association')) assertCallerHoldsTeamRoles(api, c, teamId, true);
 }
 
 function guardRoleLinks(api, c, mapping, { operation, data, existing }) {
@@ -466,7 +488,7 @@ function assertPrivilegeRow(api, c, row, mask) {
   if (!roleId || !privilegeId) return;
   authorizeTarget(api, c, 'role', roleId);
   const privilege = privilegeRow(api.store, privilegeId);
-  assertCallerHoldsChanges(api.store, api.principals, c, roleId, [{ privilege, mask }]);
+  assertCallerHoldsChanges(api, c, mask ? 'AddPrivileges' : 'RemovePrivilege', roleId, [{ privilege, mask }]);
 }
 
 // A role's grant of one privilege ({ mask, recordFilterId }), or undefined.
@@ -490,15 +512,18 @@ function replaceChanges(store, roleId, grants) {
 
 // Each change needs the caller to hold the privilege at the role's current depth and at the depth it ends with, from the
 // role's business unit. A grant the role already has at the same depth needs nothing.
-function assertCallerHoldsChanges(store, principals, c, roleId, changes) {
+function assertCallerHoldsChanges(api, c, action, roleId, changes) {
+  const { store, principals } = api;
   const unit = key(unitOfRow(store, 'role', roleId));
-  for (const { privilege, mask } of changes) {
+  const missing = changes.flatMap(({ privilege, mask }) => {
     const current = roleGrantOf(store, roleId, privilege.privilegeid);
-    if ((current?.mask ?? 0) === mask) continue;
-    const needed = [...(current ? [current] : []), ...(mask ? [{ mask, recordFilterId: null }] : [])];
-    const grants = needed.map((grant) => ({ ...grant, name: privilege.name, unit }));
-    if (principals.missingGrants(c.user, grants).length) throw roleUpdateDenied(privilege.name);
-  }
+    if ((current?.mask ?? 0) === mask) return [];
+    const needed = [...(mask ? [{ mask, recordFilterId: null }] : []), ...(current ? [current] : [])];
+    const grants = needed.map((grant) => ({ ...grant, id: privilege.privilegeid, name: privilege.name, unit }));
+    // One entry for a privilege: the depth it ends with, else the one it has.
+    return principals.missingGrants(c.user, grants).slice(0, 1);
+  });
+  if (missing.length) throw roleUpdateDenied(c.user, action, missing);
 }
 
 // Access origin for RetrieveAccessOrigin, in the documented order (security-sharing-assigning#determine-why-a-user-has-access).
@@ -688,7 +713,7 @@ function operations(api) {
     assertTeamAcceptsMembers(store, c.target);
     authorizeTarget(api, c, 'team', teamId);
     members.forEach((id) => assertCanJoinTeam(store, id));
-    assertCallerHoldsTeamRoles(api, c, teamId, 'Assign');
+    assertCallerHoldsTeamRoles(api, c, teamId, true);
     return afterWrite(
       writeMembers(() => {
         for (const id of members) addMember(store, teamId, id);
@@ -702,7 +727,7 @@ function operations(api) {
       members = membersOf(c);
     assertTeamAcceptsMembers(store, c.target);
     authorizeTarget(api, c, 'team', teamId);
-    assertCallerHoldsTeamRoles(api, c, teamId, 'Remove');
+    assertCallerHoldsTeamRoles(api, c, teamId, false);
     return afterWrite(
       writeMembers(() => {
         removeWhere(
@@ -758,7 +783,11 @@ function operations(api) {
         const roleId = c.target.id,
           grants = grantsOf(store, body(c).Privileges);
         authorizeTarget(api, c, 'role', roleId);
-        assertCallerHoldsChanges(store, api.principals, c, roleId, grants);
+        assertCallerHoldsChanges(api, c, 'AddPrivileges', roleId, grants);
+        // A caller that holds the privileges needs these two as well, in this order (recorded 2026-12-23, two runs). Whether
+        // RemovePrivilegeRole and ReplacePrivilegesRole need them is not recorded.
+        for (const name of ['prvReadSolution', 'prvWriteSolution'])
+          if (listsPrivilege(store, name)) need(c, name, 'solution');
         await write(async () => {
           for (const grant of grants) upsertGrant(store, roleId, grant);
           joinSolution(api, c, 'role', roleId);
@@ -782,7 +811,7 @@ function operations(api) {
         const roleId = c.target.id,
           privilege = privilegeRow(store, privilegeIdOf(api, body(c).Privilege));
         authorizeTarget(api, c, 'role', roleId);
-        assertCallerHoldsChanges(store, api.principals, c, roleId, [{ privilege, mask: 0 }]);
+        assertCallerHoldsChanges(api, c, 'RemovePrivilege', roleId, [{ privilege, mask: 0 }]);
         await write(async () => {
           revokeGrants(store, roleId, privilege.privilegeid);
           joinSolution(api, c, 'role', roleId);
@@ -807,7 +836,7 @@ function operations(api) {
         const roleId = c.target.id,
           grants = grantsOf(store, body(c).Privileges);
         authorizeTarget(api, c, 'role', roleId);
-        assertCallerHoldsChanges(store, api.principals, c, roleId, replaceChanges(store, roleId, grants));
+        assertCallerHoldsChanges(api, c, 'ReplacePrivileges', roleId, replaceChanges(store, roleId, grants));
         await write(async () => {
           revokeGrants(store, roleId);
           for (const grant of grants) upsertGrant(store, roleId, grant);

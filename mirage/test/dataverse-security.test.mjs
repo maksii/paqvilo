@@ -200,12 +200,12 @@ test('ensureSecurityModel seeds organization, root unit, roles, SYSTEM user and 
   assert.equal(t.businessunit[0].businessunitid, ROOT);
   assert.deepEqual(t.role.map((r) => r.name).sort(), ['Basic User', 'System Administrator', 'System Customizer']);
   assert.ok(t.systemuser.some((u) => u.fullname === 'SYSTEM' && u.systemuserid === uuidV5(ORG, 'systemuser:SYSTEM')));
-  // widget: 8 user-owned rights; region: 6 org-owned rights; six org-owned security tables: 6 each. privilege and principalobjectaccess are
+  // widget: 8 user-owned rights; region: 6 org-owned rights; six org-owned security tables: 6 each, and prvAssignRole. privilege and principalobjectaccess are
   // OwnershipType None (standard file), so they get none; the four intersect tables own none; 20 miscellaneous privileges (17, plus prvExportCustomization, prvImportCustomization and prvSendAppNotification).
-  assert.equal(t.privilege.length, 8 + 6 + 36 + 20);
-  // Admins: every privilege at Global (70), less the three System Administrator only privileges (two bypasses, prvBulkDelete) that System Customizer does not hold (67).
+  assert.equal(t.privilege.length, 8 + 6 + 36 + 1 + 20);
+  // Admins: every privilege at Global (71), less the three System Administrator only privileges (two bypasses, prvBulkDelete) that System Customizer does not hold (68).
   // Basic User: 8 widget rights + Global Read on 7 org-owned tables (region and the six security tables). Miscellaneous privileges reach no Basic User.
-  assert.equal(t.roleprivileges.length, 70 + 67 + 8 + 7);
+  assert.equal(t.roleprivileges.length, 71 + 68 + 8 + 7);
   assert.ok(
     !t.roleprivileges.some(
       (rp) =>

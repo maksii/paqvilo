@@ -379,9 +379,12 @@ export function privilegeId(organizationId, name, store) {
   return storedPrivilegeId(store, name) ?? uuidV5(organizationId, `privilege:${name}`);
 }
 
+/** Whether the organization has a privilege of this name: a store of a few tables has no solution privileges, for one. */
+export const listsPrivilege = (store, name) => storedPrivilegeId(store, name) !== undefined;
+
 /** Microsoft's miscellaneous Merge privilege is present in imported catalogues, not the minimal local role templates. */
 export function requireMergePrivilege(store, principals, user, logical) {
-  if (storedPrivilegeId(store, 'prvMerge') === undefined) return;
+  if (!listsPrivilege(store, 'prvMerge')) return;
   const granted = principals.privileges(user).get('prvMerge') > 0;
   if (!granted) throw principals.deniedError(user, 'prvMerge', logical);
 }
@@ -1195,10 +1198,13 @@ function templateGrants(p) {
   return p.right === 'Read' && p.table !== 'principalobjectaccess' ? [...admins, ['Basic User', DEPTH.Global]] : admins;
 }
 
+// prvAssignRole gives and takes security roles (recorded 2026-12-23, two runs).
+const hasRight = (table, right) =>
+  table.own === 'user' || !ORGANIZATION_EXCLUDED.has(right) || (table.logical === 'role' && right === 'Assign');
 /** The privileges a table gets: eight for user-owned tables, six for organization-owned ones (no Assign or Share). */
 function tablePrivilegesOf(table) {
   return Object.keys(ACCESS_RIGHTS)
-    .filter((right) => table.own === 'user' || !ORGANIZATION_EXCLUDED.has(right))
+    .filter((right) => hasRight(table, right))
     .map((right) => ({
       right,
       name: privilegeName(right, table.schemaName),

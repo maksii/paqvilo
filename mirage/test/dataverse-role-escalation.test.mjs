@@ -138,7 +138,7 @@ const MANAGER = [
   ...['prvDeleteTeam', 'prvDeleteRole', 'prvDeleteUser'],
   ...['Read', 'Write', 'Create', 'Append', 'AppendTo'].flatMap((right) => [`prv${right}Team`, `prv${right}Role`]),
   ...['Read', 'Write', 'Create', 'Append', 'AppendTo'].map((right) => `prv${right}User`),
-  ...['prvReadBusinessUnit', 'prvAppendToBusinessUnit'],
+  ...['prvReadBusinessUnit', 'prvAppendToBusinessUnit', 'prvAssignRole'],
 ];
 const succeeded = (answer) => assert.ok(answer.status < 300, JSON.stringify(answer.body));
 const denied = (answer, what) => assert.equal(answer.status, 403, `${what}: ${JSON.stringify(answer.body)}`);

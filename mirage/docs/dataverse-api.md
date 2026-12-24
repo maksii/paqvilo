@@ -1344,9 +1344,17 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   `SetBusinessSystemUser` ([what a move changes](#users-roles-and-privileges)), `SetParentSystemUser`, `RetrieveBusinessHierarchyBusinessUnit`. Access-team lifecycle is
   described in [Dataverse queries](dataverse-parity.md#access-team-membership).
 - A message that changes a user, a team or a role needs write access to that row, as an ordinary update does. A caller
-  gives or takes a role, or a place in a team with roles, only when it holds every privilege of those roles at the same
-  depth ([Assign a security role](https://learn.microsoft.com/power-platform/admin/assign-security-roles)); otherwise the
-  answer is 403 with code `0x80048d3b`. The status and the text of these refusals are not recorded.
+  gives or takes a role only with `prvAssignRole` (else 403 `0x80040220`) and only when it holds every privilege of that
+  role at the same depth ([Assign a security role](https://learn.microsoft.com/power-platform/admin/assign-security-roles));
+  otherwise the answer is 403 with code `0x80048d3b`, and the text names the attempted action and the missing privileges.
+  Adding a member to a team with roles follows the second rule. Recorded 2026-12-23, two runs.
+- A caller changes only privileges of a role that it holds itself; otherwise the answer is 403 with code `0x80048d3c`
+  (recorded for `AddPrivilegesRole` and `RemovePrivilegeRole`). `AddPrivilegesRole` also needs `prvReadSolution` and
+  `prvWriteSolution` (else 403 `0x80040220`) when the organization lists these privileges.
+- Not recorded for these refusals: giving a role to another user (the caller gave roles to itself and to teams), more than
+  one missing privilege (each tried role had one), `RemoveMembersTeam` on a team with other privileges, and
+  `ReplacePrivilegesRole`. Mirage follows the same rules there. The action names `PreRemoveUserRoleChecks`,
+  `PreRemoveMembersChecks`, `RemovePrivilege` and `ReplacePrivileges` in the text are named after the recorded ones.
 - A business unit, account, contact or user cannot become its own ancestor: the answer is 400 with code `0x80041d21`,
   `0x80040507`, `0x8004050a` or `0x80041d25`, as recorded. A new account that names itself as its parent answers 404
   `0x80040217`. An update that empties the parent of a business unit answers 204 and the parent stays. A longer

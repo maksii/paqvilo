@@ -998,6 +998,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Basic depth only.
 - A Local or Deep role of a team covers the rows of the team's business unit, with any `isinherited`. A member of another
   unit no longer reads its own rows through it: give the user a role of its own.
+- Giving or taking a security role needs `prvAssignRole`, besides every privilege of that role. The built-in System
+  Administrator and System Customizer roles have it; add it to your own roles for users who manage roles.
+- `AddPrivilegesRole` needs `prvReadSolution` and `prvWriteSolution` when the organization lists them. A refused change of
+  a role's privileges names the caller, the action and the missing privileges, as Dataverse does.
 - Manager hierarchy reads the platform's organization columns (`ishierarchicalsecuritymodelenabled`,
   `maxdepthforhierarchicalsecuritymodel`, `usepositionhierarchy`), and covers rows of the reports' teams and rows shared
   with them.
