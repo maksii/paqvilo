@@ -293,7 +293,7 @@ const holdErrors = new Map([
   ['win32', sharingErrors],
   ['linux', new Set(['EACCES'])],
 ]);
-/** Runs `action`, which replaces `file` or opens it for writing. It runs again while a Windows program holds the file (a
+/** Runs `action`, which replaces `file` or opens it. It runs again while a Windows program holds the file (a
  * virus scanner, a backup, a sync client), for at most about two seconds. A longer hold fails: on Windows with a message
  * that names the file, on Linux with the system's own error, because a missing permission is answered the same there.
  * Any other refusal is final. */

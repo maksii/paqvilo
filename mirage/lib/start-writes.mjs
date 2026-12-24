@@ -20,8 +20,8 @@ const missing = (error) => {
 };
 const present = (file) => fsSync.lstatSync(file, { throwIfNoEntry: false }) ?? null;
 
-/** Puts `bytes` in place whole, with the permissions the file had. */
-async function replaceBytes(file, { bytes, mode }) {
+/** Puts `bytes` in place whole, with the permissions of `mode`. A reader gets the content before it or all of it. */
+export async function replaceBytes(file, { bytes, mode }) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, bytes, { flag: 'wx', mode });

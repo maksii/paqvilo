@@ -2,7 +2,6 @@
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { syncBuiltinESMExports } from 'node:module';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -108,7 +107,7 @@ const cancellable = (operation) =>
     const value = await operation();
     return value?.cancellable && value;
   });
-/** The operation once it no longer runs. A record that is being written reads as none. */
+/** The operation once it no longer runs. */
 const settled = (operation) =>
   until(async () => {
     const value = await operation();
@@ -152,28 +151,27 @@ test('a start can be ended although its runner was faster than the setup process
     },
   });`,
   );
-  // The setup process is held before its first write until the runner has recorded itself or waits for that write.
-  const { writeFileSync } = fsSync;
-  const recordedItself = () => {
-    try {
-      return Boolean(JSON.parse(fsSync.readFileSync(target, 'utf8')).process);
-    } catch {
-      return false;
+  // The setup process is held before its first record until the runner has recorded itself or waits for that record.
+  const { rename } = fs;
+  const recordedItself = () =>
+    fs.readFile(target, 'utf8').then(
+      (text) => Boolean(JSON.parse(text).process),
+      () => false,
+    );
+  let held = false;
+  fs.rename = async (from, to) => {
+    if (to === target) {
+      held = true;
+      await until(async () => (await recordedItself()) || fsSync.existsSync(work.at('waits')));
     }
+    return rename(from, to);
   };
-  fsSync.writeFileSync = (file, ...rest) => {
-    if (file === target)
-      while (!recordedItself() && !fsSync.existsSync(work.at('waits')))
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    return writeFileSync(file, ...rest);
-  };
-  syncBuiltinESMExports();
   try {
     await operationOf(work, 'start');
   } finally {
-    fsSync.writeFileSync = writeFileSync;
-    syncBuiltinESMExports();
+    fs.rename = rename;
   }
+  assert.ok(held, 'the setup process was held before its record');
   const operation = () => previewOperation(work.file, work.configuration);
   const build = await endlessBuild(work, operation);
   const running = await operation();
@@ -321,6 +319,57 @@ test('of two operations requested at once only one begins', async (t) => {
   assert.equal(second.reason?.status, 409);
   const ended = await settled(() => previewOperation(file, configuration));
   assert.deepEqual([ended.state, ended.pid], ['done', first.value.pid], ended.message);
+});
+
+test('an operation whose record is half written is still running, and no other one begins', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site()}` });
+  const [target, half, whole] = ['.paqvilo/setup/preview-operation.json', 'half', 'whole'].map(work.at);
+  work.owner.add(() => fs.writeFile(whole, ''));
+  // The runner is held in the middle of its first record, whichever file it writes it to, at most as long as this folder
+  // exists.
+  await inRunner(
+    work,
+    `const { writeFileSync } = fs;
+  const inTwoParts = (file, text, ...rest) => {
+    if (String(file).startsWith(${JSON.stringify(target)}) && !fs.existsSync(${JSON.stringify(half)})) {
+      writeFileSync(file, text.slice(0, text.length / 2));
+      writeFileSync(${JSON.stringify(half)}, '');
+      while (fs.existsSync(${JSON.stringify(half)}) && !fs.existsSync(${JSON.stringify(whole)})) pause();
+      fs.rmSync(file);
+    }
+    return writeFileSync(file, text, ...rest);
+  };
+  fs.writeFileSync = inTwoParts;
+  fs.promises.writeFile = async (...args) => inTwoParts(...args);
+  syncBuiltinESMExports();`,
+  );
+  await operationOf(work, 'stop');
+  await until(() => fsSync.existsSync(half));
+  const operation = () => previewOperation(work.file, work.configuration);
+  const running = await operation();
+  assert.deepEqual([running?.action, running?.state], ['stop', 'running']);
+  await assert.rejects(operationOf(work, 'start'), { status: 409 });
+  await fs.writeFile(whole, '');
+  const ended = await settled(operation);
+  assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), [path.basename(target)], 'nothing else is left');
+});
+
+test('a record that Windows refuses to open while it is replaced is read again', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site()}` });
+  await recorded(work);
+  const { readFile } = fs;
+  const refusals = ['EPERM', 'EBUSY', 'EACCES'];
+  fs.readFile = async (file, ...rest) => {
+    const code = file === work.at('.paqvilo/setup/preview-operation.json') && refusals.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+    return readFile(file, ...rest);
+  };
+  t.after(() => {
+    fs.readFile = readFile;
+  });
+  const operation = await previewOperation(work.file, work.configuration, { platform: 'win32' });
+  assert.deepEqual([operation?.state, refusals], ['done', []]);
 });
 
 test('a start may take longer than the limit of a stop', async (t) => {

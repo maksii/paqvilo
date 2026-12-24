@@ -2,12 +2,13 @@
 // configuration, and start, stop or restart them through the paqvilo CLI. Only local Mirage previews are started or
 // stopped; Lense (live portals) is never launched from here. Nothing in this module runs pack code.
 import fs from 'node:fs/promises';
-import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
+import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 import { copiedPath } from './quick.mjs';
@@ -408,6 +409,11 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
+/** The record is only ever replaced whole. Windows can refuse to open it at the moment of the replacement. */
+async function operationRecord(file, platform) {
+  const target = operationFile(file);
+  return JSON.parse(await waitOutSharingHold(target, () => fs.readFile(target, 'utf8'), platform));
+}
 const savedAt = (file) =>
   fs.stat(file).then(
     (stat) => stat.mtimeMs,
@@ -453,7 +459,7 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
  */
 export async function previewOperation(file, configuration = null, system = {}) {
   try {
-    const value = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
+    const value = await operationRecord(file, system.platform);
     // The page needs neither the digests nor the identity of the runner.
     const { process: runner, configuration: owner, ...shown } = value;
     for (const key of ['identity', 'revision', 'began']) delete shown[key];
@@ -482,7 +488,7 @@ export async function previewOperation(file, configuration = null, system = {}) 
 
 /** The runner of the start that a stop ends, as it recorded itself. */
 async function runningStart(file) {
-  const { pid, process: runner, began } = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
+  const { pid, process: runner, began } = await operationRecord(file);
   return { pid, process: runner, began };
 }
 
@@ -553,7 +559,7 @@ async function beginOperation({ kind, file, site, action, selection, configurati
   // The runner waits until this record is written and then replaces it with its own. A write after that would remove the
   // identity of the runner, and no stop could end the start.
   try {
-    writeFileSync(target, JSON.stringify({ ...carried, ...record }));
+    await replaceBytes(target, { bytes: JSON.stringify({ ...carried, ...record }) });
   } catch (error) {
     child.kill();
     throw error;

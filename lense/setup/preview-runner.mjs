@@ -4,9 +4,9 @@
 // record fields and the start to end first> [--start-token <token>], which identifies this process on Windows
 // (lense/process-identity.mjs).
 import { once } from 'node:events';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
 import { processIdentity, START_TOKEN_OPTION } from '../process-identity.mjs';
 import { exitStatus } from '../signal-forwarding.mjs';
 import {
@@ -27,9 +27,8 @@ const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
 const recordedProcess = tokenOption === START_TOKEN_OPTION ? `token:${token}` : processIdentity(process.pid);
 let began;
 const record = (value) =>
-  fs.writeFileSync(
-    target,
-    JSON.stringify({
+  replaceBytes(target, {
+    bytes: JSON.stringify({
       ...carried,
       action,
       site: site || null,
@@ -39,7 +38,7 @@ const record = (value) =>
       at: new Date().toISOString(),
       ...value,
     }),
-  );
+  });
 
 // A stop lists the processes of this start and then ends them. A command that began in between is not in that list: it is
 // found as the child of this process, which therefore stays until its command has ended. A signal to this process alone is
@@ -59,14 +58,14 @@ process.stdin.destroy();
 const steps = action === 'restart' ? ['stop', 'start'] : [action];
 for (const step of steps) {
   began = new Date().toISOString();
-  record({ state: 'running', step });
+  await record({ state: 'running', step });
   if (step === 'stop' && (cancel || selection)) {
     try {
       if (cancel) await endStart(cancel);
       // A start that finished at this moment has left a running preview; one started before it stays.
       if (selection) await stopSelectedPreview(selection.stop ?? { ...selection, since: cancel.began }, { file, site });
     } catch (error) {
-      record({ state: 'failed', step, message: error.message });
+      await record({ state: 'failed', step, message: error.message });
       process.exit(1);
     }
     if (selection) continue;
@@ -88,9 +87,9 @@ for (const step of steps) {
   command = null;
   const json = commandReport(result);
   if (result.limitMs || result.status !== 0 || json?.ok === false) {
-    record({ state: 'failed', step, message: failureReason(step, result) });
+    await record({ state: 'failed', step, message: failureReason(step, result) });
     process.exit(1);
   }
-  if (step === 'start') record({ state: 'running', step, url: json?.url ?? null });
+  if (step === 'start') await record({ state: 'running', step, url: json?.url ?? null });
 }
-record({ state: 'done', step: steps.at(-1) });
+await record({ state: 'done', step: steps.at(-1) });
