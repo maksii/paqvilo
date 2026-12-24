@@ -951,7 +951,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   aggregates with `OVER`, partitions and frames. `RANK`, `DENSE_RANK` and `NTILE` are refused, as in Dataverse.
 - New: `SET` options, which hold until the end of the batch, and table, join and query hints, which are ignored.
 - `EnableTDSEndpoint` in `orgdborgsettings` of the organization row switches the endpoint off and on. A `PATCH` of
-  `orgdborgsettings` keeps the elements it leaves out.
+  `orgdborgsettings` keeps the elements it leaves out. The text is read as XML, so a
+  setting in a comment is ignored and one with CDATA is kept.
 
 #### Plug-ins
 

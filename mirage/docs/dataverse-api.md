@@ -1410,6 +1410,10 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   off. A login still succeeds. Every query answers 40000 "TDS protocol endpoint is disabled for this organization. For
   more information, please visit http://aka.ms/EnableSQLForCDS", also on a connection that is already open. That
   connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out.
+- **Writing `orgdborgsettings`.** Only the merge is recorded. The text is read as XML: a setting in a comment does not
+  count, CDATA and entities keep their text, and a prefix does not make another setting. Not recorded: the exact text
+  Dataverse stores (here without comments, CDATA sections and space between the elements) and its answer to a text that
+  is no well-formed `<OrgSettings>` document (here 204, and nothing changes).
 - **Login** takes an Entra access token (FEDAUTH). A SQL login answers 18456 "Login failed: Request is not
   authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". Both end with
   the two lines shown below. The answers to other bad tokens, a user outside the organization and a disabled user are

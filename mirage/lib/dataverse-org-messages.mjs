@@ -7,6 +7,8 @@ import { organizationRecord } from './organization-context.mjs';
 // SetFeatureStatus is an internal-only message: registered with its native signature.
 // Not registered here: Validate (no documented contract).
 import { DataError } from './data-error.mjs';
+import { parseXmlDocument } from './fetchxml-engine.mjs';
+import { serializeXml } from './solution-xml.mjs';
 import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { ACCESS_MODE, isInteractiveUser, ownerColumns, uuidV5 } from './dataverse-security.mjs';
@@ -1164,18 +1166,34 @@ function operations(api) {
   ];
 }
 
-// A write of orgdborgsettings merges: an element it leaves out keeps its value (recorded once).
-const SETTING = /<([\w.-]+)(?:\s[^<>]*)?(?:\/>|>([^<]*)<\/\1>)/g;
+// The settings of an orgdborgsettings text: { attrs, settings } with the elements by their name without a prefix, the last
+// one of a name counting. null for a text that is no well-formed <OrgSettings> document.
+function settingsOf(text) {
+  try {
+    const { attrs, children } = parseXmlDocument(text ?? '', { root: 'OrgSettings' });
+    return { attrs, settings: new Map(children.map((node) => [node.name.split(':').at(-1), node])) };
+  } catch (error) {
+    if (error instanceof DataError) return null;
+    throw error;
+  }
+}
+// A write of orgdborgsettings merges: an element it leaves out keeps its value (recorded). Not recorded: the text that is
+// stored, which here has no comments, CDATA sections or space between elements, and the answer to a text that is no
+// settings document, which here changes nothing.
 function mergedSettings(before, after) {
-  const settings = new Map();
-  for (const text of [before, after])
-    for (const [element, name] of text.matchAll(SETTING)) if (name !== 'OrgSettings') settings.set(name, element);
-  return `<OrgSettings>${[...settings.values()].join('')}</OrgSettings>`;
+  const written = settingsOf(after);
+  if (!written) return before ?? null;
+  const kept = settingsOf(before);
+  return serializeXml({
+    name: 'OrgSettings',
+    attrs: { ...kept?.attrs, ...written.attrs },
+    text: '',
+    children: [...new Map([...(kept?.settings ?? []), ...written.settings]).values()],
+  });
 }
 function mergeOrganizationSettings(c, mapping, { operation, data, existing }) {
-  if (mapping.logicalName !== 'organization' || operation !== 'update') return;
-  if (data.orgdborgsettings && existing?.orgdborgsettings)
-    data.orgdborgsettings = mergedSettings(existing.orgdborgsettings, data.orgdborgsettings);
+  if (mapping.logicalName !== 'organization' || operation !== 'update' || !data.orgdborgsettings) return;
+  data.orgdborgsettings = mergedSettings(existing?.orgdborgsettings, data.orgdborgsettings);
 }
 
 export function install(api) {
