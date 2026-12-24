@@ -2019,9 +2019,9 @@ function permissionIdentityRelationshipAllows(store, rule, row, identity, memo) 
   return memo.related(row, relationship, mapping.logicalName, rule.entity).some((target) => people.has(target));
 }
 
-// A Create whose row names no parent through a Parent-scope grant's lookup. The portal admits it under an Account or a Contact
-// permission and below an inactive one (recorded 2026-12-24, two runs) and under a Global one (an earlier capture); the scope then
-// limits later reads and writes (dataverse-parity.md "Parent-scope create"). Another root still needs the parent.
+// A Create whose row names no parent through a Parent-scope grant's lookup. The portal admits it under an Account, a Contact or
+// a Self permission and below an inactive one (recorded 2026-12-24, two runs) and under a Global one (an earlier capture); the
+// scope then limits later reads and writes (dataverse-parity.md "Parent-scope create"). Another root still needs the parent.
 // observed.parentScopeUnboundCreate: parent-required refuses it, global-chain admits it only under a Global root.
 // Null: this rule decides nothing about the row.
 function unboundParentCreate(store, operation, row, rule) {
@@ -2035,7 +2035,7 @@ function unboundParentCreate(store, operation, row, rule) {
   if (mode !== 'global-chain' && store.enhancedAuthorization()) return null;
   const root = permissionChainRoot(store, rule),
     scope = root && (root.scope ?? 'global');
-  return scope === 'global' || (['account', 'contact'].includes(scope) && mode !== 'global-chain') || null;
+  return scope === 'global' || (['account', 'contact', 'self'].includes(scope) && mode !== 'global-chain') || null;
 }
 /** The first permission above a Parent scope that has another scope; null when a permission between them is not active. */
 function permissionChainRoot(store, rule) {

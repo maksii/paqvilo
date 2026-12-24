@@ -1,4 +1,4 @@
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: an insert form of a table with a Parent permission below a Contact, an Account or a Global permission or below an inactive one, its lookup left empty, set to an own and to a foreign parent, and the create dialog of a subgrid; the JSON transport is Mirage's own way to send the same save
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: an insert form of a table with a Parent permission below a Contact, an Account, a Self or a Global permission or below an inactive one, its lookup left empty, and (not below Self) set to an own and to a foreign parent, and the create dialog of a subgrid; the JSON transport is Mirage's own way to send the same save
 // The sources, tables, names and rows are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +18,7 @@ const OWN = rowId('a', 1),
   LEAF = rowId('f', 3);
 const REFUSAL = "You don't have the appropriate permissions.";
 const MODAL = '/_portal/modal-form-template-path/site?entityformid=new';
-const SCOPE = { global: 756150000, contact: 756150001, account: 756150002, parent: 756150003 };
+const SCOPE = { global: 756150000, contact: 756150001, account: 756150002, parent: 756150003, self: 756150004 };
 const FIELDS = [
   { name: 'x_name', type: 'text', label: 'Name' },
   { name: 'x_customerref', type: 'lookup', dataverseType: 'lookup', label: 'Customer', targets: ['x_customer'] },
@@ -29,7 +29,7 @@ const relationship = (name, from, column, to) =>
 const SOLUTION = {
   'Solution.xml':
     '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
-  'Relationships.xml': `<EntityRelationships>${relationship('x_contact_customer', 'x_customer', 'x_owner', 'contact')}${relationship('x_account_customer', 'x_customer', 'x_company', 'account')}${relationship('x_customer_tickets', 'x_ticket', 'x_customerref', 'x_customer')}</EntityRelationships>`,
+  'Relationships.xml': `<EntityRelationships>${relationship('x_contact_customer', 'x_customer', 'x_owner', 'contact')}${relationship('x_account_customer', 'x_customer', 'x_company', 'account')}${relationship('x_customer_tickets', 'x_ticket', 'x_customerref', 'x_customer')}${relationship('x_contact_tickets', 'x_ticket', 'x_requester', 'contact')}</EntityRelationships>`,
 };
 const permission = (id, table, scope, rights, extra = {}) =>
   Object.entries({
@@ -44,8 +44,9 @@ const permission = (id, table, scope, rights, extra = {}) =>
     .map(([key, value]) => `${key}: ${value}`)
     .join('\n');
 
-/** The insert form of x_ticket, whose Parent permission is below the permission on x_customer that `root` describes. */
+/** The insert form of x_ticket, whose Parent permission is below the permission that `root` describes: Self on contact, or on x_customer. */
 async function insertSite(t, { scope, inactive = false }) {
+  const [table, above] = scope === 'self' ? ['contact', 'x_contact_tickets'] : ['x_customer', 'x_customer_tickets'];
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'insert-form-solution-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   await fs.mkdir(path.join(directory, 'Other'));
@@ -55,7 +56,7 @@ async function insertSite(t, { scope, inactive = false }) {
     files: {
       'new.basicform.yml': basicForm('new', 'insert'),
       'webrole.yml': `- adx_webroleid: ${ROLE}\n  adx_name: Member\n`,
-      'customers.tablepermission.yml': permission(PARENT, 'x_customer', scope, ['read', 'append', 'appendto'], {
+      'customers.tablepermission.yml': permission(PARENT, table, scope, ['read', 'append', 'appendto'], {
         ...(scope === 'contact' ? { adx_contactrelationship: 'x_contact_customer' } : {}),
         ...(scope === 'account' ? { adx_accountrelationship: 'x_account_customer' } : {}),
         ...(inactive ? { statecode: 1, statuscode: 2 } : {}),
@@ -65,7 +66,7 @@ async function insertSite(t, { scope, inactive = false }) {
         'x_ticket',
         'parent',
         ['read', 'create', 'write', 'delete', 'append', 'appendto'],
-        { adx_parententitypermission: PARENT, adx_parentrelationship: 'x_customer_tickets' },
+        { adx_parententitypermission: PARENT, adx_parentrelationship: above },
       ),
     },
     schemas: { new: { entity: 'x_ticket', mode: 100000000, fields: FIELDS } },
@@ -78,6 +79,7 @@ async function insertSite(t, { scope, inactive = false }) {
       });
       initial.mappings.account = { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name' };
       initial.mappings.contact.fields.parentcustomerid = { dataverseType: 'lookup', targets: ['account'] };
+      initial.mappings.x_ticket.fields.x_requester = { dataverseType: 'lookup', targets: ['contact'] };
       Object.assign(initial.mappings.x_customer.fields, {
         x_owner: { dataverseType: 'lookup', targets: ['contact'] },
         x_company: { dataverseType: 'lookup', targets: ['account'] },
@@ -211,6 +213,14 @@ for (const [title, root, cases] of [
       });
     }
   });
+
+test('an insert form below a Self permission creates a row without the contact', async (t) => {
+  const site = await insertSite(t, { scope: 'self' });
+  for (const [way, save] of Object.entries(WAYS)) {
+    assertSaved(await save(site, `empty ${way}`, null), way);
+    assert.equal(site.ticket(`empty ${way}`).x_requester ?? null, null);
+  }
+});
 
 test('the create dialog of a subgrid shows an empty lookup and creates the row below the record of the page', async (t) => {
   const site = await insertSite(t, { scope: 'contact' });

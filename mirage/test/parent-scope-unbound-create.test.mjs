@@ -11,6 +11,9 @@ const storeOf = async (options, observed = chainAdmits) => {
   return store.init();
 };
 
+const CUSTOM =
+  '<fetch><entity name="folder"><filter><condition attribute="owner" operator="eq" value="c1"/></filter></entity></fetch>';
+
 // A child table whose only create grant is a Parent-scope leaf under a parent table permission.
 const state = ({ rootScope = 'global', rootEnabled = true } = {}) => ({
   settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
@@ -37,6 +40,7 @@ const state = ({ rootScope = 'global', rootEnabled = true } = {}) => ({
       operations: ['read', 'append'],
       scope: rootScope,
       ...(rootScope === 'contact' ? { field: 'owner' } : {}),
+      ...(rootScope === 'custom' ? { imported: true, permissionFetchXml: CUSTOM } : {}),
       enabled: rootEnabled,
     },
     {
@@ -51,28 +55,33 @@ const state = ({ rootScope = 'global', rootEnabled = true } = {}) => ({
   ],
 });
 
-// @test-kind security: privilege check: with observed.parentScopeUnboundCreate parent-required a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root; by default it still needs the parent below a Self root and below a permission that is switched off
+// @test-kind security: privilege check: with observed.parentScopeUnboundCreate parent-required a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root; by default it still needs the parent below a Custom Access root, below a permission that is switched off and, below a Self root, under enhanced authorization
 test('parent-required refuses a new row that names no parent, and so does the default outside the recorded roots', async () => {
   const required = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
-  for (const [options, observed] of [
+  for (const [options, observed, enhanced = false] of [
     [{}, required],
     [{ rootScope: 'contact' }, required],
-    [{ rootScope: 'self' }, null],
+    [{ rootScope: 'self' }, required],
+    [{ rootScope: 'self' }, null, true],
+    [{ rootScope: 'custom' }, null],
     [{ rootEnabled: false }, null],
   ]) {
     const store = await storeOf(options, observed);
+    if (enhanced) store.enhancedAuthorization = () => true;
     await assert.rejects(store.create('note', { title: 'unbound' }, member), (e) => e.code === 'PermissionDenied');
     assert.equal(store.snapshot().tables.note.length, 0);
   }
 });
 
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a POST without a parent lookup answered 204 under an active Account permission and under an active Contact permission; an earlier capture shows the same under a Global one
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a POST without a parent lookup answered 204 under an active Account, Contact and Self permission; an earlier capture shows the same under a Global one
 test('by default a Parent-scope create grant admits a new row that names no parent', async () => {
   for (const [rootScope, observed, admitted] of [
     ['global', null, true],
     ['account', null, true],
     ['contact', null, true],
-    ['account', { parentScopeUnboundCreate: 'global-chain', evidence: 'Invented observation' }, false],
+    ['self', null, true],
+    ['account', chainAdmits, false],
+    ['self', chainAdmits, false],
   ]) {
     const store = await storeOf({ rootScope }, observed);
     const created = store.create('note', { title: 'unbound' }, member);

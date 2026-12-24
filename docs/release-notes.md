@@ -470,9 +470,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   when another permission hides the rows from them. The finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` now names these
   rights. Switch the permission off, or remove that web role from it, if they should not have them.
 - A Create permission of the Parent scope now admits a new row without a parent when the top permission of its chain has the
-  Global, Account or Contact scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table or the form if
-  every row needs one. To keep the refusal in Mirage, set `observed.parentScopeUnboundCreate: parent-required`. A create or
-  update that names a parent row out of reach now answers 403 `90040106`.
+  Global, Account, Contact or Self scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table
+  or the form if every row needs one. To keep the refusal in Mirage, set
+  `observed.parentScopeUnboundCreate: parent-required`. A create or update that names a parent row out of reach now answers
+  403 `90040106`.
 - A portal Web API `PATCH` with `"<navigation>@odata.bind": null` now answers 500 `9004010A` and keeps the lookup, as on a
   hosted site. Mirage emptied the lookup. Send `DELETE` to `<navigation>/$ref` to empty it. In a
   copy of the demo project, take over the change in `demo-workspace.js`.

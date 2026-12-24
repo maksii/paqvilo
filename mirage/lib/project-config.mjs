@@ -206,7 +206,7 @@ export const OBSERVED_CHOICES = {
   // a column. Conditions and orders are checked either way.
   webApiFetchNameAttributes: ['checked', 'ignored'],
   // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: by default the grant admits it
-  // under an active Global, Account or Contact root and below an inactive permission, "global-chain" only under a Global
+  // under an active Global, Account, Contact or Self root and below an inactive permission, "global-chain" only under a Global
   // root or below an inactive permission, and "parent-required" never (lib/data.mjs unboundParentCreate).
   parentScopeUnboundCreate: ['parent-required', 'global-chain'],
   // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: "contact-required" (default: the row
