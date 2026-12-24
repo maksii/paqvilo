@@ -55,6 +55,7 @@ import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } fro
 import v8 from 'node:v8';
 import { createHash } from 'node:crypto';
 import { runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
+import { answersWithResponse } from './exported-operations.mjs';
 import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
 import { invitationProcessHandlers, withInvitationProcesses } from './power-pages-invitation-processes.mjs';
 
@@ -525,7 +526,39 @@ function referencedRowExists(store, reference) {
   return store.tableRows(mapping.logicalName).some((item) => sameId(item[mapping.idColumn], reference.id));
 }
 
-function workflowWriteRule(c, mapping, { operation, data, existing }, store) {
+// The process ids of the child flows that these actions, or the ones inside them, call.
+const childFlowIds = (actions) =>
+  Object.values(actions ?? {}).flatMap((action) => {
+    const branches = [action?.else, action?.default, ...Object.values(action?.cases ?? {})];
+    return [
+      ...(action?.type === 'Workflow' ? [action.inputs?.host?.workflowReferenceName] : []),
+      ...[action?.actions, ...branches.map((branch) => branch?.actions)].flatMap(childFlowIds),
+    ];
+  });
+// A cloud flow is not turned on while a child flow that it calls has no Response action, also not in a branch (recorded
+// 2026-12-24, two runs; the text of the service before its error object is not recorded). A child that the sources do not hold is
+// not checked.
+function assertChildFlowsAnswer(cloudFlow, row) {
+  if (Number(row.category) !== CATEGORY_MODERN_FLOW || typeof cloudFlow !== 'function') return;
+  const errors = [];
+  for (const id of new Set(childFlowIds(cloudFlow(bare(row.workflowid))?.definition?.actions).map(bare))) {
+    const child = cloudFlow(id);
+    if (!child?.definition || answersWithResponse(child.definition.actions)) continue;
+    errors.push({
+      code: 'ChildFlowMissingResponseOperation',
+      message: `The workflow with id '${id}', name ${child.name ?? id} cannot be used as a child workflow because it is missing a response action.`,
+    });
+  }
+  if (!errors.length) return;
+  const several = {
+    code: 'MultipleErrorsOccurred',
+    message: `Multiple errors occurred: '${errors.map(() => 'BadRequest').join(',')}'. Please see details.`,
+    details: errors,
+  };
+  throw native('0x80060467', JSON.stringify({ error: errors.length > 1 ? several : errors[0] }));
+}
+
+function workflowWriteRule(c, mapping, { operation, data, existing }, store, cloudFlow) {
   if (operation === 'delete') {
     if (Number(existing?.type) === TYPE.activation) throw native('0x80045004', 'Cannot delete a workflow activation.');
     // Hosted, two captures of a classic workflow; the other categories are not recorded.
@@ -542,6 +575,7 @@ function workflowWriteRule(c, mapping, { operation, data, existing }, store) {
     if (Number(data.statecode) === STATE_ACTIVATED) {
       assertTriggerableTable(store, data);
       assertLookupLiterals(store, data);
+      assertChildFlowsAnswer(cloudFlow, data);
     }
     return;
   }
@@ -551,6 +585,7 @@ function workflowWriteRule(c, mapping, { operation, data, existing }, store) {
     if (Number(data.statecode) === STATE_ACTIVATED && Number(existing.statecode) !== STATE_ACTIVATED) {
       assertTriggerableTable(store, { ...existing, ...data });
       assertLookupLiterals(store, { ...existing, ...data });
+      assertChildFlowsAnswer(cloudFlow, { ...existing, ...data });
     }
   }
 }
@@ -2372,7 +2407,8 @@ export function workflowExtension(config = {}) {
         Boolean(portalInvitationWorkflow(api.store, settings, workflowId));
       api.executePortalInvitationWorkflow = (input) => executePortalInvitationWorkflow(api, settings, input);
       api.recordHooks.add('beforeWrite', (c, mapping, info) => {
-        if (mapping.logicalName === 'workflow') return workflowWriteRule(c, mapping, info, api.store);
+        if (mapping.logicalName === 'workflow')
+          return workflowWriteRule(c, mapping, info, api.store, settings.cloudFlow);
         noteWrite(c, mapping, info);
       });
       api.recordHooks.add('afterWrite', (c, mapping, info) => {

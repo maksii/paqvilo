@@ -29,7 +29,7 @@
 import { DataError } from './data-error.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
-import { runTrackedFlow, triggerPrincipal } from './flow-runtime.mjs';
+import { childWithoutResponse, runTrackedFlow, triggerPrincipal } from './flow-runtime.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { flowVault } from './flow-vault.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -41,17 +41,18 @@ const DEFAULT_HISTORY_SECONDS = 28 * 24 * 60 * 60;
 // child: a parent run waiting on a child flow run (wait.id is the child run id); the child's completion resumes it.
 const WAIT_KINDS = new Set(['delay', 'approval', 'webhook', 'child']);
 // The outcome of a parent's Workflow action from its child run's end: a Response below 400 succeeds, anything else fails it.
-const childOutcome = ({ status, outputs, error }) =>
+const childOutcome = ({ status, outputs, error }, runId) =>
   status === 'Succeeded' && !(outputs?.statusCode >= 400) // NOSONAR: operand can be NaN or undefined, the negated test differs
     ? { status: 'Succeeded', outputs: outputs ?? {} }
     : {
         status: 'Failed',
-        outputs: outputs ?? {
-          error: {
-            code: error?.code ?? 'ChildFlowFailed',
-            message: error?.message ?? 'The child flow run ended ' + status + '.',
+        outputs: outputs ??
+          childWithoutResponse(status === 'Cancelled' ? 'FlowRunCancelled' : error?.code, runId) ?? {
+            error: {
+              code: error?.code ?? 'ChildFlowFailed',
+              message: error?.message ?? 'The child flow run ended ' + status + '.',
+            },
           },
-        },
       };
 const timedOut = () => ({
   status: 'TimedOut',
@@ -241,7 +242,7 @@ export function createFlowRunStore({
       });
     // A child without a recorded answer (a state of an earlier release) leaves only its status and error.
     return TERMINAL.has(child.status)
-      ? childOutcome({ status: child.status, error: { code: child.errorcode, message: child.errormessage } })
+      ? childOutcome({ status: child.status, error: { code: child.errorcode, message: child.errormessage } }, wait.id)
       : null;
   }
   const recoverRun = async (id, waitId) => {
@@ -490,11 +491,11 @@ export function createFlowRunStore({
         entry.wait = recorded;
         entry.volatile = clone(volatile ?? {});
         delete entry.answer;
-        if (ended) keepAnswer(entry, childOutcome(ended));
+        if (ended) keepAnswer(entry, childOutcome(ended, recorded.id));
       });
       active.delete(runId);
       arm(runId, recorded);
-      if (ended && resumeRun) await resumeRun(runId, childOutcome(ended));
+      if (ended && resumeRun) await resumeRun(runId, childOutcome(ended, recorded.id));
       return view(runId);
     },
 
@@ -611,7 +612,7 @@ export function createFlowRunStore({
           ownerRow = entry.parent ? table()[indexOf(entry.parent.runId)] : null;
         if (ownerRow?.status === 'Waiting' && owner?.wait?.kind === 'child' && same(owner.wait.id, runId)) {
           parent = entry.parent;
-          keepAnswer(owner, childOutcome({ status, outputs, error }));
+          keepAnswer(owner, childOutcome({ status, outputs, error }, runId));
         }
         // ponytail: a child that ends before its parent recorded the wait hands its answer over in memory, bounded to 200 runs.
         else if (!entry.parent && row.triggertype === 'ChildFlow') {
@@ -627,7 +628,7 @@ export function createFlowRunStore({
       });
       controllers.delete(runId);
       active.delete(runId);
-      if (parent && resumeRun) await resumeRun(parent.runId, childOutcome({ status, outputs, error }));
+      if (parent && resumeRun) await resumeRun(parent.runId, childOutcome({ status, outputs, error }, runId));
       return unretained ?? view(runId);
     },
 

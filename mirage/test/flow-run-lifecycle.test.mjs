@@ -454,47 +454,88 @@ test('a parent reads the same answer from a Power App Response as from an HTTP o
   }
 });
 
-// @test-kind contract: Mirage refuses what no recording shows of a child flow with an HTTP request trigger: a trigger that names its callers, and a parent action that succeeds without a Response of its child.
-test('a child flow with an HTTP request trigger needs a trigger open to anyone and a Response', async (t) => {
-  const outcome = async (triggers, actions) => {
-    const { start, runs } = await unit(t, {
-      [FLOW]: callChild("@actions('child')"),
-      [CHILD]: { triggers, actions },
-    });
-    const { body } = await start(FLOW);
-    return { status: body.status, code: body.outputs?.error?.code, children: runs.list({ processId: CHILD }).length };
-  };
-  const answer = { done: { type: 'Response', inputs: { statusCode: 200, body: 'ran' } } };
-  for (const triggerAuthenticationType of ['Tenant', 'User']) {
-    const http = { ...asks.http, inputs: { schema: {}, triggerAuthenticationType } };
-    assert.deepEqual(await outcome({ http }, answer), {
-      status: 'Failed',
-      code: 'ChildFlowTriggerUnsupported',
-      children: 0,
-    });
-  }
-  assert.deepEqual(
-    await outcome({ daily: { type: 'Recurrence', recurrence: { frequency: 'Day', interval: 1 } } }, answer),
-    {
-      status: 'Failed',
-      code: 'ChildFlowTriggerUnsupported',
-      children: 0,
-    },
-  );
-  const silent = await outcome(asks, { note: { type: 'Compose', inputs: 1 } });
-  assert.deepEqual(silent, { status: 'Failed', code: 'LocalFlowFailed', children: 1 });
-  // The same child, when it waits first.
-  const { scheduler, start, runs } = await unit(t, {
+// @test-kind contract: a child flow starts with a Button or an HTTP request trigger; Mirage refuses every other trigger, which no recording shows as a child.
+test('a child flow with a trigger of another kind does not run', async (t) => {
+  const { start, runs } = await unit(t, {
     [FLOW]: callChild("@actions('child')"),
     [CHILD]: {
-      triggers: asks,
-      actions: { pause: { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } } },
+      triggers: { daily: { type: 'Recurrence', recurrence: { frequency: 'Day', interval: 1 } } },
+      actions: { done: { type: 'Response', inputs: { statusCode: 200, body: 'ran' } } },
     },
   });
-  const { runId } = await start(FLOW);
-  await scheduler.advance(60000);
+  const { body } = await start(FLOW);
+  assert.deepEqual([body.status, body.outputs.error.code], ['Failed', 'ChildFlowTriggerUnsupported']);
+  assert.equal(runs.list({ processId: CHILD }).length, 0);
+});
+
+// @test-kind observation+security: child flows in a hosted Power Automate environment whose HTTP trigger names its callers (Tenant, User with the caller's own id, User with another id), recorded 2026-12-24, two runs: the parent's call succeeds in all three. The restriction is for calls of the trigger URL, and the call of a parent is none; flow-http-trigger-callers.test.mjs holds the refusals of the URL.
+test('a trigger that names its callers does not refuse the call of a parent flow', async (t) => {
+  for (const callers of [
+    { triggerAuthenticationType: 'Tenant' },
+    { triggerAuthenticationType: 'User', triggerAllowedUsers: CLIENT },
+    { triggerAuthenticationType: 'User', triggerAllowedUsers: '11111111-2222-4333-8444-555555555555' },
+  ]) {
+    const { start } = await unit(t, {
+      [FLOW]: callChild("@actions('child')"),
+      [CHILD]: {
+        triggers: { http: { ...asks.http, inputs: { schema: {}, ...callers } } },
+        actions: { done: { type: 'Response', inputs: { statusCode: 200, body: 'ran' } } },
+      },
+    });
+    const { body } = await start(FLOW);
+    assert.deepEqual([body.status, body.outputs.statusCode, body.outputs.body], ['Succeeded', 200, 'ran']);
+  }
+});
+
+// @test-kind observation: child flows that end without a Response, in a hosted Power Automate environment, called by an action with the retry policy none, recorded 2026-12-24, two runs: the Response is not taken, or an action before it fails, at once or after a wait. A child that Terminate ends follows them.
+test('a child flow that ends without a Response answers its parent 502 NoResponse', async (t) => {
+  const pause = { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } },
+    never = { type: 'Response', inputs: { statusCode: 200, body: 'never' } },
+    bad = { type: 'Compose', inputs: "@int('x')" },
+    after = (action, name) => ({ ...action, runAfter: { [name]: ['Succeeded'] } }),
+    choice = { type: 'If', expression: { equals: [1, 2] }, actions: { never } };
+  const once = callChild("@actions('child')");
+  once.actions.child.inputs.retryPolicy = { type: 'none' };
+  for (const [name, actions] of Object.entries({
+    'not taken': { choice },
+    'failed before': { bad, never: after(never, 'bad') },
+    'not taken after a wait': { pause, choice: after(choice, 'pause') },
+    'failed after a wait': { pause, bad: after(bad, 'pause'), never: after(never, 'bad') },
+    terminated: { stop: { type: 'Terminate', inputs: { runStatus: 'Failed' } }, never: after(never, 'stop') },
+  })) {
+    const { scheduler, start, runs } = await unit(t, { [FLOW]: once, [CHILD]: { triggers: asks, actions } });
+    const { runId, status, body } = await start(FLOW);
+    await scheduler.advance(60000);
+    const [child] = runs.list({ processId: CHILD }),
+      outputs = status === 'Waiting' ? runs.get(runId).journal.child.outputs : body.outputs;
+    assert.equal(child.status, 'Failed', name);
+    assert.equal(status === 'Waiting' ? runs.get(runId).journal.child.status : body.status, 'Failed', name);
+    if (status !== 'Waiting') assert.equal(body.code, 'BadGateway', name);
+    assert.deepEqual(
+      [outputs.statusCode, outputs.body],
+      [
+        502,
+        {
+          error: {
+            code: 'NoResponse',
+            message: `The server did not receive a response from an upstream server. Request tracking id '${child.id}'.`,
+          },
+        },
+      ],
+      name,
+    );
+  }
+  // A failure after the Response stays in the run of the child.
+  const { start, runs } = await unit(t, {
+    [FLOW]: once,
+    [CHILD]: {
+      triggers: asks,
+      actions: { sent: { ...never, inputs: { statusCode: 200, body: 'sent' } }, bad: after(bad, 'sent') },
+    },
+  });
+  const { body } = await start(FLOW);
+  assert.deepEqual([body.status, body.outputs.statusCode, body.outputs.body], ['Succeeded', 200, 'sent']);
   assert.equal(runs.list({ processId: CHILD })[0].status, 'Failed');
-  assert.equal(runs.get(runId).journal.child.outputs.error.code, 'LocalFlowFailed');
 });
 
 // A cancelled parent is left alone when its child completes.

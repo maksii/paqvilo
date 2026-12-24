@@ -440,6 +440,57 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     assert.equal((await errorOf(response)).code, '0x8004500d'); // the error body is lower-cased, as every code is
   });
 
+  // @test-kind observation: parent flows turned on through the Web API of a hosted organization, recorded 2026-12-24, two runs: a child without a Response action refuses it, also one with only a Wait or a Terminate; a Response in a branch is enough. Two such children are reported together.
+  it('refuses to turn on a cloud flow whose child flow has no Response action', async () => {
+    const ids = { silent: WF(81), stops: WF(82), answers: WF(83) },
+      calls = (...names) =>
+        Object.fromEntries(
+          names.map((name) => [name, { type: 'Workflow', inputs: { host: { workflowReferenceName: ids[name] } } }]),
+        ),
+      never = { type: 'If', expression: { equals: [1, 2] }, actions: { reply: { type: 'Response', inputs: {} } } };
+    const definitions = {
+      [ids.silent]: { note: { type: 'Compose', inputs: 1 } },
+      [ids.stops]: { stop: { type: 'Terminate', inputs: { runStatus: 'Cancelled' } } },
+      [ids.answers]: { never },
+      [WF(84)]: { scope: { type: 'Scope', actions: calls('silent', 'answers') } },
+      [WF(85)]: calls('silent', 'stops'),
+      [WF(86)]: calls('answers'),
+    };
+    for (const [id, actions] of Object.entries(definitions)) {
+      FLOWS[id] = { triggers: { manual: { type: 'Request', kind: 'Button' } }, actions };
+      store.state.tables.workflow.push({
+        workflowid: id,
+        name: 'Invented flow',
+        category: 5,
+        type: 1,
+        mode: 0,
+        statecode: 0,
+        statuscode: 1,
+        primaryentity: 'none',
+      });
+    }
+    const turnOn = (id) => call(webApi(`workflows(${id})`), { method: 'PATCH', body: { statecode: 1 } });
+    const refusal = async (id) => {
+      const response = await turnOn(id);
+      assert.equal(response.status, 400);
+      const { code, message } = await errorOf(response);
+      assert.equal(code, '0x80060467');
+      assert.equal(store.tableRows('workflow').find((row) => row.workflowid === id).statecode, 0);
+      return JSON.parse(message).error;
+    };
+    const missing = (id) => ({
+      code: 'ChildFlowMissingResponseOperation',
+      message: `The workflow with id '${id}', name ${id} cannot be used as a child workflow because it is missing a response action.`,
+    });
+    assert.deepEqual(await refusal(WF(84)), missing(ids.silent));
+    assert.deepEqual(await refusal(WF(85)), {
+      code: 'MultipleErrorsOccurred',
+      message: "Multiple errors occurred: 'BadRequest,BadRequest'. Please see details.",
+      details: [missing(ids.silent), missing(ids.stops)],
+    });
+    assert.equal((await turnOn(WF(86))).status, 204);
+  });
+
   // @test-kind observation: hosted session F6, summary-F6 OPS-01d (runs A and B): the Web API creates a category-0 definition whose XAML is designer-shaped and refuses other XAML (every Postpone form included) with 400 0x80045040
   it('creates a classic workflow with designer XAML through the Web API and refuses custom XAML with 0x80045040', async () => {
     const XAML = (body) =>

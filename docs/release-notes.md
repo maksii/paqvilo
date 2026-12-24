@@ -1503,7 +1503,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A page that calls a cloud flow gets nothing for a Response without a body, where it got `{}`. The statuses 205, 403, 501,
   504, 505 and 599 of a Response answer the page with the codes of the hosted site.
 - Child flows with an HTTP Request trigger run, and a child's answer names its content type, also from "Respond to a Power
-  App or flow". An answer without a body has no `body` in the outputs of the parent. That trigger accepts secured
+  App or flow". An answer without a body has no `body` in the outputs of the parent. A trigger that names its callers does
+  not refuse a parent flow. A child that ends without its Response answers the parent 502 `NoResponse`, and a flow cannot
+  be turned on while its child has no Response action. An HTTP Request trigger accepts secured
   outputs, `result()` reads Apply to each and Do until loops, and an `Http` action keeps the header spelling of the server.
 - An unknown function fails only the action that calls it, also in a condition or a loop, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
 - Conditions take one or more operands and compare with `null`. An `outbox` connection records Teams and mail actions

@@ -21,7 +21,6 @@ import { FLOW_ACTIONS, CONTROL_ACTIONS, flowValueText } from './flow-actions.mjs
 import { COLLECTION_FUNCTIONS, compareTexts } from './flow-collection-functions.mjs';
 import { CONTENT_FUNCTIONS, flowText, formValue, formValues, multipartBody } from './flow-content-functions.mjs';
 import { headerValue, responseContentType } from './http-content.mjs';
-import { openToAnyone } from './flow-trigger-callers.mjs';
 import { DATE_FUNCTIONS, evaluateDateFunction, waitDue } from './flow-dates.mjs';
 import {
   FLOW_EXPRESSION_ARITY,
@@ -2870,6 +2869,10 @@ export function executeFlowDefinition({
         ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
         ...(connectorFailure(action, outputs, failure) ?? actionError(called && !unanswered, error, failure)),
         ...(failedScope ? failedInside() : {}),
+        // Recorded for a child flow without a Response (2026-12-24, two runs).
+        ...(action.type === 'Workflow' && status === 'Failed' && outputs?.statusCode >= 400
+          ? { code: answerCodeName(action, outputs.statusCode) }
+          : {}),
       };
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);
@@ -3674,23 +3677,35 @@ function endFlowRun(trace, answer) {
   return answer;
 }
 const within = (store, span, fn) => (span ? store.traces.run(span, fn) : fn());
-// A child flow starts with a Button trigger or, as recorded 2026-12-22, with an HTTP request trigger that anyone may call.
-// How a hosted child whose trigger names its callers answers its parent is not recorded, so it does not run.
-function checkChildTrigger(definition, store) {
-  const { kind } = inspectFlowTrigger(definition);
-  if (!['manual', 'http'].includes(kind))
+// A child flow starts with a Button trigger or an HTTP request trigger. The callers that an HTTP trigger names are those of its
+// URL: they do not restrict a parent flow (recorded 2026-12-24, two runs).
+function checkChildTrigger(definition) {
+  if (!['manual', 'http'].includes(inspectFlowTrigger(definition).kind))
     throw new DataError(
       'A child flow needs a manual (Button) or an HTTP Request trigger.',
       400,
       'ChildFlowTriggerUnsupported',
     );
-  if (kind === 'http' && !openToAnyone(flowTriggerCallers(definition, store)))
-    throw new DataError(
-      'A child flow with an HTTP Request trigger runs only when anyone may trigger it.',
-      400,
-      'ChildFlowTriggerUnsupported',
-    );
 }
+// How a run ends that ran and gave no Response; every other error is a local reason why a child does not run or go on.
+const WITHOUT_RESPONSE = new Set(['LocalFlowFailed', 'ActionFailed', 'LocalFlowTerminated', 'FlowRunCancelled']);
+/**
+ * The outputs of a parent's Workflow action whose child run ended with this error code and no Response (recorded 2026-12-24, two
+ * runs), or null for an error that a hosted flow does not have.
+ */
+export const childWithoutResponse = (code, runId) =>
+  WITHOUT_RESPONSE.has(code)
+    ? {
+        statusCode: 502,
+        headers: {},
+        body: {
+          error: {
+            code: 'NoResponse',
+            message: `The server did not receive a response from an upstream server. Request tracking id '${runId}'.`,
+          },
+        },
+      }
+    : null;
 // The outputs of a parent's Workflow action from the Response of its child, of the kind Http or PowerApp: the Response's own
 // headers, then the content type of its body, and no body for an empty one (recorded 2026-12-24, two runs).
 function childFlowAnswer({ status, headers, body }) {
@@ -3712,6 +3727,7 @@ async function runTrackedChildFlow({
   args,
   correlationId,
   commit,
+  cancelled,
 }) {
   if (depth + 1 > FLOW_MAX_DEPTH)
     throw new DataError('Child flows nest deeper than ' + FLOW_MAX_DEPTH + ' levels.', 400, 'ChildFlowDepthExceeded');
@@ -3724,8 +3740,10 @@ async function runTrackedChildFlow({
       501,
       'ChildFlowNotExecutable',
     );
-  checkChildTrigger(flow.definition, args.store);
+  checkChildTrigger(flow.definition);
+  let childId = null;
   const answer = await runTrackedFlow({
+    onRun: (id) => (childId = id),
     runs,
     processId: target,
     name: flow.name ?? null,
@@ -3745,7 +3763,12 @@ async function runTrackedChildFlow({
     limits: args.limits,
     context: { correlationId, initiatingUserId: args.context?.initiatingUserId ?? null },
     commit,
+  }).catch((error) => {
+    const unanswered = cancelled() ? null : childWithoutResponse(error?.code, childId);
+    if (!unanswered) throw error;
+    return { unanswered };
   });
+  if (answer?.unanswered) return answer.unanswered;
   if (answer?.status === 'Skipped')
     throw new DataError(
       'The child flow did not start because its trigger conditions were false.',
@@ -3964,7 +3987,19 @@ async function withFlowChain(store, chain, fn) {
   onRun?.(runId);
   // A child flow (action type Workflow) is its own tracked run, one level deeper. It commits as its parent does.
   const runChildFlow = (target, body, { canSuspend = false, sealed: sealedParent = false } = {}) =>
-    runTrackedChildFlow({ target, body, canSuspend, sealedParent, runs, flowOf, depth, args, correlationId, commit });
+    runTrackedChildFlow({
+      target,
+      body,
+      canSuspend,
+      sealedParent,
+      runs,
+      flowOf,
+      depth,
+      args,
+      correlationId,
+      commit,
+      cancelled: () => Boolean(signal?.aborted),
+    });
   // The run's cancellation signal (runs.cancel aborts it) joins the caller's; outcome: the run's own end after a Response answered.
   const journal = [],
     cancel = runs.signalOf?.(runId) ?? null,
