@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'espree';
+import { sourceFiles } from './source-files.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const FUNCTION = /Function/;
@@ -109,13 +110,10 @@ function callText(module, node, ancestors) {
   return init?.value;
 }
 
-function sourceFiles(folder) {
-  return fs
-    .readdirSync(path.join(root, folder), { recursive: true })
-    .filter((name) => name.endsWith('.mjs') && !/(?:^|[\\/])(?:node_modules|test|test-\w+)[\\/]/.test(name))
-    .map((name) => path.join(root, folder, name))
-    .filter((file) => /assertKnownOptions\b[^;]*known-options\.mjs/.test(fs.readFileSync(file, 'utf8')));
-}
+const checkedFiles = (folder) =>
+  sourceFiles(folder, ['mjs']).filter((file) =>
+    /assertKnownOptions\b[^;]*known-options\.mjs/.test(fs.readFileSync(file, 'utf8')),
+  );
 
 /**
  * By call, as in public-calls.mjs: `accepted` the names that its check lists, `read` the names that the function reads,
@@ -123,7 +121,7 @@ function sourceFiles(folder) {
  */
 export async function optionLists() {
   const lists = new Map();
-  for (const file of ['mirage', 'lense'].flatMap(sourceFiles)) {
+  for (const file of ['mirage', 'lense'].flatMap(checkedFiles)) {
     const module = moduleOf(file);
     const checks = [];
     visit(module.ast, (node, ancestors) => {
