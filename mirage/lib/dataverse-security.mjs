@@ -1890,8 +1890,8 @@ const servesTeamOnly = (idx, roleId) => Number(idx.roles.get(roleId)?.isinherite
 
 /**
  * Adds the grants a team's own roles give (privilege name -> { id, bu, depth, teamOnly, teamRows }) to `into`. Members and the
- * team subject share it. `teamRows`: a grant of team privileges only that reaches the team's rows alone. Recorded for Basic; at
- * Global such a grant reaches every row and a row of any owner. Local and Deep are not recorded and stay with the team's rows.
+ * team subject share it. `teamRows`: a grant of team privileges only that reaches the team's rows alone. That is Basic; at
+ * every other depth such a grant reaches what one with member inheritance does (recorded 2026-12-23, two runs).
  */
 function teamGrants(idx, teamId, into) {
   const bu = key(refId(idx.teamRows.get(teamId)?.businessunitid));
@@ -1901,7 +1901,7 @@ function teamGrants(idx, teamId, into) {
       const name = idx.privNames.get(g.privilegeId);
       if (!name) continue;
       if (!into.has(name)) into.set(name, []);
-      const teamRows = teamOnly && g.mask !== DEPTH.Global;
+      const teamRows = teamOnly && (g.mask === DEPTH.Basic || g.mask === RECORD_FILTER_DEPTH);
       into.get(name).push({ id: teamId, bu, depth: g.mask, teamOnly, teamRows, recordFilterId: g.recordFilterId });
     }
   }
@@ -2060,8 +2060,8 @@ function directLists(idx, user, depth, row) {
 }
 
 // A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by the team's business unit, whoever owns the
-// row. Member inheritance (isinherited 1) gives the member `uid` the privilege as a role of its own would: its own rows and
-// those of its teams pass at every depth. The team as the subject passes no uid and gains no member's rows.
+// row. Member inheritance (isinherited 1) adds the rows of the member `uid` and of its teams at Basic only: at Local and Deep a
+// member of another unit does not read its own row (recorded 2026-12-23, two runs). The team as the subject passes no uid.
 // A grant that keeps to the team's rows (teamRows) reaches just those; a record filter narrows them as any other grant.
 function teamAdmits(idx, team, row, logical, uid = null) {
   const owner = key(refId(row.ownerid));
@@ -2069,8 +2069,8 @@ function teamAdmits(idx, team, row, logical, uid = null) {
   if (team.depth === RECORD_FILTER_DEPTH)
     return recordFilterGrantAdmits(idx, null, [team.recordFilterId], logical, row);
   if (team.teamRows) return true;
-  if (team.depth >= DEPTH.Global || owner === team.id || (uid && ownsRow(idx, uid, row))) return true;
-  if (team.depth < DEPTH.Local) return false;
+  if (team.depth >= DEPTH.Global || owner === team.id) return true;
+  if (team.depth < DEPTH.Local) return Boolean(uid) && ownsRow(idx, uid, row);
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
 }
 

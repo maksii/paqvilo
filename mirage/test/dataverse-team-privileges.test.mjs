@@ -210,13 +210,116 @@ describe('a member of a team whose role gives team privileges only at Global dep
   });
 });
 
-// @test-kind unproven: team privileges only at Local and Deep depth are not recorded; the member keeps to the team's rows, the narrower reading
-test('a member of a team whose role gives team privileges only at Local depth keeps to the rows of the team', async (t) => {
+describe('the rows that a member reads through the role of a team, by depth', () => {
+  // The member and the administrator are in the root unit; B is beside A, and AA below it.
+  const OWNERS = ['member', 'admin', 'T', 'T2', 'team in AA', 'team in B', 'team in root', 'T in root'];
+  const inA = ['T', 'T2'];
+  const inRoot = ['member', 'admin', 'team in root', 'T in root'];
+  const READS = [
+    ['T', 'Basic', { 0: ['T'], 1: ['T', 'member'] }],
+    ['T', 'Local', { 0: inA, 1: inA }],
+    ['T', 'Deep', { 0: [...inA, 'team in AA'], 1: [...inA, 'team in AA'] }],
+    ['T', 'Global', { 0: OWNERS, 1: OWNERS }],
+    ['T in root', 'Basic', { 0: ['T in root'], 1: ['T in root', 'member'] }],
+    ['T in root', 'Local', { 0: inRoot, 1: inRoot }],
+    ['T in root', 'Deep', { 0: OWNERS, 1: OWNERS }],
+    ['T in root', 'Global', { 0: OWNERS, 1: OWNERS }],
+  ];
+  const rows = {};
+  const roles = {};
+  let org, teams, units;
+  const member = () => ({ '@odata.type': `${CRM}.systemuser`, systemuserid: org.uid.member });
+  const roleOf = (team, depth, isinherited) => roles[`${team === 'T' ? 'A' : 'root'} ${depth} ${isinherited}`];
+
+  before(async () => {
+    org = await startOrderPeople(['admin', 'member'], { mappings: { x_line: line } });
+    const A = await org.unit('A');
+    units = { root: org.root, A, AA: await org.unit('AA', A), B: await org.unit('B') };
+    for (const unit of ['A', 'root'])
+      for (const depth of ['Basic', 'Local', 'Deep', 'Global'])
+        for (const isinherited of [0, 1])
+          roles[`${unit} ${depth} ${isinherited}`] = await org.role(`${unit} ${depth} ${isinherited}`, depth, {
+            ...{ rights: ['Read'], in: units[unit], isinherited },
+          });
+    // An owner has to read the table; the role is taken from the member before the reads.
+    const owner = {};
+    for (const [name, id] of Object.entries(units))
+      owner[name] = await org.role(`Owner in ${name}`, 'Basic', { rights: ['Read'], in: id });
+    const lines = await org.role('Lines', 'Global', { rights: [], extra: ['prvReadx_line'] });
+    await org.assign('member', lines);
+    await org.assign('member', owner.root);
+    teams = {
+      T: await org.team('T', ['member'], owner.A, units.A),
+      T2: await org.team('T2', [], owner.A, units.A),
+      'team in AA': await org.team('team in AA', [], owner.AA, units.AA),
+      'team in B': await org.team('team in B', [], owner.B, units.B),
+      'team in root': await org.team('team in root', [], owner.root),
+      'T in root': await org.team('T in root', ['member'], owner.root),
+    };
+    for (const name of OWNERS) {
+      rows[name] = await org.order(name, teams[name] ? `teams(${teams[name]})` : `systemusers(${org.uid[name]})`);
+      await org.must('POST', 'x_lines', { x_name: name, 'x_orderid@odata.bind': `/x_orders(${rows[name]})` });
+    }
+    const off = async (path, role) => org.must('DELETE', `${path}(${role})/$ref`);
+    await off(`systemusers(${org.uid.member})/systemuserroles_association`, owner.root);
+    await off(`teams(${teams.T})/teamroles_association`, owner.A);
+    await off(`teams(${teams['T in root']})/teamroles_association`, owner.root);
+    for (const name of ['T', 'T in root'])
+      await org.must('POST', `teams(${teams[name]})/${CRM}.RemoveMembersTeam`, { Members: [member()] });
+  });
+  after(() => org?.close());
+
+  test('are none without the team', async () => {
+    const refused = await org.call('member', 'GET', 'x_orders');
+    assert.deepEqual([refused.status, refused.body.error.code], [403, '0x80040220']);
+  });
+
+  for (const [team, depth, expected] of READS)
+    for (const isinherited of [0, 1])
+      test(`${team}, ${depth}, isinherited ${isinherited}`, async () => {
+        const reads = [...expected[isinherited]].sort();
+        const role = roleOf(team, depth, isinherited);
+        const path = `teams(${teams[team]})`;
+        const link = { '@odata.id': `${org.api.origin}/api/data/v9.2/roles(${role})` };
+        await org.must('POST', `${path}/teamroles_association/$ref`, link);
+        await org.must('POST', `${path}/${CRM}.AddMembersTeam`, { Members: [member()] });
+        try {
+          assert.deepEqual(await org.list('member'), reads, 'list');
+          for (const [name, id] of Object.entries(rows)) {
+            const read = reads.includes(name);
+            assert.equal((await org.call('member', 'GET', `x_orders(${id})`)).status, read ? 200 : 403, `GET ${name}`);
+            const rights = await org.access(`systemusers(${org.uid.member})`, id);
+            assert.equal(/ReadAccess/.test(rights), read, `RetrievePrincipalAccess of ${name}: ${rights}`);
+          }
+          // Not recorded: a join reads the orders by the same rule.
+          const inner = `<link-entity name="x_order" from="x_orderid" to="x_orderid"><attribute name="x_name" alias="o"/></link-entity>`;
+          const xml = `<fetch><entity name="x_line"><attribute name="x_name"/>${inner}</entity></fetch>`;
+          const joined = await org.call('member', 'GET', `x_lines?fetchXml=${encodeURIComponent(xml)}`);
+          assert.equal(joined.status, 200, JSON.stringify(joined.body));
+          assert.deepEqual(joined.body.value.flatMap((row) => row.o ?? []).sort(), reads, 'join');
+        } finally {
+          await org.must('POST', `${path}/${CRM}.RemoveMembersTeam`, { Members: [member()] });
+          await org.must('DELETE', `${path}/teamroles_association(${role})/$ref`);
+        }
+      });
+});
+
+// @test-kind unproven: the depths are recorded for Read; the other rights follow the same rule, as they do at Global
+test('a member of a team whose role gives team privileges only at Local depth creates and writes rows of the unit', async (t) => {
   const org = await startTeam(0, [], { depth: 'Local' });
   t.after(() => org.close());
-  for (const owner of ['member', 'T', 'admin']) await org.order(owner, org.paths[owner]);
-  assert.deepEqual(await org.list('member'), ['T']);
-  org.refused(await org.as('POST', 'x_orders', { x_name: 'mine' }), 'Create', EMPTY);
+  const ids = {};
+  for (const owner of ['member', 'T', 'admin']) ids[owner] = await org.order(owner, org.paths[owner]);
+  assert.deepEqual(await org.list('member'), ['T', 'admin', 'member']);
+  assert.equal((await org.as('POST', 'x_orders', { x_name: 'mine' })).status, 204);
+  assert.equal((await org.as('PATCH', `x_orders(${ids.admin})`, { x_name: 'admin' })).status, 204);
+  const elsewhere = await org.unit('North');
+  const reader = await org.role('North readers', 'Basic', { rights: ['Read'], in: elsewhere });
+  const north = await org.team('North', [], reader, elsewhere);
+  const foreign = await org.order('north', `teams(${north})`);
+  org.refused(await org.as('PATCH', `x_orders(${foreign})`, { x_name: 'taken' }), 'Write', foreign);
+  const forNorth = { x_name: 'north', 'ownerid@odata.bind': `/teams(${north})` };
+  org.refused(await org.as('POST', 'x_orders', forNorth), 'Create', EMPTY);
 });
 
 describe('a member with team privileges only', () => {

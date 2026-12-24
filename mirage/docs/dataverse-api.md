@@ -307,12 +307,19 @@ the answer. To see the state in between, start the [organization](standalone-org
 `businessunitid` starts the same job and leaves the roles. With `EnableOwnershipAcrossBusinessUnits` true and
 `AlwaysMoveRecordToOwnerBusinessUnit` false the job does not run.
 
-A role that a team holds covers the rows of the team; Local, Deep and Global are evaluated against the team's business
-unit. With `isinherited` 1 (Direct User access level and Team privileges, the default) the member holds the privilege as
-if the role were its own, so its own rows and those of its other teams are covered too. With `isinherited` 0 (Team
-privileges only) a Basic privilege covers only rows of that team, and the member's own rows are not covered; a Global one
-covers every row, as with `isinherited` 1. Local and Deep are not recorded for `isinherited` 0: Mirage keeps to the rows of
-the team. `RetrieveUserPrivileges` reports the grants of the first kind as Basic and leaves out those of the second at every
+A role that a team holds covers rows by its depth and the business unit **of the team**, not that of the member (recorded
+2026-12-23, two runs, for Read in lists, for single rows and in `RetrievePrincipalAccess`):
+
+| Depth  | `isinherited` 1 (Direct User access level and Team privileges, the default) | `isinherited` 0 (Team privileges only) |
+| ------ | --------------------------------------------------------------------------- | -------------------------------------- |
+| Basic  | The rows of the team and the member's own rows                              | The rows of the team                   |
+| Local  | Every row of the team's unit, rows of users included                        | The same                               |
+| Deep   | Every row of that unit and the units below it                               | The same                               |
+| Global | Every row                                                                   | The same                               |
+
+A member in another unit therefore does not read its own row through a Local or Deep role of the team. The rows of the
+member's other teams were not recorded: they count as its own rows, at Basic only. The other rights were not recorded at
+Local and Deep, because the role gave Read only; they follow the same rule. `RetrieveUserPrivileges` reports the grants of the first kind as Basic and leaves out those of the second at every
 depth. The four `RetrieveUserPrivilegeBy...` and `RetrieveUserSetOfPrivilegesBy...` functions list both; with
 `ExcludeTeamBasic=true` they list the first kind and the Global grants of the second. `RetrieveUsersPrivilegesThroughTeams`
 and `RetrieveTeamPrivileges` list both.

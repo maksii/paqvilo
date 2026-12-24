@@ -9,7 +9,7 @@ import { CRM, startOrderPeople } from './support/order-access.mjs';
 import { fetchExpression, retrieveMultiple } from './support/secured-reads.mjs';
 import { readTdsReply, tdsLogin, tdsQuery } from './support/tds-client.mjs';
 
-const PEOPLE = ['admin', 'ann', 'bob', 'cal', 'dee', 'eve', 'delegate'];
+const PEOPLE = ['admin', 'ann', 'bob', 'cal', 'dee', 'eve', 'fay', 'delegate'];
 const certificate = createSelfSignedCertificate();
 const fetchXml = (condition = '') =>
   `<fetch><entity name="x_order"><attribute name="x_name"/><filter>${condition}</filter></entity></fetch>`;
@@ -84,13 +84,15 @@ describe('every way to read rows', () => {
   const user = (name) => `systemusers(${org.uid[name]})`;
   const member = (name) => ({ '@odata.type': `${CRM}.systemuser`, systemuserid: org.uid[name] });
   // What each person reads: ann holds a role through Sales; cal and eve hold one of team privileges only; bob holds a Local
-  // role of the unit bob moved to without the row; dee holds a direct role. eve manages ann.
+  // role of the unit bob moved to without the row; dee holds a direct role. eve manages ann. fay is in the root unit and holds a
+  // Local role of team privileges only through a team of the unit North, where the rows of bob are.
   const READS = {
     ann: ['ann', 'sales', 'shared with ann'],
     bob: ['bob', 'dee in the north'],
     cal: ['keepers'],
     dee: ['dee', 'dee in the north', 'shared with ann'],
     eve: ['keepers'],
+    fay: ['bob', 'dee in the north'],
   };
 
   before(async () => {
@@ -112,6 +114,9 @@ describe('every way to read rows', () => {
       DoNotMoveAllRecords: true,
     });
     await org.assign('bob', await org.role('North orders', 'Local', { in: north }));
+    const northTeam = await org.role('North team orders', 'Local', { in: north, isinherited: 0 });
+    await org.team('North keepers', ['fay'], northTeam, north);
+    rows.fay = await org.order('fay', user('fay'));
     rows.ann = await org.order('ann', user('ann'));
     rows.sales = await org.order('sales', `teams(${sales})`);
     rows.keepers = await org.order('keepers', `teams(${keepers})`);

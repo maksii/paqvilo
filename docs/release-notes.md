@@ -994,8 +994,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - In the Dataverse Web API, aggregates that Dataverse refuses for every caller answer its errors: `min` and `max` of
   text 400 `0x8004112f`, counts of a money column 400 `0x80060888`.
 - A user reaches rows that it or one of its teams owns with a role of any depth, and with a Basic role held through a
-  team with member inheritance. A role with team privileges only (`isinherited` 0) at Global depth covers every row;
-  only its Basic privileges keep to the team's rows.
+  team with member inheritance. A role with team privileges only (`isinherited` 0) keeps to the team's rows at
+  Basic depth only.
+- A Local or Deep role of a team covers the rows of the team's business unit, with any `isinherited`. A member of another
+  unit no longer reads its own rows through it: give the user a role of its own.
 - Manager hierarchy reads the platform's organization columns (`ishierarchicalsecuritymodelenabled`,
   `maxdepthforhierarchicalsecuritymodel`, `usepositionhierarchy`), and covers rows of the reports' teams and rows shared
   with them.
