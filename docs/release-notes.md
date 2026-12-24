@@ -977,6 +977,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `mirage functions-host` answers 403 to a web page of another site and to a host name other than `localhost`,
   `127.0.0.1` or `[::1]`, also for HTTP functions. List the origin of such a page in `Host.CORS` of
   `local.settings.json`, and let a tunnel send `localhost` as the host name.
+- The output of a companion service masks every value of `passEnv`, and in `env` also single words and numbers of six or
+  more characters. List the names of ordinary settings in `plainEnv` to read them in the log.
 
 ### What changed
 
@@ -1694,8 +1696,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   trusted [companions](../mirage/docs/data-packs.md#companion-services) with a local managed identity, a masked log file,
   a standard input that closes with the runtime and an [outbound guard](../mirage/docs/data-packs.md#outbound-guard).
   Their settings accept `${dataverseOrigin}`, the address of the running Dataverse API. A placeholder without a value
-  fails the start and names the setting and what to switch on. Logs keep numbers and plain words readable; name a secret
-  so that its name says so.
+  fails the start and names the setting and what to switch on. Logs keep ports, dates, short values and common words
+  readable; name a secret so that its name says so.
 - Companion logs, captured error output, Code App dev server output and the Functions host mask values under password
   names with `pw`, `psw`, `pswd` or `passwd` in any case and joined form, such as `SMTP_PW`, `smtpPw` and `DBPSW`. `0`,
   `yes` and `no` are no longer masked in process output, like `true` and `false` before.

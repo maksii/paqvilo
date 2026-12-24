@@ -154,6 +154,52 @@ test('plainEnv keeps the values of its names readable, unless a masked setting h
   );
 });
 
+test('a forwarded value is masked whatever it looks like, unless plainEnv names it', () => {
+  const forwarded = {
+    SAMPLE_PHRASE: 'correcthorse',
+    SAMPLE_UNLOCK: '483920174',
+    SAMPLE_ID: 'abc12',
+    SAMPLE_MODE: 'local',
+    SAMPLE_DAY: '2026-12-22',
+    SAMPLE_HOOK: 'http://127.0.0.1:4000/hook',
+    SAMPLE_COUNT: '3',
+    SAMPLE_VERBOSE: 'true',
+  };
+  const shown = (text, plainEnv = [], name = 'worker') =>
+    outputSecrets([{ name, passEnv: Object.keys(forwarded), plainEnv, devServer: { env: forwarded } }], [], {
+      known: true,
+    }).apply(text);
+  for (const [name, value] of Object.entries(forwarded)) {
+    const isFlag = value === 'true';
+    assert.equal(shown(`got ${value}.`), isFlag ? 'got true.' : 'got [redacted].', name);
+    assert.equal(shown(`got ${value}.`, [name]), `got ${value}.`, name);
+  }
+  assert.equal(shown('worker 13, localhost, abc123'), 'worker 13, localhost, abc123', 'a short one only as a word');
+  assert.equal(shown('correcthorse', [], 'correcthorse'), '[redacted]', 'also when it is the name of the service');
+});
+
+test('a declared word or number that could be a credential is masked where it stands alone', () => {
+  const cases = [
+    ['correcthorse', 'user correcthorse, correcthorses', 'user [redacted], correcthorses'],
+    ['483920174', 'id 483920174, 1483920174', 'id [redacted], 1483920174'],
+    ['483920', '483920 at 127.0.0.1:48392', '[redacted] at 127.0.0.1:48392'],
+    ['hunter2', 'with hunter2', 'with [redacted]'],
+    ['abc1234', 'abc1234 xabc1234', '[redacted] xabc1234'],
+  ];
+  for (const [value, text, expected] of cases) {
+    assert.equal(maskOf({ ORDERS: value }).apply(text), expected);
+    // Nothing that the configuration states openly.
+    const named = { name: value, devServer: { env: { ORDERS: value } } };
+    const started = { name: 'worker', devServer: { command: ['node', value], env: { ORDERS: value } } };
+    for (const app of [named, started]) assert.equal(outputSecrets([app], []).apply(text), text);
+    // But a name that sounds secret decides first.
+    const secret = { name: value, devServer: { env: { ORDERS_KEY: value } } };
+    assert.notEqual(outputSecrets([secret], []).apply(text), text);
+  }
+  const readable = ['65535', 'x64', 'north', '2026-12-22', 'Warning', 'Development', '10:31:01', 'localhost', 'FALSE'];
+  for (const value of readable) assert.equal(maskOf({ ORDERS: value }).apply(`is ${value}.`), `is ${value}.`);
+});
+
 test('a short value can hold any character', () => {
   for (let code = 33; code < 127; code++) {
     const value = `a${String.fromCharCode(code)}b`;

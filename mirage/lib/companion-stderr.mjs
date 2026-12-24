@@ -13,27 +13,32 @@ const ASSIGNED =
 // Every variable Mirage sets for a service, its credentials included.
 const ISSUED = 'MIRAGE_';
 
+/** What the configuration states openly about a process: its name, its portal and its command. */
+export const openTexts = ({ name, owner, devServer }) => [name, owner?.site, ...(devServer.command ?? [])];
+
 /**
- * The mask for the output of `apps`: the credentials of the runtime, and the declared and forwarded values that can be a
- * secret (maskingOf), without those a service names in `plainEnv`: their values stay masked only where they are also the
- * value of another setting that is masked. A log is read with its addresses, so `known` leaves out those that Mirage
- * assigns.
+ * The mask for the output of `apps`: the credentials of the runtime, every forwarded value (passEnv) and the declared ones
+ * that can be a secret (maskingOf), without those a service names in `plainEnv`: their values stay masked only where they
+ * are also the value of another setting that is masked. A log is read with its addresses, so `known` leaves out those that
+ * Mirage assigns.
  */
 export function outputSecrets(apps, portals, { known = false } = {}) {
   const issued = portals.map((portal) => portal.csrf);
   const declared = [];
   const assigned = new Set();
-  for (const { devServer, plainEnv = [] } of apps)
+  for (const { devServer, plainEnv = [], passEnv = [] } of apps)
     for (const [name, value] of Object.entries(devServer.env)) {
       if (name === 'PORT') continue;
       if (ASSIGNED.test(name)) assigned.add(value);
       else if (name.startsWith(ISSUED)) issued.push(value);
-      else if (!plainEnv.includes(name)) declared.push([name, value]);
+      else if (!plainEnv.includes(name)) declared.push([name, value, passEnv.includes(name)]);
     }
-  if (!known) return settingsMask(declared, [...issued, ...assigned]);
+  const shown = apps.flatMap(openTexts);
+  if (!known) return settingsMask(declared, [...issued, ...assigned], shown);
   return settingsMask(
     declared.filter(([, value]) => !assigned.has(value)),
     issued,
+    shown,
   );
 }
 

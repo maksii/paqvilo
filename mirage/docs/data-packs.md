@@ -430,25 +430,28 @@ profiles:
 
 `[redacted]` takes the place of secrets in the log file and the captured error output of a service. Always masked are the
 credentials Mirage issues, connection strings and their keys, and common forms of credentials, such as `Bearer` tokens and
-passwords in URLs. For a value in `env` or `passEnv`, its name and its text decide. The same table applies to the
-`devServer.env` of a [Code App](code-apps.md), whose output Mirage prints:
+passwords in URLs. A value of `passEnv` comes from your own environment, so it is always masked unless `plainEnv` names it.
+A value of `env` is masked when its name sounds secret or when the value alone could be a credential. The table gives the
+details, which also apply to the `devServer.env` of a [Code App](code-apps.md), whose output Mirage prints:
 
-| Value                                                                                                                                           | Masked                         |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Eight or more characters under a name that sounds secret                                                                                        | Wherever it occurs             |
-| Fewer characters under such a name                                                                                                              | Only as a whole word or number |
-| `0`, `true`, `false`, `yes`, `no`, or one or two characters without a letter or digit                                                           | Never                          |
-| Under another name: fewer than eight characters, one word of up to 19 letters, a number, a version, a date or a local address with a plain path | Never                          |
-| Any other value                                                                                                                                 | Wherever it occurs             |
+| Value                                                                                                                                                                                       | Masked                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `0`, `true`, `false`, `yes`, `no`, or one or two characters without a letter or digit                                                                                                       | Never                          |
+| Eight or more characters in `passEnv`, or under a name that sounds secret                                                                                                                   | Wherever it occurs             |
+| Fewer characters in `passEnv`, or under such a name                                                                                                                                         | Only as a whole word or number |
+| In `env` under another name: fewer than six characters, a port, version, time or date, a local address with a plain path, or a common word such as `Information`, `Production` or `enabled` | Never                          |
+| In `env` under another name: one word of up to 19 letters, a number of 6 to 12 digits, or any 6 or 7 characters                                                                             | Only as a whole word or number |
+| Any other value                                                                                                                                                                             | Wherever it occurs             |
 
 - A name sounds secret when it contains `key`, `secret`, `token`, `password`, `passwd`, `passphrase`, `pwd`,
   `credential`, `connection`, `signature`, `csrf`, `cookie` or `authorization`, ends in `pass`, `pw` or `psw`, as in
   `DBPSW`, or has a word such as `pw`, `sas`, `sig`, `auth`, `pin`, `otp`, `pat`, `pem` or `cert`, as in `BLOB_SAS` and
   `smtpPwFile`. The name `CODE` counts too.
+- One word or number stays readable when it is also the name of a service or portal, or a part of a `command`.
 - With `MODE: local` and `RETRIES: '1'`, `http://127.0.0.1:43210 on localhost, attempt 1 of 3` stays as it is. With
   `PIN: '4711'`, `pin 4711` is masked and port `14711` is not.
-- Give a short or simple secret a name that sounds secret. Under a name such as `LOGIN` it stays readable.
-- If a masked value is no secret, list its name in `plainEnv` of the service:
+- Give a secret of fewer than six characters a name that sounds secret. Under a name such as `LOGIN` it stays readable.
+- If a masked value is no secret, such as `BATCH_BYTES: '262144'`, list its name in `plainEnv` of the service:
 
   ```yaml
   companionServices:

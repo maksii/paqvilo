@@ -4,6 +4,7 @@ import { stopCodeAppDevServer } from './code-app-dev-stop.mjs';
 import { environmentValue, mergeEnvironments } from './environment-names.mjs';
 import { codeAppLocalUrl, pinnedLocalFetch } from '../mirage/lib/code-apps-config.mjs';
 import { settingsMask } from '../mirage/lib/companion-redaction.mjs';
+import { openTexts } from '../mirage/lib/companion-stderr.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -202,7 +203,7 @@ function exitedError(app, status, tail, { words, nextStep }) {
 function logOutput(app, stream, output, tail) {
   let buffer = '';
   let remaining = 8192;
-  const mask = settingsMask(Object.entries(app.devServer.env ?? {}));
+  const mask = settingsMask(Object.entries(app.devServer.env ?? {}), [], openTexts(app));
   const emit = (text) => {
     const line = mask.apply(text);
     tail.add(line);

@@ -60,8 +60,27 @@ const namesSecret = (name) =>
 const CREDENTIAL_TEXT = /(?:AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd)\s*=/i;
 // Long and random, as generated keys are.
 const GENERATED = /^(?!\/)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[\w+/=~-]{20,}$/;
-// Settings that are no secrets: a word, a number with its parts (a version, an IP address, a time) and a date.
-const PLAIN = [/^\p{L}{1,19}$/u, /^\d{1,12}(?:[.:]\d{1,12}){0,5}$/, /^\d{4}-\d\d-\d\d$/];
+// Settings that are no secrets: a number with its parts (a port, a version, an IP address, a time) and a date.
+const PLAIN = [/^\d{1,5}(?:[.:]\d{1,5}){0,5}$/, /^\d{4}-\d\d-\d\d$/];
+// The longer words among log levels, environments and switches, which occur in ordinary lines.
+const KNOWN_WORDS = new Set([
+  'verbose',
+  'information',
+  'notice',
+  'warning',
+  'critical',
+  'silent',
+  'development',
+  'staging',
+  'production',
+  'testing',
+  'enabled',
+  'disabled',
+]);
+// A shorter word or number is a mode or a count rather than a credential.
+const GUESSABLE = 6;
+// One word or number, which can be a password or a PIN and also part of an ordinary line.
+const LONE = /^(?:\p{L}{1,19}|\d{1,12}(?:[.:]\d{1,12}){0,5})$/u;
 const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\]|[*+])(?::\d{1,5})?$/i;
 const PLAIN_SEGMENT = /^(?:[a-z]{0,19}|v?\d{1,4}(?:\.\d{1,4})?)$/i;
 /** An address of this machine with nothing but words and versions in its path. */
@@ -72,17 +91,28 @@ function isLocalAddress(value) {
 // Such values protect nothing and occur in every line, address and time.
 const FLAG = /^(?:0|true|false|yes|no)$/i;
 const isSymbol = (value) => /^[^\p{L}\p{N}]{1,2}$/u.test(value);
-const isPlain = (value) => value.length < SHORT || PLAIN.some((form) => form.test(value)) || isLocalAddress(value);
+const isPlain = (value) =>
+  value.length < GUESSABLE ||
+  KNOWN_WORDS.has(value.toLowerCase()) ||
+  PLAIN.some((form) => form.test(value)) ||
+  isLocalAddress(value);
 
 /**
- * How to mask the value of the setting `name`: 'text' wherever it occurs, 'word' only where it stands alone, 'declared'
- * wherever it occurs when the setting was made for this process, or null: it is no secret.
+ * How to mask the value of the setting `name`: 'text' wherever it occurs, 'word' only where it stands alone, 'declared' or
+ * 'lone' in the same two ways when the setting was made for this process, or null: it is no secret.
  */
 export function maskingOf(name, value) {
   if (!value || FLAG.test(value) || isSymbol(value)) return null;
   if (namesSecret(name) || CREDENTIAL_TEXT.test(value)) return value.length < SHORT ? 'word' : 'text';
   if (GENERATED.test(value)) return 'text';
-  return isPlain(value) ? null : 'declared';
+  if (isPlain(value)) return null;
+  return value.length < SHORT || LONE.test(value) ? 'lone' : 'declared';
+}
+
+/** The same for a value from the environment of the user, whose name and text say nothing about what it protects. */
+function maskingOfForwarded(value) {
+  if (!value || FLAG.test(value) || isSymbol(value)) return null;
+  return value.length < SHORT ? 'word' : 'text';
 }
 
 /** Whether a setting that is to be shown is likely a secret: by its name or its text, and more than a flag. */
@@ -133,12 +163,17 @@ export function valueMask(texts, words = []) {
   };
 }
 
-/** The mask of declared settings, an iterable of [name, value]; `texts` are masked as well, whatever their name. */
-export function settingsMask(settings, texts = []) {
+/**
+ * The mask of declared settings, an iterable of [name, value, isForwarded]; `texts` are masked as well, whatever their
+ * name. `shown` are texts that the configuration states openly, such as names: a lone word among them stays readable.
+ */
+export function settingsMask(settings, texts = [], shown = []) {
   const found = { text: [...texts], word: [] };
-  for (const [name, value] of settings) {
-    const kind = maskingOf(name, value);
-    if (kind) found[kind === 'word' ? 'word' : 'text'].push(value);
+  const open = new Set(shown);
+  for (const [name, value, isForwarded = false] of settings) {
+    const kind = isForwarded ? maskingOfForwarded(value) : maskingOf(name, value);
+    if (!kind || (kind === 'lone' && open.has(value))) continue;
+    found[['word', 'lone'].includes(kind) ? 'word' : 'text'].push(value);
   }
   return valueMask(found.text, found.word);
 }
