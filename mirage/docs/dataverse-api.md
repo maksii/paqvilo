@@ -845,6 +845,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 
 ### Solutions
 
+Mirage follows only the main rules of Dataverse Solutions. Test the details of layers, patches and upgrades in Dataverse.
+
 - Each Solution source with a manifest is listed at start as a `solution` row (unique and display name, version,
   managed flag, `isvisible`) with its `publisher` row and a `solutioncomponent` row per root table, role and column
   security profile. Solution and publisher ids derive from the organization and the unique names, so a restart lists
