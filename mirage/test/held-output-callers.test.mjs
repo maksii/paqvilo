@@ -47,8 +47,8 @@ test('the Git reads of a runtime', { skip: process.platform === 'win32' && CLR_S
 
 test('a program of the Dataverse connection and of a secret', async (t) => {
   const { holders, startHolder } = await heldOutput(t);
-  const program = `process.stdin.on('data', (text) => { process.stdout.write('answer ' + text); ${startHolder} process.exitCode = 3; process.stdin.destroy(); });`;
-  assert.deepEqual(await runProcess(process.execPath, ['-e', program], { input: 'invented' }), {
+  const program = `process.stdin.on('data', (text) => { process.stdout.write('answer ' + text); require(process.argv[1]); process.exitCode = 3; process.stdin.destroy(); });`;
+  assert.deepEqual(await runProcess(process.execPath, ['-e', program, startHolder], { input: 'invented' }), {
     code: 3,
     stdout: 'answer invented',
     stderr: '',
@@ -61,8 +61,8 @@ test('the build and the run of a connector script', async (t) => {
   const { dir, holders, startHolder } = await heldOutput(t);
   const script = { text: 'public class Script : ScriptBase { }' };
   const programs = {
-    build: `require('node:fs').mkdirSync('out'); require('node:fs').writeFileSync('out/ConnectorScriptHost.dll', ''); ${startHolder}`,
-    run: `process.stdin.once('data', () => { process.stdout.write(JSON.stringify({ type: 'result', status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"invented":true}').toString('base64') }) + '\\n'); ${startHolder} process.stdin.destroy(); });`,
+    build: `require('node:fs').mkdirSync('out'); require('node:fs').writeFileSync('out/ConnectorScriptHost.dll', ''); require(process.argv[1]);`,
+    run: `process.stdin.once('data', () => { process.stdout.write(JSON.stringify({ type: 'result', status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"invented":true}').toString('base64') }) + '\\n'); require(process.argv[1]); process.stdin.destroy(); });`,
   };
   const host = createScriptHost({
     stateDirectory: dir,
@@ -70,7 +70,7 @@ test('the build and the run of a connector script', async (t) => {
     trusted: [{ connector: 'invented', sha256: scriptHash(script.text) }],
     spawnSyncImpl: () => ({ status: 0, stdout: '10.0.100\n', stderr: '' }),
     spawnImpl: (_command, args, options) =>
-      spawn(process.execPath, ['-e', args[0] === 'build' ? programs.build : programs.run], options),
+      spawn(process.execPath, ['-e', args[0] === 'build' ? programs.build : programs.run, startHolder], options),
   });
   const answer = await host.run({
     connector: 'invented',

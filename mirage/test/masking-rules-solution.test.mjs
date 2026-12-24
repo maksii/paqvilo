@@ -538,7 +538,7 @@ test('a column masked in a YAML repository reads masked, and an export writes th
 
 // The same Solution with a role that gives team privileges only, and with descriptions.
 const PROPERTIES = {
-  'Roles/x Clerk.xml': SECURITY['Roles/x Clerk.xml'].replace('>', ' isinherited="0" description="Clerks">'),
+  'Roles/x Clerk.xml': SECURITY['Roles/x Clerk.xml'].replace('<Role ', '<Role isinherited="0" description="Clerks" '),
   'Other/FieldSecurityProfiles.xml': PROFILE_XML.replace(
     '<FieldPermissions>',
     '<Description>Readers</Description><FieldPermissions>',
