@@ -171,9 +171,11 @@ function postedChoices(value) {
   if (control === 'multiselect') return postedChoices(value);
   if (control === 'textarea') return value.replace(/\r\n|\r/g, '\n');
   // The rich text control's hidden value is the editor's HTML as a JSON string (lib/platform.mjs).
+  // An emptied editor posts the JSON string of no text (""), which is stored like an empty post.
   if (control === 'richtext' && value.startsWith('"')) {
     try {
-      return JSON.parse(value);
+      const html = JSON.parse(value);
+      return html === '' ? null : html;
     } catch {
       /* posted text stays as typed */
     }

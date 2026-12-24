@@ -1,7 +1,8 @@
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: with the page's validators taken out, a basic and a multistep form refuse a required rich text column that is empty or holds blanks only and save <p></p>; an image column marked as required by form metadata has the class required, no validator and is saved without an image
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: with the page's validators taken out, a basic and a multistep form refuse a required rich text column that is empty or holds blanks only and save <p></p>; an image column marked as required by form metadata has the class required, no validator and is saved without an image; the rich text editor's JSON string is stored as the HTML it holds, and "" as null
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { basicForm, formMetadata, rowId, ticketSite } from './support/ticket-forms-site.mjs';
+import { wrappedRichText } from './support/rich-text-value.mjs';
 
 const RECORD = rowId('d', 1);
 const EDITOR = { name: 'MscrmControls.RichTextEditor.RichTextEditorControl' };
@@ -113,3 +114,40 @@ for (const [title, form, photo] of [
     assert.deepEqual(rows(), [['Typed', '<p>Typed</p>']]);
     assert.deepEqual(photos(), [photo]);
   });
+
+const ITEM = (digit) => `data-list-item-id="e${digit.repeat(32)}"`;
+
+test('the HTML the editor posts as one JSON string is stored exactly; an empty post and "" store null', async (t) => {
+  const editor = { metadata: { x_needrich: CODE_COMPONENT } };
+  const inserted = await site(t, 'insert', [{ ...RICH, richText: EDITOR }], editor);
+  const written = [
+    wrappedRichText('<p style="margin: 0;">Hello</p>'),
+    wrappedRichText(
+      `<p style="margin: 0;">Plain <strong>bold</strong> end &amp; &lt;i&gt;</p><ul style="list-style-position: inside;"><li ${ITEM('a')}>one</li><li ${ITEM('b')}>two</li></ul><p style="margin: 0;">See <a href="https://example.com/a?b=1&amp;c=2">https://example.com/a?b=1&amp;c=2</a></p>`,
+    ),
+  ];
+  for (const posted of [...written.map((html) => JSON.stringify(html)), '', '""'])
+    assert.deepEqual((await inserted.post({ x_needrich: posted })).refusals, []);
+  assert.deepEqual(
+    inserted.rows().map(([, rich]) => rich),
+    [...written, null, null],
+  );
+  for (const [stored, posted, saved] of [
+    ['<p>Before <b>bold</b></p>', '"<p>Before <b>bold</b></p>"', '<p>Before <b>bold</b></p>'],
+    ['<p>Before</p>', '""', null],
+    [null, '', null],
+  ]) {
+    const edited = await site(t, 'edit', [{ ...RICH, richText: EDITOR }], { ...editor, row: { x_needrich: stored } });
+    const hidden = /<input type="hidden" id="x_needrich"[^>]*>/.exec(await edited.page())[0];
+    if (stored)
+      assert.ok(
+        hidden.includes(
+          ` value="${JSON.stringify(stored).replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"`,
+        ),
+        hidden,
+      );
+    else assert.doesNotMatch(hidden, /\svalue=/);
+    assert.deepEqual((await edited.post({ x_needrich: posted })).refusals, []);
+    assert.deepEqual(edited.rows(), [[null, saved]]);
+  }
+});

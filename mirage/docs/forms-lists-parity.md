@@ -301,12 +301,25 @@ takes its marks from the locale data (uncaptured).
     that reach the editing body through the frames, readiness checks that read the first frame's text, and Lense (which
     then names the chrome and body as the host column) work unchanged. What stays local: the toolbar is Mirage's
     five formatting commands plus Image, not CKEditor's; the hosted frame's `src` and its scripts were not captured.
-  - The hidden input holds the HTML as one JSON string. An empty column renders the input without a `value` and posts
-    it empty, as hosted sites showed; `observed.richTextEmptyValue: json-string` (with evidence) writes `""` instead.
-    Every line sits in a block: text or
-    inline markup beside a block becomes a paragraph, so the value always starts with a tag, as the hosted editor's
-    does. The hosted value wraps the HTML in `<div data-wrapper="true" style=...>` (live note only; the style text was
-    not captured), which Mirage does not add.
+  - The hidden input holds the HTML as one JSON string, the form posts that text and the decoded HTML is stored exactly
+    (recorded in two runs). What the input holds depends on the author:
+
+    | Author does                                   | Posted text                                                            | Stored    |
+    | --------------------------------------------- | ---------------------------------------------------------------------- | --------- |
+    | nothing, in an empty column                   | an empty string; the input has no `value`                              | null      |
+    | types text and deletes it, or empties a value | `""` (two quotation marks)                                             | null      |
+    | nothing, in a column with a value             | the stored HTML as it is, without a wrapper                            | unchanged |
+    | changes the text                              | the HTML in `<div class="ck-content" data-wrapper="true" dir="ltr" …>` | the same  |
+
+    In the wrapper each paragraph has `style="margin: 0;"`, a bulleted list has `style="list-style-position: inside;"`
+    and each list item has a random `data-list-item-id`. Bold that the author sets is `<strong>`; a stored `<b>` stays
+    `<b>`. `observed.richTextEmptyValue: json-string` (with evidence) writes `""` for an untouched empty column too.
+
+  - Not recorded, so a local choice: a numbered list is written like a bulleted one, a value that already has the wrapper
+    gets no second one, other markup keeps its own styles, and a value that page script sets with `setData` or `$pages`
+    is taken without a wrapper. The note dialogs and a captured native editor write no wrapper either.
+  - Every line sits in a block: text or inline markup beside a block becomes a paragraph, so a changed value always starts
+    with a tag, as the hosted editor's does.
   - When the editor is ready it dispatches `rteEditorReady` on `window.top` with `detail.parentEntity` naming
     `typeName` (table) and `fieldName` (column), as Learn documents for the control; this event was not observed on a
     hosted portal page.

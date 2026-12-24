@@ -1,0 +1,201 @@
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: what a basic form with the rich text editor posts in the column's hidden input and stores, for an untouched, typed, emptied and formatted text and for an edited stored value (list item ids are random)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { signInContext } from '../testing/session.mjs';
+import { CONTACT, basicForm, formMetadata, rowId, ticketSite } from '../test/support/ticket-forms-site.mjs';
+import { wrappedRichText } from '../test/support/rich-text-value.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+const browser = sharedBrowser({ headless: true });
+const RECORD = rowId('d', 1);
+const RICH = {
+  name: 'x_rich',
+  type: 'textarea',
+  dataverseType: 'memo',
+  format: 'RichText',
+  label: 'Rich',
+  richText: { name: 'MscrmControls.RichTextEditor.RichTextEditorControl' },
+};
+
+/** Opens an Insert form, or the Edit form of a row that holds `stored`. */
+async function open(t, form, stored = null, options = {}) {
+  const site = await ticketSite(t, {
+    liquid: `{% entityform name: "${form}" %}`,
+    files: {
+      [`${form}.basicform.yml`]: basicForm(form, form),
+      'rich.basicformmetadata.yml': formMetadata('rich', form, 'x_rich', 'adx_controlstyle: 756150001'),
+    },
+    schemas: { [form]: { entity: 'x_ticket', mode: form === 'edit' ? 100000001 : 100000000, fields: [RICH] } },
+    mutate: (initial) => {
+      initial.mappings.x_ticket.fields.x_rich = { dataverseType: 'memo', maxLength: 4000 };
+      initial.tables.x_ticket = form === 'edit' ? [{ x_ticketid: RECORD, x_rich: stored }] : [];
+    },
+    options: { richTextCompatibility: true, ...options },
+  });
+  const page = await browser.page(t);
+  await signInContext(page.context(), site.app, CONTACT, { roles: ['Member'] });
+  await page.goto(site.app.url + (form === 'edit' ? `/?id=${RECORD}` : '/'));
+  await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
+  const chrome = page.frameLocator('iframe.fullPageContentEditorFrame');
+  const body = chrome.frameLocator('iframe.cke_wysiwyg_frame').locator('body');
+  return {
+    page,
+    body,
+    stored: () => site.rows('x_ticket')[0].x_rich ?? null,
+    press: (name) => chrome.getByRole('button', { name }).click(),
+    /** Presses the form's button: the posted text of the column and the stored value. */
+    save: async () => {
+      const sent = page.waitForRequest((request) => request.method() === 'POST' && request.isNavigationRequest());
+      const answered = page.waitForResponse((response) => response.request().method() === 'POST');
+      await page.locator(form === 'edit' ? '#UpdateButton' : '#InsertButton').click();
+      const type = (await sent).headers()['content-type'];
+      const posted = await new Response((await sent).postDataBuffer(), {
+        headers: { 'content-type': type },
+      }).formData();
+      assert.equal((await answered).status(), 200);
+      const [value] = [...posted].filter(([name]) => name.endsWith('$x_rich')).map(([, text]) => text);
+      return { posted: value, stored: site.rows('x_ticket')[0].x_rich ?? null };
+    },
+  };
+}
+const written = (html) => ({ posted: JSON.stringify(html), stored: html });
+const caretToEnd = (body) =>
+  body.evaluate((element) => {
+    const range = element.ownerDocument.createRange();
+    let last = element;
+    while (last.lastChild) last = last.lastChild;
+    range.selectNodeContents(last);
+    range.collapse(false);
+    element.focus();
+    const selection = element.ownerDocument.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+
+test('an untouched Insert form posts an empty string and stores null, also after the editor had the focus', async (t) => {
+  const { page, body, save } = await open(t, 'insert');
+  await body.click();
+  await page.locator('#InsertButton').focus();
+  assert.deepEqual(await save(), { posted: '', stored: null });
+});
+
+test('typed text is posted in the wrapper with its paragraph style', async (t) => {
+  const { page, body, save } = await open(t, 'insert');
+  await body.click();
+  await page.keyboard.type('Hello');
+  assert.deepEqual(await save(), written(wrappedRichText('<p style="margin: 0;">Hello</p>')));
+});
+
+test('text that is typed and deleted is posted as "" and stored as null', async (t) => {
+  const { page, body, save } = await open(t, 'insert');
+  await body.click();
+  await page.keyboard.type('Hello');
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  assert.deepEqual(await save(), { posted: '""', stored: null });
+});
+
+test('bold, markup characters, a bulleted list and a link', async (t) => {
+  const { page, body, press, save } = await open(t, 'insert');
+  await body.click();
+  await page.keyboard.type('Plain ');
+  await press('Bold');
+  await page.keyboard.type('bold');
+  await press('Bold');
+  await page.keyboard.type(' end & <i>');
+  await page.keyboard.press('Enter');
+  await press('Bulleted list');
+  await page.keyboard.type('one');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('two');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  const address = 'https://example.com/a?b=1&c=2';
+  await page.keyboard.type('See ' + address);
+  // The local toolbar has no link command yet: the browser's own makes the typed address a link.
+  await body.evaluate((element, length) => {
+    const selection = element.ownerDocument.getSelection();
+    const { focusNode, focusOffset } = selection;
+    selection.setBaseAndExtent(focusNode, focusOffset - length, focusNode, focusOffset);
+    element.ownerDocument.execCommand('createLink', false, selection.toString());
+  }, address.length);
+  const { posted, stored } = await save();
+  assert.equal(posted, JSON.stringify(stored));
+  const ids = [...stored.matchAll(/data-list-item-id="(e[0-9a-f]{32})"/g)].map(([, id]) => id);
+  assert.equal(new Set(ids).size, 2);
+  assert.equal(
+    stored,
+    wrappedRichText(
+      `<p style="margin: 0;">Plain <strong>bold</strong> end &amp; &lt;i&gt;</p><ul style="list-style-position: inside;"><li data-list-item-id="${ids[0]}">one</li><li data-list-item-id="${ids[1]}">two</li></ul><p style="margin: 0;">See <a href="https://example.com/a?b=1&amp;c=2">https://example.com/a?b=1&amp;c=2</a></p>`,
+    ),
+  );
+});
+
+test('a stored value without a change is posted as it is stored', async (t) => {
+  const { page, body, save } = await open(t, 'edit', '<p>Before <b>bold</b></p>');
+  await body.click();
+  await page.keyboard.press('End');
+  assert.deepEqual(await save(), written('<p>Before <b>bold</b></p>'));
+});
+
+test('the first change brings the wrapper and the paragraph style, and a stored b stays a b', async (t) => {
+  const { page, body, save } = await open(t, 'edit', '<p>Before <b>bold</b></p>');
+  await caretToEnd(body);
+  await page.keyboard.type(' more');
+  assert.deepEqual(await save(), written(wrappedRichText('<p style="margin: 0;">Before <b>bold more</b></p>')));
+});
+
+test('an emptied stored value is posted as "" and stored as null', async (t) => {
+  const { page, body, save } = await open(t, 'edit', '<p>Before</p>');
+  await body.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  assert.deepEqual(await save(), { posted: '""', stored: null });
+});
+
+test('an untouched Edit form of a row without a value posts an empty string', async (t) => {
+  const { save } = await open(t, 'edit');
+  assert.deepEqual(await save(), { posted: '', stored: null });
+});
+
+// @test-kind unproven: a value that already has the wrapper was not recorded with a change; Mirage writes the wrapper once
+test('a changed value that already has the wrapper gets no second one', async (t) => {
+  const { page, body, save } = await open(t, 'edit', wrappedRichText('<p style="margin: 0;">Hello</p>'));
+  assert.equal(await body.innerHTML(), '<p style="margin: 0;">Hello</p>');
+  await caretToEnd(body);
+  await page.keyboard.type(' again');
+  assert.deepEqual(await save(), written(wrappedRichText('<p style="margin: 0;">Hello again</p>')));
+});
+
+// @test-kind contract: the local JSON transport saves an untouched empty editor and an emptied one as null, as the form post does
+test('the JSON transport saves an untouched and an emptied editor as null', async (t) => {
+  const json = { observed: { nativeFormTransport: 'json', evidence: 'Invented loopback JSON transport fixture' } };
+  for (const before of [null, '<p>Before</p>']) {
+    const { page, body, stored } = await open(t, 'edit', before, json);
+    if (before) {
+      await body.click();
+      await page.keyboard.press('ControlOrMeta+A');
+      await page.keyboard.press('Backspace');
+    }
+    const answered = page.waitForResponse((response) => response.request().method() === 'POST');
+    await page.locator('#UpdateButton').click();
+    assert.equal((await answered).status(), 200);
+    assert.equal(stored(), null);
+  }
+});
+
+// @test-kind security: markup in a stored value, also inside the editor's wrapper, neither runs in the editor nor is posted again once the author changed the text
+test('a stored wrapper does not carry executable markup into the editor or a changed value', async (t) => {
+  const unsafe =
+    '<p>Kept</p><img src="/invented-missing.png" onerror="top.richTextExecuted=true"><a href="javascript:top.richTextExecuted=true">Link</a><script>top.richTextExecuted=true</script>';
+  const { page, body, save } = await open(t, 'edit', wrappedRichText(unsafe));
+  await body.locator('img').evaluate((image) => image.complete || new Promise((done) => (image.onerror = done)));
+  assert.equal(await body.locator('script,[onerror],[href]').count(), 0);
+  await caretToEnd(body);
+  await page.keyboard.type(' more');
+  const { stored } = await save();
+  assert.match(stored, /^<div class="ck-content" data-wrapper="true"/);
+  assert.match(stored, /Kept/);
+  assert.doesNotMatch(stored, /<script|onerror|javascript:/i);
+  assert.equal(await page.evaluate(() => window.richTextExecuted), undefined);
+});

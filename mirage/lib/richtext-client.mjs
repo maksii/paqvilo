@@ -21,10 +21,12 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       script.onerror = () => reject(new Error('The managed rich text editor dependency is unavailable.'));
       document.head.append(script);
     }));
-  const syncValue = (input, html, inputEvent = false) => {
-    // The value is the editor's HTML as a JSON string. An empty editor leaves it empty (the server marks the input),
-    // as hosted controls did; with observed.richTextEmptyValue json-string the input is not marked.
-    const encoded = html === '' && input.dataset.simRichtextEmpty === 'absent' ? '' : JSON.stringify(html);
+  const syncValue = (input, html, { inputEvent = false, emptied = false } = {}) => {
+    // The value is the editor's HTML as a JSON string. An untouched empty editor leaves it empty (the server marks the
+    // input), as hosted controls did; with observed.richTextEmptyValue json-string the input is not marked. An editor
+    // the author emptied holds "".
+    const absent = html === '' && !emptied && input.dataset.simRichtextEmpty === 'absent';
+    const encoded = absent ? '' : JSON.stringify(html);
     const attribute = input.getAttribute('value') ?? '';
     if (input.value === encoded && attribute === encoded) return false;
     input.value = encoded;
@@ -90,6 +92,103 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     }
     flush();
     return out.innerHTML;
+  };
+  const template = (html) => {
+    const parsed = document.createElement('template');
+    parsed.innerHTML = html;
+    return parsed.content;
+  };
+  // Recorded 2026-12-24 in two runs: the hosted editor (RichTextEditorControlV2) writes this element around every value
+  // the author changed, with a margin on each paragraph and a position and item ids on a bulleted list. A value nobody
+  // changed is posted as it is stored. A numbered list was not recorded; it is written like a bulleted one.
+  const WRAPPER =
+    '<div class="ck-content" data-wrapper="true" dir="ltr" style="--ck-image-style-spacing: 1.5em; --ck-inline-image-style-spacing: calc(var(--ck-image-style-spacing) / 2); font-family: Segoe UI; font-size: 11pt;">';
+  const wrapped = (html) => {
+    if (!html) return html;
+    const content = template(html);
+    const declare = (selector, property, declaration) => {
+      for (const element of content.querySelectorAll(selector)) {
+        const style = element.getAttribute('style')?.trim().replace(/;$/, '') ?? '';
+        if (style.split(';').some((entry) => entry.split(':')[0].trim() === property)) continue;
+        element.setAttribute('style', (style && style + '; ') + declaration);
+      }
+    };
+    declare('p', 'margin', 'margin: 0;');
+    declare('ul,ol', 'list-style-position', 'list-style-position: inside;');
+    const holder = document.createElement('div');
+    holder.append(content);
+    return WRAPPER + holder.innerHTML + '</div>';
+  };
+  /** The content of a stored value without the wrapper, so that a change does not wrap it twice. */
+  const unwrapped = (html) => {
+    const { childNodes, firstElementChild } = template(html);
+    return childNodes.length === 1 && firstElementChild?.matches('div[data-wrapper="true"]')
+      ? firstElementChild.innerHTML
+      : html;
+  };
+  /** Whether the author left nothing: no text, and at most one line that holds formatting only. */
+  const isEmptied = (body) =>
+    !body.textContent &&
+    body.childElementCount <= 1 &&
+    !body.querySelector(':not(p,div,br,b,strong,i,em,u,s,strike,sub,sup,span,font,a)');
+  // Every list item has an id of its own; a browser copies the id of an item that Enter splits.
+  const nameListItems = (body) => {
+    const names = new Set();
+    for (const item of body.querySelectorAll('li')) {
+      let name = item.dataset.listItemId;
+      if (!name || names.has(name)) {
+        const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+        name = 'e' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+        item.dataset.listItemId = name;
+      }
+      names.add(name);
+    }
+  };
+  const textNodes = (root) => {
+    const walker = root.ownerDocument.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    return nodes;
+  };
+  // A browser types a space beside formatted text as a no-break space. The hosted editor keeps an ordinary space between
+  // two words of a line; only a space at the end of a line or beside another space stays a no-break space.
+  const plainSpaces = (nodes, isLoaded) => {
+    const lineOf = (node) => node?.parentElement.closest(BLOCKS + ',li,td,th,body');
+    const inWord = (character) => Boolean(character) && !/\s/.test(character);
+    for (const [index, node] of nodes.entries()) {
+      if (isLoaded(index)) continue;
+      const near = (other) => (other && lineOf(other) === lineOf(node) ? other.data : '');
+      const before = near(nodes[index - 1]).slice(-1);
+      const line = before + node.data + near(nodes[index + 1]).slice(0, 1);
+      node.data = [...node.data]
+        .map((character, at) => {
+          const position = at + before.length;
+          const between = character === '\u00a0' && inWord(line[position - 1]) && inWord(line[position + 1]);
+          return between ? ' ' : character;
+        })
+        .join('');
+    }
+  };
+  /**
+   * The body's markup as the hosted editor writes it: bold that the author set is a strong element, a stored b element
+   * stays one. `loaded` holds the b elements and the texts with no-break spaces that the stored value brought.
+   */
+  const authoredHtml = (body, loaded) => {
+    const copy = body.cloneNode(true);
+    const texts = textNodes(body);
+    plainSpaces(textNodes(copy), (index) => loaded.has(texts[index]));
+    const bold = [...body.querySelectorAll('b')];
+    for (const [index, element] of [...copy.querySelectorAll('b')].entries()) {
+      if (loaded.has(bold[index])) continue;
+      const strong = element.ownerDocument.createElement('strong');
+      strong.append(...element.childNodes);
+      element.replaceWith(strong);
+    }
+    // A browser puts a new list into the paragraph of its first item; markup knows no block in a paragraph.
+    for (const paragraph of copy.querySelectorAll('p'))
+      if ([...paragraph.children].some((child) => child.matches(BLOCKS)))
+        paragraph.replaceWith(...paragraph.childNodes);
+    return copy.innerHTML;
   };
   const antiForgeryToken = async () => {
     const response = await fetch('/_layout/tokenhtml', {
@@ -166,22 +265,50 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       ...container.querySelectorAll(':scope > textarea, :scope > [data-sim-richtext-error]'),
     );
     container.dataset.simEditorMode = 'compatibility';
-    let content = initial,
-      inner = null;
+    let inner = null,
+      // The value, the body markup that belongs to it, the nodes the stored value brought and whether the author changed it.
+      current = paragraphs(clean(initial)),
+      shown = '',
+      loaded = new WeakSet(),
+      changed = false;
     const body = () => inner?.contentDocument?.body;
     const listeners = new Map();
     const fire = (name, data = {}) => {
       for (const callback of listeners.get(name) || []) callback({ name, editor, ...data });
     };
-    const getData = () => {
-      const current = body();
-      return paragraphs(clean(current?.innerHTML ?? content));
+    const bind = () => {
+      if (source) source.value = current;
+      if (syncValue(input, current, { inputEvent: true, emptied: changed })) fire('change');
+    };
+    // Takes over what the author changed; focus alone, or a key that changes nothing, leaves the stored value as it is.
+    const read = () => {
+      const editing = body();
+      if (!editing || editing.innerHTML === shown) return;
+      if (configuration.wrapper) {
+        nameListItems(editing);
+        current = isEmptied(editing) ? '' : wrapped(paragraphs(clean(authoredHtml(editing, loaded))));
+      } else current = paragraphs(clean(editing.innerHTML));
+      shown = editing.innerHTML;
+      changed = true;
     };
     const sync = () => {
-      content = body()?.innerHTML ?? content;
-      const html = getData();
-      if (source) source.value = html;
-      if (syncValue(input, html, true)) fire('change');
+      read();
+      if (changed) bind();
+    };
+    const getData = () => {
+      read();
+      return current;
+    };
+    /** Shows the current value in the editing body. */
+    const show = () => {
+      const editing = body();
+      if (!editing) return;
+      editing.innerHTML = unwrapped(clean(current));
+      shown = editing.innerHTML;
+      loaded = new WeakSet([
+        ...editing.querySelectorAll('b'),
+        ...textNodes(editing).filter((node) => node.data.includes('\u00a0')),
+      ]);
     };
     const report = (error) => {
       const alert = container.querySelector('[data-sim-richtext-error]');
@@ -316,7 +443,9 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       outer.querySelector('.cke_contents').append(inner);
       const editing = write(inner, editingMarkup);
       installStyles(editing);
-      if (content) editing.body.innerHTML = clean(content);
+      // A line the author starts is a paragraph, as in the hosted editor.
+      editing.execCommand('defaultParagraphSeparator', false, 'p'); // NOSONAR: deprecated API kept for compatibility
+      show();
       editing.body.addEventListener('input', sync);
       editing.body.addEventListener('blur', sync);
       editing.body.addEventListener('paste', (event) => insertClean(event, event.clipboardData));
@@ -344,14 +473,17 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       },
       getData,
       setData(value, callback) {
-        content = String(value ?? '');
-        if (body()) body().innerHTML = clean(content);
-        sync();
+        // A script's value is taken as given; the wrapper belongs to what an author types.
+        current = paragraphs(clean(String(value ?? '')));
+        changed = false;
+        show();
+        bind();
         callback?.();
         return editor;
       },
       updateElement() {
-        sync();
+        read();
+        bind();
         return editor;
       },
       focus() {

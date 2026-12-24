@@ -7,6 +7,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
+import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 test('clean source-only forms use local date and rich-text compatibility assets with explicit mode', async (t) => {
@@ -254,9 +255,9 @@ test('clean source-only forms use local date and rich-text compatibility assets 
   );
   const chrome = page.locator('iframe.fullPageContentEditorFrame').contentFrame();
   await chrome.locator('iframe.cke_wysiwyg_frame').contentFrame().locator('body').fill('Compatibility formatted text');
-  assert.match(
+  assert.equal(
     await page.evaluate(() => window.CKEDITOR.instances.narrative_editor.getData()),
-    /^<p>Compatibility formatted text<\/p>$/,
+    authoredRichText('<p>Compatibility formatted text</p>'),
   );
   await chrome.locator('button[aria-label=Bold]').click();
   assert.equal(

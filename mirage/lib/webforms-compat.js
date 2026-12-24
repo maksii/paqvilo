@@ -590,8 +590,11 @@
     return grouped.includes(group) ? null : grouped.replaceAll(decimal, '.');
   }
   function richTextControlValue(field, element) {
+    // An untouched empty editor holds no value and an emptied one "": both save as null, as a form post does.
+    if (!element?.value) return null;
     try {
-      return JSON.parse(element?.value ?? '""');
+      const html = JSON.parse(element.value);
+      return html === '' ? null : html;
     } catch {
       throw new Error(`Invalid rich text value for ${field.name}`);
     }

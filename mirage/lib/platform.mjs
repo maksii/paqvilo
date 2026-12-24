@@ -6908,7 +6908,8 @@ function fileColumnInput(
 
 // The hidden value is the editor's HTML as a JSON string. An empty column leaves it without a value, as hosted
 // RichTextEditorControls rendered it (test/richtext-empty-hidden-value-observation.test.mjs); the marker tells the local
-// editor to keep an emptied value so. observed.richTextEmptyValue: json-string writes the empty JSON string instead.
+// editor to leave it so until the author changes it. observed.richTextEmptyValue: json-string writes the empty JSON
+// string instead.
 const richTextHiddenValue = (valueText, emptyValue) => {
   const valueAttribute = ` value="${attr(JSON.stringify(valueText))}"`;
   if (emptyValue === 'json-string') return valueAttribute;
@@ -7012,6 +7013,8 @@ async function richTextRuntime(fields, { portal, managedControls, richTextCompat
       configuration: resource?.url ? {} : configuration,
       configUrl: resource?.url ?? (resource ? null : configUrl),
       compatibility: richTextCompatibility,
+      // A column's value is written as the hosted editor writes it; the note dialogs' post was not recorded.
+      wrapper: true,
       entity: entity ?? null,
       images:
         richTextCompatibility && !field.readOnly

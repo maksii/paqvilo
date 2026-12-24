@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { statefulSimulatorPage } from './shared-browser.mjs';
+import { authoredRichText } from '../test/support/rich-text-value.mjs';
 
 const ROW = '11111111-1111-4111-8111-111111111111';
 const CONTROL = '1a2b3c4d-5e6f-7081-92a3-b4c5d6e7f809';
@@ -141,7 +142,10 @@ test('the local editor has the hosted host, frame chain and readiness that porta
     cell.append(frame);
   });
   await editing(page).getByText('Moved text.').waitFor();
-  assert.equal(await page.evaluate(() => window.CKEDITOR.instances.x_body_editor.getData()), '<p>Moved text.</p>');
+  assert.equal(
+    await page.evaluate(() => window.CKEDITOR.instances.x_body_editor.getData()),
+    authoredRichText('<p>Moved text.</p>'),
+  );
   assert.deepEqual(errors, []);
 });
 
@@ -182,7 +186,7 @@ test('Image stores a rich text file for the row and column, uploads its bytes an
   });
   const src = `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_imageblob/$value?size=full`;
   const html = JSON.parse(await page.locator('#x_body').inputValue());
-  assert.equal(html, `<p>Saved text.<img src="${src}"></p>`);
+  assert.equal(html, authoredRichText(`<p>Saved text.<img src="${src}"></p>`));
   // The image the editor shows answers with its bytes on the portal origin, on both paths.
   for (const address of [src, src.replace('/api/data/v9.1/', '/_api/')]) {
     const read = await page.evaluate(async (address) => {

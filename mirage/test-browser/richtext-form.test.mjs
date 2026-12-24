@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { AssetCache } from '../lib/asset-cache.mjs';
+import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 // The hosted frame chain: the editor chrome in iframe.fullPageContentEditorFrame, the editable body in its nested frame.
@@ -139,8 +140,9 @@ test('rich text editor changes preserve native JSON binding, authored observers 
   assert.deepEqual(errors, []);
 });
 
-// The empty value: by default no value (test/richtext-empty-hidden-value-observation.test.mjs), and an emptied column
-// stores null; with observed.richTextEmptyValue json-string, the JSON string of empty HTML ("").
+// The empty value: by default no value (test/richtext-empty-hidden-value-observation.test.mjs); with
+// observed.richTextEmptyValue json-string, the JSON string of empty HTML (""). A column the author emptied posts "" and
+// stores null in both.
 for (const emptyValue of ['json-string', 'absent'])
   test(`compatibility HTML survives repeated edit/postback/reopen cycles with authored jQuery observers and bounded events (${emptyValue} empty value)`, async (t) => {
     const { app, page, errors } = await fixture(t, {
@@ -163,12 +165,12 @@ for (const emptyValue of ['json-string', 'absent'])
       '<pre>  Code &amp; text\nsecond line</pre>',
       '',
     ]) {
-      const expected = !html || /^<(?:p|table|pre)\b/.test(html) ? html : '<p>' + html + '</p>';
+      const expected = authoredRichText(!html || /^<(?:p|table|pre)\b/.test(html) ? html : '<p>' + html + '</p>');
       await editorBody(page).evaluate((body, html) => {
         body.innerHTML = html;
         body.dispatchEvent(new Event('input', { bubbles: true }));
       }, html);
-      assert.equal(await page.locator('#narrative').inputValue(), bound(expected));
+      assert.equal(await page.locator('#narrative').inputValue(), JSON.stringify(expected));
       const events = await page.evaluate(() => {
         const editor = window.CKEDITOR.instances.narrative_editor;
         const before = window.richChanges.length;
@@ -181,8 +183,7 @@ for (const emptyValue of ['json-string', 'absent'])
       assert.equal(events.last.html, expected);
       assert.equal((await postBack(page, '#UpdateButton')).status(), 200);
       const stored = app.store.snapshot().tables.example[0].narrative;
-      if (expected || emptyValue !== 'absent') assert.equal(stored, expected);
-      else assert.equal(stored ?? null, null);
+      assert.equal(stored ?? null, expected || null);
       await ready();
       assert.equal(await page.locator('#narrative').inputValue(), bound(expected));
       assert.equal(
@@ -203,11 +204,11 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
   const frame = page.locator('iframe.fullPageContentEditorFrame');
   const body = editorBody(page);
   const commands = [
-    ['Bold', 'b,strong'],
-    ['Italic', 'i,em'],
-    ['Underline', 'u'],
-    ['Bulleted list', 'ul li'],
-    ['Numbered list', 'ol li'],
+    ['Bold', 'b,strong', '<strong>'],
+    ['Italic', 'i,em', '<i>'],
+    ['Underline', 'u', '<u>'],
+    ['Bulleted list', 'ul li', '<ul style='],
+    ['Numbered list', 'ol li', '<ol style='],
   ];
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -254,7 +255,7 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
         '<p>Bold</p><p>Italic</p><p>Underline</p><p>Bulleted list</p><p>Separator</p><p>Numbered list</p>';
       element.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    for (const [name, selector] of commands) {
+    for (const [name, selector, markup] of commands) {
       await body.getByText(name, { exact: true }).evaluate((element) => {
         const range = document.createRange();
         range.selectNodeContents(element);
@@ -267,10 +268,7 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
       else await button.click();
       assert.equal(await body.locator(selector).count(), 1, `${name} applies to the selection`);
       assert.equal(await body.locator(selector).textContent(), name);
-      assert.match(
-        JSON.parse(await page.locator('#narrative').inputValue()),
-        new RegExp(`<${selector.split(/[ ,]/)[0]}`),
-      );
+      assert.ok(JSON.parse(await page.locator('#narrative').inputValue()).includes(markup), name);
     }
     const expected = JSON.parse(await page.locator('#narrative').inputValue());
     assert.equal((await postBack(page, '#UpdateButton')).status(), 200);
@@ -318,7 +316,7 @@ for (const styleSources of ["'self'", "'unsafe-inline'"]) {
     assert.equal(await body.evaluate((element) => getComputedStyle(element).outlineWidth), '2px');
     const text = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     await page.keyboard.insertText(text);
-    assert.equal(JSON.parse(await page.locator('#narrative').inputValue()), `<p>${text}</p>`);
+    assert.equal(JSON.parse(await page.locator('#narrative').inputValue()), authoredRichText(`<p>${text}</p>`));
     assert.deepEqual(
       await body.evaluate((element) => ({
         wrap: getComputedStyle(element).overflowWrap,
@@ -434,7 +432,7 @@ test('authored jQuery consumers read the compatibility source textarea and bound
     await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   };
   let previous = '';
-  for (const [html, expected, text] of [
+  for (const [html, lines, text] of [
     ['Plain "quoted" text', '<p>Plain "quoted" text</p>', 'Plain "quoted" text'],
     [
       '<p title="quoted">Formatted <strong>"HTML"</strong> &amp; more</p>',
@@ -446,6 +444,7 @@ test('authored jQuery consumers read the compatibility source textarea and bound
     ['<p>Second <em>"formatted"</em></p>', '<p>Second <em>"formatted"</em></p>', 'Second "formatted"'],
     ['', '', ''],
   ]) {
+    const expected = authoredRichText(lines);
     await reopen();
     const opened = await page.evaluate(() => window.richReads);
     assert.equal(opened.length, 1, 'loading is not a user change');
