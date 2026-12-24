@@ -428,7 +428,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   links, for example 28 Parent permissions of one step. A lookup in `$expand` counts as one more, and so do the permissions
   of its table. Mirage returned the rows. `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions; replace several of them
   by one, or read the expanded table on its own. A many-to-many `$expand` of a list fails when the permissions of the
-  expanded table add more than 25 filter links.
+  expanded table add more than 25 filter links, and a many-to-many or a lookup `$expand` of one row when they add more
+  than 27. Parent permissions on the same table, or whose parent table points at its children, count too.
 - A list with permissions that Mirage cannot count is now checked with the others alone, so it can fail where it answered.
   Look for the new info finding `PERMISSION_LIST_LIMIT_UNCHECKED`: it names a table whose list can fail on the hosted site although it
   works in Mirage, because it has many permission paths or would pass the limit by an estimate. The guide lists

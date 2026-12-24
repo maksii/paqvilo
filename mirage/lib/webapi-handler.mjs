@@ -2630,7 +2630,8 @@ function assertListLimit(t, mapping, { apply, ids, expand }) {
   store.assertListQuery(mapping.logicalName, deps.identity, lookups, uncountedReporter(t));
 }
 // The rows of a collection in $expand: a list reads them with a query of their own, which joins the listed rows; for one row
-// their filters travel in the read of that row (recorded 2026-12-23). The permissions of the listed table do not count there.
+// their filters travel in the read of that row (recorded 2026-12-23), as do those of a lookup (recorded 2026-12-24, one run).
+// The permissions of the listed table do not count there. A list counts its lookups in assertListLimit.
 // An $expand inside another was not recorded, nor was one whose list has no rows.
 function assertChildrenLimit(t, mapping, specs, rows = null) {
   if (rows && !rows.length) return;
@@ -2640,13 +2641,16 @@ function assertChildrenLimit(t, mapping, specs, rows = null) {
     store.reportUncountedExpand(entity, deps.identity, 'an $expand inside another $expand', report);
   for (const { navigation } of specs) {
     const relationship = ownRelationship(mapping, navigation);
-    if (!relationship?.many && !relationship?.intersect) continue;
-    if (relationship.intersect && !rows) store.reportManyToManyOfRow(relationship.entity, deps.identity, report);
-    else {
-      const parents = rows ? joinsToListed(mapping, relationship) : [];
-      store.assertChildrenQuery(relationship.entity, deps.identity, parents, report);
-    }
+    const kind = expandKind(relationship);
+    if (!kind || (rows && kind === 'lookup')) continue;
+    const parents = rows ? joinsToListed(mapping, relationship) : [];
+    store.assertChildrenQuery(relationship.entity, deps.identity, { kind, parents }, report);
   }
+}
+function expandKind(relationship) {
+  if (!relationship) return null;
+  if (relationship.intersect) return 'many-to-many';
+  return relationship.many ? 'one-to-many' : 'lookup';
 }
 /** The joins from the rows of an $expand to the listed rows, through the intersect table of a many-to-many relationship. */
 function joinsToListed(mapping, { from, to, intersect }) {

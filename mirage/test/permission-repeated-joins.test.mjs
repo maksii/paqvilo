@@ -942,7 +942,7 @@ function openParentSite(t, count, own = 0) {
   });
 }
 
-// @test-kind observation: recorded live 2026-12-23: the children of a one-to-many $expand cost one join and their filter links in a list, and only the filter links by ID; a lookup in the $expand of one row costs nothing
+// @test-kind observation: recorded live 2026-12-23: the children of a one-to-many $expand cost one join and their filter links in a list, and only the filter links by ID; a lookup in the $expand of one row answers with 27 paths
 test('a one-to-many $expand adds one join to the filters of its rows', async (t) => {
   const children = 'x_parents?$select=x_name&$expand=x_children($select=x_name)';
   const one = `x_parents(${id('a1')})?$select=x_name&$expand=x_children($select=x_name)`;
@@ -984,18 +984,77 @@ test('a many-to-many $expand adds two joins to the filters of its rows in a list
   assert.match(finding.message, /many-to-many \$expand with a join to x_parent_child and a join to x_parent/);
 });
 
-// @test-kind unproven: more than 26 filter links in a many-to-many $expand of one row are not recorded, so the read answers and an info finding says so
-test('a many-to-many $expand of one row is not refused and reports what is not recorded', async (t) => {
-  const { app, api } = await openParentSite(t, 28);
-  assert.equal((await api(`x_parents(${id('a1')})?$select=x_name&$expand=x_linked($select=x_name)`)).status, 200);
-  assert.deepEqual(await budgetFindings(app), []);
-  const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
-  const reported = diagnostics.filter(({ code }) => code === 'PERMISSION_LIST_LIMIT_UNCHECKED');
-  assert.deepEqual(
-    reported.map(({ table: name, severity, paths }) => [name, severity, paths]),
-    [['x_child', 'info', 28]],
-  );
+// @test-kind observation: recorded live 2026-12-24, one run: a many-to-many and a lookup $expand of one row with 27 and 28 paths of one step
+test('a many-to-many and a lookup $expand of one row are refused with 28 filter links', async (t) => {
+  const linked = `x_parents(${id('a1')})?$select=x_name&$expand=x_linked($select=x_name)`;
+  const line = `x_lines(${id('e1')})?$select=x_name&$expand=x_child($select=x_name)`;
+  const kinds = {
+    'many-to-many': [(count) => openParentSite(t, count), linked, ({ x_linked: [row] }) => row],
+    lookup: [(count) => openLineSite(t, count, null, 'global'), line, ({ x_child: row }) => row],
+  };
+  for (const [kind, [site, read, related]] of Object.entries(kinds)) {
+    const works = await site(27);
+    const answer = await works.api(read);
+    assert.deepEqual([answer.status, related(answer.body).x_name], [200, 'Both'], kind);
+    assert.deepEqual(await budgetFindings(works.app), [], kind);
+    const { app, api } = await site(28);
+    assert.deepEqual(await api(read), budgetError, kind);
+    const [finding, ...rest] = await budgetFindings(app);
+    assert.deepEqual(rest, [], kind);
+    assert.deepEqual([finding.table, finding.ordinaryLinks, finding.filterLinks], ['x_child', 0, 28], kind);
+    assert.match(finding.message, new RegExp(`of a ${kind} \\$expand with filter links`), kind);
+  }
 });
+
+const ONE_STEP = {
+  // The parent row holds the lookup to its child.
+  'to a table that points at its children': [
+    { entity: 'x_parent', from: 'x_childid', to: 'x_down', many: true },
+    ({ x_parent: [parentRow] }) => (parentRow.x_down = { id: id('b1'), logical_name: 'x_child' }),
+  ],
+  'within one table': [
+    { entity: 'x_child', from: 'x_up', to: 'x_childid', many: false },
+    ({ x_child: [below, , , top] }) => (below.x_up = { id: top.x_childid, logical_name: 'x_child' }),
+  ],
+};
+for (const [name, [relationship, link]] of Object.entries(ONE_STEP))
+  // @test-kind observation: recorded live 2026-12-24, one run: 2, 27 and 28 paths of one step to a table that points at its children, and as many within one table
+  test(`a permission path ${name} costs one filter link in a list and one join elsewhere`, async (t) => {
+    const own = relationship.entity === 'x_child';
+    const open = (count) =>
+      openLimitSite(t, count, null, {}, ['read'], (state) => {
+        link(state.tables);
+        for (const permission of state.permissions)
+          if (permission.entity === 'x_child') Object.assign(permission, { relationship });
+          else if (own && permission.entity === 'x_parent') permission.entity = 'x_child';
+        if (own)
+          for (const column of Object.keys(state.tables.x_parent[0]).filter((key) => /^x_c\d+$/.test(key)))
+            state.tables.x_child[3][column] = contact;
+      });
+    const names = own ? ['Both', 'Theirs'] : ['Both'];
+    const lists = ['?$select=x_name', '?$select=x_name&$count=true', "?$select=x_name&$filter=x_name eq 'Both'"];
+    for (const count of [2, 27]) {
+      const { app, read } = await open(count);
+      const [all, counted, filtered] = await Promise.all(lists.map(read));
+      assert.deepEqual(all.body.value?.map((row) => row.x_name).sort(), names);
+      assert.equal(counted.body['@odata.count'], names.length);
+      assert.equal(filtered.body.value.length, 1);
+      assert.deepEqual(await budgetFindings(app), []);
+    }
+    for (const count of [27, 28]) {
+      const { read, page, list } = await open(count);
+      if (count === 28) for (const query of lists) assert.deepEqual(await read(query), budgetError, query);
+      for (const row of ['b1', 'b2']) assert.deepEqual(await read(`(${id(row)})?$select=x_name`), checkError);
+      for (const query of [authoredList, authoredCount]) assert.deepEqual(await read(byFetch(query)), budgetError);
+      // Liquid and the entity list were not recorded within one table.
+      if (own) continue;
+      assert.equal(await page('/one/'), 'one[]absent');
+      assert.deepEqual(await list('/list/'), {
+        status: 500,
+        body: { InternalServerError: 500, Message: 'Number of link entity: 16 exceed limit 15. isReport=False.' },
+      });
+    }
+  });
 
 // @test-kind observation: recorded live 2026-12-23, two runs: 7 Parent permissions of one step on the listed table and 21 filter links on the children answer
 test('the permissions of the listed table do not count in the query of the rows of an $expand', async (t) => {

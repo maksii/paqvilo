@@ -370,25 +370,30 @@ filter links of the child table's permissions, so 26 Parent permissions of one s
 the listed table do not count in these queries (both recorded 2026-12-23, two runs).
 
 By ID, the filters travel in the read of the parent row, without a join. A one-to-many `$expand` works with 27 and fails with
-28 (recorded 2026-12-23, two runs). A lookup in `$expand` does not count: 27 paths of one step and 7 of two steps work
-(recorded 2026-12-23, two runs). A many-to-many `$expand` works with 25 and 26 (recorded 2026-12-23, two runs); 27 and more
-were not recorded, so Mirage does not refuse them.
+28 (recorded 2026-12-23, two runs). A many-to-many `$expand` and a lookup in `$expand` have the same limit: 27 paths of one
+step work and 28 fail (recorded 2026-12-24, one run; 27 for the lookup in two runs). The permissions of the row's own table do
+not count there. They have a check of their own, which fails first with 500 `9004010A` when they need more than 15 joins.
 
 Mirage counts these permission paths of an OData list and of its `$expand`:
 
-| Path                                                                                 | Filter links                                           |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| Contact, Account or Self permission                                                  | 0                                                      |
-| Parent permission through one lookup, or two lookups in a row, over one of the above | 1 for one step, 3 for two                              |
-| Parent permission through a many-to-many relationship over one of the above          | 2                                                      |
-| Parent permission on the same table                                                  | 0, only with `odataSameTableParentAnchor: shared-root` |
+| Path                                                                                 | Filter links                                        |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| Contact, Account or Self permission                                                  | 0                                                   |
+| Parent permission through one lookup, or two lookups in a row, over one of the above | 1 for one step, 3 for two                           |
+| Parent permission through a many-to-many relationship over one of the above          | 2                                                   |
+| Parent permission of one step whose parent table points at its children              | 1                                                   |
+| Parent permission of one step on the same table                                      | 1; 0 with `odataSameTableParentAnchor: shared-root` |
+
+The last two are recorded 2026-12-24, one run: 27 such permissions answer a list and 28 do not. In the other reads each is one
+join. Over the limit, Mirage refuses the list; below it, a plug-in step on the read gets a query of Mirage's own.
 
 It does not count these, because the filter that the portal sends for them is not recorded:
 
-- a Parent permission whose parent table points at its children (the parent holds the lookup), or on the same table;
+- a path of more than one step with a parent table that points at its children (the parent holds the lookup), or with a
+  permission on the same table;
 - a path of more than two lookups, or one that mixes a lookup with a many-to-many relationship;
 - a path that ends in a Global or Custom Access permission;
-- the tables of an `$expand` inside another `$expand`, and a many-to-many `$expand` by ID with more than 26 filter links.
+- the tables of an `$expand` inside another `$expand`.
 
 The other permissions of the table are still counted, and the list fails when they alone pass the limit. When some are not
 counted, Mirage estimates their filter links as those of a recorded path with as many steps: 1 for one lookup, otherwise one
@@ -487,6 +492,8 @@ joined row.
 | 6 Parent permissions of two steps and a lookup in `$expand`                            | Recorded 2026-12-24, two runs |
 | A lookup in `$expand` of a list, 26 and 27 paths of one step on the expanded table     | Recorded 2026-12-24, two runs |
 | The `@odata.nextLink` of an expanded list, as given and without its `$filter`          | Recorded 2026-12-24, two runs |
+| 27 and 28 paths of one step in a many-to-many `$expand` by ID, 28 in one of a lookup   | Recorded 2026-12-24, one run  |
+| 27 and 28 paths of one step to a table that points at its children, or on one table    | Recorded 2026-12-24, one run  |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |

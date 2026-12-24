@@ -10384,15 +10384,14 @@ export class DataStore {
   /**
    * The rows of an $expand of a collection. In a list they are a list of their own, whose joins to the listed rows hold no
    * filters: one for a one-to-many $expand (recorded 2026-12-23, two runs), two through the intersect table for a many-to-many
-   * one (recorded 2026-12-23, two runs). For one row their filters travel in the read of that row, without a join (recorded
-   * 2026-12-23, two runs). `parents`: { entity, from, to } of each join.
+   * one (recorded 2026-12-23, two runs). For one row the filters travel in the read of that row, without a join (one-to-many
+   * recorded 2026-12-23, two runs; many-to-many and a lookup 2026-12-24, one run). `parents`: { entity, from, to } of each join.
    */
-  assertChildrenQuery(entity, identity = {}, parents = [], report) {
+  assertChildrenQuery(entity, identity = {}, { kind, parents = [] }, report) {
     if (!this.sendsListQuery(entity, identity)) return;
     const joins = parents.map((parent) => ({ ...parent, type: 'inner', query: null }));
-    const kind = parents.length > 1 ? 'many-to-many' : 'one-to-many';
     const join = parents.map((parent) => `a join to ${parent.entity} and `).join('');
-    const note = ` The portal reads the rows of a ${kind} $expand with ${join}filter links for each permission, so this $expand fails.`;
+    const note = ` The portal reads ${kind === 'lookup' ? 'the row' : 'the rows'} of a ${kind} $expand with ${join}filter links for each permission, so this $expand fails.`;
     this.assertListLinks(entity, identity, joins, { note, report });
   }
   sendsListQuery(entity, identity) {
@@ -10452,17 +10451,6 @@ export class DataStore {
       links: estimatedLinks(grant, this.portalPermissions ?? this.state.permissions),
     }));
     this.reportUncountedLists([{ table, paths: grants.length, uncounted, countedLinks: 0 }], report);
-  }
-  /**
-   * A many-to-many $expand of one row answers with 26 filter links (recorded 2026-12-23, two runs); more were not recorded, so it is
-   * reported and not refused.
-   */
-  reportManyToManyOfRow(entity, identity = {}, report) {
-    if (!this.sendsListQuery(entity, identity)) return;
-    const query = this.permissionListQuery(entity, identity);
-    const recorded = query?.permissionLinkCount < this.querySettings().fetchLimits.linksAndFilters;
-    if (!recorded || query.unrecorded.length)
-      this.reportUncountedExpand(entity, identity, 'a many-to-many $expand of one row', report);
   }
   /** `joins`: { entity, from, to } of a relationship, the link type, and the query whose filters the join holds. */
   assertListLinks(entity, identity, joins, { note, report }) {

@@ -257,7 +257,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
  * navigation binding failures occur before a FetchExpression is admitted.
  * `skipUnrecorded` leaves out each permission without a recorded filter and
  * names it in `unrecorded` with an estimate of its links: the links that are
- * known can then be counted. */
+ * known can then be counted. Only for this count, a path of one step to a table
+ * that points at its children, or within one table, has its recorded filter. */
 /* NOSONAR */ export function compileODataPermissionQuery(
   authoredXml,
   {
@@ -442,7 +443,21 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
         generated.add(parentLink);
         return filter([intersection]);
       }
-      if (grant.entity === parent.entity) {
+      // One step to a table that points at its children, or within one table: one filter link (recorded 2026-12-24, one run).
+      const oneStep = skipUnrecorded && parent.scope !== 'parent' && !anyallalias && visiting.size === 0;
+      const sameTable = grant.entity === parent.entity;
+      if (oneStep && !sameTable && relation.many === true) {
+        const nested = render(parent, relation.entity + '1', visited);
+        const link = node(
+          'link-entity',
+          { name: relation.entity, to: relation.from, from: relation.to, 'link-type': 'any' },
+          [nested],
+        );
+        generated.add(link);
+        return filter([link]);
+      }
+      const ownStep = oneStep && sameTable && relation.many !== true;
+      if (sameTable && (sameTableParentAnchor === 'shared-root' || !ownStep)) {
         if (sameTableParentAnchor !== 'shared-root')
           fail(
             'Same-table Parent OData anchor behaviour requires an explicit evidenced profile.',
@@ -474,7 +489,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
         )
           fail('OData parent permission has no complete enabled Read path for this identity.');
         if (r.intersect) break;
-        if (current.entity === target.entity || r.many === true)
+        if ((current.entity === target.entity && !ownStep) || r.many === true)
           fail(
             'Mixed same-table/reverse OData parent traversal requires separate native qualification.',
             r.many === true

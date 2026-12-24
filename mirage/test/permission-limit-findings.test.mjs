@@ -196,6 +196,16 @@ const PATHS = {
     grant(`up-${index}`, 'x_line', 'contact', { field: `x_v${index}`, operations: ['append'] }),
     grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
   ],
+  // The line is below a line that is itself a child of the note.
+  twoSameTable: (index) => [
+    grant(`top-${index}`, 'x_note', 'contact', { field: `x_v${index}` }),
+    grant(`up-${index}`, 'x_line', 'parent', {
+      parentPermissionId: `top-${index}`,
+      relationship: { entity: 'x_note', from: 'x_note', to: 'x_noteid' },
+      operations: ['append'],
+    }),
+    grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
+  ],
 };
 function openStore(t, counts, more = []) {
   let index = 0;
@@ -259,7 +269,12 @@ test('a store query with a plug-in step on it reports the limit once and names t
 
 test('a list counts the permissions whose filter is recorded beside those whose filter is not', (t) => {
   assert.deepEqual(listed(openStore(t, { lookup: 28 })), ['FetchLinkAndFilterLimit', 28]);
+  // One step costs one filter link in each direction and within one table.
   for (const other of ['reversed', 'sameTable']) {
+    assert.deepEqual(listed(openStore(t, { lookup: 26, [other]: 1 })), []);
+    assert.deepEqual(listed(openStore(t, { lookup: 27, [other]: 1 })), ['FetchLinkAndFilterLimit', 28], other);
+  }
+  for (const other of ['twoReversed', 'twoSameTable']) {
     assert.deepEqual(listed(openStore(t, { lookup: 28, [other]: 1 })), ['FetchLinkAndFilterLimit', 28], other);
     const [finding, ...rest] = listed(openStore(t, { lookup: 27, [other]: 1 }));
     assert.deepEqual(rest, []);
@@ -271,10 +286,11 @@ test('a list counts the permissions whose filter is recorded beside those whose 
 
 test('a list with more than 15 paths names the permissions that it could not count and the reason', (t) => {
   assert.deepEqual(listed(openStore(t, { lookup: 27 })), []);
-  assert.deepEqual(listed(openStore(t, { reversed: 15 })), []);
+  assert.deepEqual(listed(openStore(t, { reversed: 16 })), []);
+  assert.deepEqual(listed(openStore(t, { twoReversed: 9 })), []);
   for (const [path, reason] of [
-    ['reversed', 'a parent table that points at its children'],
-    ['sameTable', 'a parent permission on the same table'],
+    ['twoReversed', 'a parent table that points at its children'],
+    ['twoSameTable', 'a parent permission on the same table'],
   ]) {
     const [finding, ...rest] = listed(openStore(t, { [path]: 16 }));
     assert.deepEqual(rest, []);
@@ -284,7 +300,7 @@ test('a list with more than 15 paths names the permissions that it could not cou
     assert.ok(finding.message.includes(`(${reason})`), finding.message);
   }
   // A Global permission reads the table without a filter.
-  assert.deepEqual(listed(openStore(t, { reversed: 16 }, [grant('all', 'x_line', 'global')])), []);
+  assert.deepEqual(listed(openStore(t, { twoReversed: 16 }, [grant('all', 'x_line', 'global')])), []);
 });
 
 test('a list with few paths is reported when the estimate for the uncounted ones passes the limit', (t) => {
@@ -314,23 +330,23 @@ test('the permissions of a table in $expand are counted and reported as those of
   const expanded = (counts) => listed(openStore(t, counts, notes), { table: 'x_note', lookups });
   // The lookup is one join of its own.
   assert.deepEqual(expanded({ lookup: 26 }), []);
-  assert.deepEqual(expanded({ lookup: 27, reversed: 1 }), ['FetchLinkAndFilterLimit', 27]);
+  assert.deepEqual(expanded({ lookup: 27, twoReversed: 1 }), ['FetchLinkAndFilterLimit', 27]);
   assert.deepEqual(
-    expanded({ lookup: 10, sameTable: 6 }).map(({ table, paths, countedPaths }) => [table, paths, countedPaths]),
+    expanded({ lookup: 10, twoSameTable: 6 }).map(({ table, paths, countedPaths }) => [table, paths, countedPaths]),
     [['x_line', 16, 10]],
   );
-  const store = openStore(t, { reversed: 16 });
+  const store = openStore(t, { twoReversed: 16 });
   const findings = [];
-  store.assertChildrenQuery('x_line', visitor, [], (finding) => findings.push(finding));
-  store.reportManyToManyOfRow('x_line', visitor, (finding) => findings.push(finding));
+  for (const kind of ['one-to-many', 'many-to-many', 'lookup'])
+    store.assertChildrenQuery('x_line', visitor, { kind }, (finding) => findings.push(finding));
   assert.deepEqual(
     findings.map(({ code, uncounted }) => [code, uncounted.length]),
     [
       [UNCHECKED, 16],
       [UNCHECKED, 16],
+      [UNCHECKED, 16],
     ],
   );
-  assert.match(findings[1].message, /\(a many-to-many \$expand of one row\)/);
 });
 
 test('the Web API reports a list and an $expand whose permissions it could not count', async (t) => {
@@ -338,8 +354,16 @@ test('the Web API reports a list and an $expand whose permissions it could not c
     edit: (state) => {
       const relationship = { entity: 'x_item', from: 'x_refid', to: 'x_pick', many: true };
       parentPermissions(16)(state);
-      for (const permission of state.permissions)
+      // Two steps: the item points at its x_ref and is itself a child of a case.
+      const item = { entity: 'x_case', from: 'x_case', to: 'x_caseid', many: false };
+      for (const permission of [...state.permissions])
         if (permission.entity === 'x_ref') permission.relationship = relationship;
+        else if (permission.entity === 'x_item' && permission.scope === 'contact') {
+          const { field } = permission;
+          state.permissions.push(grant(`case-${field}`, 'x_case', 'contact', { field }));
+          Object.assign(permission, { scope: 'parent', parentPermissionId: `case-${field}`, relationship: item });
+          delete permission.field;
+        }
       state.tables.x_item[0].x_pick = { id: id('e1'), logical_name: 'x_ref' };
     },
     files: {
@@ -352,7 +376,8 @@ test('the Web API reports a list and an $expand whose permissions it could not c
     'x_items?$select=x_name&$expand=x_pick($select=x_name)': 'a parent table that points at its children',
     'x_items?$select=x_name&$expand=x_item_refs($select=x_name)': 'a parent table that points at its children',
     'x_items?$select=x_name&$expand=x_item_linked($select=x_name)': 'a parent table that points at its children',
-    [`x_items(${id('11')})?$select=x_name&$expand=x_item_linked($select=x_name)`]: 'a many-to-many $expand of one row',
+    [`x_items(${id('11')})?$select=x_name&$expand=x_item_linked($select=x_name)`]:
+      'a parent table that points at its children',
     // One finding for x_ref, although two reads of it are not counted.
     'x_items?$select=x_name&$expand=x_item_refs($select=x_name),x_item_linked($select=x_name)':
       'a parent table that points at its children',
