@@ -314,6 +314,9 @@ Then check the lists below for what your project uses.
 - `GET /_services/portal/GetListViewConfiguration/<id>` answers as a live site: 500 with a message without read permission
   (it was 403), 404 with a message for an unknown id, and the configuration also for a list that no page includes as a
   modern list. Change a client or test that reads the old answers.
+- Delete in a modern list deletes at once, as on a live site: the list no longer asks for a confirmation. A test that waits
+  for the dialog must stop waiting. A refusal shows `Record deletion failed` in a message bar, not the error view of the
+  list ([modern lists](../mirage/docs/forms-lists-parity.md#modern-lists-and-the-client-api)).
 
 #### Forms
 

@@ -536,20 +536,49 @@
         },
         body: JSON.stringify(payload),
       });
-    async function runAction(link, id) {
-      if (link.Type === 4) {
-        if (!confirm(text(link.Confirmation) || 'Are you sure you want to delete this record?')) return;
-        const response = await post('entity-grid-delete', {
-          LogicalName: configuration().EntityName ?? layout.EntityName,
-          Id: id,
+    const removeMessageBar = () => element.querySelector('.ms-MessageBar')?.remove();
+    // The message bar of a Delete. Its markup and texts are recorded; its place above the table is not.
+    const messageBar = (modifier, message, live = {}) => {
+      const bar = document.createElement('div');
+      bar.className = `ms-MessageBar ${modifier}`;
+      bar.setAttribute('role', 'region');
+      const content = document.createElement('div');
+      content.className = 'ms-MessageBar-text';
+      for (const [name, value] of Object.entries(live)) content.setAttribute(name, value);
+      content.textContent = message;
+      bar.append(content);
+      removeMessageBar();
+      table.before(bar);
+    };
+    // Delete sends at once, without a confirmation. A refusal keeps the rows and does not show the server's message
+    // (recorded 2026-12-24 for a signed-in contact, two runs).
+    async function deleteRow(id) {
+      messageBar('ms-MessageBar-singleline', 'Deleting record ...');
+      let response;
+      try {
+        response = await post('entity-grid-delete', {
+          EntityReference: { Id: id, LogicalName: configuration().EntityName ?? layout.EntityName },
         });
-        // A visitor who is not signed in gets the refusal as 200 with the real status in this header.
-        if (!response.ok || response.headers.get('x-responded-json')) {
-          show('.view-error');
-          return;
-        }
-        void restart();
-      } else if (link.Type === 8) {
+      } catch (error) {
+        console.error(error);
+      }
+      // A visitor who is not signed in gets the refusal as 200 with the real status in this header. What the page shows
+      // to that visitor is not recorded: the list shows its error view.
+      if (response?.headers.get('x-responded-json')) {
+        removeMessageBar();
+        show('.view-error');
+        return;
+      }
+      if (!response?.ok) {
+        messageBar('ms-MessageBar--error', 'Record deletion failed', { role: 'alert', 'aria-live': 'assertive' });
+        return;
+      }
+      messageBar('ms-MessageBar--success', 'Record deleted successfully');
+      void restart();
+    }
+    async function runAction(link, id) {
+      if (link.Type === 4) await deleteRow(id);
+      else if (link.Type === 8) {
         const response = await post('download-as-csv', {
           base64SecureConfiguration: layout.Base64SecureConfiguration,
           columns: layout.Columns,

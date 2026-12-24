@@ -463,7 +463,9 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   `\u0027`.
 - After a refused click on a form or a list the page is not loaded again: the dialog closes, an alert in `.notifications`
   shows the message, and the buttons and the row stay. The page of a visitor who is not signed in leaves for the sign-in
-  address without a message (both recorded 2026-12-24, two runs). A modern list shows its error view; not recorded.
+  address without a message (both recorded 2026-12-24, two runs). A modern list shows a
+  [message bar](#modern-lists-and-the-client-api) to a signed-in contact, and its error view to a visitor who is not signed
+  in; the latter is not recorded.
 - For a signed-in contact a token that the site did not issue gets the same 500 as a missing one, and nothing is done:
   an invented text, a real token with one character changed, or an empty header (recorded 2026-12-24, two runs).
 - Not recorded, and answered by Mirage in its own way: such a token of a visitor who is not signed in and a token that
@@ -853,6 +855,19 @@ target opens its page and a basic form opens in a dialog over the modal form rou
 `MODERN_LIST_FEATURES_UNSERVED` with the blocking row `portal:modern-list/<list>`. A map list renders the modern grid
 of its view, as hosted, and so does a calendar or dataset code component list: the page shows no calendar and mounts no
 code component.
+
+Delete in a modern list (recorded 2026-12-24 for a signed-in contact, two runs):
+
+- Every row that the contact may read offers the action, also one that the contact may not delete. Nothing marks it.
+- Delete **sends at once, without a confirmation**: `POST /_services/entity-grid-delete/<website>` with
+  `{"EntityReference":{"Id":"<id>","LogicalName":"<table>"}}`. The page shows `Deleting record ...` while it waits.
+- Without the right the answer is 403, the row stays, and the page shows `Record deletion failed`
+  (`ms-MessageBar--error`), not the message of the server.
+- With the right the answer is 204. The page shows `Record deleted successfully` (`ms-MessageBar--success`) and asks for
+  the data again.
+- Not recorded, and answered by Mirage in its own way: the page of a visitor who is not signed in, another failure than
+  the 403 (the same bar), the place of the bar (above the table) and how long it stays (until the next Delete). The site
+  opens the actions from an `Action Menu` button of the row; the local list draws one button for each action.
 
 Every page runs the local [`$pages` client API](https://learn.microsoft.com/en-us/power-pages/configure/client-api)
 (`mirage/lib/pages-client-api.js`), loaded right after the page runtime script: inline on pages that load the

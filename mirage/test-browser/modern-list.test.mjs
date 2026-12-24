@@ -256,8 +256,7 @@ test('a modern list searches, sorts, switches views and runs the delete action t
   await modern.locator('[data-pp-modern-list-view]').selectOption(VIEW_TOP);
   await until(['Item 7', 'Item 6', 'Item 5']);
   assert.deepEqual((await modern.locator('thead th').allInnerTexts()).slice(0, 2), ['Name *', 'Rank']);
-  // The delete item action posts to the grid delete route after the confirmation, then the list restarts.
-  page.once('dialog', (dialog) => dialog.accept());
+  // The delete item action posts to the grid delete route without a confirmation, then the list restarts.
   await modern.locator('tbody tr').nth(1).locator('[data-action-type="4"]').click();
   await until(['Item 7', 'Item 5']);
   assert.equal(
@@ -276,7 +275,6 @@ test('a modern list shows an error for a refused Delete of a visitor who is not 
   await modern.locator('tbody tr').nth(2).waitFor();
   await takeDeleteOff(app);
   const refused = page.waitForResponse((response) => response.url().includes('/_services/entity-grid-delete/'));
-  page.once('dialog', (dialog) => dialog.accept());
   await modern.locator('tbody tr').nth(1).locator('[data-action-type="4"]').click();
   assert.equal((await refused).status(), 200);
   await page.locator('#modern .view-error:not([hidden])').waitFor();

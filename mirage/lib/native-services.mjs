@@ -4754,8 +4754,9 @@ export function antiForgeryCookie(csrf) {
       return true;
     }
     if (normalized === 'entity-grid-delete') {
-      // A form action bar posts { entityReference: { LogicalName, Id } }; grids post the reference itself.
-      const reference = body.entityReference ?? body;
+      // A form action bar posts { entityReference: { LogicalName, Id } }; grids post the reference itself;
+      // a modern list posts { EntityReference } (recorded 2026-12-24, two runs).
+      const reference = body.entityReference ?? body.EntityReference ?? body;
       const entity = reference.LogicalName ?? reference.logicalName;
       const id = reference.Id ?? reference.id;
       if (!safeName(entity) || !GUID.test(String(id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
