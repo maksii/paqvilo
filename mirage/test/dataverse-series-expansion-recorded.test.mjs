@@ -238,6 +238,36 @@ test('CreateException finds the instance by its original start and stores the co
   ]);
 });
 
+// @test-kind unproven: the recording has no unreadable list and no instance without a start; the delete is not refused for them
+test('an instance is deleted when the list of the series or its own start cannot be read', async (t) => {
+  const { send, store, create, instances, starts, master, createInstance, createException } = await start(t);
+  const xml = (start) => `<originalstartdate>${start}</originalstartdate>`;
+  for (const list of ['["not a date"]', '[null, {}]', '["', '{}', 'text', xml('not a date'), xml('')]) {
+    const series = await create(ENDLESS);
+    assert.equal(
+      (await send('PATCH', `recurringappointmentmasters(${series})`, { deletedexceptionslist: list })).status,
+      204,
+      list,
+    );
+    const [first, second] = await instances(series);
+    assert.equal((await send('DELETE', `appointments(${first.activityid})`)).status, 204, list);
+    assert.equal((await master(series)).deletedexceptionslist, mark(at(5)), list);
+    assert.equal((await createException(series, at(6), true)).json.id, second.activityid, list);
+    assert.equal((await createInstance(series, 1)).status, 200, list);
+    assert.ok(!(await starts(series)).includes(at(6)), list);
+  }
+  const series = await create();
+  const [first] = await instances(series);
+  await store.transact(() => {
+    const row = store.state.tables.appointment.find(({ activityid }) => activityid === first.activityid);
+    delete row.scheduledstart;
+    delete row.originalstartdate;
+  });
+  assert.equal((await send('DELETE', `appointments(${first.activityid})`)).status, 204);
+  assert.equal((await master(series)).deletedexceptionslist ?? null, null, 'no occurrence is marked');
+  assert.equal((await instances(series)).length, 5);
+});
+
 // @test-kind unproven: the recording deleted no whole series; the instances follow the cascade of the table's metadata, and the job that was to make more ends quietly
 test('a deleted series takes its instances with it, also while its job waits', async (t) => {
   const { send, create, instances, runJobs } = await start(t);

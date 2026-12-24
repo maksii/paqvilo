@@ -321,12 +321,12 @@ function fromDayNumber(n) {
 }
 
 // The starts of a series' deleted occurrences (deletedexceptionslist), as the platform writes them (recorded 2026-12-23, two
-// runs). States of earlier versions hold a JSON list of dates.
+// runs). States of earlier versions hold a JSON list of dates. Any text can be stored, so an unreadable date is left out.
 const DELETED_START = /<originalstartdate>([^<]*)<\/originalstartdate>/g;
 function deletedOccurrences(master) {
   const text = String(master.deletedexceptionslist ?? '');
   const starts = text.startsWith('[') ? jsonList(text) : [...text.matchAll(DELETED_START)].map(([, start]) => start);
-  return new Set(starts.map((start) => Date.parse(start)));
+  return new Set(starts.map((start) => Date.parse(start)).filter(Number.isFinite));
 }
 function jsonList(text) {
   try {
@@ -1595,7 +1595,9 @@ function hasPattern(store, master) {
 function followInstanceDelete(api, c, mapping, { operation, existing }) {
   if (mapping.logicalName !== APPOINTMENT || operation !== 'delete' || c[OWN_INSTANCES]) return;
   const master = existing?.seriesid && rowOf(api.store, SERIES, 'activityid', idOf(existing.seriesid));
-  if (master) markDeleted(api, master, occurrenceStart(existing));
+  const startMs = occurrenceStart(existing ?? {});
+  // An instance without a start stands for no occurrence.
+  if (master && Number.isFinite(startMs)) markDeleted(api, master, startMs);
 }
 const markDeleted = (api, master, startMs) =>
   setSeries(api, master.activityid, { deletedexceptionslist: deletedList(deletedOccurrences(master).add(startMs)) });
