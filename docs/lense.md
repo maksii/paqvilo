@@ -319,6 +319,8 @@ holds is read as soon as it is released; until then the pages keep its previous 
 log of the panel say so.
 When the source folder is replaced, or is a link that you point at another folder, Lense notices it within about a
 second and refreshes for the files that differ.
+When a link in the source folder leads to a second link, Lense does not notice that you point the second one elsewhere.
+Create the link in the source folder again, or restart Lense.
 The source watcher also watches `powerpages.config.json` and the build folder it names, also before the first build
 creates it: a rebuild reloads the open tabs with the new build. A configuration Lense cannot use (a `compiledPath`
 outside the project, a missing landing page) is reported once as a session fault and the export alone is overlaid.

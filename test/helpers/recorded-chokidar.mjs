@@ -1,6 +1,7 @@
 // A stand-in for chokidar on macOS that works the same on every system. It reads real folders and counts the watches that
 // chokidar opens there: one for a folder tree, and one for each folder below a link that it follows itself. It reports a
-// change when the test names it.
+// change when the test names it. With `atomic`, as chokidar does by default, it holds the removal of a file back: it says
+// `change` when it finds the file again meanwhile, and otherwise reports the removal at `settle()`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -8,7 +9,7 @@ import { EventEmitter } from 'node:events';
 const isInside = (folder, file) => file === folder || file.startsWith(folder + path.sep);
 const slashed = (file) => file.split(path.sep).join('/');
 
-export function recordedChokidar() {
+export function recordedChokidar({ atomic = false } = {}) {
   const watchers = [];
   let opened = 0,
     closed = 0;
@@ -22,7 +23,15 @@ export function recordedChokidar() {
       watches++;
       opened++;
     };
-    const emit = (...event) => announce && watcher.emit('all', ...event);
+    const held = new Set();
+    const emit = (event, file, ...rest) => {
+      if (!announce) return;
+      if (atomic && event === 'unlink') held.add(file);
+      else watcher.emit('all', event === 'add' && held.delete(file) ? 'change' : event, file, ...rest);
+    };
+    watcher.settle = () => {
+      for (const file of held) if (held.delete(file)) watcher.emit('all', 'unlink', file);
+    };
     const isIgnored = (file, stat) => Boolean(options.ignored?.(slashed(file), stat));
     const readFolder = (folder, followed, targets) => {
       if (followed) openWatch();
@@ -72,7 +81,13 @@ export function recordedChokidar() {
       if (!entry) {
         if (known) remove(file);
       } else if (!known) read(file);
-      else if (!isIgnored(file, entry)) emit('change', file, entry);
+      else if (!isIgnored(file, entry)) {
+        if (entry.isSymbolicLink()) {
+          // A link took the place of the file: it removes the file, and reads the link as a new one.
+          remove(file);
+          read(file);
+        } else emit('change', file, entry);
+      }
     };
     watcher.getWatched = () => Object.fromEntries([...tree].map(([folder, names]) => [folder, [...names]]));
     watcher.close = async () => {
@@ -99,6 +114,10 @@ export function recordedChokidar() {
     /** The system reports a change of the real path `file`. */
     changed(file) {
       for (const watcher of [...watchers]) watcher.changed(file);
+    },
+    /** The time in which a removed file can come back is over. */
+    settle() {
+      for (const watcher of watchers) watcher.settle();
     },
   };
 }

@@ -63,6 +63,31 @@ test('a withheld change, addition, removal and replacement are each announced on
   assert.deepEqual(taken(), []);
 });
 
+test('a removal that is reported when the file is there again is announced as what happened to the file', async (t) => {
+  const dir = folder(t, { 'a.yml': 'one', 'b.yml': 'one' });
+  const { inner, watcher, taken } = watching(t, dir);
+  const [a, b, c] = ['a.yml', 'b.yml', 'c.yml'].map((name) => path.join(dir, name));
+  inner.emit('ready');
+  await watcher.check();
+  taken();
+  // Replaced: one change, also when the watcher underneath reports both halves.
+  fs.rmSync(a);
+  fs.writeFileSync(a, 'another file');
+  inner.emit('all', 'unlink', a);
+  inner.emit('all', 'add', a, fs.statSync(a));
+  assert.deepEqual(taken(), ['change a.yml']);
+  // The removal comes last: the addition was the news.
+  fs.writeFileSync(c, 'new');
+  inner.emit('all', 'add', c, fs.statSync(c));
+  inner.emit('all', 'unlink', c);
+  assert.deepEqual(taken(), ['add c.yml']);
+  fs.rmSync(b);
+  inner.emit('all', 'unlink', b);
+  assert.deepEqual(taken(), ['unlink b.yml']);
+  await watcher.check();
+  assert.deepEqual(taken(), []);
+});
+
 test('an event that arrives after the comparison found the change is not announced again; the next save is', async (t) => {
   const dir = folder(t, { 'a.yml': 'one', 'b.yml': 'one' });
   const { inner, watcher, taken } = watching(t, dir);

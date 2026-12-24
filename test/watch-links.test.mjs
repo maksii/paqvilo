@@ -262,8 +262,8 @@ test('Lense follows a linked source folder that leads elsewhere', guarded, async
 });
 
 /** The watcher of macOS over a recorded chokidar: `did(name)` reports a change as chokidar does there. */
-async function recorded(t, { dir, at }, roots, { platform = 'darwin', ignored } = {}) {
-  const recorder = recordedChokidar();
+async function recorded(t, { dir, at }, roots, { platform = 'darwin', ignored, atomic } = {}) {
+  const recorder = recordedChokidar({ atomic });
   const options = { ignoreInitial: true, ignored };
   const watcher = watchPaths(roots.map(at), options, { platform, watch: recorder.watch });
   ownedFixture(t).add(() => watcher.close());
@@ -435,6 +435,75 @@ for (const [when, files] of [
       },
     );
 }
+
+// What takes the place of what, and the events of the watcher underneath.
+const REPLACED = [
+  ['a file', 'a link', ['unlink', 'add']],
+  ['a link', 'a file', ['unlink', 'add']],
+  ['a link', 'another link', ['unlink', 'add']],
+  ['a link without a target', 'a link', ['add']],
+  ['a link without a target', 'a file', ['add']],
+];
+const OUT = ['out/one.yml', 'out/two.yml'];
+function placeIn(space) {
+  const targets = { 'a link': 'out/one.yml', 'another link': 'out/two.yml', 'a link without a target': 'out/none.yml' };
+  return (kind, name) => {
+    fs.rmSync(space.at(name), { force: true });
+    if (kind === 'a file') space.write(name, 'its own text');
+    else fs.symlinkSync(space.at(targets[kind]), space.at(name));
+  };
+}
+
+for (const [before, after, expected] of REPLACED) {
+  const linksFiles = { ...guarded, skip: process.platform === 'win32' };
+  test(`recorded: ${before} that ${after} replaces is reported last as there`, linksFiles, async (t) => {
+    const space = workspace(t, [...OUT, 'root/z.yml']);
+    const place = placeIn(space);
+    place(before, 'root/a.yml');
+    const { recorder, seen, did } = await recorded(t, space, ['root'], { atomic: true });
+    place(after, 'root/a.yml');
+    const events = await did('root/a.yml');
+    recorder.settle();
+    assert.deepEqual(
+      [...events, ...seen.splice(0)],
+      expected.map((event) => `${event} root/a.yml`),
+    );
+    // The removal of the file itself is still reported.
+    fs.rmSync(space.at('root/a.yml'));
+    const removed = await did('root/a.yml');
+    recorder.settle();
+    assert.deepEqual([...removed, ...seen], ['unlink root/a.yml']);
+  });
+
+  test(`${before} that ${after} replaces is reported last as there`, macOnly, async (t) => {
+    const space = workspace(t, [...OUT, 'root/z.yml']);
+    const place = placeIn(space);
+    place(before, 'root/a.yml');
+    const { seen, until, edited } = await watching(t, space, ['root']);
+    place(after, 'root/a.yml');
+    while (!t.signal.aborted && !seen.some((event) => /^(add|change) /.test(event))) await pause(20);
+    // chokidar reports in order: what it held back is out before the removal of a later file.
+    space.write('root/later.yml');
+    await edited('root/later.yml', 'root/later.yml').then((events) => seen.unshift(...events));
+    fs.rmSync(space.at('root/later.yml'));
+    const own = (await until('unlink root/later.yml')).filter((event) => event.endsWith(' root/a.yml'));
+    assert.notEqual(own.at(-1), 'unlink root/a.yml');
+    const watched = { 'a file': 'root/a.yml', 'a link': 'out/one.yml', 'another link': 'out/two.yml' }[after];
+    await edited(watched, 'root/a.yml');
+  });
+}
+
+test('recorded: a removal that is noticed before the link comes is not reported after the link', guarded, async (t) => {
+  // Folders: Windows links those without a privilege. The file lies in both.
+  const space = workspace(t, ['one/a.yml', 'one/b.yml', 'two/a.yml', 'root/z.yml', 'root/f/a.yml', 'root/f/b.yml']);
+  const { recorder, seen, did } = await recorded(t, space, ['root'], { atomic: true });
+  fs.rmSync(space.at('root/f'), { recursive: true });
+  assert.deepEqual(await did('root/f'), ['unlinkDir root/f']);
+  space.link('root/f', 'two');
+  assert.deepEqual(await did('root/f'), ['addDir root/f', 'add root/f/a.yml']);
+  recorder.settle();
+  assert.deepEqual(seen, ['unlink root/f/b.yml'], 'the file that is not in the new folder');
+});
 
 /** From `refuse()` on, every look at a file below `folder` fails with `code`, as with a folder that denies the user. */
 function lockable(t, folder, code) {

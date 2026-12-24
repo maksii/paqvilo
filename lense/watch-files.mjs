@@ -223,21 +223,28 @@ export function watchFiles(
       });
     return running;
   };
+  /** Whether the event of a file is news for its reader. */
+  const isNews = (event, file) => {
+    const stat = statOf(file);
+    const stamp = stat ? stampOf(stat) : null;
+    // Removed and there again: a reader that hears of the removal last would drop the file.
+    if (event === 'unlink' && stat) {
+      if (!compare(file, true)) later();
+      return false;
+    }
+    // A folder that became a file: the files that were in it are not always reported.
+    if (event === 'change' && !known.has(file)) later();
+    const repeated = announced.get(file) === stamp;
+    announced.delete(file);
+    if (repeated) return false;
+    if (stamp) known.set(file, stamp);
+    else known.delete(file);
+    return true;
+  };
   inner.on('all', (event, file, ...rest) => {
     if (closed) return;
     countEvent();
-    if (event !== 'addDir' && event !== 'unlinkDir') {
-      const key = path.resolve(file);
-      const stat = statOf(key);
-      const stamp = stat ? stampOf(stat) : null;
-      // A folder that became a file: the files that were in it are not always reported.
-      if (event === 'change' && !known.has(key)) later();
-      const repeated = announced.get(key) === stamp;
-      announced.delete(key);
-      if (repeated) return;
-      if (stamp) known.set(key, stamp);
-      else known.delete(key);
-    }
+    if (event !== 'addDir' && event !== 'unlinkDir' && !isNews(event, path.resolve(file))) return;
     // Nor is the file that took the place of a folder.
     if (event === 'unlinkDir') later();
     events.emit('all', event, file, ...rest);

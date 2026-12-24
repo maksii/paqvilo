@@ -91,7 +91,8 @@ export function watchLinkedFolders(roots, options, { watch }) {
   const events = new EventEmitter();
   // Every chokidar watcher: `link` is the configured path of the linked folder `real`; the watcher of the other roots has
   // neither. `links`: the links found in it, by the path chokidar uses. `missing`: those without a target,
-  // with the timer that looks for it. `above`: the real folders on the way.
+  // with the timer that looks for it. `replaced`: the files that a link has just replaced. `above`: the real folders on
+  // the way.
   const nodes = new Set();
   const starting = new Set();
   const names = new Set();
@@ -179,8 +180,13 @@ export function watchLinkedFolders(roots, options, { watch }) {
       return false;
     }
     const folder = path.dirname(at);
-    // A folder that a link replaced: chokidar first reports what is gone, and then asks again.
-    if (node.ready && node.watcher.getWatched()[folder]?.includes(path.basename(at))) return false;
+    // A file or folder that a link replaced: chokidar first removes it, and then asks again.
+    const watched = node.ready ? node.watcher.getWatched() : {};
+    if (watched[folder]?.includes(path.basename(at))) {
+      if (!watched[at]) node.replaced.add(at);
+      return false;
+    }
+    if (node.replaced.delete(at)) report(node, 'unlink', at);
     const real = realPathOf(at);
     const above = [...node.above, [realPathOf(root), realPathOf(folder)]];
     // A link back to a folder on the way to it ends there.
@@ -193,8 +199,12 @@ export function watchLinkedFolders(roots, options, { watch }) {
     }
     return true;
   };
+  /** Whether `file`, which `node` reports as removed, is there again through a link that is followed. chokidar holds the
+   * removal of a file back for a moment, in which that link has already reported the file. */
+  const isBack = (node, file) => [...node.links.keys()].some((at) => isOrAbove(at, file)) && statOf(file) !== null;
   const open = (paths, { link, real, above = [], ignoreInitial = options.ignoreInitial } = {}) => {
-    const node = { paths, link, real, above, ignoreInitial, links: new Map(), missing: new Map(), ready: false };
+    const node = { paths, link, real, above, ignoreInitial, ready: false };
+    Object.assign(node, { links: new Map(), missing: new Map(), replaced: new Set() });
     const ignored = (asked, stats) => {
       // chokidar asks with slashes on Windows too.
       const file = path.normalize(asked);
@@ -211,7 +221,11 @@ export function watchLinkedFolders(roots, options, { watch }) {
       node.watcher.on(name, (...args) => {
         if (!closed && nodes.has(node)) listener(...args);
       });
-    forward('all', (event, file, ...rest) => report(node, event, file, ...rest));
+    forward('all', (event, file, ...rest) => {
+      if (event === 'unlink' && isBack(node, file)) return;
+      node.replaced.delete(file);
+      report(node, event, file, ...rest);
+    });
     for (const name of ['error', 'lost']) forward(name, (...args) => events.emit(name, ...args));
     // chokidar emits this before it looks at the change itself, so it finds a link that leads elsewhere as a new one.
     forward('raw', (event, name, details) => {
