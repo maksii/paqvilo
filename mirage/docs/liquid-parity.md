@@ -155,36 +155,52 @@ HTML-encodes a text. Mirage does the same. This was recorded on 2026-12-22 with 
 equal results. The rule does not depend on `liquidRuntimeCompatibility`. With `Site/EnableDefaultHtmlEncoding` set to
 `false` nothing is written, and every text prints as it was sent.
 
-> **Warning.** Three common forms print a visitor's text **without** encoding on the hosted site, markup included:
+> **Warning.** Five common forms print a visitor's text **without** encoding on the hosted site, markup included:
 >
 > - an output with a hyphen on the left: `{{- params.q }}`;
 > - an `assign` with a hyphen on the left, when no `assign` without one stands before it on the line:
 >   `{%- assign a = params.q -%}{{ a }}`;
-> - a member in brackets of a variable that holds a whole object: `{% assign r = params %}{{ r['q'] }}`.
+> - a member in brackets of a variable that holds a whole object: `{% assign r = params %}{{ r['q'] }}`;
+> - an `assign` with brackets directly behind `params` or `user`: `{% assign a = params['q'] %}{{ a }}`;
+> - an output with brackets directly behind `request` or `user`: `{{ request['params'].q }}`, `{{ user['fullname'] }}`.
 >
-> Write `| escape` there: `{{- params.q | escape }}`, `{{ a | escape }}`, `{{ r['q'] | escape }}`. More such forms are under
-> "Raw visitor text" below.
+> Write `| escape` there: `{{- params.q | escape }}`, `{{ a | escape }}`, `{{ user['fullname'] | escape }}`. Or write a dot
+> behind the object: `{% assign a = params.q %}`. More such forms are under "Raw visitor text" below.
 
 `mirage inspect` [names these places](bootstrap-and-sources.md) with file and line, as far as it can be certain.
 
 **The rule** works on each **line** of the source text apart, in the page and in every included template. A page copy and a
-content snippet are templates of their own too. It was recorded again on 2026-12-24 with 85 more lines:
+content snippet are templates of their own too. It was recorded again on 2026-12-24 with 105 more lines. What
+stands directly behind the name of the object decides:
+
+| Behind the name                                 | In an output `{{ … }}` | In an `assign` | In an output of `r`, a whole object        |
+| ----------------------------------------------- | ---------------------- | -------------- | ------------------------------------------ |
+| `params.q`, `request.params.q`, `user.fullname` | encoded                | encoded        | `r.q`, `r.params.q`: encoded               |
+| `request.params['q']`                           | encoded                | encoded        | `r.params['q']`: encoded                   |
+| `params['q']`, `params["q"]`                    | encoded                | **as sent**    | `r['q']`: **as sent**                      |
+| `params[k]`                                     | encoded                | not recorded   | from the rule: `r[k]` **as sent**          |
+| `user['fullname']`                              | **as sent**            | **as sent**    | from the rule: `r['fullname']` **as sent** |
+| `request['params'].q`                           | **as sent**            | not recorded   | `r['params'].q`: **as sent**               |
+
+The steps in full. A "member" has a dot behind the name of the object:
 
 1. **The `assign` tags first.** For each of the three objects, only the **last** `assign` on the line that starts with a member
-   of it (`params.q`) gets the filter. The name of the variable does not matter. It does not matter either whether that
-   `assign` runs: one in a `comment`, `literal` or `raw` block counts for its line.
+   of it (`params.q`) gets the filter. `{% assign a = params['q'] %}` does not count: an `assign` of `params.w` before it is
+   still the last one. The name of the variable does not matter. It does not matter either whether that `assign` runs: one
+   in a `comment`, `literal` or `raw` block counts for its line.
    - Without a filter in that `assign`, its value is encoded.
    - With a filter, `| encode` goes before the first `|` that follows the **first** `assign` on the line, whatever that `|`
      belongs to. If the line has one `assign`, that is its own first filter.
    - The first `assign` is the first one written `{% assign`. What stands before it does not count, and a line with
      `{%- assign` only gets nothing.
    - If the last `assign` uses `escape`, nothing is written for that object on the line. The earlier ones stay as sent.
-2. **Then the outputs.** An output that starts with a member of `request`, `params` or `user` is encoded before its first
-   filter, a second time if step 1 has written there. An output that uses `escape` or starts with `{{-` is left alone.
+2. **Then the outputs.** An output that starts with a member of `request`, `params` or `user`, or with `params[`, is encoded
+   before its first filter, a second time if step 1 has written there. An output that uses `escape` or starts with `{{-` is
+   left alone.
 3. **A variable that holds a whole object.** After `{% assign r = params %}`, every `{{ r.q }}` of the template is encoded, on
    the lines above too. The `assign` has to be the first of its line, without a filter, and the only one there of that
-   object. `{{ r['q'] }}` is left alone. `request.params` is no whole object: after `{% assign r = request.params %}`,
-   `{{ r.q }}` prints the text as sent.
+   object. `{{ r['q'] }}` and `{{ r['params'].q }}` are left alone. `request.params` is no whole object: after
+   `{% assign r = request.params %}`, `{{ r.q }}` prints the text as sent.
 4. Everything else takes the text as sent.
 
 A hyphen on the right changes nothing in the rule. But the site writes the filter behind it (`params.q - | encode %}`), so it is
@@ -235,6 +251,8 @@ with another name.
 - `{% cycle params.q %}`, a loop over `user.roles` or another list of `user`, and `{{ user.roles | join: ',' }}`;
 - every `assign` of `request`, `params` or `user` on a line except the last one of that object, and that one too on a line that
   has only `{%- assign`;
+- `{% assign a = params['q'] %}{{ a }}`, also with a filter, and the same for `user['fullname']`;
+- `{{ request['params'].q }}` and `{{ user['fullname'] }}`;
 - an output that starts with `{{-`, and `{{ r['q'] }}` or a second `r` of the same whole object on a line;
 - an `assign` with a filter, if another `|` comes first after the first `assign` of the line;
 - `url_decode`, for a text that was percent-encoded twice, such as `?q=%253Cb%253E`: the page gets a real `<b>`.
@@ -253,8 +271,8 @@ A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}
 
 **Not recorded.** Mirage takes the plainest reading of the rule. Check such a form on your site before you rely on it:
 
-- `{{ params['q'] }}`. Mirage encodes it like `{{ params.q }}`. Since the site does not encode `{{ r['q'] }}`, add `escape`, or
-  write `params.q`.
+- An `assign` of `params[k]` with a variable as the name, and an `assign` of `request['params'].q`. Mirage hands on the text as
+  sent, like `{% assign a = params['q'] %}`, and `mirage inspect` does not name it. Write `request.params[k]` or `params.q`.
 - An `assign` with a filter of two different objects on one line. Mirage writes one filter for each, both before the first `|`.
 
 The hosted site prints the texts of a variable that holds `request.params` as sent. Mirage does so for a parameter that you read by

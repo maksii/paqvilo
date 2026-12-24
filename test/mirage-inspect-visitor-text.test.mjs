@@ -18,6 +18,17 @@ const FOUND = [
   ["{% assign r = params %}{{ r.q }}{{ r['q'] }}", 'output'],
   ['{% assign r = request.params %}{{ r.q }}', 'output'],
   ['{% x {{- params.q }}', 'output'],
+  // Brackets directly behind the name of the object.
+  ["{% assign a = params['q'] %}\n<p>{{ a }}</p>", 'output'],
+  ['{% assign a = params["q"] | strip %}{{ a }}', 'output'],
+  ["{% assign b = params.w %}{% assign a = params['q'] %}{{ a }}{{ b }}", 'output'],
+  ["{% assign a = user['fullname'] %}{{ a }}", 'output'],
+  ["{{ request['params'].q }}{{ request['params']['q'] | strip }}{{ request['url'] }}", 'output', 'output', 'output'],
+  ["{{ user['fullname'] }}", 'output'],
+  ["{% assign r = request %}{{ r['params'].q }}{{ r.params['q'] }}{{ r.params.q }}", 'output'],
+  ["{% assign r = request.params %}{{ r['q'] }}{{ r.q }}", 'output', 'output'],
+  ["{% assign u = user %}{{ u['fullname'] }}{{ u.fullname }}", 'output'],
+  ["{% assign part = params['q'] %}{% include part %}", 'include'],
   ['{% include params.q %}', 'include'],
   ['{%- assign part = params.q -%}{% include part %}', 'include'],
   ["{{ 5 | format: 'N2', params.q }}", 'culture'],
@@ -29,8 +40,13 @@ const NOT_FOUND = [
   '{% assign a = params.q %}{{ a }}',
   '{% assign r = params %}{{ r.q }}',
   '{% assign part = params.q %}{% include part %}',
+  `{{ params['q'] }}{{ params["q"] | strip }}{{ request.params['q'] }}`,
+  "{% assign k = 'q' %}{{ params[k] }}",
+  "{% assign a = request.params['q'] | strip %}{{ a }}",
+  "{% assign a = params['q'] %}{% assign b = params.w %}{{ b }}",
   // Encoded by the template, or no markup is left.
   '{{- params.q | escape }}',
+  "{{ request['params'].q | escape }}{{ user['fullname'] | escape }}{% assign a = params['q'] %}{{ a | escape }}",
   '{%- assign a = params.q -%}{{ a | escape }}',
   '{%- assign a = params.q | escape -%}{{ a }}',
   '{{- params.q | integer }}',
@@ -38,7 +54,10 @@ const NOT_FOUND = [
   '{{- request.path }}{{- user.id }}{{- user.roles | size }}{{- params.q.size }}',
   // Nothing ends the output, however often it begins.
   '{% x {{- params.q '.repeat(50_000),
+  // It was not recorded whether the site encodes these.
+  "{% assign k = 'q' %}{% assign a = params[k] %}{{ a }}{% assign b = request['params'].q %}{{ b }}",
   // Not certainly the text of the visitor.
+  "{{ request['path'] }}{{ user['id'] }}{{ request['params'].q.size }}{{ x['params'].q }}",
   "{%- assign a = params.q -%}{%- assign a = 'x' -%}{{ a }}",
   '{%- assign a = params.q -%}{% capture a %}x{% endcapture %}{{ a }}',
   '{%- assign a = params.q -%}{% for a in list %}{{ a }}{% endfor %}',

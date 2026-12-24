@@ -475,6 +475,93 @@ const GROUPS = {
       'L[]',
     ],
   ],
+  'brackets behind the name of an object': [
+    ["params['q']", "P[{{ params['q'] }}]", "P[{{ params['q']  | encode }}]", 'P[a&amp;b]'],
+    ["request.params['q']", "P[{{ request.params['q'] }}]", "P[{{ request.params['q']  | encode }}]", 'P[a&amp;b]'],
+    ['params["q"]', 'P[{{ params["q"] }}]', 'P[{{ params["q"]  | encode }}]', 'P[a&amp;b]'],
+    ['request["params"].q', "P[{{ request['params'].q }}]", "P[{{ request['params'].q }}]", 'P[a&b]'],
+    ["user['fullname']", "P[{{ user['fullname'] }}]", "P[{{ user['fullname'] }}]", 'P[Ana Lind]'],
+    ["params['q'] | strip", "P[{{ params['q'] | strip }}]", "P[{{ params['q']  | encode | strip }}]", 'P[a&amp;b]'],
+    [
+      "request.params['q'] | strip",
+      "P[{{ request.params['q'] | strip }}]",
+      "P[{{ request.params['q']  | encode | strip }}]",
+      'P[a&amp;b]',
+    ],
+    ["params['q'] | escape", "P[{{ params['q'] | escape }}]", "P[{{ params['q'] | escape }}]", 'P[a&amp;b]'],
+    [
+      'params[k]',
+      "{% assign k = 'q' %}P[{{ params[k] }}]",
+      "{% assign k = 'q' %}P[{{ params[k]  | encode }}]",
+      'P[a&amp;b]',
+    ],
+    [
+      "assign params['q']",
+      "{% assign a = params['q'] %}A[{{ a }}]",
+      "{% assign a = params['q'] %}A[{{ a }}]",
+      'A[a&b]',
+    ],
+    [
+      "assign request.params['q']",
+      "{% assign a = request.params['q'] %}A[{{ a }}]",
+      "{% assign a = request.params['q']  | encode %}A[{{ a }}]",
+      'A[a&amp;b]',
+    ],
+    [
+      'assign params["q"]',
+      '{% assign a = params["q"] %}A[{{ a }}]',
+      '{% assign a = params["q"] %}A[{{ a }}]',
+      'A[a&b]',
+    ],
+    [
+      "assign user['fullname']",
+      "{% assign a = user['fullname'] %}A[{{ a }}]",
+      "{% assign a = user['fullname'] %}A[{{ a }}]",
+      'A[Ana Lind]',
+    ],
+    [
+      "assign params['q'] | strip",
+      "{% assign a = params['q'] | strip %}A[{{ a }}]",
+      "{% assign a = params['q'] | strip %}A[{{ a }}]",
+      'A[a&b]',
+    ],
+    [
+      "assign request.params['q'] | strip",
+      "{% assign a = request.params['q'] | strip %}A[{{ a }}]",
+      "{% assign a = request.params['q']  | encode | strip %}A[{{ a }}]",
+      'A[a&amp;b]',
+    ],
+    [
+      "assign params.w, then params['q']",
+      "{% assign b = params.w %}{% assign a = params['q'] %}A[{{ a }}] B[{{ b }}]",
+      "{% assign b = params.w  | encode %}{% assign a = params['q'] %}A[{{ a }}] B[{{ b }}]",
+      'A[a&b] B[c&amp;d]',
+    ],
+    [
+      "assign params['q'], then params.w",
+      "{% assign a = params['q'] %}{% assign b = params.w %}A[{{ a }}] B[{{ b }}]",
+      "{% assign a = params['q'] %}{% assign b = params.w  | encode %}A[{{ a }}] B[{{ b }}]",
+      'A[a&b] B[c&amp;d]',
+    ],
+    [
+      'alias of params',
+      "{% assign r = params %}I[{{ r['q'] }}] D[{{ r.q }}]",
+      "{% assign r = params %}I[{{ r['q'] }}] D[{{ r.q  | encode }}]",
+      'I[a&b] D[a&amp;b]',
+    ],
+    [
+      'alias of request',
+      "{% assign r = request %}I[{{ r['params'].q }}] J[{{ r.params['q'] }}] D[{{ r.params.q }}]",
+      "{% assign r = request %}I[{{ r['params'].q }}] J[{{ r.params['q']  | encode }}] D[{{ r.params.q  | encode }}]",
+      'I[a&b] J[a&amp;b] D[a&amp;b]',
+    ],
+    [
+      'alias of request.params',
+      "{% assign r = request.params %}I[{{ r['q'] }}] D[{{ r.q }}]",
+      "{% assign r = request.params  | encode %}I[{{ r['q'] }}] D[{{ r.q }}]",
+      'I[a&b] D[a&b]',
+    ],
+  ],
 };
 
 /** A raw block around each line, as the lines were recorded. */

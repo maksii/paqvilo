@@ -587,7 +587,18 @@ test('the site writes its filter into raw and comment blocks like into any other
   assert.equal(await render(column(0)), column(1), 'the lines of one page');
 });
 
-// @test-kind unproven: a parameter by its name in brackets, assigns of two objects before one pipe, a substitution block and `escape` in a text were not recorded; these are the plainest readings of the recorded rule. The other forms are recorded in liquid-request-encoding-lines.test.mjs
+// @test-kind observation+security: recorded on a hosted Power Pages site, 2026-12-24, two agreeing runs: brackets directly behind the name of an object keep an assign as sent, and an output of request or user too, but not an output of params
+test('brackets behind the name of an object decide what is encoded', async () => {
+  const render = site();
+  for (const [source, expected] of [
+    ["{% assign a = params['w'] %}{{ a }}{{ params['w'] }}", 'a&ba&amp;b'],
+    ["{% assign b = params.w %}{% assign a = params['w'] %}{{ a }} {{ b }}", 'a&b a&amp;b'],
+    ["{{ request['params'].w }} {{ request.params['w'] }}", 'a&b a&amp;b'],
+  ])
+    assert.equal(await render(source), expected, source);
+});
+
+// @test-kind unproven: an assign of params[k] and of request['params'].w, assigns of two objects before one pipe, a substitution block and `escape` in a text were not recorded; these are the plainest readings of the recorded rule. The other forms are recorded in liquid-request-encoding-lines.test.mjs
 test('forms that were not recorded follow the plain reading of the rule', async () => {
   const render = site();
   const strip = '{% assign b = request.params.w | strip %}{{ b }}';
@@ -596,7 +607,8 @@ test('forms that were not recorded follow the plain reading of the rule', async 
     [`{% assign a = params.w | strip %}{{ a }}#${strip}`, 'a&amp;amp;b#a&b'],
     ['{% assign a = params.w | escape %}{{ a }}', 'a&amp;b'],
     ['{%- assign a = params.w -%} {{- params.w -}}|{{ a }}', 'a&b|a&b'],
-    ["{% assign a = params['w'] %}{{ a }}{{ params['w'] }}{{ Params.w }}", 'a&amp;ba&amp;ba&amp;b'],
+    ["{% assign k = 'w' %}{% assign a = params[k] %}{{ a }}{{ Params.w }}", 'a&ba&amp;b'],
+    ["{% assign a = request['params'].w %}{{ a }}", 'a&b'],
     ["{{ params.w | append: '| escape' }}", 'a&amp;b| escape'],
     ['{% literal %}{{ params.w }}{% endliteral %}', '{{ params.w  | encode }}'],
     ['{% assign a = params.w %}{{ a }}{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&b'],

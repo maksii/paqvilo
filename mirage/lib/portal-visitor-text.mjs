@@ -10,9 +10,22 @@ import { liquidCodeEnd } from './text-scanning.mjs';
 
 const QUOTED = `'[^']*'|"[^"]*"`;
 const PATH = new RegExp(String.raw`^[a-z_][\w-]*(?:\.[\w-]+|\[(?:${QUOTED})\])*$`, 'i');
-const REQUEST_TEXT = new RegExp(String.raw`^(?:(?:request\.)?params(?:\.[\w-]+|\[(?:${QUOTED})\])|request\.url)$`);
-const USER_TEXT = /^user\.(?:adx_|mspp_)?(?:fullname|firstname|middlename|lastname|nickname|jobtitle|description)$/;
-const isVisitorText = (name) => REQUEST_TEXT.test(name) || USER_TEXT.test(name);
+const USER_TEXT = /^(?:adx_|mspp_)?(?:fullname|firstname|middlename|lastname|nickname|jobtitle|description)$/;
+// What an assign of this form gives was not recorded.
+const NOT_RECORDED = /^request\[/;
+
+/** Whether a path reads a text of the visitor; `.q` and `['q']` name the same member. */
+function isVisitorText(path) {
+  const [object, ...members] = Array.from(
+    path.matchAll(/'([^']*)'|"([^"]*)"|[\w-]+/g),
+    ([name, a, b]) => a ?? b ?? name,
+  );
+  if (object === 'request' && members[0] === 'params') members.shift();
+  else if (object === 'request') return members.length === 1 && members[0] === 'url';
+  else if (object === 'user') return members.length === 1 && USER_TEXT.test(members[0]);
+  else if (object !== 'params') return false;
+  return members.length === 1;
+}
 // Filters that hand markup on as it is, with a literal argument only.
 const PASSES = new RegExp(String.raw`^(?:strip|lstrip|rstrip|upcase|downcase|default)(?:\s*:\s*(?:${QUOTED}|\d+))?$`);
 // A tag that can give a variable another value.
@@ -58,7 +71,8 @@ function statement({ 0: code, index: at }) {
   const [name, ...rest] = first.split(/\s+/);
   if (name === 'include') return { ...part, form: 'include', reads: rest[0]?.replace(/,$/, '') };
   const value = name === 'assign' && passes ? first.slice(first.indexOf('=') + 1).trim() : '';
-  return { ...part, value: PATH.test(value) ? value : undefined, filtered: filters.length > 0 };
+  const known = PATH.test(value) && !NOT_RECORDED.test(value);
+  return { ...part, value: known ? value : undefined, filtered: filters.length > 0 };
 }
 
 /** What a path reads, with the variable's only assign in place of the variable: { name, assign }. */

@@ -217,6 +217,9 @@ Then check the lists below for what your project uses.
 - **An output `{{- params.q }}`, an `assign` written `{%- assign` and `{{ r['q'] }}` after `{% assign r = params %}` print a
   visitor's text without encoding**, as on the hosted site. Add `| escape` to such an output. A page copy, a content
   snippet and an included template each count their own `assign` tags.
+- **`{% assign a = params['q'] %}{{ a }}`, `{{ request['params'].q }}` and `{{ user['fullname'] }}` print a visitor's text
+  without encoding too**, as on the hosted site. Write a dot behind the object (`params.q`, `request.params['q']`), or add
+  `| escape` to the output. `{{ params['q'] }}` is encoded.
 - A hyphen after `{{` or `{%` also takes the white space before it inside a `raw` block, and the block prints the tag without
   its hyphens, as on a hosted site.
 - Everything else takes this text as sent: conditions, filter arguments, `include` parameters, `cycle`, loops over a list
