@@ -97,8 +97,18 @@ test('an import registers the rows that a source with the same files registers',
   const imported = await target(t);
   await importing(imported, zip);
   const source = await organization(t, [zip]);
-  assert.deepEqual(registered(imported), registered(source));
-  const { pluginassembly, plugintype, sdkmessageprocessingstep, sdkmessageprocessingstepimage } = registered(imported);
+  // An import marks its rows as managed or not. No component of a source has the column, a web resource neither: Web API
+  // answers null for it, so it is checked for the import alone.
+  const rows = registered(imported);
+  const unmarked = Object.entries(rows).map(([logical, list]) => [
+    logical,
+    list.map(({ ismanaged, ...row }) => {
+      assert.equal(ismanaged, false, logical);
+      return row;
+    }),
+  ]);
+  assert.deepEqual(Object.fromEntries(unmarked), registered(source));
+  const { pluginassembly, plugintype, sdkmessageprocessingstep, sdkmessageprocessingstepimage } = rows;
   assert.equal(pluginassembly[0].content, imageOf(['Stamp']).toString('base64'));
   assert.deepEqual([plugintype[0].typename, plugintype[0].plugintypeexportkey], [`${NAME}.Stamp`, STAMP]);
   assert.equal(sdkmessageprocessingstep.length, 2);
