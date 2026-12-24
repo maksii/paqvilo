@@ -1,0 +1,191 @@
+// @test-kind contract: a list that the native-classic OData pipeline has no recorded conversion for is answered by the modeled pipeline with a finding (mirage/docs/dataverse-parity.md#odata-permission-queries); a refusal of the hosted site stays
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DataStore } from '../lib/data.mjs';
+import { observedConfig } from '../lib/project-config.mjs';
+
+const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const ME = id(30);
+const identity = { contactId: ME, roles: ['Member'] };
+const TABLES = ['x_area', 'x_site', 'x_room', 'x_desk'];
+const grant = (key, entity, scope, extra) => ({
+  id: key,
+  name: key,
+  entity,
+  scope,
+  roles: ['Member'],
+  operations: ['read'],
+  ...extra,
+});
+const own = (entity, field = 'x_owner') => grant(`${entity}-${field}`, entity, 'contact', { field });
+const all = (entity) => grant(`${entity}-all`, entity, 'global');
+/** A permission below that of the table which the lookup of the same name points to. */
+const below = (entity, parent, parentPermissionId, relationship = {}) =>
+  grant(`${entity}-below`, entity, 'parent', {
+    parentPermissionId,
+    relationship: { entity: parent, from: parent === entity ? 'x_parent' : parent, to: `${parent}id`, ...relationship },
+  });
+const intersect = { entity: 'x_site_area', from: 'x_siteid', to: 'x_areaid' };
+
+/** Each table has a row A1 of the visitor and a row B1 of another; every row points at the row of its name in each table. */
+function storeOf(permissions, observed = {}) {
+  const row = (table, name) => ({
+    [`${table}id`]: name === 'A1' ? id(1) : id(2),
+    x_name: name,
+    x_owner: name === 'A1' ? ME : id(31),
+    x_reviewer: name === 'A1' ? id(31) : null,
+    x_parent: name === 'A1' ? id(1) : null,
+    ...Object.fromEntries(TABLES.map((target) => [target, name === 'A1' ? id(1) : null])),
+  });
+  const store = new DataStore({
+    state: {
+      settings: { permissionMode: 'enforce' },
+      mappings: {
+        ...Object.fromEntries(
+          TABLES.map((table) => [
+            table,
+            { entitySet: `${table}s`, idColumn: `${table}id`, fields: { x_name: { dataverseType: 'nvarchar' } } },
+          ]),
+        ),
+        x_site_area: { entitySet: 'x_site_areas', idColumn: 'x_site_areaid' },
+      },
+      tables: {
+        ...Object.fromEntries(TABLES.map((table) => [table, ['A1', 'B1'].map((name) => row(table, name))])),
+        x_site_area: [{ x_site_areaid: id(9), x_siteid: id(1), x_areaid: id(1) }],
+      },
+      permissions,
+    },
+  });
+  store.setObserved(
+    observedConfig({ odataPermissionQueryPipeline: 'native-classic', evidence: 'Invented lists', ...observed }),
+  );
+  return store;
+}
+function list(store, table, params = {}) {
+  const findings = [];
+  const answer = store.query(table, { $select: 'x_name', $orderby: 'x_name', ...params }, identity, undefined, {
+    portalRequest: true,
+    reportUncheckedRead: (entry) => findings.push(entry),
+  });
+  return { names: answer.value.map((row) => row.x_name), findings };
+}
+
+const site = below('x_site', 'x_area', 'x_area-x_owner');
+const MODELED = {
+  'several permissions without an order': [
+    'x_area',
+    [own('x_area'), own('x_area', 'x_reviewer')],
+    ['A1'],
+    /several permissions without an odataPermissionGrantOrder/,
+  ],
+  'a path of one lookup that ends at a Global permission': [
+    'x_site',
+    [all('x_area'), below('x_site', 'x_area', 'x_area-all')],
+    ['A1'],
+    /an end other than a Contact, Account or Self permission/,
+  ],
+  'a path of two lookups that ends at a Global permission': [
+    'x_room',
+    [all('x_area'), below('x_site', 'x_area', 'x_area-all'), below('x_room', 'x_site', 'x_site-below')],
+    ['A1'],
+    /an end other than/,
+  ],
+  'a many-to-many path that ends at a Global permission': [
+    'x_site',
+    [all('x_area'), below('x_site', 'x_area', 'x_area-all', { from: 'x_siteid', many: true, intersect })],
+    ['A1'],
+    /an end other than/,
+  ],
+  'a parent permission on the same table further up': [
+    'x_site',
+    [own('x_area'), below('x_area', 'x_area', 'x_area-x_owner'), below('x_site', 'x_area', 'x_area-below')],
+    ['A1'],
+    /a parent permission on the same table/,
+  ],
+  'a parent table further up that points at its children': [
+    'x_site',
+    [
+      own('x_desk'),
+      below('x_area', 'x_desk', 'x_desk-x_owner', { from: 'x_areaid', to: 'x_area', many: true }),
+      below('x_site', 'x_area', 'x_area-below'),
+    ],
+    ['A1'],
+    /a parent table that points at its children/,
+  ],
+  'a lookup after a many-to-many relationship': [
+    'x_site',
+    [
+      own('x_desk'),
+      below('x_area', 'x_desk', 'x_desk-x_owner'),
+      below('x_site', 'x_area', 'x_area-below', { from: 'x_siteid', many: true, intersect }),
+    ],
+    ['A1'],
+    /a lookup after a many-to-many relationship/,
+  ],
+};
+for (const [name, [table, permissions, rows, reason]] of Object.entries(MODELED))
+  test(`the modeled pipeline answers a list under ${name}`, () => {
+    const { names, findings } = list(storeOf(permissions), table);
+    assert.deepEqual(names, rows);
+    assert.equal(findings.length, 1);
+    const [{ code, table: named, message }] = findings;
+    assert.deepEqual([code, named], ['ODATA_PERMISSION_QUERY_MODELED', table]);
+    assert.match(message, reason);
+    assert.match(message, /observed\.odataPermissionQueryPipeline/);
+  });
+
+test('the modeled pipeline answers a $filter that the native-classic one does not convert, also under a Global permission', () => {
+  for (const [permission, expected] of [
+    [all('x_area'), ['B1']],
+    [own('x_area'), []],
+  ]) {
+    const { names, findings } = list(storeOf([permission]), 'x_area', { $filter: "not (x_name eq 'A1')" });
+    assert.deepEqual(names, expected);
+    assert.match(findings[0].message, /a \$filter with more than comparisons/);
+  }
+  const query = "Microsoft.Dynamics.CRM.In(PropertyName='x_name',PropertyValues=['A1','B1'])";
+  assert.deepEqual(list(storeOf([all('x_area')]), 'x_area', { $filter: query }).names, ['A1', 'B1']);
+});
+
+test('a list with a recorded conversion gives no finding', () => {
+  assert.deepEqual(list(storeOf([own('x_area'), site]), 'x_site'), { names: ['A1'], findings: [] });
+});
+
+// @test-kind security: the fallback keeps the rows of the table permissions and never answers a list that the hosted site refuses
+test('the refusals of the hosted site stay, whatever the $filter and the other permissions are', () => {
+  const chain = [
+    own('x_area'),
+    site,
+    below('x_room', 'x_site', 'x_site-below'),
+    below('x_desk', 'x_room', 'x_room-below'),
+  ];
+  const throughMany = [
+    own('x_area'),
+    below('x_site', 'x_area', 'x_area-x_owner', { from: 'x_siteid', many: true, intersect }),
+    below('x_room', 'x_site', 'x_site-below'),
+  ];
+  for (const [table, permissions, status, innerCode] of [
+    ['x_desk', chain, 501, '0x8006088a'],
+    ['x_desk', [...chain, own('x_desk')], 501, '0x8006088a'],
+    ['x_room', throughMany, 400, '0x80040216'],
+  ])
+    for (const params of [{}, { $filter: "not (x_name eq 'A1')" }])
+      assert.throws(
+        () => list(storeOf(permissions), table, params),
+        (error) => error.status === status && error.details.innerCode === innerCode,
+        `${table} ${params.$filter}`,
+      );
+});
+
+test('a refusal of the pipeline itself names its setting', () => {
+  const area = [own('x_area')];
+  assert.throws(() => list(storeOf(area), 'x_area', { $filter: "x_unknown/x_name eq 'A1'" }), {
+    code: 'ODataPermissionQueryUnsupported',
+    message: /observed\.odataPermissionQueryPipeline is "native-classic"/,
+  });
+  const odataPermissionGrantOrder = { normalizedGraphHash: '0'.repeat(64), tables: { x_area: [[id(5)]] } };
+  assert.throws(() => list(storeOf(area, { odataPermissionGrantOrder }), 'x_area'), {
+    code: 'PermissionGrantOrderUnqualified',
+    message: /observed\.odataPermissionGrantOrder/,
+  });
+});

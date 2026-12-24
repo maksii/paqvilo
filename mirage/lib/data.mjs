@@ -162,6 +162,7 @@ import {
   authoredScalarODataFetch,
   estimatedLinks,
   permissionGrantColumn,
+  isUnrecordedConversion,
 } from './odata-permission-query.mjs';
 import {
   allJoins,
@@ -2147,6 +2148,17 @@ function nativeScalarODataRead(p, paging, options) {
   if (options.id != null || options.ids) return false;
   if (Object.keys(p).some((key) => !['$select', '$filter', '$orderby', '$count'].includes(key))) return false;
   return p.$count === undefined || ['true', 'false'].includes(p.$count);
+}
+
+/** Adds the setting behind a refusal of the native-classic OData lane; the text of a hosted refusal stays as recorded. */
+function namesODataPipeline(error) {
+  const setting = {
+    ODataPermissionQueryUnsupported:
+      'observed.odataPermissionQueryPipeline is "native-classic"; "modeled" answers such a read',
+    PermissionGrantOrderUnqualified: 'observed.odataPermissionGrantOrder has the order',
+  }[error.code];
+  if (setting) error.message += ` (${setting}.)`;
+  return error;
 }
 
 const dataverseFields = (options) => (options.dataverseWebApi ? options.metadata : null);
@@ -7047,6 +7059,37 @@ export class DataStore {
       },
     );
   }
+  /**
+   * The query of the native-classic pipeline. Null, with a finding, for a read whose conversion no recording shows: the
+   * modeled pipeline answers it. A read that the hosted site refuses for another reason stays refused.
+   */
+  nativeODataQuery(mapping, params, identity, options) {
+    try {
+      return this.portalODataQuery(mapping, params, identity, options);
+    } catch (error) {
+      if (!isUnrecordedConversion(error)) throw namesODataPipeline(error);
+      this.assertODataPaths(mapping, identity, options);
+      options.reportUncheckedRead?.({
+        code: 'ODATA_PERMISSION_QUERY_MODELED',
+        severity: 'warning',
+        table: mapping.logicalName,
+        reason: error.details.path,
+        message:
+          `The modeled pipeline answered a list of ${mapping.logicalName}, because it has ${error.details.path}. ` +
+          'No recording shows the query that a hosted site sends then, so observed.odataPermissionQueryPipeline ' +
+          '"native-classic" does not convert it. The rows follow the table permissions.',
+      });
+      return null;
+    }
+  }
+  /** The refusals of a list that do not depend on its $filter or on the order of its permissions. */
+  assertODataPaths(mapping, identity, options) {
+    try {
+      this.portalODataQuery(mapping, { $select: mapping.idColumn }, identity, options, { anyGrantOrder: true });
+    } catch (error) {
+      if (!isUnrecordedConversion(error)) throw namesODataPipeline(error);
+    }
+  }
   /** Whether a plug-in step sees the query of this portal collection read. */
   observesPortalCollection(mapping, options) {
     return (
@@ -7175,21 +7218,12 @@ export class DataStore {
       nativeScalarODataRead(p, paging, options) &&
       (nativeOData || this.observesPortalCollection(mapping, options)) &&
       !this.modeledODataNavigation(mapping, p);
-    const observedQuery = scalarOData && !nativeOData ? this.observedODataQuery(mapping, p, identity, options) : null;
-    if (scalarOData && (nativeOData || observedQuery)) {
-      // The keyed route has already run Retrieve. Its scalar projection uses the local indexed row reader
-      // without dispatching a second RetrieveMultiple or manufacturing a native collection query.
-      if (
-        options.portalPrimaryKeyProjection === true &&
-        typeof options.id === 'string' &&
-        GUID_PATTERN.test(options.id) &&
-        !paging &&
-        !options.ids &&
-        Object.keys(p).length === 1 &&
-        Object.hasOwn(p, '$select')
-      )
-        return this.queryCore(entity, params, identity, paging, options);
-      const permissionQuery = observedQuery ?? this.portalODataQuery(mapping, p, identity, options);
+    // The keyed route has already run Retrieve. Its scalar projection uses the local indexed row reader
+    // without dispatching a second RetrieveMultiple or manufacturing a native collection query.
+    if (scalarOData && options.id != null) return this.queryCore(entity, params, identity, paging, options);
+    const compiled = nativeOData ? 'nativeODataQuery' : 'observedODataQuery';
+    const permissionQuery = scalarOData ? this[compiled](mapping, p, identity, options) : null;
+    if (permissionQuery) {
       // The query selects no key, and the answer has the key and the ETag of each row, as without a step.
       const webApiOptions = {
         ...options,

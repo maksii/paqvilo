@@ -1059,11 +1059,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The `@odata.nextLink` of an expanded collection carries the filter of the table permissions, and a many-to-many
   expansion has that link too. The hosted site refuses this link with 403, and so does Mirage. The new finding
   `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.
+- With `odataPermissionQueryPipeline: "native-classic"`, a list whose query is not recorded is answered by the `modeled`
+  pipeline and reported as `ODATA_PERMISSION_QUERY_MODELED`. It answered 501, for example for a table with two permissions or
+  for `not (...)` in `$filter`. The [refusals that stay](../mirage/docs/dataverse-parity.md#odata-permission-queries) are
+  listed in the guide.
 - The Excel download of a list or a subgrid shows no more than its grid. A request that named a column outside the view as a
   number got its stored value, and a masked whole number was written unmasked in the standard data model.
-- A visitor with a Parent table permission can create a row through the collection of its parent
-  (`POST <set>(<id>)/<navigation>`) and remove an own row from it (`DELETE .../$ref`). Mirage answered 403 to both. The
-  create needs the rights of a create that names its parent with `@odata.bind`.
 - A list and its downloads show the masked text of a masked whole number instead of `NaN`.
 - The CSV and Excel downloads of a subgrid refuse a visitor who may not read the row of the form, as the subgrid does.
 - An outer join through a many-to-many relationship keeps the row of a pair whose target the visitor may not read, with

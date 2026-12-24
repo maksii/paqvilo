@@ -31,10 +31,15 @@ const walk = function* (element) {
   yield element;
   for (const child of element.children) yield* walk(child);
 };
-// `path` says in plain words what the permission path has that no recording shows (the finding of an uncounted list).
+// `path` says in plain words what the permission path or the $filter has that no recording shows (the finding of an uncounted
+// list and that of a read which the modeled pipeline answers instead, isUnrecordedConversion).
 const fail = (message, path) => {
   throw new DataError(message, 501, 'ODataPermissionQueryUnsupported', path && { path });
 };
+/** Whether a conversion failed because no recording shows the query of such a read; a refusal of the hosted site is no such error. */
+export const isUnrecordedConversion = (error) =>
+  Boolean(error?.details?.path) &&
+  ['ODataPermissionQueryUnsupported', 'PermissionGrantOrderUnqualified'].includes(error.code);
 /**
  * The filter links that a path without a recorded filter would add if it cost as much as the recorded ones: 1 for one lookup,
  * otherwise one more than its steps (two lookups 3, a many-to-many relationship 2).
@@ -211,7 +216,10 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
       ast.left.segments.length !== 1 ||
       ast.right.type !== 'literal'
     )
-      fail('This scalar OData conversion requires a direct property/literal comparison.');
+      fail(
+        'This scalar OData conversion requires a direct property/literal comparison.',
+        ast.left?.segments?.length > 1 ? undefined : 'a $filter with more than comparisons of a column with a value',
+      );
     const value = ast.right.value,
       operator =
         value === null
@@ -319,6 +327,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
       'Multiple OData grants require their own observed source order.',
       501,
       'PermissionGrantOrderUnqualified',
+      { path: 'several permissions without an odataPermissionGrantOrder' },
     );
   // Binding traverses OR alternatives in their qualified writer order. Within
   // each path, scalar null guards bind before its N:N collection lambda. Raw

@@ -1004,8 +1004,30 @@ contract from the authored scalar OData AST and source permissions. It preserves
 order, independently ordered permission alternatives (`odataPermissionGrantOrder`), uppercase braced identity GUIDs and
 scoped any/inner joins; a same-table Parent permission of more than one step requires `odataSameTableParentAnchor: "shared-root"`, the captured anchor.
 Compiler-owned `anyallalias` annotations carry exact filter-position sidecars; they do not relax authored FetchXML
-grammar. Initial default Web API pages execute this query through the actual RetrieveMultiple pipeline; unsupported
-conversion contracts fail explicitly.
+grammar. Initial default Web API pages execute this query through the actual RetrieveMultiple pipeline.
+
+No recording shows the query of the following lists. The `modeled` pipeline answers them, with the rows that the table
+permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the table and the reason:
+
+- a table with several permissions, none of them Global, without `odataPermissionGrantOrder`;
+- a Parent path that ends at a Global permission or at another one than Contact, Account or Self;
+- a Parent path with a parent permission on the same table further up, or on the same table itself without
+  `odataSameTableParentAnchor` when it has more than one step;
+- a Parent path with a parent table that points at its children further up, or with a lookup after a many-to-many
+  relationship;
+- a `$filter` with more than comparisons of a column with a value, such as `not (...)` or `Microsoft.Dynamics.CRM.In`.
+
+These reads stay refused under `native-classic`:
+
+- a Parent path of three or more lookups, 501 `0x8006088a`, and a many-to-many relationship after a lookup, 400
+  `0x80040216`: the hosted site refuses them;
+- an `odataPermissionGrantOrder` that does not match the permissions or does not list one of them, 501
+  `PermissionGrantOrderUnqualified`;
+- any other `$filter`, `$select` or `$orderby` that the profile cannot convert, for example a path over a relationship that
+  no source describes, 501 `ODataPermissionQueryUnsupported`.
+
+The error of the last two names the setting. Set `odataPermissionQueryPipeline` to `modeled`, the default, to have every
+list answered by the local pipeline.
 
 Cross-table lookup Parent paths preserve the captured nullable guards: two lookups produce three links, including a `not
 any` null guard and the terminal nested `any` traversal. Source-derived navigation binding failures precede
