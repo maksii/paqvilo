@@ -500,6 +500,10 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   exact numeric types and nested boolean schemas; annotations are ignored. Other assertions and `$ref` fail explicitly
   (even in an unchosen branch) and are never resolved remotely. A value mismatch is `ValidationFailed`; an unsupported
   schema is `LocalFlowUnsupported`.
+- **Table** writes the texts of Power Automate (recorded 2026-12-24). A CSV row ends with CR LF, the last one too. A cell is
+  quoted only when it has a comma, a quote or a line break, and yes/no values are `True` and `False` (in HTML too, not recorded).
+  Without `columns` there is one for every name of the rows, in the order of appearance, and an array of plain values fails. An
+  empty array is an empty text in CSV and `<table><tbody></tbody></table>` in HTML. HTML writes `'` as `&#39;` and `é` as `&#233;`.
 - **Until.** Each iteration sets the status of the loop, so an iteration that succeeds settles the failures before it and
   only a failure in the last one fails the action. `limit.timeout` counts from the start of the loop, waits inside it
   included, also across a restart.

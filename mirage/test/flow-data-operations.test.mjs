@@ -95,7 +95,8 @@ test('Table renders CSV and HTML with automatic or explicit columns', async () =
   const csv = await run(
     flow({ T: { type: 'Table', inputs: { from: [{ x_name: 'a,b', x_n: 1 }], format: 'CSV' } } }, 'T'),
   );
-  assert.equal(csv.body.body.body, 'x_name,x_n\r\n"a,b",1');
+  // The last row ends with a line break too (recorded on hosted flows, 2026-12-24, two runs: flow-table-output.test.mjs).
+  assert.equal(csv.body.body.body, 'x_name,x_n\r\n"a,b",1\r\n');
   const html = await run(
     flow(
       {

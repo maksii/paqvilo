@@ -1036,6 +1036,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   parse with `json()` or use `substring`.
 - `json()` of a text now reads what Power Automate reads: `json('1 2')` is 1, `json('')` is null, and `[1,]` and `{a:1}` work. A
   branch that runs after a failed `json()` no longer runs for such a text; check the value instead.
+- A CSV table ends with a line break after its last row, writes `True` and `False`, and has a column for every name of the rows, not
+  only for those of the first one; an empty array gives an empty text. An HTML table writes `é` as `&#233;`. Update tests that compare
+  the text, and drop the last empty line after `split()`.
 - `iterationIndexes()` in the condition of its own Until loop fails the loop. Count with a variable there.
 - A flow with `body()`, `outputs()`, `actionBody()` or `actionOutputs()` without an action name is refused before it runs. Add the
   name.

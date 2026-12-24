@@ -102,6 +102,13 @@ export const fromFailure = (kind, value) =>
     400,
     'BadRequest',
   );
+/** A Table without `columns` over items that are no objects; its code is the one of another type of `from`. */
+export const columnsFailure = () =>
+  new DataError(
+    "The property 'columns' must be specified unless the 'from' property value is an array of objects.",
+    400,
+    'BadRequest',
+  );
 /** A Join whose `from` is no array. */
 export const joinFailure = (action, value) =>
   new DataError(

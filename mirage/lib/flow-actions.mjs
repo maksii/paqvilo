@@ -9,7 +9,8 @@
 import { DataError } from './data-error.mjs';
 import { parseExactJson, stringifyExactJson, isExactNumeric } from './exact-numeric.mjs';
 import { schemaErrors } from './flow-input-schema.mjs';
-import { fromFailure, joinFailure } from './flow-template-errors.mjs';
+import { columnsFailure, fromFailure, joinFailure } from './flow-template-errors.mjs';
+import { htmlEncode } from './liquid-dotnet.mjs';
 import { registerPackExport } from './pack-exports.mjs';
 
 const fail = (message, status = 400, code = 'LocalFlowExpression') => {
@@ -32,16 +33,38 @@ const array = (value, ctx, type) => {
     fail(`${type} 'from' exceeds the local iteration limit.`, 501, 'LocalFlowUnsupported');
   return value;
 };
-const escapeHtml = (value) =>
-  flowValueText(value).replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
-// The native CSV quoting rule is not known; RFC 4180 quoting is applied (a value with a comma, quote or line break is quoted).
-const escapeCsv = (value) => {
-  const s = flowValueText(value);
-  return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+// ---- The tables of a Table action (recorded 2026-12-24, two runs). A yes/no value is recorded for CSV; HTML writes it the same.
+const cellText = (value) => {
+  if (typeof value === 'boolean') return value ? 'True' : 'False';
+  return flowValueText(value);
 };
+const csvCell = (value) => {
+  const text = cellText(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+};
+// A row without columns, as for an empty array, writes nothing.
+const csvTable = (headers, rows) =>
+  headers.length ? [headers, ...rows].map((row) => row.map(csvCell).join(',') + '\r\n').join('') : '';
+const htmlRow = (tag, cells) =>
+  '<tr>' + cells.map((cell) => `<${tag}>${htmlEncode(cellText(cell))}</${tag}>`).join('') + '</tr>';
+const htmlTable = (headers, rows) =>
+  '<table>' +
+  (headers.length ? '<thead>' + htmlRow('th', headers) + '</thead>' : '') +
+  '<tbody>' +
+  rows.map((row) => htmlRow('td', row)).join('') +
+  '</tbody></table>';
+// The header and the rows: of `columns` [{ header, value }], whose value is resolved per item, or of every key of the items in
+// the order of its first appearance.
+function tableCells(columns, from, ctx) {
+  if (columns !== undefined) {
+    if (!Array.isArray(columns) || columns.some((column) => !isMap(column) || typeof column.header !== 'string'))
+      fail("Table 'columns' must be [{ header, value }].");
+    return [columns.map(({ header }) => header), ctx.each(from, () => columns.map(({ value }) => ctx.resolve(value)))];
+  }
+  if (from.some((item) => !isMap(item) || isExactNumeric(item))) throw columnsFailure();
+  const keys = [...new Set(from.flatMap((item) => Object.keys(item)))];
+  return [keys, from.map((item) => keys.map((key) => (Object.hasOwn(item, key) ? item[key] : null)))];
+}
 
 /** The interpreter's own action types (flow-runtime.mjs runs them); the data operations are in FLOW_ACTIONS. */
 export const CONTROL_ACTIONS = Object.freeze([
@@ -123,33 +146,13 @@ export const FLOW_ACTIONS = Object.freeze({
     if (typeof joinWith !== 'string') fail("Join requires a 'joinWith' string.");
     return { body: from.map(flowValueText).join(joinWith) };
   },
-  // columns: [{ header, value }] (value resolved per item) or the keys of the first item (format CSV or HTML).
-  // The native HTML markup and the header row of automatic columns are a guess.
   Table(action, ctx) {
     const inputs = action.inputs ?? {},
       from = array(ctx.resolve(inputs.from), ctx, 'Table'),
       format = String(inputs.format ?? '').toUpperCase();
     if (!['CSV', 'HTML'].includes(format)) fail("Table 'format' must be CSV or HTML.");
-    let headers, rows;
-    if (inputs.columns !== undefined) {
-      if (!Array.isArray(inputs.columns) || inputs.columns.some((c) => !isMap(c) || typeof c.header !== 'string'))
-        fail("Table 'columns' must be [{ header, value }].");
-      headers = inputs.columns.map((c) => c.header);
-      rows = ctx.each(from, () => inputs.columns.map((c) => ctx.resolve(c.value)));
-    } else {
-      if (from.some((item) => !isMap(item))) fail('Table items must be objects when no columns are given.');
-      headers = Object.keys(from[0] ?? {});
-      rows = from.map((item) => headers.map((key) => item[key]));
-    }
-    if (format === 'CSV') return { body: [headers, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\r\n') };
-    return {
-      body:
-        '<table><thead><tr>' +
-        headers.map((h) => '<th>' + escapeHtml(h) + '</th>').join('') +
-        '</tr></thead><tbody>' +
-        rows.map((row) => '<tr>' + row.map((v) => '<td>' + escapeHtml(v) + '</td>').join('') + '</tr>').join('') +
-        '</tbody></table>',
-    };
+    const [headers, rows] = tableCells(inputs.columns, from, ctx);
+    return { body: format === 'CSV' ? csvTable(headers, rows) : htmlTable(headers, rows) };
   },
 });
 
