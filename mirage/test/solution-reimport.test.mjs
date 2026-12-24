@@ -3,13 +3,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { childText, descendants } from '../lib/solution-xml.mjs';
-import { IN_CONTOSO, id, organization, text, withSolution } from './support/solution-organization.mjs';
+import { IN_CONTOSO, TABLE, id, label, organization, text, withSolution } from './support/solution-organization.mjs';
 
 const importInto = (org, zip, extra = {}) =>
   org.call('POST', 'ImportSolution', {
     ...{ CustomizationFile: zip.toString('base64'), OverwriteUnmanagedCustomizations: false, PublishWorkflows: false },
     ...{ ImportJobId: id('90'), ...extra },
   });
+const labels = (value) => Object.fromEntries(value.LocalizedLabels.map((item) => [item.LanguageCode, item.Label]));
+const namesOf = async (org, table) => {
+  const read = await org.call('GET', `EntityDefinitions(LogicalName='${table}')`, undefined, 200);
+  return [read.DisplayName, read.DisplayCollectionName, read.Description].map((value) => labels(value)[1033]);
+};
 
 test('a standard table goes through an export and an import twice, its platform columns stated as no custom ones', async (t) => {
   const source = await withSolution(t);
@@ -43,4 +48,27 @@ test('a standard table goes through an export and an import twice, its platform 
     );
     zip = next.zip;
   }
+});
+
+test('an unmanaged import gives an existing table the names of the archive, and keeps what the archive leaves out', async (t) => {
+  const source = await withSolution(t);
+  await source.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  const { zip } = await source.exported();
+  const target = await organization(t);
+  await target.call('POST', 'EntityDefinitions', {
+    ...{ ...TABLE, DisplayName: label('Crate'), DisplayCollectionName: label('Crates') },
+    Description: label('Kept'),
+  });
+  await importInto(target, zip);
+  assert.deepEqual(await namesOf(target, 'xx_box'), ['Box', 'Boxes', 'Kept']);
+});
+
+test('an unmanaged import gives a standard table the names of the archive', async (t) => {
+  const source = await withSolution(t);
+  const names = { DisplayName: label('Client'), DisplayCollectionName: label('Clients'), Description: label('Buys') };
+  await source.call('PUT', "EntityDefinitions(LogicalName='account')", names, 204, IN_CONTOSO);
+  const { zip } = await source.exported();
+  const target = await organization(t);
+  await importInto(target, zip);
+  assert.deepEqual(await namesOf(target, 'account'), ['Client', 'Clients', 'Buys']);
 });

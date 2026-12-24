@@ -854,7 +854,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   `<IsSecured>0</IsSecured>`.
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
-  decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings.
+  decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings,
+  the names, collection name and description of a table included ([documented](https://learn.microsoft.com/power-apps/maker/data-platform/import-update-export-solutions),
+  not recorded). A name, description or language that the archive leaves out stays (a local choice).
   Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed
   table, its primary name and system columns included. A metadata `DELETE` of one answers `0x8004F013` ("Deletion cannot
   be performed when … is managed (solution …)"; the 400 status is a local choice), and a `PUT` is accepted (as an

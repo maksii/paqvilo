@@ -1082,6 +1082,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   from there.
 - `ExportSolution` marks the platform's own columns of a standard table, such as the name of `account`, with
   `<IsCustomField>0</IsCustomField>`. Before, `ImportSolution` refused the file with 400 `0x80044366`.
+- An unmanaged `ImportSolution` also overwrites the names, collection name and description of a table that is already
+  there. Before, it kept them.
 - `ImportSolution` adds the environment variable definitions and values of the zip as rows, and they stay after a restart.
   Before, they were only kept for the next export.
 - An export has the names, collection name and description that a request gave a Solution or standard table, and the

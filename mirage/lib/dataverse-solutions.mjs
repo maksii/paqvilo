@@ -1465,6 +1465,25 @@ function applyOptionSets({ api, state, optionSets, log, members, layers, overwri
   }
 }
 
+// The names and descriptions that an unmanaged archive states for a table take the place of the table's own (Learn
+// "Import solutions": the existing customizations of a component are overwritten). A name or a language
+// that the archive leaves out stays. Answers whether one changed.
+function overwriteTableLabels(c, key, state, { logicalName: logical, ...entity }) {
+  const current = tableLabels(state, state.mappings[logical], logical);
+  const stated = {
+    DisplayName: entity.labels,
+    DisplayCollectionName: entity.collectionLabels,
+    Description: entity.descriptionLabels,
+  };
+  const changed = Object.entries(stated).filter(([name, labels]) =>
+    Object.entries(labels ?? {}).some(([language, text]) => current[name][language] !== text),
+  );
+  if (!changed.length) return false;
+  const body = Object.fromEntries(changed.map(([name, labels]) => [name, blockOf(labels)]));
+  updateTable({ ...c, headers: { ...c.headers, 'MSCRM.MergeLabels': 'true' } }, key, body);
+  return true;
+}
+
 function applyEntityTable({ c, state, entity, attributes, replaces, managed, log }) {
   const logical = entity.logicalName;
   const key = `LogicalName='${logical}'`;
@@ -1481,7 +1500,8 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
     return { existed, outcome, tableReplaced, key };
   }
   if (tableReplaced) updateTable(c, key, entityLayerBody(entity));
-  log.push({ kind: 'entity', name: logical, action: tableReplaced ? 'overwritten' : 'kept' });
+  const relabeled = !managed && overwriteTableLabels(c, key, state, entity);
+  log.push({ kind: 'entity', name: logical, action: tableReplaced || relabeled ? 'overwritten' : 'kept' });
   const mapping = state.mappings[logical];
   const previous = new Map(attributes.map((a) => [a.name, localOptions(c.api, logical, a.name)]));
   for (const a of attributes) {
