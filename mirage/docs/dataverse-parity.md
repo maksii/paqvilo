@@ -370,6 +370,11 @@ With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two
 | Liquid `fetchxml`                                    | The page is 200. Each use of `q.results` prints `Liquid error: Exception has been thrown by the target of an invocation.`; `q.xml` still has the whole query |
 | Liquid `entities['x_child'][id]`                     | Nothing, as for a record that does not exist                                                                                                                 |
 
+With a long address the hosted site answers the `fetchXml` refusal with `cdscode` `9004010D` in place of `0x8004430d`, and
+with status 414 for a still longer one (recorded 2026-12-24, two runs: beside 13 permissions and two joins of the query, a
+condition of 1,300 letters kept `0x8004430d` and one of 1,350 did not, while with `+`, sent as `%2B`, 265 kept it, 298 did
+not and 1,026 gave 414). The border differs between the measured cases, so Mirage always answers 400 with `0x8004430d`.
+
 An OData list has its own limit, because its permissions are filter links: with 28 Parent permissions of one step the list
 answers 400 `9004010D` with `cdscode` `0x8004430d`, also with `$count` or `$filter` (recorded 2026-12-23, two runs). A path of two
 steps adds three filter links, so 9 such permissions fit and 10 do not (recorded 2026-12-23, two runs). A many-to-many path
@@ -480,7 +485,8 @@ Parent permissions one such join works (14 joins and 13 filter links) and two fa
 2026-12-24, two runs). With 2 permissions one and two such joins work, and each row shows its joined parent. The `any` links that a
 query writes itself count in the same way: beside 5 permissions 22 work and 23 fail in Liquid (both recorded 2026-12-24, two
 runs). In the address of `/_api/<set>?fetchXml=` such a long query fails earlier on the hosted site: an address of 6,050
-characters answered 404 with an empty body, one of 3,710 was served (two runs). Mirage has no such limit.
+characters answered 404 with an empty body, one of 3,710 was served (two runs). So does Mirage: see
+[long portal Web API addresses](#long-portal-web-api-addresses).
 
 Every portal read gives this finding: Liquid `fetchxml`, `entities`, the relation of a record, `entityview`, forms, lists,
 subgrids, lookup dialogs, downloads and the Web API.
@@ -1703,6 +1709,30 @@ with `Prefer: odata.maxpagesize=2` on a FetchXML query without `count` can retur
 
 With an active wildcard exemption, a valid cursor can continue using a readable permission column from the local
 grant even when the Solution does not list that column. Caller-authored query fields still require schema validation.
+
+### Long portal Web API addresses
+
+A hosted site answers a `/_api` request with 404, without a content type and a body, when the path has more than 4,096
+characters or the query string (without `?`) has more than 4,096. Each is counted as sent: `%2B` is three characters, and
+a browser sends `'` as `%27`. At 4,096 characters the answer is the ordinary one. The two limits are separate. Recorded
+2026-12-24, two runs: lists, also with `$filter`, a read by ID with an unknown parameter, `fetchXml` and the path of an
+unknown table.
+
+Mirage answers the same and reports `WEBAPI_ADDRESS_TOO_LONG`, with `pathLength`, `queryLength` and `limit`, once for each
+path (`<id>` stands for the ID of a row). It refuses every method, before the sign-in and the request token are checked;
+only reads with `GET` were recorded. A request of a code component is refused too. Two requests are not:
+
+- a request that live mode sends to the connected site: the site answers it, and Mirage only reports it;
+- the request of the local [`pcf.liquidDatasetBinding: view`](code-components.md#datasets-in-the-liquid-tag) binding,
+  which a hosted site does not have.
+
+To make an address shorter:
+
+- select fewer columns, or show the rows of a saved view with a list or an `entityview`;
+- send several requests, for example with a part of the IDs of a long `$filter` each.
+
+Other addresses of a site, such as pages and `/_services`, were not recorded, and Mirage has no such limit for them. An
+address over about 16,000 characters does not reach Mirage: Node.js refuses it with 431.
 
 ### Portal Web API response headers
 

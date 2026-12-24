@@ -1080,6 +1080,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The `@odata.nextLink` of an expanded collection carries the filter of the table permissions, and a many-to-many
   expansion has that link too. The hosted site refuses this link with 403, and so does Mirage. The new finding
   `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.
+- A `/_api` request whose path or query string has more than 4,096 characters, as sent, is answered 404 with an empty
+  body, as a hosted site does; Mirage answered it. The finding `WEBAPI_ADDRESS_TOO_LONG` names the length and the part:
+  select fewer columns or send several requests. Live mode still sends such a request to the connected site.
 - The portal Web API answers 500 `9004010A` to a `fetchXml` query with more than 15 joins, or more than 27 joins and filter
   links, of its own. It answered 400 `9004010D`, which stays for a query that only table permissions push over the limit.
 - With `odataPermissionQueryPipeline: "native-classic"`, a list whose query is not recorded is answered by the `modeled`

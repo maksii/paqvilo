@@ -1304,7 +1304,10 @@
           paged: true,
         };
       }
-      const { result } = await api(binding.entity, query(page), 'GET');
+      // The header marks Mirage's own request: a view's FetchXML may be longer than a hosted site takes in an address.
+      const { result } = await api(binding.entity, query(page), 'GET', undefined, {
+        'x-paqvilo-local-binding': 'dataset',
+      });
       return {
         rows: (result.value ?? []).map((row) => {
           const id = row[binding.idColumn];

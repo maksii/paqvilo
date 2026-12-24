@@ -384,7 +384,8 @@ info).
 manifest's exact dataset argument to an exported view ID or name, or a table logical name (prefer a view ID when names
 are ambiguous). Rows are read through the portal Web API as the visitor, with the view's FetchXML, columns and order
 (`PCF_LIQUID_DATASET_LOCAL`, warning; `PCF_DATASET_WEBAPI_REQUIRED` names a table or column the Web API settings do not
-serve). Its records are read-only (`setValue` throws, `save()` rejects) and `openDatasetItem` throws.
+serve). The request of this binding is not held to the
+[length limit of a Web API address](dataverse-parity.md#long-portal-web-api-addresses). Its records are read-only (`setValue` throws, `save()` rejects) and `openDatasetItem` throws.
 
 ```liquid
 {% codecomponent name:vendor_Controls.RecordGrid Records:'exported-view-id' %}

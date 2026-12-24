@@ -167,6 +167,7 @@ import { formContentStyles } from './lib/form-head.mjs';
 import { isReadLimit, unreportedFinding } from './lib/permission-limit.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
 import { apiPathRefusal, pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
+import { longApiAddress } from './lib/api-address-length.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
@@ -2484,6 +2485,11 @@ async function startSimulator(options) {
   // The runtime flag governs every bridge, an injected one included: without it no write
   // leaves this runtime, whatever the bridge or the /_sim switch would allow.
   live.writesPermitted = allowLiveWrites === true;
+  const sendLive = live.request.bind(live);
+  live.request = (pathname, options) => {
+    reportLongAddress(pathname, { live: true });
+    return sendLive(pathname, options);
+  };
   if (!allowLiveWrites) {
     const request = live.request.bind(live);
     live.request = (pathname, options = {}) => {
@@ -3216,6 +3222,11 @@ async function startSimulator(options) {
   const recordDiagnostic = (d) => recordFinding(d);
   /** A finding about the project that every request to `path` raises again: one entry with a count. */
   const recordPageFinding = (d, path) => recordFinding({ ...d, path }, { repeats: true });
+  function reportLongAddress(address, options) {
+    const finding = longApiAddress(address, options);
+    if (finding) recordDiagnostic(finding);
+    return finding;
+  }
   sourceDiagnostic = recordDiagnostic;
   earlySourceDiagnostics.splice(0).forEach(recordDiagnostic);
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
@@ -8675,6 +8686,28 @@ async function startSimulator(options) {
     res.end(body);
     return true;
   };
+  // A hosted site refuses a /_api address over its length limit before the application reads it (api-address-length.mjs).
+  // A request for the connected site is left to that site (live.request reports it). The local Liquid dataset binding
+  // is Mirage's own: a hosted site gets no such request, so its address has no limit.
+  const refuseLongAddress = (req, res, url) => {
+    if (config().mode === 'live' || portalEndpoint(req.method, url.pathname)?.mode === 'live') return false;
+    if (req.headers['x-paqvilo-local-binding'] === 'dataset') return false;
+    const finding = reportLongAddress(req.url);
+    if (!finding) return false;
+    const routed = trace.getStore();
+    if (routed) routed.httpError = { code: finding.code, message: finding.message };
+    res.removeHeader('set-cookie');
+    res.writeHead(404, { 'content-length': 0 });
+    res.end();
+    return true;
+  };
+  const portalEndpoint = (method, pathname) =>
+    (config().endpoints ?? []).find(
+      (e) =>
+        e.enabled !== false &&
+        e.path === pathname &&
+        (!e.method || e.method === '*' || e.method.toUpperCase() === method),
+    );
   // Adds everyResponseHeaders to the response when it is written, for each header the response does not set itself.
   const sendEveryResponseHeaders = (res) => {
     const writeHead = res.writeHead;
@@ -8751,6 +8784,7 @@ async function startSimulator(options) {
       res.removeHeader('set-cookie');
       throw error('Cross-site writes are not allowed.', 403);
     }
+    if (!onAdmin(req) && !onApps(req) && refuseLongAddress(req, res, url)) return;
     // The headers hosted sites send on every response (lib/response-headers.mjs everyResponseHeaders), on the portal's
     // own responses past the origin boundary; the administration keeps its own headers.
     if (!onAdmin(req) && !onApps(req) && !url.pathname.startsWith('/__sim')) sendEveryResponseHeaders(res);
@@ -9086,12 +9120,7 @@ async function startSimulator(options) {
     }
     if (summaryProvider && [PORTAL_SEARCH_SUMMARY, PORTAL_SEARCH_SUMMARY_STREAM].includes(url.pathname))
       return handleSearchSummary(req, res, ownOrigin, url.pathname === PORTAL_SEARCH_SUMMARY_STREAM);
-    const endpoint = (config().endpoints ?? []).find(
-      (e) =>
-        e.enabled !== false &&
-        e.path === url.pathname &&
-        (!e.method || e.method === '*' || e.method.toUpperCase() === req.method),
-    );
+    const endpoint = portalEndpoint(req.method, url.pathname);
     if (endpoint) {
       if (endpoint.mode === 'live') return forward(req, res, url);
       if (isWrite(req.method)) assertPortalToken(req.headers.__requestverificationtoken, headerToken(req));

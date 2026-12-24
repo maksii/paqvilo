@@ -714,7 +714,10 @@ test('exported dataset PCF renders real local rows with paging, sorting, filteri
   assert.equal(await page.locator('.grid-title').textContent(), 'Visible Rows');
   assert.equal(await page.locator('.grid-rows').textContent(), 'Alpha,Beta');
   assert.equal(await page.evaluate(() => window.dataset.paging.totalResultCount), 5);
+  // The binding marks its own request, so that the address limit of the Web API does not apply to it.
+  const next = page.waitForRequest((request) => request.url().includes('/_api/tst_rows?fetchXml='));
   await page.evaluate(() => window.dataset.paging.loadNextPage(true));
+  assert.equal((await next).headers()['x-paqvilo-local-binding'], 'dataset');
   assert.equal(await page.locator('.grid-rows').textContent(), 'Delta,Gamma');
   assert.equal(await page.evaluate(() => window.dataset.paging.hasPreviousPage), true);
   // loadPreviousPage() requests the same page again (live capture summary-C2, Q-092); go back explicitly.
