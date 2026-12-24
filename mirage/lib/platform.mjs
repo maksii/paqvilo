@@ -4670,6 +4670,16 @@ function prepopulateValue(row, identity, now) {
         // comment table and AppendTo on the record (the open-sourced portal's NotesControlTemplate permission check).
         settings.CreateEnabled =
           createConfigured && missingCommentRights(store, schema.entity, id, record, identity).length === 0;
+        if (notesMetadata(metadataRows) && !timelineMetadata(metadataRows))
+          options.diagnostic?.({
+            code: 'PORTAL_TIMELINE_METADATA_MISSING',
+            severity: 'warning',
+            level: 'contract',
+            component: kind,
+            form: definition?.id,
+            control: cell.id,
+            message: `The timeline on ${schema.entity} has form metadata of type Notes only. A timeline reads metadata of type Timeline and has no Add button without it, as on a live site: add form metadata of type Timeline with CreateEnabled.`,
+          });
         const custom = customTable(schema.entity);
         options.diagnostic?.({
           code: custom ? 'PORTAL_TIMELINE_CUSTOM_TABLE_NOTES' : 'PORTAL_TIMELINE_ACTIVITIES',
@@ -6136,17 +6146,13 @@ function noteAttachmentToken(formId, settings) {
 }
 
 const timelineMetadata = (rows) => metadataFor(rows, TIMELINE_METADATA_TYPE, () => true);
+const notesMetadata = (rows) => metadataFor(rows, 100000005, () => true);
 
-/** The settings of a notes control: a timeline's own metadata, else the Notes metadata (for a timeline not recorded). */
+/** The settings of a notes control. A timeline reads its own metadata only, never the Notes metadata (recorded, two runs). */
 function notesControlSettings(rows, timeline) {
-  const row = timeline ? timelineMetadata(rows) : null;
-  if (row) return settingsJson(fieldOf(row, 'timeline_settings'));
-  return settingsJson(
-    fieldOf(
-      metadataFor(rows, 100000005, () => true),
-      'notes_settings',
-    ),
-  );
+  return timeline
+    ? settingsJson(fieldOf(timelineMetadata(rows), 'timeline_settings'))
+    : settingsJson(fieldOf(notesMetadata(rows), 'notes_settings'));
 }
 
 const notesCellSettings = (rows, cell, timeline) => ({ ...cell.settings, ...notesControlSettings(rows, timeline) });
@@ -6156,7 +6162,7 @@ export const isTimelineCell = (cell) =>
 
 /**
  * The rules for the files of a timeline comment from the form's metadata as it is now, or null for a timeline that offers
- * no Add. A timeline with Notes metadata only was not recorded: its files stay unchecked.
+ * no Add. The files of a timeline that only its local cell settings describe stay unchecked.
  */
 export function timelineCommentRules({ portal, kind, definition, stepId, cell, lcid }) {
   const rows = formMetadataRows(portal, kind === 'webform' ? null : definition, stepId);

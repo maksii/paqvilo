@@ -406,7 +406,8 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
   `entity-timeline` instead of `entity-notes` on Bootstrap 5, and a script that posts a file must send the
   `attachmentSettings` of the page that shows the same record. Changed settings answer 500, also without a file, and a
   visitor without Create on the comment gets 400. A live site checks no file when the settings are missing, so check files in
-  a plug-in too: the [timeline guide](../mirage/docs/forms-lists-parity.md#notes-and-the-activity-timeline) has the details.
+  a plug-in too. A timeline whose form has metadata of type Notes only has no Add button: add metadata of type Timeline.
+  `PORTAL_TIMELINE_METADATA_MISSING` names such a form. The [timeline guide](../mirage/docs/forms-lists-parity.md#notes-and-the-activity-timeline) has the details.
 - The frame of an open form dialog of a list or subgrid now has a `src` without the origin, as on a live site, such as
   `/_portal/modal-form-template-path/…`. Correct a script or test that compares the whole address. The details and edit
   frames also have a `title`, and a quick view that never showed a record has no `height: 0px`. After closing, the

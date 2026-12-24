@@ -49,8 +49,11 @@ export const PERMISSIONS = [
   { entity: 'annotation', scope: 'global', roles: ['Editor'], operations: ['read', 'create', 'append'] },
 ];
 
-/** The site's files. `timeline` is the timeline metadata of the form, or null; `step` puts it on a multistep form step. */
-function siteFiles({ timeline, step, bootstrap5 }) {
+/**
+ * The site's files. `timeline` is the timeline metadata of the form, or null; `notes` its Notes metadata; `step` puts them
+ * on a multistep form step.
+ */
+function siteFiles({ timeline, notes = null, step, bootstrap5 }) {
   const metadata = (owner) =>
     `adx_type: 756150000\n${owner}\nadx_timeline_settings: |-\n  ${JSON.stringify(timeline)}\n`;
   const form = step
@@ -75,7 +78,13 @@ function siteFiles({ timeline, step, bootstrap5 }) {
             }
           : {}),
       };
+  const owner = step ? `adx_webformstep: ${STEP}` : `adx_entityform: ${FORM}`;
+  const notesFile = step ? 'notes.advancedformmetadata.yml' : 'notes.basicformmetadata.yml';
+  const notesId = step ? 'adx_webformmetadataid' : 'adx_entityformmetadataid';
   return {
+    ...(notes && {
+      [notesFile]: `${notesId}: form-notes\n${owner}\nadx_type: 100000005\nadx_notes_settings: |-\n  ${JSON.stringify(notes)}\n`,
+    }),
     'website.yml': `adx_websiteid: ${SITE}\nadx_name: Contoso`,
     'home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_pagetemplateid: page',
     'home.pagetemplate.yml': 'adx_pagetemplateid: page\nadx_webtemplateid: template',
@@ -98,13 +107,13 @@ export async function changeTimeline(app, timeline) {
 
 export async function startTimeline(
   t,
-  { timeline = PLAIN, step = false, bootstrap5 = true, permissions = PERMISSIONS, defaultTab = 'ActivitiesTab' } = {},
+  { timeline = PLAIN, notes = null, step = false, bootstrap5 = true, permissions = PERMISSIONS, defaultTab = 'ActivitiesTab' } = {},
 ) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'timeline-files-'));
   const owned = ownedFixture(t);
   owned.remove(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'site'));
-  for (const [name, body] of Object.entries(siteFiles({ timeline, step, bootstrap5 })))
+  for (const [name, body] of Object.entries(siteFiles({ timeline, notes, step, bootstrap5 })))
     await fs.writeFile(path.join(root, 'site', name), body);
   const rows = [
     [{ name: 'x_name' }],

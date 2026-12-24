@@ -3875,7 +3875,9 @@ function submittedFileSettings(token) {
 
 /**
  * The rules for the files of a comment. The page sends back signed settings that name the form and the record they were
- * written for; those of another record or site are refused (not recorded). The rules are read from the sources.
+ * written for; those of another one are refused, a safeguard of Mirage's own: the request does not name the form, so the
+ * settings of a form with wider rules could be used anywhere. A live site takes those of another record of the same form
+ * (recorded 2026-12-24, two runs). The rules are read from the sources.
  */
 function submittedFileRules(secure, context, { target, id }) {
   const { portal, schemas } = context;
@@ -3891,10 +3893,18 @@ function submittedFileRules(secure, context, { target, id }) {
   if (
     secure?.t !== 'timeline-files' ||
     canonical(secure.w) !== canonical(portal.website?.id) ||
-    canonical(secure.entity) !== canonical(target.logicalName) ||
-    canonical(secure.parent) !== canonical(id)
+    canonical(secure.entity) !== canonical(target.logicalName)
   )
     fail('Invalid_Request', 403, 'Invalid_Request');
+  if (canonical(secure.parent) !== canonical(id)) {
+    reportTimeline(
+      context,
+      'TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD',
+      'warning',
+      `A timeline comment with a file for the record ${id} came with the attachmentSettings of the record ${secure.parent} and was refused, a safeguard of Mirage's own. A live site accepts the settings of another record of the same form and stores the comment and the file: do not rely on this refusal.`,
+    );
+    fail('Invalid_Request', 403, 'Invalid_Request');
+  }
   const { kind, form, step: stepId, control, lcid } = secure;
   const definition = formDefinition(portal, kind, form);
   if (!definition) fail('The form of the timeline is not exported', 404, 'FormNotFound');

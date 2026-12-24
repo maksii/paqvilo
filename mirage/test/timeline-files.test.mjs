@@ -61,7 +61,7 @@ async function openTimeline(t, options) {
 }
 
 // With the live site's own messages the two cases of three files and the one of a good file and a wrong type are from one
-// run; every other case is from two.
+// run, and the one of a wrong type and a file that is too big is not recorded; every other case is from two.
 const CASES = [
   ['a file whose type and extension fit', [OK], 201, stored(OK)],
   ['no file', [], 201, stored()],
@@ -73,6 +73,7 @@ const CASES = [
   ['one byte more', [['over.png', 'image/png', 1024 * KB + 1]], 400, NOTHING, 'size'],
   ['a file that is too big', [BIG], 400, NOTHING, 'size'],
   ['a good file and a wrong type', [OK, TEXT], 400, NOTHING, 'type'],
+  ['a wrong type and a file that is too big', [TEXT, BIG], 400, NOTHING, 'type'],
   ['a good file and one that is too big', [OK, BIG], 500, stored(OK), 'failed'],
   ['a file that is too big and a good one', [BIG, OK], 400, NOTHING, 'size'],
   ['a file that is too big and two good ones', [BIG, OK, OK2], 400, NOTHING, 'size'],
@@ -202,6 +203,26 @@ test('a finding names a comment that was stored in part', async (t) => {
   assert.deepEqual(more, []);
 });
 
+// @test-kind observation: recorded 2026-12-24 on a basic form, two runs: with metadata of type Notes only a timeline is as with none: no Add button, dialog, accepted types or file settings. A multistep form step follows (not recorded)
+test('metadata of type Notes gives a timeline no Add button, and a finding names what is missing', async (t) => {
+  const code = 'PORTAL_TIMELINE_METADATA_MISSING';
+  for (const step of [false, true]) {
+    const { app, html, comment, settings } = await openTimeline(t, { timeline: null, notes: PLAIN, step });
+    assert.match(html, /class="col-md-12 entity-timeline" data-add-enabled="False"/);
+    assert.doesNotMatch(html, /data-add-accept-types|data-attachmentsettings|modal-addnote|class="addnote/);
+    assert.equal(settings, undefined);
+    assert.equal((await comment([OK]))[0], 403);
+    assert.deepEqual(storedComments(app), NOTHING);
+    const [message, ...more] = await findings(app, code);
+    assert.match(message, /metadata of type Notes only.*add form metadata of type Timeline/);
+    assert.deepEqual(more, []);
+  }
+  for (const options of [{ timeline: null }, { notes: PLAIN }]) {
+    const { app } = await openTimeline(t, options);
+    assert.deepEqual(await findings(app, code), []);
+  }
+});
+
 // @test-kind observation: recorded 2026-12-24, two runs: a comment without a file needs no attachmentSettings
 test('a comment without a file needs no file settings', async (t) => {
   for (const attachmentSettings of [null, '']) {
@@ -275,7 +296,7 @@ const REFUSED = [
   '{"Message":"Invalid_Request","InnerError":{"Message":"Invalid_Request","Code":"Invalid_Request"}}',
 ];
 
-// @test-kind security: the signed file settings hold for the record, table and site that the page showed; a request that takes those of another page is refused like changed ones and stores nothing (not recorded)
+// @test-kind security: the signed file settings hold for the record, table and site that the page showed; a request that takes those of another page is refused and stores nothing. A safeguard of Mirage's own: a live site takes those of another record of the same form (recorded 2026-12-24, two runs), and the request does not tell of which form they are; another table or site is not recorded
 test('file settings of another record, table or site store nothing', async (t) => {
   for (const step of [false, true]) {
     const open = await openTimeline(t, { timeline: UNRESTRICTED, step });
@@ -291,6 +312,27 @@ test('file settings of another record, table or site store nothing', async (t) =
       );
     assert.deepEqual(storedComments(strict.app), NOTHING);
   }
+});
+
+// @test-kind contract: the refusal of the settings of another record names both records and says that a live site accepts them; the own settings, and those of another table or site, give no such finding
+test('the refusal of the file settings of another record says what a live site does', async (t) => {
+  const CODE = 'TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD';
+  const { app, comment, settings } = await openTimeline(t);
+  const page = unprotectConfiguration(settings);
+  const other = '73000000-0000-4000-8000-0000000000a1';
+  const send = (change) => comment([OK], { attachmentSettings: protectConfiguration({ ...page, ...change }) });
+  assert.deepEqual(await comment([OK]), [201, '']);
+  for (const change of [
+    { entity: 'x_claim', parent: other },
+    { w: other, parent: other },
+  ])
+    assert.deepEqual(await send(change), REFUSED);
+  assert.deepEqual(await findings(app, CODE), []);
+  assert.deepEqual(await send({ parent: other }), REFUSED);
+  const [message, ...more] = await findings(app, CODE);
+  assert.deepEqual(more, []);
+  for (const part of [page.parent, other, 'A live site accepts the settings of another record of the same form'])
+    assert.ok(message.includes(part), part);
 });
 
 // @test-kind security: a page that is open while the sources change follows the rules of the changed form, as an open grid does (not recorded)

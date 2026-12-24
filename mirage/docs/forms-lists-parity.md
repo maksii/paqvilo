@@ -756,15 +756,20 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   file with 403 on purpose, and the finding `TIMELINE_ATTACHMENT_SETTINGS_MISSING` says so. Check the files in a plug-in as
   well. A comment without a file needs no settings, here and on a live site.
 
-  The settings hold for the site, the table and the record that the page showed; a file with those of another record answers
-  403 (not recorded). The rules are read from the form at each comment, so an open page follows reloaded sources.
-  **What stays open:** the request does not name the form. When two forms show the same record, a script can send the
-  settings of the one with the wider rules. Give both the same rules, or check the files in a plug-in.
+  The settings hold for the site, the table and the record that the page showed; a file with those of another one
+  answers 403. This is a safeguard of Mirage's own: a live site accepts the settings of another record of the same form
+  and stores the comment and its file on the record that the request names (recorded in two runs), so do not rely on the
+  binding there. The finding `TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD` names both records and says so. The rules are read from the form at each comment, so an open page follows reloaded sources. **What
+  stays open:** the request does not name the form. When two forms show the same record, a script can send the settings
+  of the one with the wider rules. Give both the same rules, or check the files in a plug-in.
 
-  Not recorded: a timeline with metadata of type Notes only (its button follows those settings and its files are not
-  checked), `AttachFileRestrictAccept` false, a file of a wrong type together with one that is too big (400 with the message
-  about the type here), Bootstrap 3, `attachmentSettings` of another record or form, a visitor who is not signed in, and a visitor without Append
-  on the comment or Append to on the record (403 here).
+  **A timeline reads metadata of type Timeline only.** With metadata of type Notes alone there is no Add button and no
+  dialog, as without any metadata (recorded in two runs on a basic form). The finding `PORTAL_TIMELINE_METADATA_MISSING`
+  names such a form: add metadata of type Timeline with `CreateEnabled`.
+
+  Not recorded: `AttachFileRestrictAccept` false, a file that is too big before one of a wrong type (400 with the
+  message about the type here), Bootstrap 3, `attachmentSettings` of another form, table or visitor, a visitor who is
+  not signed in, and a visitor without Append on the comment or Append to on the record (403 here).
 
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal
   Timeline View** (the activitypointer view `620cdb5e-d7c9-e511-80d1-00155d20b011`, or that name in the Solutions). The
