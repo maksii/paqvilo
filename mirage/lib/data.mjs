@@ -715,6 +715,15 @@ function blankTextColumns(store, mapping, input, options, operation) {
       fieldKind(store.fieldDefinition(mapping.logicalName, name, options.metadata)) === 'string',
   );
 }
+/**
+ * Whether the row on the other side of `reference` outlasts the solution row that is deleted. An unmanaged solution leaves its
+ * components (Learn "Create a solution"): only its list of them and its patches go.
+ */
+const outlastsSolution = (mapping, row, { entity, column }) =>
+  mapping.logicalName === 'solution' &&
+  row.ismanaged !== true &&
+  column === 'solutionid' &&
+  entity !== 'solutioncomponent';
 const ACTIVITY_VIEW = 'activitypointer';
 // A table derived from activitypointer, whose rows are activities.
 const platformActivity = (mapping) =>
@@ -9995,7 +10004,7 @@ export class DataStore {
   }
   *deleteChildrenForReference(mapping, row, reference, identity, deleting, options) {
     const configured = cascadeAction(reference.cascade, 'delete');
-    if (configured === 'NoCascade') return;
+    if (configured === 'NoCascade' || outlastsSolution(mapping, row, reference)) return;
     const target = scalar(field(row, reference.targetColumn ?? mapping.idColumn));
     if (target == null) return;
     const candidates = this.state.tables[reference.entity] ?? [];

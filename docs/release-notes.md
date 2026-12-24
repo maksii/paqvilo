@@ -1112,6 +1112,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `ImportSolution` of an unmanaged role puts back the privileges, name and description of its ZIP, also over a role that you
   changed, with any `OverwriteUnmanagedCustomizations`. Before, a changed role stayed as it was. `isinherited`, and a
   description that the ZIP does not hold, still stay.
+- Deleting an unmanaged solution leaves its roles, column security profiles and masking rules, with their privileges,
+  permissions, users and teams, as in Dataverse. Before, `DELETE solutions(<id>)` also deleted the roles and profiles of an
+  imported Solution. Deleting a managed solution still removes them. A role that another managed solution also has now
+  keeps its users and teams.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,

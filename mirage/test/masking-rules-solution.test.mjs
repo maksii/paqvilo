@@ -2,13 +2,11 @@
 // The masking rules of a Solution: read from a folder, a ZIP and ImportSolution, applied to reads, kept in an export.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../server.mjs';
 import { DataStore } from '../lib/data.mjs';
-import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/dataverse-solutions.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { childText, descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { classifySolutionPath, scanSolutionSources } from '../lib/solution-schema.mjs';
@@ -16,7 +14,7 @@ import { inventoryEntry, securityDefinitions } from '../lib/solution-inventory.m
 import { importSolutionSecurity, uuidV5 } from '../lib/dataverse-security.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
-import { clientCredentialsCall } from './support/web-api.mjs';
+import { restartableOrganization } from './support/restartable-organization.mjs';
 
 const APP = '55555555-5555-4555-8555-555555555555';
 const ROW = '77777777-7777-4777-8777-000000000001';
@@ -75,41 +73,11 @@ async function organization(t, sources) {
         await fs.writeFile(path.join(root, file), text);
       }
   }
-  const variable = `PAQVILO_MASKING_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
-  process.env[variable] = 'invented';
-  ownedFixture(t).add(() => {
-    delete process.env[variable];
-  });
-  let sim, send;
-  const start = async () => {
-    sim = await createSimulator({
-      runtime: { kind: 'dataverse-api' },
-      solutionRoots,
-      solutionOrder: 'explicit',
-      stateFile: path.join(dir, 'state/state.json'),
-      port: 0,
-      watch: false,
-      dataverse: {
-        enabled: true,
-        port: 0,
-        applications: [
-          { appId: APP, displayName: 'Invented', secretEnvironmentVariable: variable, roles: ['System Administrator'] },
-        ],
-      },
-    });
-    send = await clientCredentialsCall(sim.dataverse, APP, 'invented');
-  };
-  await start();
-  ownedFixture(t).add(() => sim.close());
-  const call = async (method, route, body, status = 200, headers = {}) => {
-    const answer = await send(method, route, body, headers);
-    const text = await answer.text();
-    assert.equal(answer.status, status, `${method} ${route}: ${text}`);
-    return text ? JSON.parse(text) : null;
-  };
+  const running = await restartableOrganization(t, { directory: dir, solutionRoots, appId: APP });
+  const { sim, call, importZip, uninstall, restart } = running;
   await call('POST', 'xx_boxes', { xx_boxid: ROW, xx_name: 'A', xx_text: 'AB-12' }, 204);
   return {
-    call,
+    ...{ call, importZip, uninstall, restart },
     solutionRoots,
     text: async () => (await call('GET', `xx_boxes(${ROW})?$select=xx_text`)).xx_text,
     /** The files of an export of `name`: file name to text. */
@@ -121,28 +89,7 @@ async function organization(t, sources) {
         files: Object.fromEntries(readSolutionAssetEntries(zip).map(({ name, data }) => [name, data.toString('utf8')])),
       };
     },
-    diagnostics: async () => (await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json()).diagnostics,
-    importZip: (zip, OverwriteUnmanagedCustomizations = false) =>
-      call(
-        'POST',
-        'ImportSolution',
-        {
-          CustomizationFile: zip.toString('base64'),
-          OverwriteUnmanagedCustomizations,
-          PublishWorkflows: false,
-          ImportJobId: randomUUID(),
-        },
-        204,
-      ),
-    uninstall: async (name) => {
-      const { AsyncOperationId } = await call('POST', 'UninstallSolutionAsync', { SolutionUniqueName: name });
-      const job = await solutionImportJob({ store: sim.store }, AsyncOperationId);
-      assert.equal(job.statuscode, 30, job.message);
-    },
-    restart: async () => {
-      await sim.close();
-      await start();
-    },
+    diagnostics: async () => (await (await fetch(`${sim().url}/_sim/api/diagnostics`)).json()).diagnostics,
   };
 }
 const masking = (diagnostics) => diagnostics.filter((item) => /MASKING/.test(item.code));

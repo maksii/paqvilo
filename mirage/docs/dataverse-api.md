@@ -839,7 +839,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   table is also a component of the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
   values changed through the API, components removed from the solution and solutions an import created.
   Other root component types are not listed.
-- Deleting an unmanaged source solution leaves its tables; uninstalling a managed one (`UninstallSolutionAsync`, or a
+- Deleting an unmanaged solution leaves its components: tables, roles, column security profiles, masking rules, and what
+  they give to users and teams. Uninstalling a managed one (`UninstallSolutionAsync`, or a
   `DELETE` of its row) removes its tables and global choices that no other source holds, and is refused while another
   table depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
   new state, brings it back.

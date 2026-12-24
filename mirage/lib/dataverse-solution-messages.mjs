@@ -655,6 +655,16 @@ function popSecurityLayer(api, id, layer, kept, topChanged, layers) {
   return true;
 }
 
+// Before the row of a managed solution is deleted: a role, profile or masking rule that another solution has a layer of stays, so
+// its row no longer names the one that goes. The delete would take it along otherwise, with the users who hold it.
+function keepLayeredSecurity(store, removing) {
+  for (const layer of Object.values(store.state.dataverse?.managedLayers ?? {})) {
+    const row = SECURITY_LAYERS[layer.kind]?.row(store, layer.logical);
+    if (!row || !removing.has(lower(row.solutionid?.id ?? row.solutionid))) continue;
+    if (layerStack(layer).some((entry) => !removing.has(lower(entry.solutionid)))) row.solutionid = null;
+  }
+}
+
 function popOrdinaryLayer(api, id, layer, kept, topChanged, layers) {
   if (!kept.length) {
     delete layers[id];
@@ -1681,8 +1691,10 @@ function layerOperations(api) {
 export function installSolutionDelete(api) {
   const uninstalls = new WeakMap();
   api.recordHooks.add('beforeWrite', (c, mapping, { operation, existing }) => {
-    if (mapping.logicalName === 'solution' && operation === 'delete' && existing.ismanaged === true)
-      uninstalls.set(c, planSolutionRemoval(api, existing));
+    if (mapping.logicalName !== 'solution' || operation !== 'delete' || existing.ismanaged !== true) return;
+    const plan = planSolutionRemoval(api, existing);
+    uninstalls.set(c, plan);
+    keepLayeredSecurity(api.store, plan.removing);
   });
   api.recordHooks.add('afterWrite', (c) => {
     if (uninstalls.has(c)) uninstall(api, uninstalls.get(c));

@@ -937,6 +937,7 @@ const maskingRuleId = (store, org, name) =>
 
 // A component of one row. Its signature is the list of what its Solution defines, as JSON.
 const rowSecurity = (table, columns) => ({
+  row: (store, id) => rowOfId(store, table, id),
   signature: (store, id) => {
     const row = rowOfId(store, table, id);
     return JSON.stringify(columns.map((name) => refId(row?.[name]) ?? null));
@@ -953,6 +954,7 @@ const rowSecurity = (table, columns) => ({
 const grantingSecurity = (table, columns, { apply, remove, signature }) => {
   const own = rowSecurity(table, columns);
   return {
+    row: own.row,
     columns,
     signature: (store, id) => JSON.stringify([signature(store, id), ...JSON.parse(own.signature(store, id))]),
     apply(store, id, body) {
@@ -1088,6 +1090,11 @@ export function importSolutionSecurity(
   for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);
   return diagnostics;
 }
+// What an import writes about the Solution of a component. Only a managed one owns it: an unmanaged Solution lists it.
+const ownerOf = ({ managed }, solutionId) => ({
+  ismanaged: managed === true,
+  ...(solutionId ? { solutionid: managed === true ? solutionId : null } : {}),
+});
 function importMaskingRule(store, org, solutionId, rule) {
   pushSecurityLayer(store, org, 'maskingrule', maskingRuleId(store, org, rule.name), rule.name, rule.managed === true, {
     solutionid: solutionId ?? rule.solution ?? null,
@@ -1097,8 +1104,7 @@ function importMaskingRule(store, org, solutionId, rule) {
       description: rule.description,
       regularexpression: rule.regularExpression,
       maskedcharacter: rule.maskedCharacter,
-      ismanaged: rule.managed === true,
-      ...(solutionId ? { solutionid: solutionId } : {}),
+      ...ownerOf(rule, solutionId),
     },
   });
 }
@@ -1119,8 +1125,7 @@ function importMaskingRuleLink(store, org, solutionId, link) {
       maskingruleid: link.rule
         ? { id: maskingRuleId(store, org, link.rule), logical_name: 'maskingrule', name: link.rule }
         : null,
-      ismanaged: link.managed === true,
-      ...(solutionId ? { solutionid: solutionId } : {}),
+      ...ownerOf(link, solutionId),
     },
   });
 }
@@ -1142,7 +1147,7 @@ export function securityComponents(organizationId, { securityRoles = [], fieldSe
 // Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
 function importGranting(store, org, kind, id, definition, solutionId, { row, grants, unstated }) {
   const table = SECURITY_TABLE[kind] ?? kind;
-  const owner = { ismanaged: definition.managed === true, ...(solutionId ? { solutionid: solutionId } : {}) };
+  const owner = ownerOf(definition, solutionId);
   pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
     solutionid: solutionId ?? definition.solution ?? null,
     body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
