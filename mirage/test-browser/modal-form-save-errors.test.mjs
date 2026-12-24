@@ -1,3 +1,4 @@
+// @test-kind unproven: how a form in a modal dialog shows a refused save and keeps the posted values; no hosted site is recorded for it
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -19,6 +20,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
+// @test-kind contract: Paqvilo's own rule: the load event of a frame waits for its ready handlers
 test('real frame load follows queued ready handlers, tolerates exceptions and does not wait for absent jQuery', async (t) => {
   const diagnostics = [],
     readiness = createFrameReadiness({ diagnostic: (item) => diagnostics.push(item) });
@@ -118,6 +120,8 @@ async function fixture(t, transport, errorMarkup = 'inline') {
     sourceDir: root,
     watch: false,
     observed: {
+      // The first save names no parent and must be refused; by default such a row is admitted.
+      parentScopeUnboundCreate: 'parent-required',
       nativeFormTransport: transport,
       formSubmissionErrorMarkup: errorMarkup,
       evidence: 'Synthetic loopback submission fixture',
@@ -168,6 +172,7 @@ async function fixture(t, transport, errorMarkup = 'inline') {
         endpoints: [],
         componentSchemas: { create: { entity: 'sample', fields } },
         observed: {
+          parentScopeUnboundCreate: 'parent-required',
           nativeFormTransport: transport,
           formSubmissionErrorMarkup: errorMarkup,
           evidence: 'Synthetic loopback submission fixture',

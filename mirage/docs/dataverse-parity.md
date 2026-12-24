@@ -876,6 +876,7 @@ reads and writes, so the visitor may not be able to read the new row back. This 
 an active Contact root and below an [inactive permission](#inactive-parents) (2026-12-24, two runs each), and earlier under
 a Global root. Under a Self or Custom Access root and with enhanced authorization it is not recorded: the row must name a
 parent there.
+The recordings of 2026-12-24 are of the Web API. Mirage applies the same rule to a form, which is not recorded.
 `parentScopeUnboundCreate` (an [observed query setting](#observed-query-settings)) changes this: `parent-required` always
 asks for a parent, and `global-chain` does not admit such a row under an Account or Contact root.
 
