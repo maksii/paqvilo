@@ -40,7 +40,7 @@ not Microsoft's full schema. `loadCodeApps(entries, projectRoot, { bindings })` 
 | `CODEAPP_CONFIG_MISSING`          | The configuration file does not exist                                                                         |
 | `CODEAPP_CONFIG_INVALID`          | Not a JSON object, a field of the wrong type, or `localAppUrl` not a loopback http(s) URL without credentials |
 | `CODEAPP_LOCAL_URL_MISSING`       | Neither the project nor the configuration supplies a valid local URL                                          |
-| `CODEAPP_CONNECTION_UNBOUND`      | A connection reference has no matching binding                                                                |
+| `CODEAPP_CONNECTION_UNBOUND`      | A connection reference has no matching binding (chat and mail: see below)                                     |
 | `CODEAPP_DATASOURCE_AMBIGUOUS`    | An alias or logical name maps to several entity sets; that mapping is omitted                                 |
 | `CODEAPP_TOKEN_REFUSED`           | `token` was asked for a resource other than the local Dataverse origin                                        |
 | `CODEAPP_CONNECTOR_NOT_SIMULATED` | A connector operation has no simulation                                                                       |
@@ -48,6 +48,10 @@ not Microsoft's full schema. `loadCodeApps(entries, projectRoot, { bindings })` 
 Bindings are project `connections` entries keyed by the reference key or, failing that, the connector ID, with the
 matching `connector` and a configured simulated provider. A binding does not prove the provider implements every
 operation and grants no access to an online connection. An unbound connection does not stop the app from loading.
+
+The Teams, Outlook and Mail actions that only send [work without a binding](messaging-and-outbox.md#connector-send-actions):
+Mirage captures them in the outbox. For Teams and Outlook the diagnostic stays and says so, because `power.config.json`
+does not tell whether the app also reads. The Mail connector (`shared_sendmail`) only sends, so it has no diagnostic.
 
 Diagnostics appear in `GET status`, the loader page, `/_sim/` and the runtime state (`GET /_sim/api/state`,
 `simulator.state()`). The hosts reread `power.config.json` per request; restart Mirage after changing the project

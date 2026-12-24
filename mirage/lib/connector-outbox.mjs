@@ -27,6 +27,8 @@ export const OUTBOX_OPERATIONS = Object.freeze({
   shared_outlook: Object.freeze(MAIL_SENDS),
   shared_sendmail: Object.freeze(['SendEmailV3', 'SendEmail']),
 });
+/** The connectors whose every documented action is captured: the Mail connector has no action that reads or waits. */
+export const SEND_ONLY_CONNECTORS = new Set(['shared_sendmail']);
 const CHANNELS = {
   shared_teams: 'teams',
   shared_office365: 'outlook',

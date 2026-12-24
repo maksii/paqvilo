@@ -8,6 +8,7 @@ import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { sourceOrganizationExtensions } from '../lib/source-organization-extensions.mjs';
 import { operationCatalogue } from '../lib/operation-catalogue.mjs';
 import { connectionSettings, createConnectorRuntime } from '../lib/connector-runtime.mjs';
+import { createOutbox } from '../lib/outbox.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
 const OWNER = '7a5e0000-0000-4000-8000-0000000000b1';
@@ -95,7 +96,8 @@ async function setup(t, count) {
   const identities = new Map();
   const notes = [];
   const connections = connectionSettings({ [REF]: local(OWNER), x_other: local(RESTRICTED) });
-  const connectors = createConnectorRuntime({ store, connections });
+  const outbox = createOutbox({ store });
+  const connectors = createConnectorRuntime({ store, connections, outbox });
   const operations = () =>
     operationCatalogue({ portal: {}, workflows, handlers: { flowIdentities: identities }, connectors });
   const backend = await createOrganizationBackend({
@@ -112,7 +114,7 @@ async function setup(t, count) {
     await backend.settle();
     return store.tableRows('x_audit');
   };
-  return { workflows, operations, identities, store, notes, owner, caller, create };
+  return { workflows, operations, identities, store, notes, owner, caller, create, outbox };
 }
 
 test('ten activated flows execute through one local logical name with no per-flow grants or connection rows', async (t) => {
@@ -153,6 +155,56 @@ test('a per-flow override wins and an unbound external connector keeps its flow 
   assert.deepEqual(
     (await create()).map((row) => row.createdby.id),
     [caller],
+  );
+});
+
+// @test-kind contract: a chat or mail action that only sends needs no connection (mirage/docs/messaging-and-outbox.md)
+test('a row flow with an unbound chat or mail connection runs when it only sends, and stays a placeholder when it reads or waits', async (t) => {
+  const { workflows, operations, create, store, outbox, notes } = await setup(t, 5);
+  // The deployment binds the chat reference to a connection that the project does not name, and the mail one to none.
+  store.state.tables.connectionreference = [
+    { connectionreferencelogicalname: 'x_chat', connectionid: 'teams-test', connectorid: '/apis/shared_teams' },
+  ];
+  const calls = [
+    ['shared_teams', 'PostMessageToConversation', { 'body/recipient': 'a@example.test', 'body/messageBody': 'Hello' }],
+    [
+      'shared_office365',
+      'SendEmailV2',
+      { 'emailMessage/To': 'a@example.test', 'emailMessage/Subject': 'S', 'emailMessage/Body': 'Hello' },
+    ],
+    ['shared_teams', 'GetMessagesFromChannel', { groupId: 'team-1', channelId: 'channel-1' }],
+    ['shared_teams', 'PostCardAndWaitForResponse', { 'body/recipient': 'a@example.test', 'body/messageBody': '{}' }],
+  ];
+  const flows = [...workflows.values()].map((item) => item.definition.properties);
+  const add = (flow, [connector, operationId, parameters]) => {
+    const name = connector === 'shared_teams' ? 'x_chat' : 'x_mail';
+    flow.connectionReferences[connector] = { connection: { connectionReferenceLogicalName: name } };
+    flow.definition.actions[operationId] = {
+      type: 'OpenApiConnection',
+      runAfter: { list: ['Succeeded'] },
+      inputs: { host: { apiId: '/apis/' + connector, operationId, connectionName: connector }, parameters },
+    };
+  };
+  for (const [index, call] of calls.entries()) add(flows[index], call);
+  // The last flow sends and reads over the same connection.
+  add(flows[4], calls[0]);
+  add(flows[4], calls[2]);
+  assert.deepEqual(
+    operations().map((item) => item.mode),
+    ['exported', 'exported', 'placeholder', 'placeholder', 'placeholder'],
+  );
+  const rows = await create();
+  assert.equal(notes.filter((n) => n.code === 'FLOW_TRIGGER_COMPLETED').length, 2, JSON.stringify(notes));
+  assert.deepEqual(rows.map((row) => row.x_name).sort(), [...workflows.keys()].slice(0, 2));
+  assert.deepEqual(
+    outbox
+      .list({})
+      .map(({ channel, state, source }) => [channel, state, source.id])
+      .sort(),
+    [
+      ['outlook', 'queued', 'shared_office365/SendEmailV2'],
+      ['teams', 'queued', 'shared_teams/PostMessageToConversation'],
+    ],
   );
 });
 
