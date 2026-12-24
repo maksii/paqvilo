@@ -51,8 +51,8 @@ const zip = (name, { role = {}, update = 4, managed = 0, files = {} } = {}) =>
   );
 const FOLDER = { 'Entities/xx_box/Entity.xml': TABLE, 'Other/Customizations.xml': '<ImportExportXml />' };
 
-/** An organization over Solution folders, `{ name: files }`. */
-async function organization(t, sources = { Contoso: FOLDER }) {
+/** An organization over Solution folders, `{ name: files }`, below a portal where `portal` is set. */
+async function organization(t, sources = { Contoso: FOLDER }, { portal = false } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'security-lifecycle-'));
   ownedFixture(t).remove(() => removeFixtureDirectory(directory));
   const write = async (name, files) => {
@@ -64,8 +64,10 @@ async function organization(t, sources = { Contoso: FOLDER }) {
   };
   for (const [name, files] of Object.entries(sources))
     await write(name, { 'Other/Solution.xml': manifest(name), ...files });
+  if (portal) await write('portal', { 'website.yml': `adx_name: Contoso\nadx_websiteid: ${id('f1')}\n` });
+  const sourceDir = portal ? path.join(directory, 'portal') : null;
   const solutionRoots = Object.keys(sources).map((name) => path.join(directory, name));
-  const { sim, ...running } = await restartableOrganization(t, { directory, solutionRoots, appId: APP });
+  const { sim, ...running } = await restartableOrganization(t, { directory, solutionRoots, appId: APP, sourceDir });
   const { call } = running;
   const list = async (route) => (await call('GET', route)).value;
   const solutionId = async (name) => (await list(`solutions?$filter=uniquename eq '${name}'`))[0].solutionid;
@@ -605,4 +607,45 @@ test('a role, profile or rule whose change is taken back gets what the source sa
   await change({ levels: wide, update: 4, expression: '[0-9]' });
   await restart();
   assert.deepEqual(await given(org), { role: { Read: 'Global' }, update: 0, rule: '[0-9A-Z]' });
+});
+
+// @test-kind contract: Paqvilo's own reset (docs/state-storage.md) makes the state of a new start, so nothing of an import is left in it
+test('a reset forgets the layers of the imports it removes', async (t) => {
+  const source = { ...FOLDER, ...MASKING, ...definitions({ role: roleXml({ Read: 'Basic' }), update: 0 }) };
+  const view = (name) =>
+    `<ImportExportXml><Entities>${TABLE.replace(
+      '</EntityInfo>',
+      `</EntityInfo><SavedQueries><savedqueries><savedquery><savedqueryid>{${id('d1')}}</savedqueryid><querytype>0</querytype><fetchxml><fetch><entity name="xx_box"><attribute name="xx_name" /></entity></fetch></fetchxml><layoutxml><grid name="resultset"><row name="result" id="xx_boxid"><cell name="xx_name" width="100" /></row></grid></layoutxml><LocalizedNames><LocalizedName description="${name}" languagecode="1033" /></LocalizedNames></savedquery></savedqueries></SavedQueries>`,
+    )}</Entities></ImportExportXml>`;
+  const views = { 'Other/Solution.xml': manifest('Views'), 'Other/Customizations.xml': view('Source') };
+  const org = await organization(t, { Contoso: source, Views: views }, { portal: true });
+  const { call, importZip, restart, sim } = org;
+  const viewName = async () => (await call('GET', `savedqueries(${id('d1')})?$select=name`)).name;
+  const privileges = async () => {
+    const { RolePrivileges } = await call('GET', `RetrieveRolePrivilegesRole(RoleId=${ROLE})`);
+    return RolePrivileges.map(({ PrivilegeName }) => PrivilegeName).sort();
+  };
+  const started = { role: { Read: 'Basic' }, update: 0, rule: '[0-9]' };
+  assert.deepEqual([await given(org), await viewName(), await privileges()], [started, 'Source', ['prvReadXx_box']]);
+  const wide = { role: { Read: 'Global', Write: 'Global' }, managed: 1, files: { ...MASKING, ...digitsRule('7') } };
+  await importZip(zip('Top', wide));
+  const viewZip = zipOf(
+    Object.entries({ 'solution.xml': manifest('Boxes'), 'customizations.xml': view('Imported') }).map(
+      ([name, text]) => ({ name, data: Buffer.from(text) }),
+    ),
+  );
+  await importZip(viewZip, true);
+  assert.deepEqual([(await org.access()).role, await viewName()], [wide.role, 'Imported']);
+
+  const { url, csrf } = sim();
+  const reset = await fetch(`${url}/_sim/api/reset`, { method: 'POST', headers: { 'x-sim-csrf': csrf } });
+  assert.equal(reset.status, 200, await reset.text());
+  const isStarted = async () =>
+    assert.deepEqual([await given(org), await viewName(), await privileges()], [started, 'Source', ['prvReadXx_box']]);
+  await isStarted();
+  // The uninstall of a later import does not bring back what the reset removed.
+  await importZip(zip('Other', { role: { Read: 'Local' }, managed: 1 }));
+  await org.deleteSolution('Other');
+  await restart();
+  await isStarted();
 });

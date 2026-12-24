@@ -185,7 +185,8 @@ users. The previous state stays in memory until the new one is saved. Both share
 body is made, so a reset fits the heap of the [sizing rule](runtime-performance.md#table-sizes-and-heap); a large state
 needs more than for its start. A preset with a `createOwned()` factory makes its rows again, which needs room for a second
 set of them; [paged records](#paged-record-storage) keep those rows out of the heap.
-The solutions, workflows and other rows that the sources define are written again as well.
+The solutions, workflows and other rows that the sources define are written again as well. An imported Solution goes
+with its roles, profiles, masking rules, views and files. What it replaced comes back from the source.
 
 A change in a large section (`mappings`, `dataverse`, ...) writes the members that changed. A section or member below
 4 KiB is written whole, and so is one whose members were reordered. A table row that moved is written as a deletion and

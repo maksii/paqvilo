@@ -10,10 +10,10 @@ import { ownedFixture } from '../../testing/owned-fixture.mjs';
 import { clientCredentialsCall } from './web-api.mjs';
 
 /**
- * Starts the organization with its state under `directory`. `sim()` is the running simulator, `call` a request that answers
+ * Starts the organization with its state under `directory`, below the portal `sourceDir` where one is given. `sim()` is the running simulator, `call` a request that answers
  * the parsed body and expects `status`, and `restart(change)` lets `change` edit the stored state in between.
  */
-export async function restartableOrganization(t, { directory, solutionRoots, appId }) {
+export async function restartableOrganization(t, { directory, solutionRoots, appId, sourceDir = null }) {
   const secret = `PAQVILO_ORGANIZATION_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
   process.env[secret] = 'invented';
   ownedFixture(t).add(() => {
@@ -23,7 +23,7 @@ export async function restartableOrganization(t, { directory, solutionRoots, app
   let sim, send;
   const start = async () => {
     sim = await createSimulator({
-      runtime: { kind: 'dataverse-api' },
+      ...(sourceDir ? { sourceDir } : { runtime: { kind: 'dataverse-api' } }),
       solutionRoots,
       solutionOrder: 'explicit',
       stateFile,

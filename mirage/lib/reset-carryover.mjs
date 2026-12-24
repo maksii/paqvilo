@@ -2,9 +2,19 @@ import { createHash } from 'node:crypto';
 import { copyStateGraph } from './state-clone.mjs';
 import { jsonChunks } from './state-stream.mjs';
 
-// Parts that say which solution rows were written before. A reset removes those rows and seeds them again, which it would
-// not do for a solution that is known already: its row then counts as deleted by the user.
-const SOLUTION_ROW_NOTES = new Set(['sourceSolutions', 'solutionComponents', 'unpublishedComponents']);
+// Parts that belong to the solutions and their rows. A reset removes the rows. It seeds the ones of the sources again, which it
+// would not do for a solution that is known already (its row then counts as deleted by the user) or for a row that an import
+// holds. The definitions and files of an import that is gone would come back with the uninstall of a later one.
+const SOLUTION_ROW_NOTES = new Set([
+  'sourceSolutions',
+  'solutionComponents',
+  'unpublishedComponents',
+  'managedLayers',
+  'solutionPayloads',
+  'solutionAssets',
+  'componentOrigin',
+  'holdingSolutions',
+]);
 // Application users are created by the administration API and the Organization Web API, not by the settings.
 const USER_TABLES = ['systemuser', 'systemuserroles'];
 // Parts of `dataverse` that describe ordinary rows, which a reset replaces. A write of such a row changes them.

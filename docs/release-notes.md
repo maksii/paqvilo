@@ -1193,6 +1193,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   restart, until the source itself changes that part. Before, the next start put the source's version back. A state file of
   an earlier version does not hold what the source said: its first start applies the source once more, so import the ZIP
   again after the upgrade.
+- A reset now removes everything that belongs to an imported Solution. Before, a view of a source that the import had
+  replaced was missing after the reset, and the uninstall of a later managed solution gave a role the privileges of the
+  Solution that the reset had removed. If you reset a state with an earlier build of 1.0.0, reset it once more.
 - An import, a start and an export with many Solution roles read the role privileges once, not once for each role. With 150
   roles of 400 privileges each, a start took 23 seconds before and takes under one second now.
 - An ID in the `roleIds` of a local table permission counts in any spelling, also with braces or capitals. Before, such a
