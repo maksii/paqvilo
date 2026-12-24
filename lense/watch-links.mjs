@@ -166,12 +166,29 @@ export function watchLinkedFolders(roots, options, { watch }) {
     const isChanged = (at) => !changed || isOrAbove(changed, at);
     for (const [at, { real }] of node.links) {
       const link = isChanged(at) ? linkState(at) : null;
-      if (link === false || (link && realPathOf(at) !== real)) forget(node, at);
+      if (link === false) forget(node, at);
+      else if (link && realPathOf(at) !== real) {
+        forget(node, at);
+        // At once: chokidar asks for it again only if it looks at the link once more.
+        follow(node, at);
+      }
     }
     for (const at of node.missing.keys()) if (isChanged(at) && linkState(at) === false) forgetMissing(node, at);
   };
-  /** Whether the link `at` in a watched folder leads somewhere, which then has its own watcher. */
-  const follow = (node, at) => {
+  /** Whether nothing is watched any more at `at`, where a link is now. */
+  const leave = (node, at, asked) => {
+    const watched = node.watcher.getWatched();
+    if (!watched[path.dirname(at)]?.includes(path.basename(at))) return true;
+    // A file or folder that a link replaced: chokidar first removes it, and then asks again.
+    if (asked) {
+      if (!watched[at]) node.replaced.add(at);
+      return false;
+    }
+    for (const [event, file] of contentOf(node.watcher, at)) report(node, event, file);
+    return true;
+  };
+  /** Whether the link `at` in a watched folder leads somewhere, which then has its own watcher. `asked`: by chokidar. */
+  const follow = (node, at, asked = true) => {
     const root = node.paths.find((item) => item !== at && isOrAbove(item, at));
     if (closed || !root) return false;
     const target = statOf(at);
@@ -180,12 +197,7 @@ export function watchLinkedFolders(roots, options, { watch }) {
       return false;
     }
     const folder = path.dirname(at);
-    // A file or folder that a link replaced: chokidar first removes it, and then asks again.
-    const watched = node.ready ? node.watcher.getWatched() : {};
-    if (watched[folder]?.includes(path.basename(at))) {
-      if (!watched[at]) node.replaced.add(at);
-      return false;
-    }
+    if (node.ready && !leave(node, at, asked)) return false;
     if (node.replaced.delete(at)) report(node, 'unlink', at);
     const real = realPathOf(at);
     const above = [...node.above, [realPathOf(root), realPathOf(folder)]];
@@ -255,6 +267,26 @@ export function watchLinkedFolders(roots, options, { watch }) {
       open([real], { link, real });
     }
     return events;
+  };
+  /** The nearest configured path above `name` that has a watcher of its own. */
+  const ownerOf = (name, owners) => {
+    let base = path.dirname(name);
+    while (!owners.has(base) && base !== path.dirname(base)) base = path.dirname(base);
+    return owners.get(base);
+  };
+  /** Follows the links that lead elsewhere, and those of `found` that no event named. `found`: every link below the roots.
+   * macOS drops an event that falls together with the opening of a watch. */
+  events.relink = (found) => {
+    if (closed) return;
+    for (const node of nodes) forgetChanged(node, null);
+    const owners = new Map();
+    for (const node of nodes) for (const base of node.link ? [node.link] : node.paths) owners.set(base, node);
+    for (const name of found) {
+      const node = ownerOf(name, owners);
+      const at = node?.link ? path.join(node.real, path.relative(node.link, name)) : name;
+      // One that still starts comes to its links itself.
+      if (node?.ready && !node.links.has(at) && !node.missing.has(at)) follow(node, at, false);
+    }
   };
   events.getWatched = () => {
     const watched = {};

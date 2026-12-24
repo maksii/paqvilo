@@ -119,6 +119,7 @@ export function watchReplacedRoots(initialRoots, create, { interval = CHECK_INTE
     return events;
   };
   events.getWatched = () => inner.getWatched?.() ?? {};
+  events.relink = (links) => inner.relink?.(links);
   events.close = async () => {
     closed = true;
     for (const folder of identities.keys()) fs.unwatchFile(folder, check);

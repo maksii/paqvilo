@@ -52,6 +52,19 @@ test('a folder added after the close is neither watched nor polled', guarded, as
   assert.deepEqual([added, polled.mock.callCount()], [[], 0]);
 });
 
+test('the links that a comparison found reach the watcher underneath', guarded, async (t) => {
+  const { dir, owned, write } = await workspace(t);
+  await write('root/a.xml', '1');
+  const asked = [];
+  const create = () =>
+    Object.assign(new EventEmitter(), { relink: (links) => asked.push(links), close: async () => {} });
+  const watcher = watchReplacedRoots([path.join(dir, 'root')], create);
+  owned.add(() => watcher.close());
+  const links = [path.join(dir, 'root/link')];
+  watcher.relink(links);
+  assert.deepEqual(asked, [links]);
+});
+
 const REPLACEMENTS = {
   'renamed away': async ({ dir }) => {
     await fs.rename(path.join(dir, 'up/root'), path.join(dir, 'up/old'));

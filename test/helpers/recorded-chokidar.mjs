@@ -1,7 +1,8 @@
 // A stand-in for chokidar on macOS that works the same on every system. It reads real folders and counts the watches that
 // chokidar opens there: one for a folder tree, and one for each folder below a link that it follows itself. It reports a
 // change when the test names it. With `atomic`, as chokidar does by default, it holds the removal of a file back: it says
-// `change` when it finds the file again meanwhile, and otherwise reports the removal at `settle()`.
+// `change` when it finds the file again meanwhile, and otherwise reports the removal at `settle()`. `begin(start)` decides
+// when a new watcher reads its folder and becomes ready.
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -9,7 +10,7 @@ import { EventEmitter } from 'node:events';
 const isInside = (folder, file) => file === folder || file.startsWith(folder + path.sep);
 const slashed = (file) => file.split(path.sep).join('/');
 
-export function recordedChokidar({ atomic = false } = {}) {
+export function recordedChokidar({ atomic = false, begin = queueMicrotask } = {}) {
   const watchers = [];
   let opened = 0,
     closed = 0;
@@ -95,7 +96,7 @@ export function recordedChokidar({ atomic = false } = {}) {
       watches = 0;
     };
     watchers.push(watcher);
-    queueMicrotask(() => {
+    begin(() => {
       for (const root of roots) {
         if (!fs.lstatSync(root).isSymbolicLink()) openWatch();
         // chokidar knows a root as an entry of its folder.

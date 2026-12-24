@@ -31,7 +31,8 @@ which store indexes keep large writes linear. State file formats and persistence
   after a burst of events (a branch switch or a build, not a single save), after a folder was removed, and after a
   notice that does not name a file (a full event buffer on Windows, for example) or an error of the watcher; a change
   found that way reloads like any other. On the Power Pages host such a notice or error is also followed by a full
-  reload. For 15,000 files a comparison takes about 0.3 s of processor time beside the requests. Nothing is compared
+  reload. A link in a source that leads elsewhere, or that is new, is followed from then on, also when its event was
+  lost. For 15,000 files a comparison takes about 0.3 s of processor time beside the requests. Nothing is compared
   while nothing happens. Keep source roots out of folders other programs write to constantly (such as the temporary
   folder), or start with `--no-watch` (`watch: false`).
 

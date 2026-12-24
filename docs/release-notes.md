@@ -1680,6 +1680,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   folder.
 - On macOS, a source file that is a symbolic link is still followed after its target was deleted and created again more
   than once. Before, later edits were not noticed until a restart.
+- On macOS, a link inside a source that you point elsewhere is followed also when the system lost the notice of it.
+  Before, the new target and its later edits could stay unnoticed until a restart.
 
 #### Windows
 

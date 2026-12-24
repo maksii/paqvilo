@@ -41,23 +41,32 @@ async function followed(file, targets) {
   return targets.some((above) => isOrAbove(target, above)) ? null : [...targets, target];
 }
 
-async function readEntry(file, entry, item, { found, folders, ignored, depth }) {
+/** When the link `file` was made; 0 for what is no link. A new one can lead to old files. */
+const linkedAt = async (file) => {
+  const entry = await fs.promises.lstat(file);
+  return entry.isSymbolicLink() ? entry.ctimeMs : 0;
+};
+
+async function readEntry(file, entry, item, walk) {
+  const { folders, ignored, depth } = walk;
   if (isEditorFile(file) || ignored(file, entry)) return;
   if (!entry.isDirectory() && !entry.isSymbolicLink()) {
-    if (entry.isFile()) found.set(file, await fs.promises.stat(file));
+    if (entry.isFile()) walk.find(file, await fs.promises.stat(file), item.linked);
     return;
   }
-  let targets = item.targets;
+  let { targets, linked } = item;
   if (entry.isSymbolicLink()) {
+    walk.links.push(file);
     const stat = await fs.promises.stat(file);
     if (ignored(file, stat)) return;
+    linked = Math.max(linked, await linkedAt(file));
     if (!stat.isDirectory()) {
-      found.set(file, stat);
+      walk.find(file, stat, linked);
       return;
     }
     targets = await followed(file, item.targets);
   }
-  if (targets && item.level < depth) folders.push({ folder: file, level: item.level + 1, targets });
+  if (targets && item.level < depth) folders.push({ folder: file, level: item.level + 1, targets, linked });
 }
 
 async function readFolder(item, walk) {
@@ -71,15 +80,22 @@ async function readFolder(item, walk) {
     );
 }
 
-/** The files below `roots` that `ignored` leaves in: Map of path to Stats. */
-async function watchedFiles(roots, { ignored = () => false, depth = Infinity, stopped }) {
-  const walk = { found: new Map(), folders: [], ignored, depth, stopped };
+/** The files below `roots` that `ignored` leaves in (`found`: Map of path to Stats), those that a link made after `since`
+ * leads to (`relinked`), and the links below the roots. */
+async function watchedFiles(roots, { ignored = () => false, depth = Infinity, stopped, since }) {
+  const walk = { found: new Map(), relinked: new Set(), links: [], folders: [], ignored, depth, stopped };
+  walk.find = (file, stat, linked) => {
+    walk.found.set(file, stat);
+    if (linked > since + 1) walk.relinked.add(file);
+  };
   for (const root of new Set(roots.map((item) => path.resolve(item)))) {
     const stat = await fs.promises.stat(root).catch(() => null);
     if (!stat || ignored(root, stat)) continue;
-    if (stat.isDirectory())
-      walk.folders.push({ folder: root, level: 0, targets: [await fs.promises.realpath(root).catch(() => root)] });
-    else walk.found.set(root, stat);
+    const linked = await linkedAt(root).catch(() => 0);
+    if (stat.isDirectory()) {
+      const targets = [await fs.promises.realpath(root).catch(() => root)];
+      walk.folders.push({ folder: root, level: 0, targets, linked });
+    } else walk.find(root, stat, linked);
   }
   const seen = new Set();
   while (walk.folders.length && !stopped()) {
@@ -87,7 +103,7 @@ async function watchedFiles(roots, { ignored = () => false, depth = Infinity, st
     for (const item of next) seen.add(item.folder);
     await Promise.all(next.map((item) => readFolder(item, walk)));
   }
-  return walk.found;
+  return walk;
 }
 
 /** Tells every other watcher that a watch opened or closed, which can lose an event where they share one stream. */
@@ -145,6 +161,8 @@ export function watchFiles(
     losses = 0,
     // A file of a new root can be older than the reading of the sources, and unknown all the same.
     replaced = false,
+    // Nor does the age of a file say anything that a new link leads to, or that took the place of another one.
+    relinked = new Set(),
     burst = { events: 0, last: 0 };
   // The comparison after `ready` covers what happens before it.
   const later = () => {
@@ -165,7 +183,8 @@ export function watchFiles(
     burst = { events: now - burst.last > checkDelay ? 1 : burst.events + 1, last: now };
     if (burst.events >= BURST_EVENTS) later();
   };
-  const wasRead = (stamp, stat) => stamp === undefined && !replaced && stat.ctimeMs <= state.since + 1;
+  const wasRead = (file, stamp, stat) =>
+    stamp === undefined && !replaced && !relinked.has(file) && stat.ctimeMs <= state.since + 1;
   const announce = (event, file, stat) => {
     if (stat) known.set(file, stampOf(stat));
     else known.delete(file);
@@ -183,7 +202,7 @@ export function watchFiles(
     if (!isWatched) return known.delete(file);
     if (stampOf(stat) === stamp) return true;
     // One millisecond: `since` is a whole number, file times are not.
-    if (wasRead(stamp, stat)) {
+    if (wasRead(file, stamp, stat)) {
       known.set(file, stampOf(stat));
       return true;
     }
@@ -194,12 +213,16 @@ export function watchFiles(
   };
   const run = async () => {
     const lossesBefore = losses;
-    const found = await watchedFiles(watched, { ...options, stopped: () => closed });
+    const walk = await watchedFiles(watched, { ...options, stopped: () => closed, since: state.since });
     if (closed) return;
+    const { found } = walk;
+    ({ relinked } = walk);
+    // What it was not told about a link, it does not watch either.
+    inner.relink?.(walk.links);
     let settled = true;
     for (const [file, stat] of found) {
       const stamp = known.get(file);
-      if (wasRead(stamp, stat)) known.set(file, stampOf(stat));
+      if (wasRead(file, stamp, stat)) known.set(file, stampOf(stat));
       else if (stamp !== stampOf(stat)) settled = compare(file, true) && settled;
     }
     for (const file of known.keys()) if (!found.has(file)) compare(file, false);
@@ -227,8 +250,10 @@ export function watchFiles(
   const isNews = (event, file) => {
     const stat = statOf(file);
     const stamp = stat ? stampOf(stat) : null;
-    // Removed and there again: a reader that hears of the removal last would drop the file.
+    // Removed and there again: a reader that hears of the removal last would drop the file. It is not the file that was
+    // read, however old it is.
     if (event === 'unlink' && stat) {
+      relinked.add(file);
       if (!compare(file, true)) later();
       return false;
     }

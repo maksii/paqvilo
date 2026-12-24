@@ -47,11 +47,17 @@ async function watching(t, { dir, at, write }, roots, options) {
   const seen = [];
   watcher.on('all', (event, file) => seen.push(`${event} ${path.relative(dir, file)}`));
   await once(watcher, 'ready');
-  const until = async (...expected) => {
-    for (let count = 1; !t.signal.aborted && !expected.every((event) => seen.includes(event)); count++) {
+  // A file written in the millisecond in which the watcher became ready counts as read: when its event is lost as well,
+  // nobody reports it.
+  for (const readyAt = Date.now(); Date.now() <= readyAt + 1;);
+  const when = async (reported) => {
+    for (let count = 1; !t.signal.aborted && !reported(); count++) {
       if (count % 50 === 0) await watcher.check();
       await pause(20);
     }
+  };
+  const until = async (...expected) => {
+    await when(() => expected.every((event) => seen.includes(event)));
     return seen.splice(0);
   };
   // For the same reason an edit is written until it is reported.
@@ -63,7 +69,7 @@ async function watching(t, { dir, at, write }, roots, options) {
     await pause(100);
     return new Set(seen.splice(0));
   };
-  return { watcher, seen, until, edited };
+  return { watcher, seen, when, until, edited };
 }
 
 /** Counts the watches that the process opens and closes. */
@@ -479,9 +485,9 @@ for (const [before, after, expected] of REPLACED) {
     const space = workspace(t, [...OUT, 'root/z.yml']);
     const place = placeIn(space);
     place(before, 'root/a.yml');
-    const { seen, until, edited } = await watching(t, space, ['root']);
+    const { seen, when, until, edited } = await watching(t, space, ['root']);
     place(after, 'root/a.yml');
-    while (!t.signal.aborted && !seen.some((event) => /^(add|change) /.test(event))) await pause(20);
+    await when(() => seen.some((event) => /^(add|change) /.test(event)));
     // chokidar reports in order: what it held back is out before the removal of a later file.
     space.write('root/later.yml');
     await edited('root/later.yml', 'root/later.yml').then((events) => seen.unshift(...events));
@@ -504,6 +510,105 @@ test('recorded: a removal that is noticed before the link comes is not reported 
   recorder.settle();
   assert.deepEqual(seen, ['unlink root/f/b.yml'], 'the file that is not in the new folder');
 });
+
+/** watchFiles() of macOS over a recorded chokidar. An event is lost when the test does not name its file; `compared()`
+ * runs the comparison. While `gate.closed`, a new watcher does not start before `gate.open()`. */
+async function comparing(t, { dir, at }, roots) {
+  const waiting = [];
+  const gate = {
+    closed: false,
+    open() {
+      gate.closed = false;
+      for (const start of waiting.splice(0)) start();
+    },
+  };
+  const recorder = recordedChokidar({ begin: (start) => (gate.closed ? waiting.push(start) : queueMicrotask(start)) });
+  const create = (paths, options) => watchPaths(paths, options, { platform: 'darwin', watch: recorder.watch });
+  const watcher = watchFiles(roots.map(at), { ignoreInitial: true }, { create, checkDelay: 2 ** 30 });
+  ownedFixture(t).add(() => watcher.close());
+  const seen = [];
+  watcher.on('all', (event, file) => seen.push(`${event} ${path.relative(dir, file).split(path.sep).join('/')}`));
+  await once(watcher, 'ready');
+  const taken = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    return seen.splice(0);
+  };
+  const did = (name) => {
+    recorder.changed(at(name));
+    return taken();
+  };
+  const compared = async () => {
+    await watcher.check();
+    return taken();
+  };
+  return { recorder, gate, did, compared };
+}
+
+// Folders, because Windows links those without a privilege: `root/f` leads to `one`, `two` or `three`.
+const FOLDERS = ['one/a.yml', 'two/a.yml', 'three/a.yml', 'root/z.yml'];
+async function followsOnly(space, { did }, target) {
+  for (const name of ['one', 'two', 'three']) {
+    space.write(`${name}/a.yml`, `a later edit of ${name}`);
+    assert.deepEqual(await did(`${name}/a.yml`), name === target ? ['change root/f/a.yml'] : [], name);
+  }
+}
+const lastOf = (events) => events.findLast((event) => event.endsWith(' root/f/a.yml'));
+
+for (const [when, compareFirst] of [
+  ['before the first comparison', false],
+  ['after it', true],
+])
+  test(`recorded: a link that leads elsewhere is followed when its event is lost ${when}`, guarded, async (t) => {
+    const space = workspace(t, FOLDERS, { 'root/f': 'one' });
+    const watcher = await comparing(t, space, ['root']);
+    if (compareFirst) assert.deepEqual(await watcher.compared(), []);
+    space.relink('root/f', 'two');
+    assert.match(lastOf(await watcher.compared()) ?? 'nothing', /^(?:add|change) /);
+    await followsOnly(space, watcher, 'two');
+    assert.equal(watcher.recorder.opened() - watcher.recorder.closed(), 2);
+  });
+
+for (const lost of [false, true])
+  test(
+    `recorded: a link replaced before its new target is watched${lost ? ', without an event,' : ''} is followed to the last one`,
+    guarded,
+    async (t) => {
+      const space = workspace(t, FOLDERS, { 'root/f': 'one' });
+      const watcher = await comparing(t, space, ['root']);
+      await watcher.compared();
+      watcher.gate.closed = true;
+      space.relink('root/f', 'two');
+      const events = await watcher.did('root/f');
+      space.relink('root/f', 'three');
+      if (!lost) events.push(...(await watcher.did('root/f')));
+      watcher.gate.open();
+      events.push(...(await watcher.compared()));
+      assert.match(lastOf(events) ?? 'nothing', /^(?:add|change) /);
+      await followsOnly(space, watcher, 'three');
+    },
+  );
+
+test(
+  'recorded: a link that took the place of a folder or is new is followed when its event is lost',
+  guarded,
+  async (t) => {
+    const space = workspace(t, [...FOLDERS, 'root/f/a.yml', 'root/f/only.yml'], { 'root/g': 'three' });
+    const watcher = await comparing(t, space, ['root']);
+    await watcher.compared();
+    fs.rmSync(space.at('root/f'), { recursive: true });
+    space.link('root/f', 'one');
+    // A link inside a linked folder.
+    space.link('three/deep', 'two');
+    const events = await watcher.compared();
+    assert.match(lastOf(events), /^(?:add|change) /);
+    assert.ok(events.includes('unlink root/f/only.yml'));
+    assert.ok(events.includes('add root/g/deep/a.yml'));
+    space.write('one/a.yml', 'a later edit');
+    assert.deepEqual(await watcher.did('one/a.yml'), ['change root/f/a.yml']);
+    space.write('two/a.yml', 'a later edit');
+    assert.deepEqual(await watcher.did('two/a.yml'), ['change root/g/deep/a.yml']);
+  },
+);
 
 /** From `refuse()` on, every look at a file below `folder` fails with `code`, as with a folder that denies the user. */
 function lockable(t, folder, code) {

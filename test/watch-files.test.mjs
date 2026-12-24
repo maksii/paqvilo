@@ -63,6 +63,23 @@ test('a withheld change, addition, removal and replacement are each announced on
   assert.deepEqual(taken(), []);
 });
 
+test('a link that leads elsewhere since the reading is news, also when its new target is older', async (t) => {
+  const dir = folder(t, { 'one/a.yml': 'one', 'two/a.yml': 'another', 'root/z.yml': 'z' });
+  const at = (name) => path.join(dir, name);
+  fs.symlinkSync(at('one'), at('root/f'), 'junction');
+  const since = fs.lstatSync(at('root/f')).ctimeMs;
+  // File times go on with the clock.
+  while (Date.now() <= since + 2);
+  const { inner, watcher, taken } = watching(t, at('root'), { since });
+  fs.unlinkSync(at('root/f'));
+  fs.symlinkSync(at('two'), at('root/f'), 'junction');
+  inner.emit('ready');
+  await watcher.check();
+  assert.deepEqual(taken(), ['add f/a.yml']);
+  await watcher.check();
+  assert.deepEqual(taken(), []);
+});
+
 test('a removal that is reported when the file is there again is announced as what happened to the file', async (t) => {
   const dir = folder(t, { 'a.yml': 'one', 'b.yml': 'one' });
   const { inner, watcher, taken } = watching(t, dir);
@@ -76,6 +93,11 @@ test('a removal that is reported when the file is there again is announced as wh
   inner.emit('all', 'unlink', a);
   inner.emit('all', 'add', a, fs.statSync(a));
   assert.deepEqual(taken(), ['change a.yml']);
+  // Before the first comparison, and with the time of a file that was read.
+  const early = watching(t, dir, { since: Date.now() + 60_000 });
+  early.inner.emit('ready');
+  early.inner.emit('all', 'unlink', a);
+  assert.deepEqual(early.taken(), ['add a.yml']);
   // The removal comes last: the addition was the news.
   fs.writeFileSync(c, 'new');
   inner.emit('all', 'add', c, fs.statSync(c));
