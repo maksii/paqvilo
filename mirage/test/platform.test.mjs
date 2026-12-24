@@ -175,30 +175,32 @@ test('readonly and hidden lookup bindings do not query inaccessible lookup choic
       throw new Error('Lookup choice read is forbidden');
     },
   };
-  const html = await renderComponent(
-    'entityform',
-    'audit',
-    { request: { params: { id: 'record' } } },
-    {
-      store,
-      portal: { forms: [{ id: 'audit', mode: 100000001 }], records: [] },
-      schemas: {
-        audit: {
-          entity: 'example',
-          fields: [
-            { name: 'createdby', type: 'lookup', validForUpdate: false },
-            {
-              name: 'hiddenaudit',
-              type: 'lookup',
-              hidden: true,
-              readOnly: true,
-              lookupTargets: ['systemuser'],
-            },
-          ],
+  const render = (user) =>
+    renderComponent(
+      'entityform',
+      'audit',
+      { request: { params: { id: 'record' } }, user },
+      {
+        store,
+        portal: { forms: [{ id: 'audit', mode: 100000001 }], records: [] },
+        schemas: {
+          audit: {
+            entity: 'example',
+            fields: [
+              { name: 'createdby', type: 'lookup', validForUpdate: false },
+              {
+                name: 'hiddenaudit',
+                type: 'lookup',
+                hidden: true,
+                readOnly: true,
+                lookupTargets: ['systemuser'],
+              },
+            ],
+          },
         },
       },
-    },
-  );
+    );
+  const html = await render({ contactId: '10000000-0000-4000-8000-000000000001' });
   assert.deepEqual(lookedUp, []);
   // Native read-only lookup: disabled text box plus the hidden id/entityname pair, no modal.
   assert.match(
@@ -208,6 +210,10 @@ test('readonly and hidden lookup bindings do not query inaccessible lookup choic
   assert.match(html, /value="Local service actor"/);
   assert.doesNotMatch(html, /createdby_lookupmodal|launchentitylookup/);
   assert.deepEqual(formConfig(html).fields, []);
+  // Mirage cannot tell whether a visitor who is not signed in may read a row of a table it does not know: no name, no error.
+  const anonymous = await render(undefined);
+  assert.match(anonymous, /id="createdby_name" class="text form-control lookup form-control {2}readonly"/);
+  assert.doesNotMatch(anonymous, /Local service actor/);
 });
 
 test('editable hidden lookups retain native navigation bindings without reading target choices', async () => {
@@ -531,7 +537,8 @@ test('mapped form and list query identity, render escaping and original custom s
     store,
     schemas,
   });
-  assert.deepEqual(received, { id: 'abc', identity: context.user });
+  // The form reads as the visitor, marked as a request of the page itself.
+  assert.deepEqual(received, { id: 'abc', identity: { ...context.user, requestPart: 'service' } });
   assert.equal(formConfig(form).submitUrl, '/__sim/forms/entityform/form/submit');
   assert.match(
     form,

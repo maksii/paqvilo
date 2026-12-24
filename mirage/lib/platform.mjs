@@ -125,6 +125,14 @@ export function formLookupView(field, entity, metadata) {
 }
 
 /** The visitor of a list, form or other component, whose reads are requests of their own beside those of Liquid. */
+/** The ID column of a lookup's table, or null for a table that the project does not know, such as the owner of a row. */
+function lookupIdColumn(store, logical) {
+  try {
+    return store.resolveMapping(logical).idColumn;
+  } catch {
+    return null;
+  }
+}
 const componentIdentity = (context) => throughService(context.user ?? context.identity);
 
 /**
@@ -3961,9 +3969,12 @@ function prepopulateValue(row, identity, now) {
   };
   // Only a signed-in contact was seen to be shown the name of a lookup's row that they may not read.
   const withholdsName = (logical, id) => {
-    if (!isAnonymous(identity ?? {})) return false;
+    // Another source, a live portal for example, gave the record as this visitor and decided on the name itself.
+    if (!isAnonymous(identity ?? {}) || (readProvider !== store && readProvider.sendsFormReadMessages !== true))
+      return false;
     if (!logical || !id) return true;
-    const { idColumn } = store.resolveMapping(logical);
+    const idColumn = lookupIdColumn(store, logical);
+    if (!idColumn) return true;
     const row = store.tableRows(logical).find((entry) => canonicalId(entry[idColumn]) === id);
     return !row || !store.rows(logical, identity ?? {}, [row]).length;
   };
