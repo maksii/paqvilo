@@ -790,8 +790,10 @@ export function createExternalSignIn({
       );
     return challenge(res, resolved, { returnUrl, loginHint, language: languageCode(null), cookies });
   }
+  // Admission needs the built-in Microsoft Entra provider.
+  const admissionProvider = () => idp && providerList().find((candidate) => candidate.builtIn);
   async function beginSiteAdmission(res, returnUrl, { cookies = [] } = {}) {
-    const provider = idp && providerList().find((candidate) => candidate.builtIn);
+    const provider = admissionProvider();
     if (!provider) return false;
     await challenge(res, provider, { returnUrl, language: languageCode(null), siteAdmission: true, cookies });
     return true;
@@ -2100,6 +2102,7 @@ export function createExternalSignIn({
     route,
     begin,
     beginSiteAdmission,
+    canAdmitSite: () => Boolean(admissionProvider()),
     admissionDiagnostic: () => admissionProviderDiagnostic(providerList()),
     acceptsOrigin,
     status,

@@ -1,6 +1,7 @@
 // @test-kind security+contract: the local private-site admission gate protects portal surfaces independently of portal web roles and contact sign-in.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fixedClock } from '../lib/runtime-clock.mjs';
 import { choose, client, initialState, postBack, simulator, startSignIn } from './support/external-sign-in.mjs';
 
 const ENTRA_AUTHORITY = 'https://login.windows.net/0f0f0f0f-1111-4222-8333-444444444444/';
@@ -10,6 +11,23 @@ const ENTRA = [
 ];
 const observed = { siteVisibility: 'private', evidence: 'Synthetic private-site fixture' };
 const navigation = { headers: { accept: 'text/html' } };
+const SCRIPT = { 'x-requested-with': 'XMLHttpRequest' };
+const NO_CACHE = ['no-cache, no-store, must-revalidate', 'no-cache', '-1'];
+// The only cookies a refusal may set: the sign-in's nonce and the visitor's zone code, no session of any kind.
+const ALLOWED_COOKIES = /^(?:OpenIdConnect\.nonce\.|timeZoneCode=)/;
+
+/** The answer has no body, no content type and no cookie of a session. */
+async function assertNothingOfTheSite(answer, message) {
+  assert.equal(await answer.text(), '', message);
+  assert.equal(answer.headers.get('content-type'), null, message);
+  for (const cookie of answer.headers.getSetCookie()) assert.match(cookie, ALLOWED_COOKIES, message);
+}
+async function assertSentToSignIn(answer, idp, message) {
+  assert.equal(answer.status, 302, message);
+  const location = new URL(answer.headers.get('location'));
+  assert.deepEqual([location.origin, location.pathname], [idp.origin, '/azuread/oauth2/authorize'], message);
+  await assertNothingOfTheSite(answer, message);
+}
 
 test('private-site admission uses a separate local Entra session and only its approved active identities', async (t) => {
   const { app, idp } = await simulator(t, ENTRA, initialState(), {
@@ -17,13 +35,15 @@ test('private-site admission uses a separate local Entra session and only its ap
     identityProvider: { privateSiteContactIds: ['alex'] },
   });
   const browser = client(app);
-  for (const route of ['/', '/_api/contacts', '/_layout/tokenhtml', '/resource/powerappsportal/img/Lock.png']) {
+  for (const route of ['/', '/_api/contacts']) await assertSentToSignIn(await browser.request(route), idp, route);
+  // Not recorded: the platform's own addresses keep the local refusal.
+  for (const route of ['/_layout/tokenhtml', '/resource/powerappsportal/img/Lock.png']) {
     const result = await browser.request(route);
     assert.equal(result.status, 401, route);
     assert.equal((await result.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED');
   }
   const contactSession = app.signIn('alex');
-  assert.equal((await browser.request('/', { headers: { cookie: contactSession.cookieHeader } })).status, 401);
+  await assertSentToSignIn(await browser.request('/', { headers: { cookie: contactSession.cookieHeader } }), idp);
 
   const blocked = client(app);
   const blockedChallenge = await blocked.request('/', navigation);
@@ -32,7 +52,7 @@ test('private-site admission uses a separate local Entra session and only its ap
   const refusal = await postBack(blocked, blockedReply, idp.origin);
   assert.equal(refusal.status, 403);
   assert.equal((await refusal.json()).error.code, 'PRIVATE_SITE_ACCESS_DENIED');
-  assert.equal((await blocked.request('/')).status, 401);
+  await assertSentToSignIn(await blocked.request('/'), idp);
 
   const challenge = await browser.request('/', navigation);
   assert.equal(challenge.status, 302);
@@ -52,7 +72,7 @@ test('private-site admission uses a separate local Entra session and only its ap
   assert.equal(app.store.tableRows('adx_externalidentity').length, 0, 'admission never provisions portal identities');
 
   await app.store.update('contact', 'alex', { statecode: 1 }, { admin: true });
-  assert.equal((await browser.request('/')).status, 401, 'an inactive fixture contact loses admission');
+  await assertSentToSignIn(await browser.request('/'), idp, 'an inactive fixture contact loses admission');
 });
 
 // @test-kind observation: hosted private site, 2026-12-22, two equal runs: a refused path answers 500 before the sign-in, a refused query only after it. HEAD takes the status of GET (not recorded).
@@ -129,6 +149,9 @@ test('a private site whose Entra sign-in is off refuses every visit and names th
     const answer = await client(app).request('/', navigation);
     assert.equal(answer.status, 401, name);
     assert.equal((await answer.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED', name);
+    const scripted = await client(app).request('/', { headers: SCRIPT });
+    assert.equal(scripted.status, 401, name);
+    assert.equal((await scripted.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED', name);
     assert.equal(await count(app), 1, name);
     const { diagnostics } = await (await fetch(`${app.adminOrigin}/__sim/api/diagnostics`)).json();
     const { message } = diagnostics.find((item) => item.code === 'PRIVATE_SITE_ADMISSION_NO_PROVIDER');
@@ -155,4 +178,154 @@ test('the sign-in redirect of a private site carries the zone code of the browse
   assert.equal(challenge.status, 302);
   const given = challenge.headers.getSetCookie().filter((value) => value.startsWith('timeZoneCode='));
   assert.deepEqual(given, ['timeZoneCode=130; path=/; secure; HttpOnly; SameSite=Lax']);
+});
+
+const WEB_API = [
+  ['Webapi/contact/enabled', 'true'],
+  ['Webapi/contact/fields', 'contactid,fullname'],
+];
+const THEME = {
+  'web-files/theme.webfile.yml':
+    'adx_webfileid: theme\nadx_name: theme.css\nadx_partialurl: theme.css\nadx_parentpageid: home\nfilename: theme.css\nmimetype: text/css',
+  'web-files/theme.css': 'body{color:navy}',
+};
+const SITE_REQUESTS = [
+  ['GET', '/'],
+  ['GET', '/theme.css'],
+  ['POST', '/'],
+];
+const API_REQUESTS = [
+  ['GET', '/_api/contacts'],
+  ['POST', '/_api/contacts'],
+];
+
+/** A private site with a web file and a writable table, and visitors that hold no admission. */
+async function visitors(t) {
+  const clock = fixedClock(Date.parse('2026-04-01T08:00:00.000Z'));
+  const state = initialState();
+  state.settings = { permissionMode: 'permissive' };
+  const { app, idp } = await simulator(t, [...ENTRA, ...WEB_API], state, {
+    clock,
+    files: THEME,
+    observed,
+    identityProvider: { privateSiteContactIds: ['alex'] },
+  });
+  const admitted = client(app);
+  const challenge = await admitted.request('/', navigation);
+  await postBack(
+    admitted,
+    await choose(admitted, challenge.headers.get('location'), { contactId: 'alex' }),
+    idp.origin,
+  );
+  const token = await admitted.token();
+  const write = (headers = {}) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json', __RequestVerificationToken: token, ...headers },
+    body: JSON.stringify({ fullname: 'Written Contact' }),
+  });
+  const contacts = () => structuredClone(app.store.snapshot().tables.contact);
+  // The admitted browser proves that each address has something to give and that the write works.
+  assert.match(await (await admitted.request('/theme.css')).text(), /^body\{color:navy\}/);
+  assert.ok((await (await admitted.request('/_api/contacts')).text()).includes('Alex Local'));
+  const before = contacts().length;
+  assert.equal((await admitted.request('/_api/contacts', write())).status, 204);
+  assert.equal(contacts().length, before + 1);
+
+  const session = [...admitted.jar].find(([name]) => name.endsWith('-site-access'));
+  const held = [...admitted.jar].map(([name, value]) => `${name}=${value}`).join('; ');
+  const cookies = {
+    none: '',
+    unknown: `${session[0]}=invented`,
+    'portal session only': app.signIn('alex').cookieHeader,
+    ended: held,
+  };
+  clock.advance(24 * 60 * 60 * 1000);
+  return { app, idp, write, contacts, cookies };
+}
+
+/** Each request of each visitor without admission, with `headers` added; nothing is written. */
+async function unadmitted(site, requests, headers, check) {
+  const rows = site.contacts();
+  for (const [visitor, cookie] of Object.entries(site.cookies))
+    for (const [method, route] of requests) {
+      const init = method === 'POST' ? site.write(headers) : { method, headers: { ...headers } };
+      if (cookie) init.headers.cookie = cookie;
+      const answer = await client(site.app).request(route, init);
+      await check(answer, `${visitor}: ${method} ${route} ${JSON.stringify(headers)}`, route);
+    }
+  assert.deepEqual(site.contacts(), rows);
+}
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: without X-Requested-With a private site answers GET and POST of a page, a web file and the Web API with 302 to the sign-in, whatever Accept says, without content type or body; restated on an invented site, with an unknown and an ended admission session treated as none
+test('a private site sends every recorded request without X-Requested-With to the sign-in and gives nothing', async (t) => {
+  const site = await visitors(t);
+  for (const accept of [{ accept: 'text/html' }, { accept: 'application/json' }, { accept: '*/*' }, {}])
+    await unadmitted(site, [...SITE_REQUESTS, ...API_REQUESTS], accept, (answer, message) =>
+      assertSentToSignIn(answer, site.idp, message),
+    );
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: with X-Requested-With XMLHttpRequest a page and a web file answer 200 and the Web API 401, without body or content type and not cached; X-Responded-JSON was read on the home page only and is not on the Web API
+test('a private site answers a script with an empty 200, or 401 on the Web API, and gives nothing', async (t) => {
+  const site = await visitors(t);
+  const cached = (answer) => ['cache-control', 'pragma', 'expires'].map((name) => answer.headers.get(name));
+  const signIn = `${site.app.url}/SignIn?ReturnUrl=`;
+  for (const accept of ['*/*', 'application/json', 'text/html']) {
+    const headers = { accept, ...SCRIPT };
+    await unadmitted(site, SITE_REQUESTS, headers, async (answer, message, route) => {
+      assert.equal(answer.status, 200, message);
+      const responded = answer.headers.get('x-responded-json');
+      const location = signIn + encodeURIComponent(route);
+      assert.equal(responded, JSON.stringify({ status: 401, headers: { location } }).replaceAll('/', '\\/'), message);
+      assert.deepEqual(cached(answer), NO_CACHE, message);
+      await assertNothingOfTheSite(answer, message);
+    });
+    await unadmitted(site, API_REQUESTS, headers, async (answer, message) => {
+      assert.equal(answer.status, 401, message);
+      assert.equal(answer.headers.get('x-responded-json'), null, message);
+      assert.equal(answer.headers.get('www-authenticate'), null, message);
+      assert.deepEqual(cached(answer), NO_CACHE, message);
+      await assertNothingOfTheSite(answer, message);
+    });
+  }
+});
+
+// @test-kind security: what was not recorded (HEAD, other methods, /_services/, the platform's own addresses, another X-Requested-With) keeps the local refusal and gives nothing
+test('a private site refuses the requests that were not recorded', async (t) => {
+  const site = await visitors(t);
+  const refused = async (answer, message) => {
+    assert.equal(answer.status, 401, message);
+    const body = await answer.text();
+    if (body) assert.equal(JSON.parse(body).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED', message);
+    assert.deepEqual(answer.headers.getSetCookie(), [], message);
+  };
+  const addresses = [
+    ['HEAD', '/'],
+    ['HEAD', '/theme.css'],
+    ['PATCH', '/_api/contacts(alex)'],
+    ['DELETE', '/_api/contacts(alex)'],
+    ['GET', '/_services/about'],
+    ['GET', '/_layout/tokenhtml'],
+  ];
+  await unadmitted(site, addresses, {}, refused);
+  for (const value of ['fetch', 'xmlhttprequest'])
+    await unadmitted(site, [...SITE_REQUESTS, ...API_REQUESTS], { 'x-requested-with': value }, refused);
+});
+
+// @test-kind contract: Mirage's own sign-in ends a followed redirect, so a client that follows redirects does not loop
+test('a client that follows the redirect of a private site stops at the sign-in', async (t) => {
+  const { app, idp } = await simulator(t, ENTRA, initialState(), {
+    observed,
+    identityProvider: { privateSiteContactIds: ['alex'] },
+  });
+  for (const [method, route] of [
+    ['GET', '/'],
+    ['POST', '/_api/contacts'],
+    ['GET', '/SignIn?returnUrl=%2F'],
+  ]) {
+    const answer = await fetch(app.url + route, { method });
+    assert.equal(answer.status, 200, route);
+    assert.equal(new URL(answer.url).origin, idp.origin, route);
+    assert.ok((await answer.text()).includes('data-contact-id="alex"'), route);
+  }
 });

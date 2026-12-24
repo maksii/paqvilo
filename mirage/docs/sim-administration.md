@@ -147,8 +147,8 @@ These flows follow the Microsoft Learn setup pages and the SAML 2.0 FAQ. The pla
 default for `ValidateAudience`, refusal pages and logout routing are not verified against a hosted site.
 
 For a private-site fixture, set `observed.siteVisibility` to `private` with evidence and set
-`identityProvider.privateSiteContactIds` to the approved local contact IDs. Browser navigation redirects through the
-local Microsoft Entra provider. The admission session grants access to portal routes, where portal contact sign-in and
+`identityProvider.privateSiteContactIds` to the approved local contact IDs. A visitor is admitted through the local
+Microsoft Entra provider. The admission session grants access to portal routes, where portal contact sign-in and
 web roles still apply independently. An empty list refuses all fixture identities. A private visibility observation
 without the fixture list renders the private banner and reports `PRIVATE_SITE_ADMISSION_UNCONFIGURED`. A site whose
 Microsoft Entra sign-in is off admits nobody, as a hosted private site does not work without it: every portal request
@@ -156,11 +156,27 @@ answers 401 `PRIVATE_SITE_ACCESS_REQUIRED`, and the warning `PRIVATE_SITE_ADMISS
 change. Admission is a browser-session cookie of its own (`<auth cookie>-site-access`, `HttpOnly`, `SameSite=Lax`). It
 does not sign the browser in to the portal, and LogOff keeps it. It ends at a fixed deadline, the
 `Authentication/ApplicationCookie/ExpireTimeSpan` after admission (24 hours without the setting), and is never renewed.
-After it, portal routes answer 401 `PRIVATE_SITE_ACCESS_REQUIRED` and a navigation starts admission again. A hosted site
-showed only a lower bound: an admission stayed valid through LogOff and for at least 59 minutes with a 6-minute
-application cookie lifetime, without being issued again. A deadline shorter than 24 hours reports the warning
-`PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, keeps
+After it, the visitor is one without admission again. A hosted site showed only a lower bound: an admission stayed
+valid through LogOff and for at least 59 minutes with a 6-minute application cookie lifetime, without being issued
+again. A deadline shorter than 24 hours reports the warning `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, keeps
 admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, not observed.
+
+A visitor without admission, also with an unknown or ended admission cookie or only a portal sign-in, gets nothing of
+the site and no session cookie:
+
+| Request                                            | Without `X-Requested-With`               | With `X-Requested-With: XMLHttpRequest`  |
+| -------------------------------------------------- | ---------------------------------------- | ---------------------------------------- |
+| `GET`, `POST` of a page or a web file              | 302 to the sign-in                       | 200, empty, `X-Responded-JSON`           |
+| `GET`, `POST` of `/_api/...`                       | 302 to the sign-in                       | 401, empty                               |
+| Anything else (`HEAD`, `/_...`, `/resource/`, ...) | 302 for a document, else 401 with a code | 302 for a document, else 401 with a code |
+
+`Accept` does not matter in the first two rows. Their answers have no content type, and those for a script are not to be
+cached. `X-Responded-JSON` names the status 401 and the site's `/SignIn?ReturnUrl=...`. This was recorded on a hosted
+private site (2026-12-24, two runs). Not recorded: the last row, other values of `X-Requested-With`, the value of
+`X-Responded-JSON` on a web file and on `POST`, and the cache headers of the 302. `/_sim/`, `/_setup/` and
+`/.well-known/paqvilo` are Mirage's own and keep their answers.
+
+A test client must not follow the 302 (`redirect: 'manual'`): the sign-in page answers 200.
 
 A stored contact web-role intersection supplies effective memberships in its corresponding standard or enhanced data
 model, including an explicitly empty table. Other portal fixtures use the configured simulator memberships.

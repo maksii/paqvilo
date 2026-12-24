@@ -1411,6 +1411,8 @@ async function probeWebApi(simulator, { cookie = null } = {}) {
     try {
       const response = await fetch(`${simulator.url}/_api/${entitySet}?$select=${encodeURIComponent(column)}&$top=1`, {
         headers,
+        // A private site's redirect to its sign-in is the answer: the sign-in page's 200 is no read of the table.
+        redirect: 'manual',
         signal: AbortSignal.timeout(60_000),
       });
       const payload = await response.json().catch(() => null);

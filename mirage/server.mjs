@@ -579,6 +579,7 @@ import {
   nativeViewStateKey,
 } from './lib/native-postback.mjs';
 import { visitorZone, visitorZoneCookie } from './lib/portal-visitor-zone.mjs';
+import { answerPrivateSiteScript, privateSiteChallenge } from './lib/private-site-challenge.mjs';
 import { readVisitor, newVisitor, visitorCookieName } from './lib/visitor-session.mjs';
 import { handleNativeService, antiForgeryCookie, portalNotes } from './lib/native-services.mjs';
 import { handlePublishingPreview } from './lib/publishing-preview.mjs';
@@ -2979,6 +2980,14 @@ async function startSimulator(options) {
     const routed = trace.getStore();
     if (routed) routed.httpError = { code, message };
     return json(res, status, { error: { code, message } }, { 'cache-control': 'no-store' });
+  };
+  // The hosted answer to a script without admission names the sign-in and does not send the browser there.
+  const challengePrivateSiteScript = (res, url) => {
+    const routed = trace.getStore();
+    const refusal = { code: 'PRIVATE_SITE_ACCESS_REQUIRED', message: 'Private site admission is required.' };
+    if (routed) routed.httpError = refusal;
+    const signIn = `${localOrigin}/SignIn?ReturnUrl=${encodeURIComponent(url.pathname + url.search)}`;
+    return answerPrivateSiteScript(res, url.pathname, signIn);
   };
   // Advanced form sessions of this runtime (lib/form-service.mjs) and the anonymous visitor
   // cookie that keeps an anonymous visitor's sessions to its browser session.
@@ -8715,13 +8724,15 @@ async function startSimulator(options) {
           : null;
       if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, portal.observed);
       if (await externalSignIn.route(req, res, url, { privateSiteOnly: true })) return;
-      const wantsDocument =
-        documentNavigation(req) ||
-        (['GET', 'HEAD'].includes(req.method) && /\btext\/html\b/i.test(req.headers.accept ?? ''));
+      // A refusal starts no session: the cookie of an anonymous visitor's first page is dropped.
+      res.removeHeader('set-cookie');
+      // A site that nobody can enter keeps the refusal that names its reason.
+      const challenge = privateSiteChallenge(req, url.pathname);
+      if (challenge === 'script' && externalSignIn.canAdmitSite()) return challengePrivateSiteScript(res, url);
       // The hosted site's redirect to the sign-in already carries timeZoneCode (lib/portal-visitor-zone.mjs).
       const cookies = [visitorZoneCookie(req.headers.cookie) ?? []];
       const returnUrl = safeReturnUrl(url.pathname + url.search);
-      if (wantsDocument && (await externalSignIn.beginSiteAdmission(res, returnUrl, { cookies }))) return;
+      if (challenge === 'redirect' && (await externalSignIn.beginSiteAdmission(res, returnUrl, { cookies }))) return;
       return refusePrivateSite(res);
     }
     if (!onAdmin(req) && !onApps(req) && localAccounts.enabled) {

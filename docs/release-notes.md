@@ -207,6 +207,12 @@ Then check the lists below for what your project uses.
   `(context: BrowserContext) => …`, where your code relied on inference.
 - `observeContext` fails, instead of waiting for ever, when a page answers nothing for 15 seconds, and a page whose script
   never ends does not count as settled. The lifecycle observers reject in the same way. Correct such a page.
+- A private site with `privateSiteContactIds` answers a visitor without admission as a hosted site does, no longer with
+  401 for every request. A `GET` or `POST` of a page, a web file or `/_api` answers 302 to the sign-in, whatever
+  `Accept` says. With `X-Requested-With: XMLHttpRequest`, `/_api` answers 401 and a page or web file 200; both have no
+  body, so `error.code` is gone. A test client must not follow the redirect (`redirect: 'manual'`), or it reads the
+  sign-in page's 200. Expect 302, or send `X-Requested-With` and expect 401 on `/_api`. Never take a 200 as admission
+  without checking the content.
 
 #### Pages and Liquid
 
