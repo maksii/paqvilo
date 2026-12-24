@@ -222,7 +222,7 @@ is an `http` trace root on host `sharepoint`. Routes answer from an in-memory st
 An optional `/v1.0` prefix is accepted. A `driveItem` carries `id`, `name`, `eTag`, `cTag`, `size`, `createdDateTime`,
 `lastModifiedDateTime`, `parentReference` and `folder { childCount }` or `file { mimeType }`. Errors use the Graph body
 `{ error: { code, message } }` with `itemNotFound` (404), `nameAlreadyExists` (409), `resourceModified` (412) and
-`invalidRequest` (400). The server listens on loopback port 0 and caps bodies at 4 MiB (413). Any other request answers
+`invalidRequest` (400). The server listens on loopback port 0 and caps bodies at 4 MiB (413). It answers 403 `accessDenied` to a web page of another site and to a host name other than `localhost`, `127.0.0.1` or `[::1]`. Any other request answers
 501 `notSupported` (`innerError.code` `ProviderOperationUnsupported`) and reports `SHAREPOINT_CONTRACT_UNSUPPORTED` once
 per method and route shape.
 

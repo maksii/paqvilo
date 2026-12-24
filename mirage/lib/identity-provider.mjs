@@ -26,6 +26,7 @@ import {
 } from './identity-federation.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
 import { createOauth1Provider, Oauth1Problem } from './identity-oauth1.mjs';
+import { loopbackName } from './loopback-url.mjs';
 
 /**
  * Local identity provider for the portal's external sign-in. Each runtime starts one on its
@@ -1116,8 +1117,11 @@ function verifyPkce(entry, verifier) {
       });
     return fail(res, 404, 'Unknown identity provider endpoint.');
   }
+  // A page under another name that points at this machine could read the sign-in pages and sign in as a preset user.
+  const answered = async (req, res) =>
+    loopbackName(req.headers.host) ? handle(req, res) : fail(res, 403, 'Invalid Host header.');
   const serve = (req, res) =>
-    handle(req, res).catch((error) => {
+    answered(req, res).catch((error) => {
       if (!res.headersSent) fail(res, error.status ?? 500, error.message);
       else res.end();
     });

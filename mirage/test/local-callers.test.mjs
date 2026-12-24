@@ -1,8 +1,11 @@
-// @test-kind security: the local storage endpoints answer programs and pages of this machine, not a web page of another site or a rebound host name.
+// @test-kind security: the local storage endpoints, identity provider and SharePoint fixture answer programs and pages of this machine, not a web page of another site or a rebound host name.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { startIdentityProvider } from '../lib/identity-provider.mjs';
 import { foreignCaller } from '../lib/loopback-url.mjs';
+import { createSharePointFixtureServer } from '../lib/sharepoint-contract.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { parts, signText, startEndpoints } from './support/azure-endpoints.mjs';
 
 const EVIL = 'https://other.example.test';
@@ -122,4 +125,32 @@ test('a refused request does not say whether its signature or account is right',
   const preflight = { origin: EVIL, 'access-control-request-method': 'PUT' };
   const asked = await send(`${origin}/unknown/orders`, { method: 'OPTIONS', headers: preflight });
   assert.deepEqual([asked.status, asked.headers['access-control-allow-origin']], [403, undefined]);
+});
+
+test('the local identity provider refuses other host names and serves sign-ins that start on any page', async (t) => {
+  const provider = await startIdentityProvider({ providers: () => [], users: () => [] });
+  ownedFixture(t).add(() => provider.close());
+  const { port } = new URL(provider.origin);
+  for (const host of ['other.example.test', `other.example.test:${port}`, `127.0.0.1.example.test:${port}`]) {
+    const refused = await send(provider.origin, { headers: { host } });
+    assert.equal(refused.status, 403, host);
+    assert.doesNotMatch(refused.text, /aria-label="Providers"/);
+  }
+  // The portal sends the browser here, also after a link on a page of another site.
+  for (const headers of [{}, { host: `localhost:${port}` }, { 'sec-fetch-site': 'cross-site', referer: `${EVIL}/` }])
+    assert.equal((await send(provider.origin, { headers })).status, 200, JSON.stringify(headers));
+});
+
+test('the SharePoint fixture refuses pages of other sites before it changes a file', async (t) => {
+  const fixtures = { sites: { 'site-a': {} }, drives: { 'drive-a': { siteId: 'site-a' } }, items: [] };
+  const fixture = await createSharePointFixtureServer({ fixtures });
+  ownedFixture(t).add(() => fixture.close());
+  const root = `${fixture.url}/sites/site-a/drives/drive-a/root:/notes.txt:/content`;
+  const put = (headers) =>
+    send(root, { method: 'PUT', headers: { 'content-type': 'text/plain', ...headers }, body: 'x' });
+  for (const headers of [{ host: 'other.example.test' }, { origin: EVIL }, { 'sec-fetch-site': 'cross-site' }]) {
+    const refused = await put(headers);
+    assert.deepEqual([refused.status, JSON.parse(refused.text).error.code], [403, 'accessDenied']);
+  }
+  assert.equal((await put({ origin: PORTAL })).status, 201, 'the file was not there before');
 });
