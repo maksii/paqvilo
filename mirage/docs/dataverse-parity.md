@@ -819,17 +819,31 @@ intersect`, which only narrows a permission that has web roles of its own.
 The rows are better proven than the queries. One level further down, two runs saw the query of Liquid and of the OData list,
 and one run that of `fetchXml`. Directly below the inactive permission, one run of this chain saw the OData list query.
 
-A permission directly below the inactive one opens every row only when the visitor holds no other permission with Read on the
+A permission directly below the inactive one shows every row only when the visitor holds no other permission with Read on the
 table. It adds no condition to the filter, and an empty filter means every row. Beside another permission only the rows of
 that one are left, and the query is the one that the other permission gives alone. This was recorded on 2026-12-24, in two
 runs, for a second permission with the Contact scope and one with a Parent scope, with Liquid, `fetchXml`, an OData list and
 reads by id.
 
-What a write reaches beside another permission is not recorded. Mirage then still lets a write or delete right of the
-permission below the inactive one reach every row, also rows that the visitor cannot read.
+The portal makes this filter for each right, only from the permissions that give that right. So a second permission closes
+only the rights that it gives itself (recorded 2026-12-24, two runs, with a second permission of the Contact scope):
 
-Such a permission adds nothing to the [limit of joins and filter links](#joins-that-permissions-add). The other permissions of the
-table count as usual.
+| Second permission | Rows that the visitor reads    | Rows that the visitor changes  | Rows that the visitor deletes |
+| ----------------- | ------------------------------ | ------------------------------ | ----------------------------- |
+| Read              | Those of the second permission | **All rows**                   | **All rows**                  |
+| Read and Write    | Those of the second permission | Those of the second permission | **All rows**                  |
+
+**Warning:** a second permission with Read hides rows, but it does not protect them against `PATCH` and `DELETE` through
+`/_api`. A read of a hidden row answers 403 `90040120`, while a `PATCH` or `DELETE` of the same row answers 204. To protect the
+rows, switch the permission below the inactive one off, or take its Write and Delete rights away. The finding below names each
+such second permission of the export.
+
+One level further down, the permission has a condition of its own, the filled lookup, and both permissions count for a read.
+Mirage applies the same rule to Append and Append To, which is not recorded. A second permission with Create is not recorded
+either; each of the two then admits new rows.
+
+A permission directly below the inactive one adds nothing to the
+[limit of joins and filter links](#joins-that-permissions-add). The other permissions of the table count as usual.
 
 To close the tables, switch the permissions below off too, or switch the parent permission on. `mirage inspect` lists each
 such permission with its file, and the running portal shows the same finding:

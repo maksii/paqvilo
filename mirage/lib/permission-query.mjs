@@ -23,11 +23,13 @@ export const grantsRight = (grant, right) => right === PARENT_OF_READ || (grant.
 /** Whether each right of this permission meets every row of its table: its parent permission is inactive (inactive-parent.mjs). */
 export const belowInactiveParent = (grant) => Boolean(grant.observedOrphanParent?.field);
 /**
- * The permissions that decide which rows a read of their table meets. One directly below an inactive parent adds no condition
- * to the filter: alone it leaves the filter empty, which means every row, and beside another permission only the rows of that
- * one are left (recorded 2026-12-24, two runs). Writes beside another permission are not recorded.
+ * The permissions that decide which rows a right reaches, from those that give it. One directly below an inactive parent adds
+ * no condition to the filter: alone it leaves the filter empty, which means every row, and beside another permission with the
+ * same right only the rows of that one are left (reads, writes and deletes: recorded 2026-12-24, two runs; Append and
+ * Append To follow the rule unrecorded). Create is not recorded beside another permission with Create: each one admits rows.
  */
-export function decidingReads(grants) {
+export function decidingGrants(grants, right) {
+  if (right === 'create' || right === PARENT_OF_READ) return grants;
   const others = grants.filter((grant) => !belowInactiveParent(grant));
   return others.length ? others : grants;
 }
@@ -456,7 +458,7 @@ function selectPermissionGrants(context, entity, right) {
   const selected = permissions.filter((grant) =>
     isSelectedGrant(grant, entity, right, identity, context.availableRoles, context.availableIds),
   );
-  return right === 'read' ? decidingReads(selected) : selected;
+  return decidingGrants(selected, right);
 }
 
 function isSelectedGrant(grant, entity, right, identity, availableRoles, availableIds) {
@@ -697,7 +699,7 @@ function compileScopedPermissionPaths(context, grants, rank) {
     for (const link of context.authoredLinks.filter((link) => link.attrs.alias))
       sequence.set(link.attrs.name, (sequence.get(link.attrs.name) ?? 0) + 1);
   const state = { aliases, sequence, byId, links: [], conditions: [], seenPaths: new Set(), accepted: [] };
-  // The recorded query keeps the permission filter without a condition. A read has no other permission here (decidingReads).
+  // The recorded query keeps the permission filter without a condition. No other permission is here then (decidingGrants).
   const open = grants.filter(belowInactiveParent);
   state.accepted.push(...open);
   context.grantPaths.push(...open.map((grant) => describeGrantPath(grant, [])));

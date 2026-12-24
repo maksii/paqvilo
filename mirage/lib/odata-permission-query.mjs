@@ -1,7 +1,7 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import {
-  decidingReads,
+  decidingGrants,
   grantsRight,
   PARENT_OF_READ,
   permissionOrderGraphFingerprint,
@@ -84,7 +84,7 @@ function readGrants(permissions, identity, rules) {
           ? (grant.roleIds ?? []).some((role) => roleIds.has(key(role)))
           : !grant.roles?.length || grant.roles.some((role) => roles.has(role))),
     );
-    return right === 'read' ? decidingReads(selected) : selected;
+    return decidingGrants(selected, right);
   };
 }
 

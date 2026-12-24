@@ -9,7 +9,7 @@ import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
 import { grantsRight } from './permission-query.mjs';
-import { accessBelowInactive, missingParentReason } from './inactive-parent.mjs';
+import { accessBelowInactive, besideOthers, missingParentReason } from './inactive-parent.mjs';
 import {
   compileCustomTablePermission,
   customTablePermissionDefinition,
@@ -827,6 +827,9 @@ export function buildPermissionModel(
     visited.add(key);
   }
   for (const rule of permissions) compile(rule);
+  // Only now is it known which of the other permissions are open.
+  for (const [rule, { effect, finding }] of belowInactive)
+    if (finding && effect === 'all') finding.message += besideOthers(rule, permissions);
   const tree = permissions.map((rule) => ({
     id: rule.id,
     parentId: rule.scope === 'parent' ? rule.parentPermissionId : null,

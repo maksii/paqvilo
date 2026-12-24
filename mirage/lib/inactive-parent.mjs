@@ -4,8 +4,9 @@
  * Recorded on a hosted site with the chain account permission <- step <- leaf (2026-12-23): the conditions of a chain end at
  * the inactive level.
  * - The level directly below it asks for nothing: every row is open to each visitor who holds that permission.
- *   Beside another permission with Read on the same table it adds nothing: only the rows of the other one are left
- *   (2026-12-24, two runs). Writes beside another permission are not recorded.
+ *   Each right has its own filter, made from the permissions that give it. Beside another permission with the same right it
+ *   adds nothing: only the rows of the other one are left (reads, writes and deletes: 2026-12-24, two runs). So
+ *   another permission with only Read hides rows that the visitor can still change and delete.
  * - Each level further down asks for a filled lookup to the level above it (recorded for three levels).
  * - A permission without a web role of its own lives from the role of its parent only while that parent is active. Directly
  *   below the inactive level it has no effect, and neither has a permission below it.
@@ -74,13 +75,41 @@ function effectOf(facts, gap) {
   return above ? 'filled' : 'all';
 }
 
-/** What the same rows are also open to. The portal checks a write and a delete as it checks a read. */
-function changes({ rule }) {
-  const verbs = [
+const gives = (rule, operation) => (rule.operations ?? ['read']).includes(operation);
+/** What a visitor can do with the rows of `rule`, without the rights that the permission `other` gives too. */
+const changeVerbs = (rule, other = { operations: [] }) =>
+  [
     ['update', 'change'],
     ['delete', 'delete'],
-  ].flatMap(([operation, verb]) => ((rule.operations ?? []).includes(operation) ? [verb] : []));
-  return verbs.length ? ` They can also ${verbs.join(' and ')} these rows.` : '';
+  ]
+    .flatMap(([operation, verb]) => (gives(rule, operation) && !gives(other, operation) ? [verb] : []))
+    .join(' and ');
+/** What the same rows are also open to. The portal checks a write and a delete as it checks a read. */
+function changes({ rule }) {
+  const verbs = changeVerbs(rule);
+  return verbs && ` They can also ${verbs} these rows.`;
+}
+/**
+ * What the finding of `rule`, directly below an inactive permission, adds about the other open permissions with Read on the
+ * same table: each closes only the rights that it gives itself. One that shows every row itself hides nothing.
+ */
+export function besideOthers(rule, permissions) {
+  return permissions
+    .filter(
+      (other) =>
+        other !== rule &&
+        other.enabled !== false &&
+        other.entity === rule.entity &&
+        gives(other, 'read') &&
+        (other.scope ?? 'global') !== 'global' &&
+        !other.observedOrphanParent,
+    )
+    .map((other) => {
+      const verbs = changeVerbs(rule, other);
+      const open = verbs && `, but can still ${verbs} every row, also the hidden ones`;
+      return ` A visitor who also holds ${quoted(other)} sees only the rows of that permission${open}.`;
+    })
+    .join('');
 }
 
 function liveSite(facts, effect, gap) {
@@ -92,7 +121,7 @@ function liveSite(facts, effect, gap) {
   if (effect === 'unknown') return gap.why(facts);
   const holders = `to every visitor who holds the permission ${quoted(rule)}`;
   if (effect === 'all')
-    return `The live site then shows ALL rows of ${rule.entity} ${holders} and no other one with Read on this table.${changes(facts)} Beside another one it shows no additional rows.`;
+    return `The live site then shows ALL rows of ${rule.entity} ${holders} and no other one with Read on this table.${changes(facts)}`;
   const rows = `all rows of ${rule.entity} with a filled ${relationship.referencingAttribute} lookup, whoever they belong to,`;
   if (above.depth > 1)
     return `A chain this deep is not recorded. By the recorded rule the live site shows ${rows} ${holders}, if the lookups above are filled too.${changes(facts)}`;

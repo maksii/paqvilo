@@ -827,12 +827,160 @@ test('the OData list query beside a second permission carries only the condition
   assert.ok(xml.replace(/>\s+</g, '><').includes(`<filter type="and">${SECOND.contact.list}</filter>`), xml);
 });
 
-// @test-kind unproven: no recording has a write beside a second permission; the write right of the permission below the inactive one still reaches every row, and the read rule is not applied to it
-test('beside a second permission, a write right below an inactive one still reaches every row', async (t) => {
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: the second permission gives only Read, so the write right of the permission below the inactive one still reaches every row
+test('beside a second permission with only Read, a write right below an inactive one still reaches every row', async (t) => {
   const directory = await writeExport(t, withSecond(middleInactive, SECOND.contact));
   const { write } = await start(t, directory, { initial: secondState() });
   for (const tail of Object.values(PARTS))
     assert.equal((await write('PATCH', `x_parts(${id(tail)})`, { x_name: 'changed' })).status, 204);
+});
+
+/** A row of x_part for each pair of a step and a person: the rows of the own step and those of the visitor overlap in `both`. */
+const PAIRS = {
+  own: ['61', null],
+  foreign: ['62', null],
+  person: [null, '0c'],
+  both: ['61', '0c'],
+  neither: [null, null],
+};
+const PAIR_ROWS = Object.keys(PAIRS);
+const pairId = (row) => id(`d${PAIR_ROWS.indexOf(row)}`);
+for (const [name, change, rights, { read, update, remove }] of [
+  [
+    'directly below the inactive one, without a second one',
+    middleInactive,
+    null,
+    { read: PAIR_ROWS, update: PAIR_ROWS, remove: PAIR_ROWS },
+  ],
+  [
+    'directly below the inactive one, the second with Read',
+    middleInactive,
+    {},
+    { read: ['person', 'both'], update: PAIR_ROWS, remove: PAIR_ROWS },
+  ],
+  [
+    'directly below the inactive one, the second with Read and Write',
+    middleInactive,
+    { adx_write: true },
+    { read: ['person', 'both'], update: ['person', 'both'], remove: PAIR_ROWS },
+  ],
+  [
+    'every level is active, the second with Read',
+    allActive,
+    {},
+    { read: ['own', 'person', 'both'], update: ['own', 'both'], remove: ['own', 'both'] },
+  ],
+  [
+    'two levels below the inactive one, the second with Read',
+    undefined,
+    {},
+    {
+      read: ['own', 'foreign', 'person', 'both'],
+      update: ['own', 'foreign', 'both'],
+      remove: ['own', 'foreign', 'both'],
+    },
+  ],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: each right has its own filter, made only from the permissions that give it, so a second permission closes only the rights that it gives itself
+  test(`a second permission closes only its own rights (${name})`, async (t) => {
+    const records = writable((all) => {
+      change?.(all);
+      Object.assign(all.parts, { adx_append: false, adx_appendto: false });
+    });
+    if (rights) records.own = { ...SECOND.contact.records.own, ...rights };
+    const initial = state();
+    initial.tables.x_part = PAIR_ROWS.map((row) => ({
+      x_partid: pairId(row),
+      x_name: row,
+      x_step: PAIRS[row][0] && ref(PAIRS[row][0], 'x_step'),
+      x_person: PAIRS[row][1] && ref(PAIRS[row][1], 'contact'),
+    }));
+    const observed = { webApiMutationPermissionText: 'table' };
+    const { app, api, write, liquid } = await start(t, await writeExport(t, records), { initial, observed });
+    const stored = (row) => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));
+    const answers = async (ask) => {
+      const result = {};
+      for (const row of PAIR_ROWS) {
+        const { status, body } = await ask(row);
+        result[row] = status < 300 ? status : body.error.code;
+      }
+      return result;
+    };
+    const expected = (rows, status, code) =>
+      Object.fromEntries(PAIR_ROWS.map((row) => [row, rows.includes(row) ? status : code]));
+
+    assert.deepEqual(names(await api('x_parts?$select=x_name')), read.toSorted());
+    assert.deepEqual(names(await api(`x_parts?fetchXml=${encodeURIComponent(rowsOf('x_part'))}`)), read.toSorted());
+    const listedRows = read.toSorted().map((row) => `${row};`);
+    assert.equal((await liquid('parts')).rows, listedRows.join(''));
+    const byId = await answers((row) => api(`x_parts(${pairId(row)})?$select=x_name`));
+    assert.deepEqual(byId, expected(read, 200, '90040120'));
+
+    const patched = await answers((row) => write('PATCH', `x_parts(${pairId(row)})`, { x_name: `new ${row}` }));
+    assert.deepEqual(patched, expected(update, 204, UPDATE));
+    for (const row of PAIR_ROWS) assert.equal(stored(row).x_name, update.includes(row) ? `new ${row}` : row);
+
+    const deleted = await answers((row) => write('DELETE', `x_parts(${pairId(row)})`));
+    assert.deepEqual(deleted, expected(remove, 204, DELETE));
+    for (const row of PAIR_ROWS) assert.equal(Boolean(stored(row)), !remove.includes(row), row);
+
+    assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 204);
+  });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, one run: beside a second permission with only Read, the check before a write has the empty filter
+test('the check before a write has no condition of a second permission with only Read', () => {
+  const contact = { ...PART, id: 'own', scope: 'contact', field: 'x_person', relationship: undefined };
+  const permissions = [{ ...EVERY_ROW, operations: ['read', 'update', 'delete'] }, contact];
+  const identity = { contactId: ME, roles: ['Member'] };
+  for (const operation of ['update', 'delete']) {
+    const { xml } = compilePermissionFetchXml(rowsOf('x_part'), { permissions, identity, operation });
+    assert.ok(xml.replace(/>\s+</g, '><').includes(permissionFilter), xml);
+    assert.doesNotMatch(xml, /link-entity|<condition/);
+  }
+});
+
+// @test-kind unproven: no recording has Append or Append To on both permissions; the rule recorded for Read, Write and Delete is applied
+test('a second permission with Append also decides which rows a lookup can name', async (t) => {
+  for (const [rights, expected] of [
+    [{}, 204],
+    [{ adx_append: true }, ASSOCIATE],
+  ]) {
+    const records = withSecond(middleInactive, SECOND.contact);
+    records.own = { ...records.own, ...rights };
+    records.refs = permission('47', 'Refs', 'x_ref', 'global', only('write', 'appendto'));
+    const initial = secondState();
+    initial.tables.x_ref = [{ x_refid: id('c0'), x_name: 'ref' }];
+    const { write } = await start(t, await writeExport(t, records), { initial });
+    const name = (tail) => write('PATCH', `x_refs(${id('c0')})`, { 'x_part@odata.bind': `/x_parts(${id(tail)})` });
+    const { status, body } = await name(PARTS.mine);
+    assert.equal(status < 300 ? status : body.error.code, expected);
+    assert.equal((await name(PARTS.foreign)).status, 204);
+  }
+});
+
+// @test-kind contract: the finding speaks of another permission only when the export has an open one that hides rows, and names the rights that stay open beside it
+test('the finding names the second permission that hides rows without protecting them', async (t) => {
+  const message = async (second, extra = {}) => {
+    const records = { ...writable(middleInactive), ...second, ...extra };
+    const { findings } = await start(t, await writeExport(t, records));
+    return findings().find(({ entity }) => entity === 'x_part').message;
+  };
+  const { own } = SECOND.contact.records;
+  const sees = ' A visitor who also holds "Own parts" sees only the rows of that permission';
+  for (const [rights, open] of [
+    [{}, ', but can still change and delete every row, also the hidden ones.'],
+    [{ adx_write: true }, ', but can still delete every row, also the hidden ones.'],
+    [{ adx_write: true, adx_delete: true }, '.'],
+  ])
+    assert.ok((await message({ own: { ...own, ...rights } })).endsWith(`${sees}${open}`));
+  for (const second of [
+    {},
+    { own: { ...own, adx_read: false, adx_write: true } },
+    { own: { ...own, statecode: 1, statuscode: 2 } },
+    { own: permission('45', 'Own parts', 'x_part', 'global') },
+    { own: permission('45', 'Own parts', 'x_case', 'contact', { adx_contactrelationship: 'x_person_case' }) },
+  ])
+    assert.doesNotMatch(await message(second), /also holds/);
 });
 
 // @test-kind contract: the finding warns that writes and deletes are open too, for the rights that the permission gives
@@ -1081,7 +1229,7 @@ test('each permission below an inactive parent permission gives one warning that
   assert.equal(path.basename(open.file), 'steps.tablepermission.yml');
   assert.equal(
     open.message,
-    'The parent permission "Accounts" of "Steps" is switched off in the portal export. The live site then shows ALL rows of x_step to every visitor who holds the permission "Steps" and no other one with Read on this table. They can also change and delete these rows. Beside another one it shows no additional rows. Mirage does the same. Switch "Steps" off too, or switch "Accounts" on.',
+    'The parent permission "Accounts" of "Steps" is switched off in the portal export. The live site then shows ALL rows of x_step to every visitor who holds the permission "Steps" and no other one with Read on this table. They can also change and delete these rows. Mirage does the same. Switch "Steps" off too, or switch "Accounts" on.',
   );
   assert.equal(higher.code, OPEN);
   assert.equal(path.basename(higher.file), 'parts.tablepermission.yml');

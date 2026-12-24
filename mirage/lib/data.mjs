@@ -136,7 +136,7 @@ import {
   withNestedLinks,
   grantsRight,
   belowInactiveParent,
-  decidingReads,
+  decidingGrants,
   filledLookup,
   openViewJoins,
   PARENT_OF_READ,
@@ -5556,7 +5556,7 @@ export class DataStore {
     const usable = this.portalAuthorization
       ? this.portalAuthorization.filterRules(granted, entity, operation, identity)
       : granted;
-    return operation === 'read' && !unusable ? decidingReads(usable) : usable;
+    return unusable ? usable : decidingGrants(usable, operation);
   }
   /**
    * Whether a table permission can grant anything to a visitor without a contact. The
