@@ -1851,7 +1851,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     );
   });
 
-  // @test-kind observation: recorded on a hosted environment (2026-12-23, one run for each of eight packages): a package whose plug-in assembly has no TargetFrameworkAttribute is refused with this code and text; with .NETFramework,Version=v4.6.2 it is accepted
+  // @test-kind observation: recorded on a hosted environment (2026-12-23 and 2026-12-24, two runs of eight packages): a package whose plug-in assembly has no TargetFrameworkAttribute is refused with this code and text; with .NETFramework,Version=v4.6.2 it is accepted
   it('a plug-in package whose assembly states no target framework is refused and stores nothing', async () => {
     const { store, run } = await registry();
     const assembly = (targetFramework) =>

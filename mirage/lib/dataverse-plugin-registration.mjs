@@ -1247,8 +1247,8 @@ function packageContentError() {
   );
 }
 
-// Recorded on an upload (2026-12-23, one run for each of eight packages); .NETFramework,Version=v4.6.2 is accepted. What
-// another framework answers is not recorded, so only a missing attribute is refused.
+// Recorded on an upload (2026-12-23 and 2026-12-24, two runs of eight packages); .NETFramework,Version=v4.6.2 is
+// accepted. What another framework answers is not recorded, so only a missing attribute is refused.
 function targetFrameworkError() {
   return fail(
     'This plugin assembly targets version is null that is not supported. Rebuild this assembly using .NET Framework version 4.8 and try again.',

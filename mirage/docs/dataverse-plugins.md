@@ -811,7 +811,7 @@ This is what the Dataverse sandbox does, recorded on 2026-12-23 in two runs, and
 in `dependencies` of a trusted descriptor follow the same rule.
 
 An upload of a package whose plug-in assembly has no `TargetFrameworkAttribute` is refused with 400 `0x80040265`, as in
-Dataverse (one run for each of eight packages). A normal SDK build adds the attribute; a build with `csc` alone needs it
+Dataverse (eight packages, recorded on 2026-12-23 and again on 2026-12-24). A normal SDK build adds the attribute; a build with `csc` alone needs it
 in the source. Dataverse accepts `.NETFramework,Version=v4.6.2`; its answer to other frameworks is not recorded, and
 Mirage accepts them.
 
