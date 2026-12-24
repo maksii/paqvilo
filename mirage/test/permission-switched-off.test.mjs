@@ -155,6 +155,8 @@ async function fixture(t) {
         const response = await fetch(`${app.url}/_api/${set}?$select=x_name`, { headers: { cookie } });
         const { value, error } = await response.json();
         if (response.status === 200 && value.length === 1) found.push(scope);
+        // A Parent permission below one that gives no Read lists no row, and the table itself is not refused.
+        else if (scope === 'Parent' && response.status === 200) assert.deepEqual(value, [], scope);
         else assert.deepEqual([response.status, error?.code], [403, '90040120'], scope);
       }
       return found;
@@ -605,7 +607,8 @@ async function decide({ admin }) {
   await admin('DELETE', route('Self'));
   await admin('POST', '/permissions', { id: 'my-local-rule', ...LOCAL });
 }
-const DECIDED = ['Contact', 'Parent'];
+// The Account permission above the Parent one loses its rights, so the Parent one shows nothing either.
+const DECIDED = ['Contact'];
 function assertDecisions(app, label) {
   assert.equal(importedCopy(app, 'Global').enabled, false, label);
   assert.deepEqual(importedCopy(app, 'Account').operations, [], label);
@@ -789,7 +792,7 @@ test('several portals keep every decision, also when the second one changes the 
   });
   assert.equal(response.status, 200, await response.text());
   assert.deepEqual(importedCopy(runtime.app, 'Contact').roleIds, [id('71')]);
-  assert.deepEqual(await runtime.open(), ['Parent']);
+  assert.deepEqual(await runtime.open(), []);
 });
 
 test('an edit of the web roles by name applies to the copy of an exported permission', async (t) => {
