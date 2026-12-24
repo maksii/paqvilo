@@ -234,8 +234,9 @@ test(
   },
 );
 
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): the package's file wins over the plug-in's own handler, inlined or not; the handler is asked only without such a file
 test(
-  'a plug-in that embeds the newer version it was built against gets that copy, not the older file of the package',
+  'a plug-in that embeds the newer version it was built against gets the older file of the package, and its copy when there is none',
   { skip: CLR_SKIP },
   async (t) => {
     const root = await folder(t),
@@ -249,17 +250,24 @@ test(
       );
     const [older, newer] = [await helper('1.0.0.0'), await helper('2.0.0.0')];
     const embedded = (await fs.readFile(newer)).toString('base64');
-    // Not inlined: .NET Framework would look for the helper while it compiles Execute, before the handler is added.
-    const assembly = await build(
-      root,
-      'Contoso.Plugins',
-      plugin(`
+    // Inlined, .NET Framework looks for the helper while it compiles Execute, before the handler is added.
+    for (const attribute of [
+      '',
+      '[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] ',
+    ]) {
+      const assembly = await build(
+        root,
+        'Contoso.Plugins',
+        plugin(`
   AppDomain.CurrentDomain.AssemblyResolve += (sender, request) => new System.Reflection.AssemblyName(request.Name).Name == "Ctso.Helper" ? System.Reflection.Assembly.Load(Convert.FromBase64String("${embedded}")) : null;
   trace.Trace(Use.Helper());`) +
-        ' namespace Contoso { static class Use { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] public static string Helper() { return Ctso.Helper.Version(); } } }',
-      { references: [clrSdk(), newer] },
-    );
-    assert.deepEqual((await runUploaded(root, assembly, { packaged: [older] })).traces, ['2.0.0.0']);
+          ` namespace Contoso { static class Use { ${attribute}public static string Helper() { return Ctso.Helper.Version(); } } }`,
+        { references: [clrSdk(), newer] },
+      );
+      const traces = async (packaged) => (await runUploaded(root, assembly, { packaged })).traces;
+      assert.deepEqual(await traces([older]), ['1.0.0.0'], attribute);
+      assert.deepEqual(await traces([]), ['2.0.0.0'], attribute);
+    }
   },
 );
 
@@ -313,8 +321,8 @@ test(
 );
 
 test(
-  'a plug-in that loads an older assembly it embeds gets that copy, and other references the supplied version',
-  { skip: CLR_SKIP || (!CLR_FRAMEWORK && 'modern .NET binds the supplied newer version before it asks a plug-in') },
+  'a plug-in that loads an assembly it embeds gets that copy, and other references the version of the package',
+  { skip: CLR_SKIP },
   async (t) => {
     const root = await folder(t),
       keyFile = strongNameKey(path.join(root, 'ctso.snk')),
@@ -328,7 +336,7 @@ test(
       );
     const names = ['Early', 'Late', 'Shared'];
     const [early, late, shared] = await Promise.all(names.map((name) => library(name, older)));
-    const supplied = await Promise.all(names.map((name) => library(name, newer)));
+    const supplied = [await library('Shared', newer)];
     // The host serves both plug-ins. Each one adds a handler of its own, before its first use or while it runs, that knows
     // the assembly it embeds only.
     const embedded = async (file) =>
@@ -354,9 +362,7 @@ namespace Contoso {
     );
     const uploaded = await runUploaded(root, assembly, { packaged: supplied });
     assert.deepEqual(uploaded.traces, ['Early 1.0.0.0']);
-    const described = await prepareClrRuntime(
-      descriptor(root, { dependencies: names.map((name) => `${newer}/Ctso.${name}.dll`) }),
-    );
+    const described = await prepareClrRuntime(descriptor(root, { dependencies: [`${newer}/Ctso.Shared.dll`] }));
     assert.deepEqual(tracesOf(described), ['Early 1.0.0.0']);
     for (const runtime of [uploaded.runtime, described]) {
       assert.deepEqual(tracesOf(retypeClrRuntime(runtime, { typeName: 'Contoso.Second' })), [

@@ -524,7 +524,9 @@ public static class PaqviloPluginHost {
  // it. The host's own (plugin-clr.mjs writeSdkRedirects) names the SDK only: a redirect of every assembly would put a package's
  // System.Net.Http, which can have its own transport, in place of the one the HTTP check covers.
  //
- // The host is the last resort: a plug-in that embeds an assembly and loads it in its own handler keeps getting that copy.
+ // A file of the package also wins over a handler of the plug-in that is there already: the sandbox asks the handler only for
+ // an assembly the package does not have (recorded 2026-12-24, two runs: older file in the package, newer copy embedded).
+ // For any other file the host is the last resort: a plug-in that embeds an assembly keeps getting that copy.
  // .NET asks the handlers in the order they were added, and a plug-in can add one at any time, so each one is asked from
  // here first. Only the field of the event lists them.
 #if PAQVILO_CORECLR
@@ -534,10 +536,17 @@ public static class PaqviloPluginHost {
 #endif
  static readonly ResolveEventHandler LastResort=ResolveSupplied;
  static Assembly ResolveSupplied(object sender,ResolveEventArgs request){
+  var packaged=Packaged(request.Name);if(packaged!=null)return packaged;
   try{foreach(ResolveEventHandler handler in ((Delegate)Handlers.GetValue(AppDomain.CurrentDomain)).GetInvocationList()){var own=handler==LastResort?null:handler(sender,request);if(own!=null)return own;}}
   // As in .NET Framework, no other handler is asked after one that throws, and its exception is the reason of the failure.
   catch(Exception){var supplied=Supplied(request.Name);if(supplied==null)throw;return supplied;}
   return Supplied(request.Name);
+ }
+ static Assembly Packaged(string name){
+  AssemblyName wanted;try{wanted=new AssemblyName(name);}catch(Exception){return null;}
+  if(!Listed(AnyVersions,wanted))return null;
+  // The plug-in may still have a copy of a file whose path is too long for .NET Framework.
+  try{return Supplied(name);}catch(DependencyPathTooLong){return null;}
  }
  static bool Listed(string[] names,AssemblyName wanted){return names.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase);}
  static Assembly Supplied(string name){

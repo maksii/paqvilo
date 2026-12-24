@@ -820,9 +820,15 @@ a newer version than the supplied one is refused; what Dataverse does with it is
 assemblies with a strong name only: without one, .NET Framework ignores the version and binds the supplied file. An
 assembly .NET Framework has itself, such as `System.Net.Http`, comes from there and not from the package.
 
-A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolve` handler. On Windows that handler is
-asked before a reference with a strong name gets another version from the package, so the plug-in keeps its own copy. On
-macOS and Linux .NET binds a supplied file of the same or a newer version first and asks the handler only when none fits.
+A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolve` handler. The handler is asked only for
+an assembly the package does not have: a file `<assembly name>.dll` in the package wins, also when it is older than the
+embedded copy. Dataverse does the same, recorded on 2026-12-24 in two runs with an older file in the package. Remove that
+file from the package when the plug-in needs its embedded copy. Not tried: a plug-in that calls `Assembly.Load` itself
+before the first use.
+
+An assembly that Mirage supplies and the package does not have, such as this `Newtonsoft.Json`, is different on Windows:
+the handler is asked before an older reference with a strong name gets the supplied version. On macOS and Linux .NET binds
+the supplied version first.
 
 `Microsoft.Xrm.Sdk`, `Microsoft.Xrm.Sdk.Workflow` and `Microsoft.Crm.Sdk.Proxy` are the exception. An older reference to
 one of them gets the supplied version on every platform, also when the plug-in brings its own copy: the host's objects

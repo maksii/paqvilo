@@ -754,6 +754,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Plug-ins, flows and companions
 
+- Remove an assembly from the plug-in package when the plug-in embeds its own copy and loads it in an
+  `AppDomain.AssemblyResolve` handler. The file of the package now wins in any version, as online, and the handler is asked
+  only for an assembly the package does not have ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).
 - Build the plug-in assembly of an uploaded plug-in package with a `TargetFrameworkAttribute`, as every SDK build does.
   Without it the upload answers 400 `0x80040265`, as in Dataverse.
 - Creating a row in `pluginassemblies` without `isolationmode` is now refused with 403 `0x80040256`, as recorded online.
