@@ -1681,6 +1681,7 @@ function validateStateShape(result) {
 export const STATE_ENTRY_CHECKS = Object.freeze({
   plugins: (rule, ids) => validatePlugin(rule, ids),
   permissions: (rule) => validatePermissionRule(rule),
+  configuredPermissions: (rule) => validateKeptPermission(rule),
   datasetPermissions: (entry) => validateStatePermissions({ permissions: [], datasetPermissions: single(entry) }),
   tables: (entry) => validateStateTables({ tables: single(entry) }),
   mappings: (entry) => validateStateMappings({ mappings: single(entry) }),
@@ -1722,6 +1723,7 @@ function validateStateTables(result) {
 
 function validateStatePermissions(result) {
   for (const rule of result.permissions) validatePermissionRule(rule);
+  for (const rule of result.configuredPermissions ?? []) validateKeptPermission(rule);
   for (const slice of Object.values(result.datasetPermissions ?? {})) {
     if (typeof slice?.websiteId !== 'string' || !Array.isArray(slice.permissions))
       throw new DataError('Dataset permissions require a website scope and a permission list.');
@@ -1748,6 +1750,9 @@ function validatePermissionRule(rule) {
   )
     throw new DataError('Parent permission requires relationship entity/from/to');
 }
+
+// A rule that another grant source leaves out is compiled when it counts again, and its scope is checked then.
+const validateKeptPermission = (rule) => validatePermissionRule({ ...rule, enabled: false });
 
 function validatePermissionScope(rule) {
   if (

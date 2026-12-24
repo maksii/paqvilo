@@ -171,6 +171,7 @@ import { observedPageErrorResponse, platformErrorDocument } from './lib/page-err
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
 import { permissionCopyFinding } from './lib/permission-copies.mjs';
+import { permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
 import { runWithSourceDebugging } from './lib/source-debug.mjs';
@@ -1957,6 +1958,7 @@ async function startSimulator(options) {
     return refreshReferencedTables(applied, portalGroup ? portalGroup.portals.map((read) => read()) : [site], metadata);
   };
   const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));
+  // `state` holds the configured rules as its permissions (restoreConfiguredRules).
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
     // The local rules (without imported: true) remain available across the organization.
@@ -1977,13 +1979,13 @@ async function startSimulator(options) {
       model,
       state: {
         ...state,
-        permissions: sharedOrganization ? state.permissions : model.permissions,
+        ...permissionSections(state, model),
         settings: { ...state.settings, ...model.settings },
       },
     };
   };
-  // A sibling can add a slice or replace the shared preset. Prepare each website's new grant list before
-  // committing, keeping the owner's compiled permissions in the shared checkpoint regardless of the caller.
+  // A sibling can add a slice, replace the shared preset or choose another grant source. Prepare each website's new grant
+  // list before committing, keeping the owner's compiled permissions in the shared checkpoint regardless of the caller.
   const permissionView = {
     compile: compilePermissions,
     publish(model) {
@@ -1991,14 +1993,11 @@ async function startSimulator(options) {
     },
   };
   portalGroup?.permissionViews.push(permissionView);
-  const preparePermissionViews = (candidate) => {
+  const preparePermissionViews = (candidate, configured) => {
     const views = portalGroup?.permissionViews;
-    if (!views || (!store.state.datasetPermissions && !candidate.state.datasetPermissions))
-      return () => permissionView.publish(candidate.model);
-    const models = views.map((view) =>
-      view === permissionView ? candidate.model : view.compile(candidate.state).model,
-    );
-    candidate.state.permissions = models[0].permissions;
+    if (!views) return () => permissionView.publish(candidate.model);
+    const models = views.map((view) => (view === permissionView ? candidate.model : view.compile(configured).model));
+    Object.assign(candidate.state, permissionSections(configured, models[0]));
     return () => views.forEach((view, index) => view.publish(models[index]));
   };
   // Every replacement keeps solution-derived mappings, column metadata and seeded rows current.
@@ -2017,13 +2016,16 @@ async function startSimulator(options) {
     const before = inPlace
       ? { ...store.state, mappings: { ...store.state.mappings }, provenance: structuredClone(store.state.provenance) }
       : store.state;
-    const applied = applySolutions(state, {
-      owned: owned || inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
-    });
+    const applied = applySolutions(
+      state.configuredPermissions === undefined ? state : restoreConfiguredRules({ ...state }),
+      {
+        owned: owned || inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
+      },
+    );
     (organization ?? sharedOrganization?.organization)?.seedMappings(applied);
     if (turn) await turn();
     const candidate = compilePermissions(applied);
-    const publishModel = preparePermissionViews(candidate);
+    const publishModel = preparePermissionViews(candidate, applied);
     if (turn) await turn();
     sourceComponentStorage?.materialize(candidate.state);
     if (turn) await turn();

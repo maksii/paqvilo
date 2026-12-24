@@ -92,10 +92,12 @@ metadata and packs supply project behaviour. State writes follow the
   not change the copies. The `PERMISSION_COPIES_DIFFER` warning names the permissions that differ from the export, after
   a reload and after a start on a saved state. To apply the export, choose **Imported portal grants** (`exported`) or
   **Imported grants + local additions** (`combined`) as the grant source on the Access page. Several portals in one
-  organization use `combined` by default.
+  organization use `combined` by default. The source only decides which permissions count: the local copies and rules stay in
+  the state (`configuredPermissions`) with all your changes, and count again when you choose `configured`. To copy the
+  export anew, reset the state.
 - A local copy that you switch off in `/_sim/` stays off after a restart, a reload, a variable change, a preset without
-  permissions and an import of the state, until you switch it on. A reset, a preset with permissions and another grant source
-  replace the copies. A copy that Mirage closes itself has a `disabledReason`, for example a relationship that no Solution
+  permissions, another grant source and an import of the state, until you switch it on. A reset and a preset with
+  permissions replace the copies. A copy that Mirage closes itself has a `disabledReason`, for example a relationship that no Solution
   defines or a missing web role; it opens again when the reason is gone, with all its web roles. To keep such a copy off,
   remove `disabledReason` in the editor, or send only `enabled: false` to `/_sim/api/permissions/<id>`. On an open copy you
   can send your own `disabledReason` with `enabled: false`: the copy stays off and keeps your text.

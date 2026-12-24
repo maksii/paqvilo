@@ -13,6 +13,7 @@ export function forgetDatasetPlugin(state, id) {
 // Both the portal and DataStore replace data presets. A rules-only preset transfers ownership of its whole list,
 // while a preset omitting rules keeps local rules and discards only those installed with the replaced data.
 export function resetDatasetSlices(state, preset) {
+  if (preset.permissions) delete state.configuredPermissions;
   const slices = details(state);
   if (preset.plugins) {
     for (const slice of slices) delete slice.pluginIds;

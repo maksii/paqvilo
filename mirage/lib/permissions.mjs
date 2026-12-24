@@ -1,6 +1,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
+import { configuredRules } from './permission-source.mjs';
 import { portalField } from './importer.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
@@ -397,7 +398,7 @@ export function buildPermissionModel(
   ]);
   if (!['configured', 'exported', 'combined'].includes(source)) throw new Error('Unknown permissionSource.');
   const identityModel = membershipModel(portal, state),
-    configured = clone((state.permissions ?? []).filter((rule) => !isDatasetPermission(rule))),
+    configured = clone(configuredRules(state).filter((rule) => !isDatasetPermission(rule))),
     exported = exportedPermissions(portal);
   const existing = new Map(configured.filter((rule) => rule.imported).map((rule) => [id(rule.id), rule]));
   const permissions =

@@ -20,7 +20,7 @@ const OBJECT_SECTIONS = [
   'datasetPermissions',
   'provenance',
 ];
-const LIST_SECTIONS = ['permissions', 'plugins'];
+const LIST_SECTIONS = ['permissions', 'configuredPermissions', 'plugins'];
 // What the administration and the organization read of the Dataverse section.
 const DATAVERSE_OBJECTS = [
   'environment',

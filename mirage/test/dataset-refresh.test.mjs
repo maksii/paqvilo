@@ -191,6 +191,30 @@ test('a refresh takes back rules, permissions, personas and receipts of its slic
   );
 });
 
+// @test-kind security: a permission that a dataset no longer brings grants nothing after another grant source either
+test('a refresh replaces the permissions of its slice while the exported ones count', async (t) => {
+  const { start } = await packStateFixture(t);
+  const dataset = (version, name) =>
+    items(version, [contact(3, 'Item ' + name)], {
+      permissions: [{ id: 'grant-' + name, entity: 'contact', scope: 'global', operations: ['read'] }],
+    });
+  const datasets = [{ id: 'items', pack: 'contoso' }];
+  const own = { id: 'mine', entity: 'contact', scope: 'global', operations: ['read'] };
+  const first = await start(contoso({ datasets: { items: () => dataset('1', 'one') } }), { datasets });
+  await first.call('/permissions', 'POST', own);
+  assert.equal((await first.call('/config', 'PATCH', { permissionSource: 'exported' })).status, 200);
+  await first.close();
+  const app = await start(contoso({ datasets: { items: () => dataset('2', 'two') } }), {
+    datasets,
+    refreshDatasets: ['items'],
+  });
+  const grants = () => app.store.state.permissions.map(({ id }) => id).filter((id) => /^(?:grant-|mine)/.test(id));
+  assert.deepEqual(grants(), []);
+  assert.deepEqual(app.store.state.provenance.datasetSliceDetails.items.added.permissions, ['grant-two']);
+  assert.equal((await app.call('/config', 'PATCH', { permissionSource: 'configured' })).status, 200);
+  assert.deepEqual(grants().sort(), ['grant-two', 'mine']);
+});
+
 test('a refresh starts a state whose slice rule no longer fits the pack, and the refusal names it', async (t) => {
   const { start, stateFile } = await packStateFixture(t);
   const stamped = items('1', [], { plugins: [rule('slice-stamp', { op: 'contosoStamp' })] });

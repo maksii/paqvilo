@@ -727,7 +727,7 @@ const HELP = {
       'What the signed-in person can reach, grant by grant: table, scope, operations, roles and how many local records each grant opens. A child grant needs an accessible parent record; unresolved relationships, parent cycles and missing roles stay disabled. Apply grant source also switches enforcement on.',
     fields: {
       source:
-        'Which table permission grants count: your local rules, the grants imported from the portal export, or imported grants plus local additions.',
+        'Which table permission grants count: your local rules, the grants imported from the portal export, or imported grants plus local additions. Rules that do not count are kept with your changes.',
     },
   },
   'access.raw-permissions': {

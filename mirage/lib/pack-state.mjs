@@ -216,7 +216,16 @@ export function createPackStateRoutes({ csrf, json, edit, packState }) {
 }
 
 // Rows are not needed to compare a state with its packs, and a large state would take long to read.
-const COMPARED = ['settings', 'simulator', 'presets', 'plugins', 'permissions', 'datasetPermissions', 'provenance'];
+const COMPARED = [
+  'settings',
+  'simulator',
+  'presets',
+  'plugins',
+  'permissions',
+  'configuredPermissions',
+  'datasetPermissions',
+  'provenance',
+];
 
 /**
  * The findings a start with this saved state would report, without starting or changing anything (preflight). A state

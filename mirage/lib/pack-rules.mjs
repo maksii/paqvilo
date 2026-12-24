@@ -296,6 +296,7 @@ function replacedBy(body, state, configured) {
       installed.has(ruleKey(rule)) ||
       Boolean(body.tables !== undefined && sliceOfRule(state, rule.id)),
     permissions: (rule) => body.permissions !== undefined || (resetsSlices && isDatasetPermission(rule)),
+    configuredPermissions: defined('permissions'),
     datasetPermissions: () => resetsSlices,
     tables: defined('tables'),
     mappings: defined('mappings'),

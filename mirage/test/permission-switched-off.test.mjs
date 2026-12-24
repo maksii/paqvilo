@@ -109,7 +109,13 @@ async function fixture(t) {
     version: 1,
     settings: { permissionMode: 'enforce' },
     permissions: importedPermissions(await importPortal(path.join(directory, 'portal'))),
-    simulator: { contactRoles: [{ contactId: ME, roleId: MEMBER }] },
+    simulator: {
+      mode: 'local',
+      pageMode: 'local',
+      identity: { roles: [] },
+      endpoints: [],
+      contactRoles: [{ contactId: ME, roleId: MEMBER }],
+    },
     mappings: {
       contact: mapping('contact', { parentcustomerid: lookup('account') }),
       account: mapping('account'),
@@ -561,4 +567,191 @@ test('several portals of one organization keep a permission switched off', async
   assert.deepEqual(await runtime.open(), rest);
   for (const scope of ['Contact', 'Self']) await runtime.admin('PATCH', route(scope), { enabled: true });
   assert.deepEqual(await runtime.open(), ALL);
+});
+
+const choose = ({ admin }, permissionSource) => admin('PATCH', '/config', { permissionSource });
+const LOCAL = { entity: 'x_note', scope: 'global', operations: ['read'], roles: ['Other'] };
+const localRule = (app, name) => app.store.state.permissions.find((rule) => rule.id === name);
+/** Switches one copy off, takes the operations of another away, deletes a third and adds a local rule. */
+async function decide({ admin }) {
+  await admin('PATCH', route('Global'), { enabled: false });
+  await admin('PATCH', route('Account'), { operations: [] });
+  await admin('DELETE', route('Self'));
+  await admin('POST', '/permissions', { id: 'my-local-rule', ...LOCAL });
+}
+const DECIDED = ['Contact', 'Parent'];
+function assertDecisions(app, label) {
+  assert.equal(importedCopy(app, 'Global').enabled, false, label);
+  assert.deepEqual(importedCopy(app, 'Account').operations, [], label);
+  assert.equal(importedCopy(app, 'Self'), undefined, label);
+  assert.deepEqual(localRule(app, 'my-local-rule')?.operations, ['read'], label);
+}
+
+test('every decision about the local permissions stays while another grant source counts', async (t) => {
+  const { start } = await fixture(t);
+  let runtime = await start();
+  const steps = {
+    'the change itself': () => {},
+    'a reload': () => runtime.admin('POST', '/reload'),
+    'a restart': async () => {
+      await runtime.app.close();
+      runtime = await start();
+    },
+    'an import of its own export': () => PATHS['an import of its own export'](runtime),
+    'a preset without permissions': () => PATHS['a preset'](runtime),
+  };
+  await decide(runtime);
+  assert.deepEqual(await runtime.open(), DECIDED);
+  for (const source of ['exported', 'configured', 'combined', 'exported', 'combined', 'configured']) {
+    await choose(runtime, source);
+    for (const [name, step] of Object.entries(steps)) {
+      await step();
+      const label = `${source}, ${name}`;
+      assert.deepEqual(await runtime.open(), source === 'configured' ? DECIDED : ALL, label);
+      assert.equal(Boolean(localRule(runtime.app, 'my-local-rule')), source !== 'exported', label);
+      if (source === 'configured') assertDecisions(runtime.app, label);
+    }
+  }
+  // Nothing is left beside the permissions that count.
+  assert.equal(runtime.app.store.state.configuredPermissions, undefined);
+  await runtime.admin('PATCH', route('Global'), { enabled: true });
+  assert.deepEqual(await runtime.open(), ['Global', ...DECIDED]);
+});
+
+test('an edit made while another grant source counts stays when the source changes', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start();
+  await decide(runtime);
+  await runtime.admin('POST', '/permissions', { id: 'second', ...LOCAL });
+  await choose(runtime, 'combined');
+  await runtime.admin('PATCH', '/permissions/my-local-rule', { enabled: false, disabledReason: 'Not now' });
+  await runtime.admin('DELETE', '/permissions/second');
+  await runtime.admin('POST', '/permissions', { id: 'third', ...LOCAL });
+  for (const source of ['exported', 'combined', 'configured']) {
+    await choose(runtime, source);
+    // The copies of the export are read-only here, and with `exported` every permission is.
+    const refused = await fetch(`${runtime.app.url}/_sim/api${route('Global')}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': runtime.app.csrf },
+      body: JSON.stringify({ name: 'x_note' }),
+    });
+    assert.equal(refused.status, source === 'configured' ? 200 : 409, source);
+    if (source === 'exported') continue;
+    const { enabled, disabledReason } = localRule(runtime.app, 'my-local-rule');
+    assert.deepEqual([enabled, disabledReason], [false, 'Not now'], source);
+    assert.equal(localRule(runtime.app, 'second'), undefined, source);
+    assert.equal(localRule(runtime.app, 'third').enabled ?? true, true, source);
+  }
+  assert.deepEqual(await runtime.open(), DECIDED);
+});
+
+test('a permission that Mirage closed opens again after another grant source, one switched off does not', async (t) => {
+  const { start, relationships, roles } = await fixture(t);
+  const runtime = await start();
+  await relationships('');
+  await runtime.admin('POST', '/reload');
+  await runtime.admin('PATCH', route('Contact'), { enabled: false });
+  await choose(runtime, 'exported');
+  assert.deepEqual(await runtime.open(), ['Global', 'Self']);
+  await roles(false);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), []);
+  await relationships(RELATIONSHIPS);
+  await roles(true);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), ALL);
+  await choose(runtime, 'configured');
+  assert.deepEqual(await runtime.open(), ['Global', 'Account', 'Parent', 'Self']);
+});
+
+// @test-kind contract: a preset with permissions and a reset replace the local permissions, whichever grant source counts
+test('a preset with permissions and a reset replace the decisions behind another grant source', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start();
+  const permissions = structuredClone(runtime.app.store.state.permissions);
+  await decide(runtime);
+  const decided = structuredClone(runtime.app.store.state.permissions);
+  await choose(runtime, 'exported');
+  await runtime.admin('POST', '/presets', { id: 'all-open', name: 'All open', permissions });
+  await runtime.admin('POST', '/presets/all-open/apply', {});
+  await choose(runtime, 'configured');
+  assert.deepEqual(await runtime.open(), ALL);
+  // The rules of a preset that also chooses the source are kept behind it.
+  await runtime.admin('POST', '/presets', {
+    id: 'decided',
+    name: 'Decided',
+    permissions: decided,
+    permissionSource: 'exported',
+  });
+  await runtime.admin('POST', '/presets/decided/apply', {});
+  assert.deepEqual(await runtime.open(), ALL);
+  await choose(runtime, 'configured');
+  assert.deepEqual(await runtime.open(), DECIDED);
+  await choose(runtime, 'exported');
+  await runtime.admin('POST', '/reset', {});
+  await choose(runtime, 'configured');
+  assert.deepEqual(await runtime.open(), ALL);
+});
+
+// @test-kind compatibility: earlier releases stored only the compiled permissions with the source `exported`
+test('a state of an earlier release without the kept rules opens as before', async (t) => {
+  const { directory, start } = await fixture(t);
+  let runtime = await start({ permissionSource: 'exported' });
+  await runtime.app.close();
+  const file = path.join(directory, 'state', 'state.json');
+  const { configuredPermissions, ...earlier } = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(configuredPermissions.length, PERMISSIONS.length);
+  await fs.writeFile(file, JSON.stringify(earlier));
+  runtime = await start();
+  assert.deepEqual(await runtime.open(), ALL);
+  await choose(runtime, 'configured');
+  assert.deepEqual(await runtime.open(), ALL);
+  await runtime.admin('PATCH', route('Global'), { enabled: false });
+  assert.deepEqual(
+    await runtime.open(),
+    ALL.filter((scope) => scope !== 'Global'),
+  );
+});
+
+test('an import with a malformed kept rule is refused', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start({ permissionSource: 'exported' });
+  const exported = await runtime.admin('GET', '/state/export');
+  for (const configuredPermissions of [{}, [null], [{ id: 'x' }], [{ ...LOCAL, operations: ['everything'] }]]) {
+    const response = await fetch(`${runtime.app.url}/_sim/api/state/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': runtime.app.csrf },
+      body: JSON.stringify({ ...exported, configuredPermissions }),
+    });
+    assert.equal(response.status, 400, `${JSON.stringify(configuredPermissions)}: ${await response.text()}`);
+  }
+  assert.deepEqual(await runtime.open(), ALL);
+});
+
+test('several portals keep every decision, also when the second one changes the grant source', async (t) => {
+  const { directory, start } = await fixture(t);
+  const second = path.join(directory, 'second');
+  await fs.mkdir(second);
+  await fs.writeFile(path.join(second, 'website.yml'), yaml({ adx_websiteid: id('02'), adx_name: 'Fabrikam' }));
+  const open = () => start({ permissionSource: 'configured' }, { additionalPortals: [{ sourceDir: second, port: 0 }] });
+  let runtime = await open();
+  await decide(runtime);
+  for (const site of ['first', 'second'])
+    for (const source of ['exported', 'combined', 'configured']) {
+      const app = site === 'first' ? runtime.app : runtime.app.additionalPortals[0];
+      const response = await fetch(`${app.url}/_sim/api/config`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+        body: JSON.stringify({ permissionSource: source }),
+      });
+      assert.equal(response.status, 200, await response.text());
+      const expected = source === 'configured' ? DECIDED : ALL;
+      assert.deepEqual(await runtime.open(), expected, `${site}, ${source}`);
+      await runtime.admin('POST', '/reload');
+      assert.deepEqual(await runtime.open(), expected, `${site}, ${source}, reload`);
+      await runtime.app.close();
+      runtime = await open();
+      assert.deepEqual(await runtime.open(), expected, `${site}, ${source}, restart`);
+      if (source === 'configured') assertDecisions(runtime.app, site);
+    }
 });

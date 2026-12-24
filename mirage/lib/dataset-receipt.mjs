@@ -2,6 +2,7 @@
 // whether the pack still answers the same dataset, and a refresh can take back exactly what the dataset brought.
 import { isDeepStrictEqual } from 'node:util';
 import { isDatasetPermission } from './dataset-permissions.mjs';
+import { configuredRules } from './permission-source.mjs';
 
 const OPTIONS = { profile: null, seed: null, counts: {}, patchRows: false, groupMetadata: 'existing' };
 /** The options that decide what a dataset contains, as recorded and compared; a default says nothing. */
@@ -21,7 +22,7 @@ function contents(state) {
   const ids = (entries, field = 'id') => (entries ?? []).map((entry) => entry[field]);
   return {
     mappings: Object.keys(state.mappings ?? {}),
-    permissions: ids((state.permissions ?? []).filter((rule) => rule.id && !isDatasetPermission(rule))),
+    permissions: ids(configuredRules(state).filter((rule) => rule.id && !isDatasetPermission(rule))),
     contactRoles: (state.simulator?.contactRoles ?? []).map(roleKey),
     groups: ids(catalog.groups),
     subgroups: (catalog.groups ?? []).flatMap(subgroups),

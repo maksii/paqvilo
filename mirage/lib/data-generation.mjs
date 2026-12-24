@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DataStore, validatePlugin } from './data.mjs';
 import { mergeDatasetPermissions } from './dataset-permissions.mjs';
+import { restoreConfiguredRules } from './permission-source.mjs';
 import { assertDatasetProfile, datasetApplied, datasetVersion, startupDataset } from './startup-dataset.mjs';
 import { finishRecordSources } from './record-sources.mjs';
 import { sliceDrift, sliceOptions, sliceRecorder } from './dataset-receipt.mjs';
@@ -481,6 +482,7 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
   mergeDatasetCatalog(result, fragment, basePreset, packId, groupMetadata);
   const pluginIds = mergeDatasetPlugins(result, fragment.plugins);
   report.addedPlugins = pluginIds.length;
+  restoreConfiguredRules(result);
   report.addedPermissions = mergeDatasetPermissions(result, fragment.permissions, basePreset?.permissions, {
     sliceId,
     additivePermissions,

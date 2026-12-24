@@ -2,6 +2,7 @@
 // snapshot and saves it only when the whole refresh succeeded.
 import { guidKey } from './dataverse-values.mjs';
 import { isDatasetPermission } from './dataset-permissions.mjs';
+import { restoreConfiguredRules } from './permission-source.mjs';
 import { roleKey, sliceRows } from './dataset-receipt.mjs';
 import { configureContactRoles } from './site-tables.mjs';
 import { batchRecordEdits, readRecordValues } from './record-tables.mjs';
@@ -74,6 +75,7 @@ function retireRules(state, receipt) {
 
 function retirePermissions(state, id, added) {
   const ids = new Set(added.permissions);
+  restoreConfiguredRules(state);
   state.permissions = state.permissions.filter((rule) =>
     isDatasetPermission(rule) ? rule.provenance.sliceId !== id : !ids.has(rule.id),
   );
