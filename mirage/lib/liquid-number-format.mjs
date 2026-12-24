@@ -434,7 +434,3 @@ export function formatNetNumber(value, format, culture = EN_US) {
   if (!standard) return customText(decimal, format, culture);
   return standardText(decimal, standard[1], standard[2] === '' ? null : Number(standard[2]), culture);
 }
-
-/** An amount as the en-US currency format writes it, with another currency symbol. */
-export const formatEnglishCurrency = (value, symbol) =>
-  formatNetNumber(value, 'C', { ...EN_US, currency: { ...EN_US.currency, symbol } });

@@ -10,7 +10,8 @@
 // mismatches raise the .NET exception that renders as "Liquid error: ...".
 import sanitize from 'sanitize-html';
 import { parseFragment, serializeOuter } from 'parse5';
-import { formatEnglishCurrency, formatNetNumber, numberCulture } from './liquid-number-format.mjs';
+import { formatNetNumber, numberCulture } from './liquid-number-format.mjs';
+import { baseCurrencyText } from './record-currency.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
@@ -1059,11 +1060,11 @@ export function createFilters(host = {}) {
         throw new LiquidError('Invalid base64 provided to base64_url_safe_decode', 'System.ArgumentException');
       return Buffer.from(text, 'base64').toString('utf8');
     },
-    // Recorded 2026-12-24, two runs: the en-US format with the symbol of the record's currency, whatever the format argument
-    // says. A name that is no money column of the record's table prints nothing; an empty value is 0.
+    // Recorded 2026-12-24, two runs: the text of the column's formatted value in the record's currency, whatever the format
+    // argument says. A name that is no money column of the record's table prints nothing; an empty value is 0.
     async currency(value, record, attribute) {
-      const symbol = await host.currencySymbol?.(record, asString(attribute));
-      return symbol == null ? null : formatEnglishCurrency(toNetDecimal(value), symbol);
+      const textOf = await host.moneyFormat?.(record, asString(attribute));
+      return textOf ? textOf(toNetDecimal(value)) : null;
     },
 
     // ---- Adxstudio Filters
@@ -1375,8 +1376,9 @@ export function createFilters(host = {}) {
         );
       return roundDecimal(toNetDecimal(number ?? 0), asInt(decimals)).toFixedString();
     },
-    // Recorded 2026-12-22: the symbol of the organization's base currency in the en-US format, whatever the argument says.
-    base_currency: (value) => formatEnglishCurrency(toNetDecimal(value ?? 0), host.baseCurrencySymbol?.() ?? '$'),
+    // Recorded 2026-12-22 and 2026-12-24: symbol and decimals of the organization's base currency, whatever the argument says.
+    base_currency: (value) =>
+      baseCurrencyText(toNetDecimal(value ?? 0), host.baseCurrency?.() ?? { currencysymbol: '$' }),
 
     // ---- Adxstudio UrlFilters
     add_query(url, parameterName, value) {

@@ -19,8 +19,22 @@ const ROWS = [
   ['empty', null, null],
 ];
 
+const money = (precision, precisionSource) => ({ dataverseType: 'money', precision, precisionSource });
+// Money columns by the source of their decimals: the column itself (0), the organization (1), the currency (2).
+const PRECISE = Object.fromEntries(
+  Object.entries({
+    x_money0: money(0, 0),
+    x_money4: money(4, 0),
+    x_moneyp: money(3, 1),
+    x_moneyc: money(4, 2),
+  }).flatMap(([name, definition]) => [
+    [name, definition],
+    [`${name}_base`, definition],
+  ]),
+);
+
 /** Serves the template over the six rows and answers the printed text. */
-async function page(t, source, { solutionRoots, contacts = [] } = {}) {
+async function page(t, source, { solutionRoots, contacts = [], extra = null } = {}) {
   const closers = [];
   t.after(() => drainFixture(closers));
   const files = monitorPortal({ name: 'Money', source });
@@ -28,6 +42,7 @@ async function page(t, source, { solutionRoots, contacts = [] } = {}) {
   const state = monitorState();
   Object.assign(state.mappings.x_item, {
     fieldMetadata: {
+      ...PRECISE,
       x_name: { dataverseType: 'nvarchar' },
       x_money: { dataverseType: 'money' },
       x_money_base: { dataverseType: 'money' },
@@ -78,6 +93,7 @@ async function page(t, source, { solutionRoots, contacts = [] } = {}) {
     );
   });
   await sim.store.transact(() => sim.store.tableRows('contact').push(...contacts));
+  if (extra) await sim.store.transact(() => extra(sim.store, base));
   const response = await fetch(`${sim.url}/`);
   assert.equal(response.status, 200);
   return response.text();
@@ -169,4 +185,85 @@ test('currency knows the money columns of a Solution folder and of a standard ta
   const source = `{% assign row = entities.x_item['${id(2)}'] %}[{{ row.x_fee | currency: row, 'x_fee' }}][{{ row.x_fee | currency: row, 'x_name' }}]{% assign person = entities.contact['${id(50)}'] %}[{{ person.creditlimit | currency: person, 'creditlimit' }}]`;
   const contacts = [{ contactid: id(50), fullname: 'Ana Lind', creditlimit: 20.5, transactioncurrencyid: EURO }];
   assert.equal(await page(t, source, { solutionRoots: [root], contacts }), '[($1,234.56)][][€20.50]');
+});
+
+const YEN = id(903);
+const UNIT = id(904);
+/** Rows in currencies of 2, 0 and 4 decimals: [name, currency, x_money0, x_money4, x_moneyc and its base amount]. */
+const PRECISE_ROWS = [
+  ['eur', EURO, 1235, 1234.5678, 1234.57, 1234.57],
+  ['yen', YEN, 1235, 1234.5678, 1235, 1235],
+  ['unit', UNIT, 1235, 1234.5678, 1234.5678, 1234.5678],
+  ['less', YEN, -3, -2.5005, -3, -3],
+  ['small', UNIT, 0, 0.0001, 0.0005, 0.0005],
+  ['none', UNIT, null, null, null, null],
+  ['round', EURO, 3, 1.005, 1.01, 1.01],
+];
+const preciseRows = (store, base) => {
+  const currencies = store.tableRows('transactioncurrency');
+  base.currencyprecision = 2;
+  for (const row of currencies) if ([EURO, DOLLAR].includes(row.transactioncurrencyid)) row.currencyprecision = 2;
+  currencies.push(
+    { transactioncurrencyid: YEN, currencyname: 'Yen', isocurrencycode: 'XJP', currencysymbol: '¥', currencyprecision: 0, exchangerate: 1 }, // prettier-ignore
+    { transactioncurrencyid: UNIT, currencyname: 'Unit', isocurrencycode: 'XUF', currencysymbol: 'UF', currencyprecision: 4, exchangerate: 1 }, // prettier-ignore
+  );
+  store.tableRows('x_item').push(
+    ...PRECISE_ROWS.map(([name, currency, column0, column4, own, inBase], index) => ({
+      x_itemid: id(index + 20),
+      x_name: `p${index} ${name}`,
+      x_money0: column0,
+      x_money4: column4,
+      x_moneyc: own,
+      x_moneyp: own,
+      x_moneyc_base: inBase,
+      transactioncurrencyid: currency,
+    })),
+  );
+};
+const preciseQuery =
+  '{% fetchxml q %}<fetch><entity name="x_item"><all-attributes/><filter><condition attribute="x_name" operator="like" value="p%"/></filter><order attribute="x_name"/></entity></fetch>{% endfetchxml %}';
+const PRECISE_CALLS = [
+  ["row.x_money0 | currency: row, 'x_money0'", ['€1,235', '¥1,235', 'UF1,235', '(¥3)', 'UF0', 'UF0', '€3']],
+  [
+    "row.x_money4 | currency: row, 'x_money4'",
+    ['€1,234.5678', '¥1,234.5678', 'UF1,234.5678', '(¥2.5005)', 'UF0.0001', 'UF0.0000', '€1.0050'],
+  ],
+  [
+    "row.x_moneyc | currency: row, 'x_moneyc'",
+    ['€1,234.57', '¥1,235', 'UF1,234.5678', '(¥3)', 'UF0.0005', 'UF0.0000', '€1.01'],
+  ],
+  [
+    "row.x_moneyc_base | currency: row, 'x_moneyc_base'",
+    ['₴1,234.57', '₴1,235.00', '₴1,234.57', '(₴3.00)', '₴0.00', '₴0.00', '₴1.01'],
+  ],
+  ["row.x_money0 | currency: row, 'x_money0_base'", ['₴1,235', '₴1,235', '₴1,235', '(₴3)', '₴0', '₴0', '₴3']],
+  ["7 | currency: row, 'x_money4_base'", PRECISE_ROWS.map(() => '₴7.0000')],
+  ["1234.56789 | currency: row, 'x_money0'", ['€', '¥', 'UF', '¥', 'UF', 'UF', '€'].map((symbol) => `${symbol}1,235`)],
+  [
+    "1234.56789 | currency: row, 'x_moneyc'",
+    ['€1,234.57', '¥1,235', 'UF1,234.5679', '¥1,235', 'UF1,234.5679', 'UF1,234.5679', '€1,234.57'],
+  ],
+  ["2.5 | currency: row, 'x_money0'", ['€3', '¥3', 'UF3', '¥3', 'UF3', 'UF3', '€3']],
+  ["row.x_money0 | currency: row, 'x_money0', 'N4'", ['€1,235', '¥1,235', 'UF1,235', '(¥3)', 'UF0', 'UF0', '€3']],
+  ['1234.5678 | base_currency', PRECISE_ROWS.map(() => '₴1,234.57')],
+];
+
+// @test-kind observation: recorded 2026-12-24 on an English Power Pages site whose base currency has two decimals, two agreeing runs: money columns of 0 and 4 decimals and one that takes those of its currency, for currencies of 0, 2 and 4 decimals; restated on an invented table
+test('currency writes the decimals of the named column', async (t) => {
+  assert.equal(await page(t, preciseQuery + loops(PRECISE_CALLS), { extra: preciseRows }), printed(PRECISE_CALLS));
+});
+
+// @test-kind unproven: a column that takes the decimals of the organization (PrecisionSource 1) is not recorded for the filter; it follows Mirage's own formatted value
+test('currency follows the formatted value for a column with the decimals of the organization', async (t) => {
+  const calls = [
+    ["row.x_moneyp | currency: row, 'x_moneyp'", ['€1,234.57', '¥1,235', 'UF1,234.5678', '(¥3)', 'UF0.0005', 'UF0.0000', '€1.01']], // prettier-ignore
+    ["2.5 | currency: row, 'x_moneyp_base'", PRECISE_ROWS.map(() => '₴2.500')],
+  ];
+  assert.equal(await page(t, preciseQuery + loops(calls), { extra: preciseRows }), printed(calls));
+});
+
+// @test-kind contract: an amount that rounds to zero has no sign, as every other number format of Liquid
+test('currency writes no sign for an amount that rounds to zero', async (t) => {
+  const source = `{% assign row = entities.x_item['${id(20)}'] %}[{{ -0.4 | currency: row, 'x_money0' }}]`;
+  assert.equal(await page(t, source, { extra: preciseRows }), '[€0]');
 });

@@ -2083,10 +2083,10 @@ export function createPortalRenderer(
   options = {},
 ) {
   assertKnownOptions('createPortalRenderer(portal, options)', options, [
-    'baseCurrencySymbol',
+    'baseCurrency',
     'clock',
     'codeCatalogue',
-    'currencySymbol',
+    'moneyFormat',
     'entity',
     'entityMembers',
     'fetchXml',
@@ -2231,20 +2231,20 @@ export function createPortalRenderer(
     const ref = sourceIndex(context.environments[0]?.get('__language')?.id).renderSources.get(span.sourceRefId);
     return ref && !ref.ambiguous && !ref.offsetMap && ref.text === source ? ref : null;
   }
-  /** The currency symbol for a money column of a record, for the filter `currency`: null for another column or no record. */
-  async function currencySymbol(value, column) {
+  /** How the filter `currency` writes an amount for a money column of a record: null for another column or no record. */
+  async function moneyFormat(value, column) {
     if (value != null && typeof value !== 'object')
       throw new LiquidError(
         `Invalid cast from '${netTypeName(value)}' to 'Adxstudio.Xrm.Web.Mvc.Liquid.EntityDrop'.`,
         'System.InvalidCastException',
       );
     const record = recordOf(value);
-    return record ? options.currencySymbol?.(record, column) : null;
+    return record ? options.moneyFormat?.(record, column) : null;
   }
   const filterHost = {
     clock,
-    baseCurrencySymbol: options.baseCurrencySymbol,
-    currencySymbol,
+    baseCurrency: options.baseCurrency,
+    moneyFormat,
     decimalStringMultiply: (options.observed ?? portal.observed)?.liquidDecimalStringMultiply,
     timesDispatch: (options.observed ?? portal.observed)?.liquidTimesDispatch,
     filterErrors: (options.observed ?? portal.observed)?.liquidFilterErrors,

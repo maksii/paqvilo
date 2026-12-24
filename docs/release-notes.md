@@ -254,7 +254,7 @@ Then check the lists below for what your project uses.
   [The json filter](../mirage/docs/liquid-parity.md#the-json-filter).
 - The Liquid filter `currency` with a culture alone answers a `Liquid syntax error`. Write `format: 'C', 'de-DE'` instead
   of `currency: 'de-DE'`. For the currency of a row, write `{{ row.x_money | currency: row, 'x_money' }}`: it prints the
-  value with the symbol of the row's currency, as on a hosted site. See
+  value with the symbol of the row's currency and the decimals of the named column, as on a hosted site. See
   [Filters and HTML](../mirage/docs/liquid-parity.md#filters-and-html).
 - `page.breadcrumbs` ends below the nearest ancestor that the visitor may not read, as on a hosted site: the pages above
   it, Home included, are missing too. The `parent` and `breadcrumbs` of `sitemap.current` end there as well.

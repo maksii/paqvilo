@@ -118,16 +118,20 @@ separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
 - `currency` needs a record **and** the name of a money column: `{{ row.x_money | currency: row, 'x_money' }}`. With less,
   such as `currency`, `currency: row`, `currency: 'x_money'` or `currency: 'de-DE'`, it prints a `Liquid syntax error` that
   names the missing parameter. Write `{{ 5 | format: 'C', 'de-DE' }}` for a culture.
-  - It formats the value before the `|`; the record gives only the symbol of its currency. The format is English with two
-    decimals: `€1,234.50`, `($1,234.56)`, and `1,234.50` for a record without a currency. An empty value prints as
-    `€0.00`. The query need not select `transactioncurrencyid`.
-  - `'x_money_base'` prints the symbol of the base currency. A third argument changes nothing. Upper and lower case of the
-    column name do not matter.
+  - It formats the value before the `|` as Dataverse formats a value of the named column: English, a negative amount in
+    parentheses, with the symbol of the record's currency: `€1,234.50`, `($1,234.56)`, and `1,234.50` for a record without
+    a currency. The query need not select `transactioncurrencyid`.
+  - The column decides the decimals. With `PrecisionSource` 0 they are the precision of the column: `€1,235` for 0 and
+    `€1,234.5678` for 4. With 2 they are the precision of the record's currency: `¥1,235` for a currency without decimals.
+    An empty value prints as 0 with the same decimals: `€0.00`, `¥0`.
+  - `'x_money_base'` prints the symbol of the base currency, and its decimals where the column takes those of the
+    currency. A third argument changes nothing. Upper and lower case of the column name do not matter.
   - It prints nothing for a missing record, and for a name that is no money column of the table. A text that is no number
     prints `Liquid error: Input string was not in a correct format.`
-  - Not recorded: a currency or a column with another precision than two. Mirage prints two decimals.
-- `base_currency` prints the symbol of the organization's base currency in the English format, `€1,234.50` or
-  `(€1,234.50)`. It ignores its argument.
+  - Not recorded: a column with `PrecisionSource` 1, the precision of the organization. Mirage prints it as in its own
+    formatted value: with the precision of the record's currency, or of the column in the base currency.
+- `base_currency` prints the symbol and the decimals of the organization's base currency in the English format,
+  `€1,234.50` or `(€1,234.50)`. It ignores its argument.
 - There is no `percent` filter: the number stays as it is. Write `{{ 0.5 | format: 'P0' }}`.
 
 `group_by` and `uniq` compare as .NET `object.Equals` does: `5` and `5.0` are different values, `5.0` and `5.00` are not.

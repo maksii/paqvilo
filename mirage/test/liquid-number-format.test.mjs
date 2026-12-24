@@ -132,7 +132,7 @@ test('a currency format follows the culture argument, and an unknown culture is 
       'Liquid error: Culture is not supported.\r\nParameter name: name\r\nnowhere is an invalid culture identifier.',
     ],
   ];
-  assert.deepEqual(await printed(rows, { baseCurrencySymbol: () => '€' }), rows);
+  assert.deepEqual(await printed(rows, { baseCurrency: () => ({ currencysymbol: '€' }) }), rows);
 });
 
 // @test-kind observation: recorded on an English Power Pages site, 2026-12-22: there is no percent filter, currency takes no culture alone, and base_currency ignores its argument
@@ -151,7 +151,7 @@ test('percent does nothing, currency needs a record and a column, and base_curre
     [`1234.567 | base_currency: '${argument}'`, '€1,234.57'],
     [`-1234.567 | base_currency: '${argument}'`, '(€1,234.57)'],
   ]);
-  assert.deepEqual(await printed(euro, { baseCurrencySymbol: () => '€' }), euro);
+  assert.deepEqual(await printed(euro, { baseCurrency: () => ({ currencysymbol: '€' }) }), euro);
 });
 
 // @test-kind observation: recorded on an English Power Pages site, 2026-12-22, two runs: a page with the syntax error of currency still answers 200
