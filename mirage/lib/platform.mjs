@@ -25,12 +25,12 @@ import {
   associateModel,
   localizedText,
   formCells,
-  metaFilterGroups,
   executeGridQuery,
   readDenied,
   gridMasked,
   settingsJson,
 } from './native-services.mjs';
+import { dynamicFilterColumn, hidesFilterPanel, metaFilterGroups } from './metafilters.mjs';
 import { gridItemActions } from './grid-item-actions.mjs';
 import { modernListUnservedActions } from './platform-changes.mjs';
 import {
@@ -2363,7 +2363,7 @@ const TEXT_FILTER_HINT = 'To search on partial text, use the asterisk (*) wildca
 /** Metadata filter panel (entity_list_filter built-in template). */
 async function renderListFilter(model, context, options) {
   const groups = metaFilterGroups(model.filter.definition);
-  if (!groups.length) return '';
+  if (!groups.length || hidesFilterPanel(groups, options?.metadata?.entities?.[model.entity]?.fields)) return '';
   const selected = new URLSearchParams(String(context.request?.params?.mf ?? ''));
   const bs = bootstrapMarkup(options.portal.settings);
   // Bootstrap 5: the option list items are presentational, text and option groups scroll in a box.
@@ -2422,7 +2422,7 @@ async function filterChoices(group, context, options, model = null) {
     }));
   if (group.type === 'rangeset') return indexed(node.filters ?? []);
   if (group.type === 'dynamicpicklistset') {
-    const attribute = node['adx.attribute'] ?? node.conditions?.[0]?.attribute;
+    const attribute = dynamicFilterColumn(node);
     const field = options?.metadata?.entities?.[model?.entity]?.fields?.[attribute];
     const { lcid, defaultLcid } = requestLanguage(context, options?.portal);
     return choiceFieldOptions(field, options?.globalChoices, lcid ?? defaultLcid).map((option) => ({

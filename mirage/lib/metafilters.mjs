@@ -14,6 +14,9 @@ function parseDefinition(value) {
   }
 }
 
+/** Whether the definition asks for distinct rows; its query does once a filter is chosen. */
+export const metaFilterDistinct = (definition) => parseDefinition(definition).distinct === true;
+
 /** Metadata filter definition (adx_filter_definition) applied from the serialized "mf" query. */
 export function metaFilterGroups(definition) {
   const parsed = parseDefinition(definition || '{}');
@@ -33,6 +36,20 @@ export function metaFilterGroups(definition) {
     }))
     .sort((a, b) => a.order - b.order);
 }
+
+/** The column of a dynamic filter group. */
+export const dynamicFilterColumn = (node) => node['adx.attribute'] ?? node.conditions?.[0]?.attribute;
+
+/**
+ * Whether the page shows no filter panel for these groups: one of them is a dynamic filter on a choices (multi-select)
+ * column. The other groups are gone with it (recorded 2026-12-24, two runs). `fields` are the columns of the list's table.
+ */
+export const hidesFilterPanel = (groups, fields) =>
+  groups.some(
+    ({ type, node }) =>
+      type === 'dynamicpicklistset' &&
+      /^multiselectpicklist$/i.test(fields?.[dynamicFilterColumn(node)]?.dataverseType ?? ''),
+  );
 
 const selectedValues = (params, id) =>
   params

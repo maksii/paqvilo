@@ -9563,6 +9563,9 @@ async function startSimulator(options) {
         readProvider: serviceReadProvider(url.pathname),
         globalChoices: localPortalGlobalChoices(),
         columnFacts: portalColumnFacts(),
+        // The id that Dataverse names in a refused condition; a live runtime knows none.
+        attributeId: (table, column) =>
+          config().mode === 'live' ? null : organization.metadata.metadataId('attribute', table, column),
         identity: nativeIdentity,
         // The browser's visitor id, resolved for this request (lib/visitor-session.mjs); null without a visitor cookie.
         visitor: trace.getStore()?.visitor ?? null,

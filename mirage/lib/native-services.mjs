@@ -14,7 +14,8 @@ import { isElastic } from './dataverse-elastic.mjs';
 import { xmlAttributes, xmlStartTag, xmlTokens } from './xml-text.mjs';
 import { parseDateValue, choiceFieldOptions } from './dataverse-values.mjs';
 import { normalizePortalPath, portalField } from './importer.mjs';
-import { metaFilterGroups } from './metafilters.mjs';
+import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
+import { assertPlatformCondition } from './dataverse-condition-checks.mjs';
 import { byActionIndex, gridItemActions } from './grid-item-actions.mjs';
 import { siteSetting } from './redirects.mjs';
 import {
@@ -1319,27 +1320,28 @@ function searchCondition(fetch, column, metadata, entity, masked, pattern) {
   return conditionNode({ attribute, operator: 'like', value: pattern, ...(alias ? { entityname: alias } : {}) });
 }
 
-// The metadata filter groups of a definition live in metafilters.mjs; the list grid applies them from the mf query.
-export { metaFilterGroups };
-
-function applyMetaFilter(fetch, metaFilter, definition, fields = {}) {
+function applyMetaFilter(fetch, metaFilter, definition, checkCondition) {
   if (!metaFilter || !definition) return;
   const params = new URLSearchParams(String(metaFilter));
   const entity = rootEntity(fetch);
+  const filters = entity.children.length;
   for (const group of metaFilterGroups(definition)) {
     const selected = params
       .getAll(group.id)
       .map((value) => value.trim())
       .filter(Boolean);
     if (!selected.length) continue;
-    applyMetaGroup(entity, group, selected, fields);
+    applyMetaGroup(entity, group, selected, checkCondition);
   }
+  // Recorded 2026-12-24, two runs: a query with a chosen filter asks for distinct rows, the one without does not. Every
+  // recorded definition says distinct; one that does not say it was not recorded.
+  if (entity.children.length > filters && metaFilterDistinct(definition)) fetch.attrs.distinct = 'true';
 }
 
-function applyMetaGroup(entity, group, selected, fields) {
+function applyMetaGroup(entity, group, selected, checkCondition) {
   if (group.type === 'textfilter') return applyTextMetaFilter(entity, group, selected);
   if (group.kind === 'link') return applyLinkMetaFilter(entity, group, selected);
-  applyAttributeMetaFilter(entity, group, selected, fields);
+  applyAttributeMetaFilter(entity, group, selected, checkCondition);
 }
 
 function applyTextMetaFilter(entity, group, selected) {
@@ -1381,23 +1383,44 @@ function applyLinkMetaFilter(entity, group, selected) {
   });
 }
 
-/** A dynamic choice filter's condition for one selected option value, or null for an unsafe attribute. */
-function dynamicChoiceCondition(group, value, fields) {
-  const attribute = group.node['adx.attribute'] ?? group.node.conditions?.[0]?.attribute;
-  if (!safeName(attribute)) return null;
-  // A choices (multi-select) column matches a row that holds the selected option among its values.
-  if (/^multiselectpicklist$/i.test(fields?.[attribute]?.dataverseType ?? '') && /^-?\d+$/.test(value))
-    return conditionNode({ attribute, operator: 'contain-values' }, [value]);
-  return conditionNode({ attribute, operator: 'eq', value });
+// Recorded 2026-12-24, two runs: a dynamic filter compares with eq, on a choices (multi-select) column too, so a row is
+// found only when it holds exactly the chosen option.
+function dynamicChoiceCondition(group, value) {
+  const attribute = dynamicFilterColumn(group.node);
+  return safeName(attribute) ? conditionNode({ attribute, operator: 'eq', value }) : null;
 }
 
-function applyAttributeMetaFilter(entity, group, selected, fields) {
+const CHOICES_OPERATORS = new Set(['contain-values', 'not-contain-values']);
+const METAFILTER_REFUSED = 'MetaFilterRefused';
+/**
+ * The check of a fixed filter option. The portal writes its value as an attribute, and contain-values reads only <value>
+ * elements, so Dataverse refuses the query as one without a value (recorded 2026-12-24, two runs; not-contain-values
+ * follows the same rule of Dataverse and was not recorded on a list). The grid answers the text as its 500 body.
+ */
+const fixedConditionCheck =
+  (table, { metadata, attributeId }) =>
+  ({ attribute, operator }) => {
+    if (!CHOICES_OPERATORS.has(operator)) return;
+    try {
+      assertPlatformCondition({
+        operator,
+        definition: entityFields(metadata, table)[attribute],
+        attribute,
+        table,
+        attributeId: attributeId?.(table, attribute) ?? '',
+      });
+    } catch (error) {
+      fail(error.message, 500, METAFILTER_REFUSED);
+    }
+  };
+
+function applyAttributeMetaFilter(entity, group, selected, checkCondition) {
   // Attribute filter set / range / dynamic picklist: options are indexed
   // conditions inside the definition; each selected option index applies its condition.
   const conditions = [];
   for (const value of selected) {
     if (group.type === 'dynamicpicklistset') {
-      const condition = dynamicChoiceCondition(group, value, fields);
+      const condition = dynamicChoiceCondition(group, value);
       if (condition) conditions.push(condition);
       continue;
     }
@@ -1407,13 +1430,14 @@ function applyAttributeMetaFilter(entity, group, selected, fields) {
     const parts = option?.conditions ?? (option ? [option] : []);
     const nodes = parts
       .filter((part) => safeName(part.attribute) && /^[a-z-]+$/.test(part.operator ?? 'eq'))
-      .map((part) =>
-        conditionNode({
+      .map((part) => {
+        checkCondition(part);
+        return conditionNode({
           attribute: part.attribute,
           operator: part.operator ?? 'eq',
           ...(part.value != null ? { value: String(part.value) } : {}),
-        }),
-      );
+        });
+      });
     if (nodes.length) conditions.push(nodes.length === 1 ? nodes[0] : filterNode('and', nodes));
   }
   if (conditions.length) entity.children.push(filterNode('or', conditions));
@@ -2163,7 +2187,7 @@ export async function executeGridQuery(model, request, context) {
   if (model.search?.enabled !== false)
     applySearch(fetch, request.search, layout.Columns, context.metadata, model.entity, { masked, joined });
   if (model.kind === 'list' && model.filter?.enabled)
-    applyMetaFilter(fetch, request.metaFilter, model.filter.definition, tableFields);
+    applyMetaFilter(fetch, request.metaFilter, model.filter.definition, fixedConditionCheck(model.entity, context));
   // A dataset code component's grid (signed `pcf`) adds its filter, `pcfFilter` (pcf-grid-query.mjs).
   if (context.secure?.pcf) {
     if (Number(view.queryType) === 4)
@@ -2858,6 +2882,7 @@ function gridQueryFailure(error, secure) {
   // What each kind of grid shows for too many joins is in permission-limit.mjs.
   const text = passesLinkLimit(error) ? limitText(secure.t, error) : null;
   if (text != null) return text;
+  if (error?.code === METAFILTER_REFUSED) return error.message;
   // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's 500 body;
   // Mirage's own request refusals keep their answers.
   if (!secure.pcf || ['Invalid_Request', 'MissingPortalRequestVerificationToken'].includes(error?.code)) return null;

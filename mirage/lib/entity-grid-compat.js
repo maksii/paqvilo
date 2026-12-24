@@ -1350,6 +1350,8 @@
       this.showMessage('.view-error');
       const details = this.child('.view-error')?.querySelector('.details');
       if (details) details.textContent = error.message;
+      // Recorded 2026-12-24, two runs, a list whose chosen filter was refused: the message shows and no rows.
+      this.renderRows({ Records: [] });
       console.error(error);
     }
 

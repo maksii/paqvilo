@@ -46,9 +46,16 @@ actions and saved results against an explicitly registered dataset.
 - **Global choices.** A native choice or choices (multi-select) field whose column is bound to a global choice lists
   the published options in the page language; an explicit authored options array keeps its own. A posted choice value
   outside the list fails event validation; a posted choices value outside it is refused as Dataverse refuses it
-  (`PicklistValueOutOfRange`) and nothing is written. A list's dynamic choice filter on a choices column matches the
-  rows that hold the selected option (`contain-values`, the operator Learn documents for choices columns); the hosted
-  filter's operator is not captured.
+  (`PicklistValueOutOfRange`) and nothing is written.
+- **List filters on a choices column.** A dynamic filter group on a choices (multi-select) column removes the whole filter
+  panel of the list, with the groups of all other columns and the Apply button. Use a fixed filter set with the operator
+  `eq`, or filter another column. The list shows its rows unfiltered (recorded 2026-12-24, two runs, as the rest of this
+  entry). A grid request that names a value anyway compares it with `eq`: only a row that holds exactly this one choice is
+  found, not a row that holds it beside another. Two values are two `eq` conditions of an `or` (one run). A fixed filter
+  set on such a column is drawn. With `contain-values` its request answers 500
+  `{"InternalServerError":500,"Message":"The value passed for ConditionOperator.ContainValues is empty. …"}`, and the grid
+  shows the text without rows. When the definition says `"distinct": true`, a query with a chosen filter has
+  `distinct="true"`. Not recorded: a definition without it, and `not-contain-values`, which Mirage refuses the same way.
 - **Read security.** A form or advanced form step reads its record as Dataverse answers the reading principal: the
   site's application user under standard authorization, the visitor's mapped Dataverse user under enhanced authorization
   ([enhanced authorization](dataverse-parity.md#enhanced-authorization)). Unreadable secured columns are empty, masked
