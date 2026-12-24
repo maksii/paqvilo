@@ -1623,7 +1623,8 @@ answer 413 `0x8004418a` "Request message length is too large.".
 The portal Web API runs `$apply` (`groupby`, `aggregate` and `filter` transformations). `$skip`, `$search`, `$compute`,
 `savedQuery` and `userQuery` are not portal Web API options: the first one in the URL answers 400 `9004010B` "The
 `<option>` query parameter is not supported" on every read route, whatever its value (inner error type
-`QueryParamNotSupported`).
+`QueryParamNotSupported`). A JSON.NET portal answers so for any parameter that it does not read, on a read of a table or
+a row, and also on a `DELETE` of a row, before it looks for the row (the `DELETE` recorded 2026-12-24, two runs).
 
 A create or an update with `?tag=x` answers the same for `tag` and writes nothing. The headers `tag` and `MSCRM.tag` are
 ignored: no plug-in finds a `tag` in its `SharedVariables` after a portal write. Only `?tag=x` straight to Dataverse sets
@@ -1719,12 +1720,18 @@ grant even when the Solution does not list that column. Caller-authored query fi
 A hosted site answers a `/_api` request with 404, without a content type and a body, when the path has more than 4,096
 characters or the query string (without `?`) has more than 4,096. Each is counted as sent: `%2B` is three characters, and
 a browser sends `'` as `%27`. At 4,096 characters the answer is the ordinary one. The two limits are separate. Recorded
-2026-12-24, two runs: lists, also with `$filter`, a read by ID with an unknown parameter, `fetchXml` and the path of an
-unknown table.
+2026-12-24, two runs, signed in: `GET` of lists, also with `$filter`, of a row by ID with an unknown parameter, of
+`fetchXml` and of the path of an unknown table, and `HEAD` and `DELETE` with a long query string. A `HEAD` within the
+limit answers 406, as every `HEAD` of a table address.
+
+The 404 has `cache-control: no-cache, no-store, must-revalidate`, `pragma: no-cache`, `expires: -1`, `content-length: 0`
+and `server-timing: response-code; desc=404`, to which a `GET` adds a `correlationId` with an empty ID. It has no
+`x-ms-request-id` and no header of the site, such as `content-security-policy` or `strict-transport-security`.
 
 Mirage answers the same and reports `WEBAPI_ADDRESS_TOO_LONG`, with `pathLength`, `queryLength` and `limit`, once for each
-path (`<id>` stands for the ID of a row). It refuses every method, before the sign-in and the request token are checked;
-only reads with `GET` were recorded. A request of a code component is refused too. Two requests are not:
+path (`<id>` stands for the ID of a row). It refuses every method, before the sign-in and the request token are checked.
+`PATCH`, `POST` and `PUT` were not sent to the hosted site, so their refusal is not recorded. A request of a code component
+is refused too. Two requests are not:
 
 - a request that live mode sends to the connected site: the site answers it, and Mirage only reports it;
 - the request of the local [`pcf.liquidDatasetBinding: view`](code-components.md#datasets-in-the-liquid-tag) binding,

@@ -1,12 +1,23 @@
 // The portal Web API address that a hosted site refuses for its length (recorded 2026-12-24, two agreeing runs): the path
 // has at most 4,096 characters, and the query string without "?" at most 4,096, each counted as sent (%2B is three). One
-// more character is answered 404 without a content type and a body, for lists, $filter, a read by ID, fetchXml and an
-// unknown table alike.
+// more character is answered 404 without a content type and a body: GET of lists, $filter, a read by ID, fetchXml and an
+// unknown table, and also HEAD and DELETE. The application never sees the request, so the answer has none of its headers.
 const LIMIT = 4096;
 const REPORTED_PATH = 200;
 const API_ADDRESS = /^\/_api(?=[/?])/i;
 
 const characters = (count) => count.toLocaleString('en-US');
+// The correlation id that only the answer to a GET names, always empty.
+const NO_CORRELATION = ', correlationId; desc=00000000-0000-0000-0000-000000000000';
+
+/** The headers of the 404 (recorded 2026-12-24, two runs): no x-ms-request-id and no header of the site. */
+export const longApiAddressHeaders = (method) => ({
+  'cache-control': 'no-cache, no-store, must-revalidate',
+  pragma: 'no-cache',
+  expires: '-1',
+  'content-length': '0',
+  'server-timing': `response-code; desc=404${method === 'GET' ? NO_CORRELATION : ''}`,
+});
 
 /** The path for the finding: the same for every row, and never as long as the address. */
 function reportedPath(path) {

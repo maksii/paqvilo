@@ -1,4 +1,4 @@
-// @test-kind observation: the 404 of a hosted site to a portal Web API address over 4,096 characters of path or query string, as sent (mirage/docs/dataverse-parity.md#long-portal-web-api-addresses), recorded in two runs; the finding and the requests of Mirage's own are tagged contract
+// @test-kind observation: the 404 of a hosted site to a portal Web API address over 4,096 characters of path or query string, as sent, and its headers (mirage/docs/dataverse-parity.md#long-portal-web-api-addresses), recorded in two runs; the finding and the requests of Mirage's own are tagged contract
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -24,7 +24,7 @@ async function sendTo(app, cookie, address, init = {}) {
   return { status: response.status, type: response.headers.get('content-type'), body: await response.text() };
 }
 
-async function openSite(t) {
+async function openSite(t, observed) {
   const state = {
     mappings: {
       contact: { entitySet: 'contacts', idColumn: 'contactid' },
@@ -36,9 +36,13 @@ async function openSite(t) {
     },
     permissions: [grant('children', 'x_child', 'global')],
   };
-  const site = await openPathSite(t, state, { columns: { x_child: 'x_childid,x_name' }, liquid: { plain: 'text' } });
+  const site = await openPathSite(t, state, {
+    columns: { x_child: 'x_childid,x_name' },
+    liquid: { plain: 'text' },
+    observed,
+  });
   const { cookieHeader } = site.app.signIn(contact.id, { roles: ['Member'] });
-  return { ...site, send: (address, init) => sendTo(site.app, cookieHeader, address, init) };
+  return { ...site, cookie: cookieHeader, send: (address, init) => sendTo(site.app, cookieHeader, address, init) };
 }
 
 test('a list takes a query string of 4,096 characters and not one more', async (t) => {
@@ -68,6 +72,63 @@ test('a path takes 4,096 characters: an unknown table answers as with a short na
   assert.equal(short.status, 400);
   assert.equal((await unknown(LIMIT)).status, 400);
   assert.deepEqual(await unknown(LIMIT + 1), EMPTY_404);
+});
+
+test('HEAD and DELETE have the same limit; a short HEAD is 406', async (t) => {
+  const { app, send } = await openSite(t, { webApiReadResponse: 'jsonnet-indented' });
+  const list = '/_api/x_children?$select=x_name&unused=';
+  const head = async (length) => (await send(padded(list, length), { method: 'HEAD' })).status;
+  assert.deepEqual([await head(40), await head(LIMIT), await head(LIMIT + 1)], [406, 406, 404]);
+  const row = `/_api/x_children(${id('ff')})?unused=`;
+  const remove = (length) =>
+    send(padded(row, length), { method: 'DELETE', headers: { __RequestVerificationToken: app.portalToken } });
+  // Within the limit the unknown parameter is refused by name, also for a row that does not exist.
+  for (const length of [row.length, LIMIT]) {
+    const answer = await remove(length);
+    assert.equal(answer.status, 400);
+    assert.match(answer.body, /"9004010B".*The unused query parameter is not supported/s);
+  }
+  assert.deepEqual(await remove(LIMIT + 1), EMPTY_404);
+});
+
+test('the 404 has the headers of an answer that the application never saw', async (t) => {
+  const { app, cookie } = await openSite(t);
+  const read = async (method, length) => {
+    const response = await fetch(app.url + padded('/_api/x_children?$select=x_name&unused=', length), {
+      method,
+      headers: { cookie, __RequestVerificationToken: app.portalToken },
+    });
+    await response.arrayBuffer();
+    return response.headers;
+  };
+  const sent = ['cache-control', 'pragma', 'expires', 'content-length', 'server-timing'];
+  const notSent = [
+    'x-ms-request-id',
+    'content-type',
+    'content-security-policy',
+    'strict-transport-security',
+    'x-frame-options',
+    'set-cookie',
+  ];
+  const timing = 'response-code; desc=404';
+  for (const [method, serverTiming] of [
+    ['GET', `${timing}, correlationId; desc=00000000-0000-0000-0000-000000000000`],
+    ['HEAD', timing],
+    ['DELETE', timing],
+  ]) {
+    const headers = await read(method, LIMIT + 1);
+    assert.deepEqual(
+      sent.map((name) => headers.get(name)),
+      ['no-cache, no-store, must-revalidate', 'no-cache', '-1', '0', serverTiming],
+      method,
+    );
+    assert.deepEqual(
+      notSent.filter((name) => headers.has(name)),
+      [],
+      method,
+    );
+  }
+  assert.ok((await read('GET', 80)).has('x-ms-request-id'));
 });
 
 test('the two limits are separate, for a read by ID too', async (t) => {

@@ -1126,8 +1126,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   expansion has that link too. The hosted site refuses this link with 403, and so does Mirage. The new finding
   `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.
 - A `/_api` request whose path or query string has more than 4,096 characters, as sent, is answered 404 with an empty
-  body, as a hosted site does; Mirage answered it. The finding `WEBAPI_ADDRESS_TOO_LONG` names the length and the part:
-  select fewer columns or send several requests. Live mode still sends such a request to the connected site.
+  body and the headers that a hosted site sends then; Mirage answered it. The finding `WEBAPI_ADDRESS_TOO_LONG` names
+  the length and the part: select fewer columns or send several requests. Live mode still sends such a request to the
+  connected site.
+- On a JSON.NET portal a `DELETE` of a row with a query parameter that the Web API does not read answers 400
+  `9004010B`, as a read does, and deletes nothing. Remove the parameter.
 - The portal Web API answers 500 `9004010A` to a `fetchXml` query with more than 15 joins, or more than 27 joins and filter
   links, of its own. It answered 400 `9004010D`, which stays for a query that only table permissions push over the limit.
 - With `odataPermissionQueryPipeline: "native-classic"`, a list whose query is not recorded is answered by the `modeled`

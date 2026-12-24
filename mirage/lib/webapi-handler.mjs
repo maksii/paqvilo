@@ -111,11 +111,12 @@ const SYSTEM_OPTIONS = new Set([
 // r12-spare-query-forms-a-1797704164279 and -b-1797704244209 unknown-query-parameters: _, $format, $foo, x and x=1&x=1,
 // on the collection, the keyed read and a FetchXML read). A parameter alias (@name) reaches the query
 // (spare-more2-a-1797640261018 and spare-more2-b-1797640448536). A segment without "=" has no name: the message keeps its
-// placeholder (r12-spare-pcf-options-a-1797704316242 and -b-1797704357623, a raw & inside a $filter literal).
+// placeholder (r12-spare-pcf-options-a-1797704316242 and -b-1797704357623, a raw & inside a $filter literal). A DELETE
+// of a row is refused in the same way, also when there is no such row (recorded 2026-12-24, two runs).
 const READ_PARAMETERS = new Set([...SYSTEM_OPTIONS, 'fetchXml', 'fetchxml']);
 
 function unreadParameter(url, method, jsonNet) {
-  if (!jsonNet || method !== 'GET') return undefined;
+  if (!jsonNet || !['GET', 'DELETE'].includes(method)) return undefined;
   let kind;
   try {
     kind = parseWebApiRoute(url.pathname, { trailingSlash: true }).kind;

@@ -167,7 +167,7 @@ import { formContentStyles } from './lib/form-head.mjs';
 import { isReadLimit, unreportedFinding } from './lib/permission-limit.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
 import { apiPathRefusal, pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
-import { longApiAddress } from './lib/api-address-length.mjs';
+import { longApiAddress, longApiAddressHeaders } from './lib/api-address-length.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
@@ -8761,7 +8761,7 @@ async function startSimulator(options) {
     const routed = trace.getStore();
     if (routed) routed.httpError = { code: finding.code, message: finding.message };
     res.removeHeader('set-cookie');
-    res.writeHead(404, { 'content-length': 0 });
+    res.writeHead(404, longApiAddressHeaders(req.method));
     res.end();
     return true;
   };
