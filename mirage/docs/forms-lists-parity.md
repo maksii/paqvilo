@@ -129,8 +129,8 @@ takes its marks from the locale data (uncaptured).
     | Over the form's size              | none; a request sent anyway: 400 `AU00038`, message null                                              | size dialog, or the form's own message in it                                                     |
     | Type outside the form's           | none (with Restrict Files To Accept)                                                                  | type dialog, or the form's own message in it; both dialogs can be open                           |
     | Extension the organization blocks | `InitializeFileUpload` 400 `AU00029`, message null                                                    | type dialog                                                                                      |
-    | Empty                             | `InitializeFileUpload` 400 `{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}` | red line "<file> could not be uploaded because it has null size."                                |
-    | Block with another upload token   | `UploadFileBlock` 400 `AU00036`, message null                                                         | red line "<file> could not be uploaded because it doesn’t match the file storage configuration." |
+    | Empty                             | `InitializeFileUpload` 400 `{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}` | red line `<file> could not be uploaded because it has null size.`                                |
+    | Block with another upload token   | `UploadFileBlock` 400 `AU00036`, message null                                                         | red line `<file> could not be uploaded because it doesn’t match the file storage configuration.` |
 
   - Submit is disabled from the first opened file until every opened file is complete. **A refused block leaves Submit
     disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
