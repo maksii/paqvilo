@@ -97,6 +97,43 @@ test('supported formulas compute on read, including the one-hop parent field', a
   assert.deepEqual(diagnostics, []);
 });
 
+const MONEY = { dataverseType: 'money', precision: 2, precisionSource: 2 };
+const HALF = '<Multiply><Field Name="x_amount"/><Constant Value="0.5"/></Multiply>';
+// The item table with a money column, a calculated one and their base columns.
+function moneySetup(t) {
+  const { x_item } = structuredClone(mappings);
+  x_item.fields = {
+    x_name: { dataverseType: 'nvarchar' },
+    x_amount: { dataverseType: 'decimal', precision: 5 },
+    x_price: MONEY,
+    x_price_base: MONEY,
+    x_half: { ...calc(HALF, 'money'), precision: 2, precisionSource: 2 },
+    x_half_base: MONEY,
+  };
+  return contractModuleFixture(t, { mappings: { x_item }, tables: { x_item: [] }, extension: EXTENSION });
+}
+
+// @test-kind observation: recorded in a hosted organization, 2026-12-24, two agreeing runs: a calculated money column of precision 2 and PrecisionSource 2 in rows of the base currency, read as value, formatted value and base column; restated on an invented table
+test('a calculated money value is not rounded, only its formatted value is, and it has no base amount', async (t) => {
+  const { request, json } = await moneySetup(t);
+  const formatted = 'x_half@OData.Community.Display.V1.FormattedValue';
+  for (const [x_amount, half, text] of [
+    [0.25, 0.125, '$0.13'],
+    [1.25, 0.625, '$0.63'],
+    [2.01, 1.005, '$1.01'],
+  ]) {
+    const body = { x_name: 'Money', x_amount, x_price: x_amount };
+    const row = await json(
+      await request('POST', '/x_items', body, { Prefer: 'return=representation,odata.include-annotations="*"' }),
+      201,
+    );
+    assert.deepEqual([row.x_half, row[formatted], row.x_half_base], [half, text, null]);
+    assert.equal(row.x_price_base, x_amount, 'an ordinary money column has its base amount');
+    const found = await json(await request('GET', `/x_items?$select=x_half&$filter=x_half eq ${half}`), 200);
+    assert.equal(found.value.length, 1, 'a filter compares the value that is not rounded');
+  }
+});
+
 test('calculated capability descriptions skip column scans when no overrides can establish behaviour', async (t) => {
   const { api, store } = await setup(t);
   const original = store.fieldDefinitions;

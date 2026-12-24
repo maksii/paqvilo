@@ -51,8 +51,10 @@ reads only its own row sorts, null first when ascending, and `$filter` works on 
 runs). Add an order on an ordinary column when a list must have a fixed order. The value comes from the column's `FormulaDefinition`, evaluated
 against the stored row. A field reference can follow one N:1 lookup to the parent row. The value is the
 same for a caller who may not read that parent row, also in `$filter`; an `$expand` of the lookup is still refused with
-403 `0x80040220` (recorded 2026-12-23, two runs). `Now` was recorded for users in the UTC time zone only. A decimal or money result
-is rounded to the column's precision (`Accuracy` in the export, 2 when absent) and a whole number result to an integer.
+403 `0x80040220` (recorded 2026-12-23, two runs). A decimal result is rounded to the column's precision (`Accuracy` in the
+export, 2 when absent) and a whole number result to an integer. A money result is not rounded: 0.125 stays 0.125, only its
+formatted value shows the decimals of the column, and its `_base` column reads null (recorded 2026-12-24, two runs, for a
+column with `PrecisionSource` 2 in rows of the base currency; other currencies and precision sources are not recorded).
 
 **Designer XAML.** The calculated-column designer stores `FormulaDefinition` as Windows Workflow XAML, and a Solution
 export writes it to `Formulas/<table>-<column>.xaml`. Mirage compiles that XAML (`mirage/lib/calculated-xaml.mjs`) with
@@ -75,8 +77,8 @@ function, `TrimLeft`, `TrimRight`, `Concat` with a null, a Yes/No column (the de
 And/Or, column-to-column and text conditions and ELSE IF chains: a `DiffIn` function counts unit boundaries (23:30 to
 00:29 is one hour, one day and one year; weeks start on Sunday), and a text condition on a null column does not hold.
 `Now` is the time of the request in UTC, cut to whole seconds and the same for every row of an answer; a comparison of a
-null date with it does not hold (recorded 2026-12-23, two runs, for users in the UTC time zone; a user in another zone is
-not recorded).
+null date with it does not hold (recorded 2026-12-23, two runs). It is UTC also for a user in another time zone, whose
+formatted value shows the user's time (recorded 2026-12-24, two runs).
 
 **Definition.** Creating a calculated column through `EntityDefinitions(...)/Attributes` refuses designer XAML in which
 an arithmetic, date or text function reads a `CreateCrmType` literal directly, with 400 `0x80060424` "The \<column\>

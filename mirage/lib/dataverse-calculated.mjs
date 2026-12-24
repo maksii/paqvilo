@@ -514,8 +514,13 @@ function computeColumn(api, state, c, mapping, row, column, formula) {
   }
 }
 
-// A computed number in the column's type: decimal and money rounded to the column's precision (Accuracy), whole numbers to
-// an integer. A plain number stays a plain number; an exact decimal stays exact.
+// A calculated money value keeps the digits of its result: the precision of the column shows in the formatted value only
+// (recorded 2026-12-24, two runs: 0.125, 0.625 and 1.005 in a column of precision 2 and PrecisionSource 2, rows in the base
+// currency). Not recorded: a row in another currency, the other precision sources, and a result of more than the four digits
+// that money has on the wire.
+const MONEY_PLACES = 4;
+// A computed number in the column's type: a decimal rounded to the column's precision (Accuracy), a whole number to an
+// integer. A plain number stays a plain number; an exact decimal stays exact.
 function typedValue(api, table, column, value) {
   if (typeof value !== 'number' && !isExactNumeric(value)) return value;
   const definition = api.store.fieldDefinitions(table, api.metadataFields)?.[column] ?? {};
@@ -523,10 +528,10 @@ function typedValue(api, table, column, value) {
   const type = String(facts.dataverseType ?? facts.type ?? '').toLowerCase();
   let places;
   if (['int', 'integer', 'bigint', 'whole'].includes(type)) places = 0;
-  else if (type === 'decimal' || type === 'money') {
+  else if (type === 'money') places = MONEY_PLACES;
+  else if (type === 'decimal') {
     const precision = Number(facts.precision ?? facts.Precision ?? 2);
-    const most = type === 'money' ? 4 : 10;
-    places = Number.isInteger(precision) ? Math.min(most, Math.max(0, precision)) : 2;
+    places = Number.isInteger(precision) ? Math.min(10, Math.max(0, precision)) : 2;
   } else return value;
   // roundNumeric answers a plain number when it holds the digits exactly, else an exact decimal.
   const rounded = roundNumeric(value, places, type === 'money' ? 'Money' : 'Decimal');
