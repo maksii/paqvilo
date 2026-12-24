@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { linkedRecord, recordBaseline } from '../admin/record-edit.mjs';
 import { sortRows, valueContains } from '../admin/record-list.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { changeWithBody } from './http-body.mjs';
@@ -80,7 +81,14 @@ const decodeAdminIdentifier = (value) => {
 // Compare against the persisted row in the same transaction that runs the normal update pipeline.
 // The HTTP mutation queue alone would not serialize this with writes from other store clients.
 async function patchRecord(store, entity, id, patch, identity, baseline, options) {
-  if (baseline === undefined) return store.update(entity, id, patch, identity, options);
+  // The editor changes the published row, so it replaces what waits to be published for these columns.
+  const update = async () => {
+    const row = await store.updateRecordAsync(entity, id, patch, identity, options);
+    const { logicalName, idColumn } = store.resolveMapping(entity);
+    dropUnpublished(store.state, logicalName, row[idColumn], patch);
+    return row;
+  };
+  if (baseline === undefined) return store.transact(update, { incremental: true });
   if (!/^[a-f0-9]{64}$/.test(baseline)) throw error('Invalid record baseline.');
   return store.transact(
     async () => {
@@ -93,7 +101,7 @@ async function patchRecord(store, entity, id, patch, identity, baseline, options
         throw error('This record no longer exists. Copy your draft before closing the editor.', 404, 'NotFound');
       if ((await recordBaseline(mapping, row, patch)) !== baseline)
         throw error('The saved record changed. Review the latest values before saving.', 409, 'RecordConflict');
-      return store.updateRecordAsync(entity, id, patch, identity, options);
+      return update();
     },
     { incremental: true },
   );

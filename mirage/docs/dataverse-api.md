@@ -784,7 +784,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   `<entity>`; `PublishAllXml` publishes all. A change that waits stays through a restart and goes with its row, a reset, or
   an import that writes the same columns. A changed source file shows at once.
   Not recorded: other reads than a GET by id, `versionnumber` (moves with the change), `modifiedon` (waits), the images of a
-  step, and an import over a change that waits. `CopySystemForm` into a form and an edit in `/_sim/` show at once.
+  step, and an import over a change that waits. `CopySystemForm` into a form and an edit in `/_sim/` show at once and
+  replace what waits for the same columns. Column security hides a value that waits as it hides the stored one.
 - `PublishXml` and `PublishAllXml` are accepted (other writes already apply) and run the plug-in steps registered on the
   `Publish` and `PublishAll` messages; `PublishAllXmlAsync` is a type 204 system job.
 

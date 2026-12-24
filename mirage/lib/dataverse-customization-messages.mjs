@@ -2,9 +2,8 @@
 // QueueUpdateRibbonClientMetadata, RetrieveFilteredForms, CopySystemForm, RetrieveUnpublished, RetrieveUnpublishedMultiple and
 // PublishTheme. Registered as extension operations (dataverse-operations.mjs).
 //
-// Publishing: Mirage keeps no unpublished layer. Every write applies at once, so RetrieveUnpublished and RetrieveUnpublishedMultiple
-// return the current rows, as the platform does for components with no pending changes. Only a new app is hidden from plain reads
-// until it is published (publishApps, dataverse-metadata-tables.mjs); these two show it.
+// Publishing: RetrieveUnpublished and RetrieveUnpublishedMultiple show the changes of apps, views and forms that wait to be
+// published (dataverse-unpublished.mjs), and a new app. Every other write applies at once, so they return its current rows.
 //
 // Ribbons: Mirage has no ribbon model and does not read RibbonDiffXml from Solutions. Every ribbon answer is the documented
 // default (empty) RibbonDiffXml, zipped and base64 encoded.
