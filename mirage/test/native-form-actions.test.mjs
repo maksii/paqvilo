@@ -26,9 +26,11 @@ const fields = {
   },
 };
 // A button that its criterion hides is in the page all the same (recorded 2026-12-24, two runs). The settings of the
-// form tell the page script to hide Deactivate (two runs); the served HTML of Activate is not recorded.
+// form tell the page script to hide it (Activate: one run).
 const HIDDEN_DEACTIVATE = /&quot;DeactivateActionLink&quot;:{&quot;Type&quot;:17,&quot;Enabled&quot;:false,/;
-const HIDDEN_ACTIVATE = /<button class="activate-link btn btn-default btn hidden" [^>]*style="display: none;">/;
+const HIDDEN_ACTIVATE = /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:false,/;
+const ACTIVATE_BUTTON =
+  /<button class="activate-link [^"]*" data-url="\/_services\/action-activate\/[^>]*type="button">/;
 
 async function fixture(state = { statecode: 0, statuscode: 10 }) {
   const store = await new DataStore({
@@ -163,11 +165,8 @@ test('basic form state-action filters gate rendering and are rechecked before th
     );
 
   const admitted = await render();
-  assert.match(
-    admitted,
-    /data-url="\/__sim\/forms\/entityform\/entry-form\/submit"[^>]*data-pp-form-action="activate" data-pp-action-index="1"/,
-  );
-  // Deactivate posts to its service with a criterion as without one.
+  // Both post to their service with a criterion as without one.
+  assert.match(admitted, ACTIVATE_BUTTON);
   assert.match(
     admitted,
     /<button class="deactivate-link [^"]*" data-url="\/_services\/action-deactivate\/[^>]*type="button">/,
@@ -229,7 +228,7 @@ async function assertProjectionSelectsRecord(filter) {
   definition.metadata.adx_settings = JSON.stringify(authored);
   const render = (row) =>
     renderComponent('entityform', 'Entry', { identity: options.identity, request: { params: { row } } }, options);
-  assert.equal((await render(id)).includes('data-pp-form-action="activate"'), true);
+  assert.match(await render(id), ACTIVATE_BUTTON);
   assert.equal(HIDDEN_ACTIVATE.test(await render(id)), false);
   assert.equal(HIDDEN_ACTIVATE.test(await render(other)), true);
   await assert.rejects(
@@ -272,7 +271,7 @@ test('native state filters fail closed before evaluating unqualified query or ac
     );
 });
 
-// @test-kind unproven: local model (the request is recorded for Delete and Deactivate only): the request of an Activate action with a bare <filter> criterion reads it as a filter on the form table, one with an aggregate criterion is refused; the button is shown for both, with a diagnostic
+// @test-kind unproven: local model of Mirage's own form endpoint, which no button uses (the service of Activate asks no criterion): the request of an Activate action with a bare <filter> criterion reads it as a filter on the form table, one with an aggregate criterion is refused; the button is shown for both, with a diagnostic
 test('the request of Activate under a bare filter or an aggregate criterion stays refused although the button is shown', async () => {
   const options = await fixture(INACTIVE);
   const definition = options.portal.forms[0];
@@ -292,10 +291,10 @@ test('the request of Activate under a bare filter or an aggregate criterion stay
   setCriterion(' <filter type="and"><condition attribute="title" operator="eq" value="Original"/></filter>');
   for (const row of [id, other]) {
     const html = await render(row);
-    assert.match(html, /data-pp-form-action="activate"/);
+    assert.match(html, ACTIVATE_BUTTON);
     assert.doesNotMatch(html, HIDDEN_ACTIVATE);
   }
-  assert.match(diagnostics.at(-1).message, /a filter without a fetch.*Its request is still refused/);
+  assert.match(diagnostics.at(-1).message, /a filter without a fetch.*The button is always shown\.$/);
   diagnostics.length = 0;
   await assert.rejects(
     submit(options, body('activate', { recordId: other, query: { row: other } })),
@@ -308,13 +307,10 @@ test('the request of Activate under a bare filter or an aggregate criterion stay
     '<fetch aggregate="true"><entity name="sample"><attribute name="sampleid" alias="rows" aggregate="count"/><filter><condition attribute="title" operator="eq" value="Original"/></filter></entity></fetch>',
   );
   const aggregated = await render(id);
-  assert.match(aggregated, /data-pp-form-action="activate"/);
+  assert.match(aggregated, ACTIVATE_BUTTON);
   assert.doesNotMatch(aggregated, HIDDEN_ACTIVATE);
-  assert.deepEqual(
-    diagnostics.map(({ code, action }) => [code, action]),
-    [['FORM_ACTION_FILTER_UNRESOLVED', 'ActivateAction']],
-  );
-  assert.match(diagnostics[0].message, /aggregate or grouped FetchXML criterion/);
+  // The criterion was asked and has its effect: nothing to report.
+  assert.deepEqual(diagnostics, []);
   await assert.rejects(
     submit(options, body('activate')),
     (error) => error.code === 'FormActionFilterUnsupported' && error.status === 403,

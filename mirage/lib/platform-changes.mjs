@@ -32,8 +32,9 @@
  *   /_api/mspp_webroles with the web roles of every site in the environment and with columns outside the
  *   Webapi/mspp_webrole/fields list (session F1, summary-F1.md AUTH-03c); the local runtime serves this export's roles and
  *   the listed columns only, so the live answer discloses more than the local one.
- * - FORM_ACTION_CRITERION_NOT_ENFORCED (warning): basic forms whose Delete or Deactivate action has a FilterCriteria. It
- *   hides a button only; the request runs for every row the table permissions allow (recorded 2026-12-24, two runs).
+ * - FORM_ACTION_CRITERION_NOT_ENFORCED (warning): basic forms whose Delete, Deactivate or Activate action has a
+ *   FilterCriteria. It hides a button only; the request runs for every row the table permissions allow (recorded
+ *   2026-12-24, two runs; for Activate one run).
  * - FORM_TIMELINE_KEY_WITHOUT_EFFECT (warning): timeline metadata of basic forms and multistep form steps with a key that a
  *   live site does not read. Without a working accept key every file of a comment is refused (recorded 2026-12-24, two runs).
  * - CMS_CONTENT_EDITOR_REMOVED (info, contract): pages and web templates whose authored Liquid uses the front-side
@@ -202,11 +203,13 @@ function webRoleExposureDiagnostic(settings) {
   };
 }
 
+// The actions of isServiceAction (native-form-actions.mjs).
+const UNPROTECTED_ACTIONS = new Set(['DeleteAction', 'DeactivateAction', 'ActivateAction']);
 function actionCriterionDiagnostic(forms) {
   const items = forms.flatMap((form) => {
     const actions = settingsOf(form)?.Actions;
     return (Array.isArray(actions) ? actions : [])
-      .filter((action) => action?.FilterCriteria && ['DeleteAction', 'DeactivateAction'].includes(action.Type))
+      .filter((action) => action?.FilterCriteria && UNPROTECTED_ACTIONS.has(action.Type))
       .map((action) => `basic form ${form.name}: ${action.Type}`);
   });
   if (!items.length) return null;
@@ -215,7 +218,7 @@ function actionCriterionDiagnostic(forms) {
     severity: 'warning',
     count: items.length,
     items: listed(items),
-    message: `${items.length} Delete or Deactivate action(s) of basic forms have a FilterCriteria. It only hides the button: a visitor who holds the table right can send the action for any row in its reach all the same, on a live site as here. Protect the rows with table permissions.`,
+    message: `${items.length} Delete, Deactivate or Activate action(s) of basic forms have a FilterCriteria. It only hides the button: a visitor who holds the table right can send the action for any row in its reach all the same, on a live site as here. Protect the rows with table permissions.`,
   };
 }
 

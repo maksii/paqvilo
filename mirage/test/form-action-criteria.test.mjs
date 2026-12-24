@@ -12,9 +12,10 @@ const sent = (filter, attributes = '') =>
   `<filter type="and"><condition attribute="x_orderid" operator="eq" value="${ORDER}" /></filter></entity></fetch>`;
 
 const SERVICES = { delete: 'entity-grid-delete', deactivate: 'action-deactivate' };
+const SERVICE = { ...SERVICES, activate: 'action-activate' };
 
-async function start(t, criterion) {
-  const app = await startOrderForm(t, criterion);
+async function start(t, criterion, options) {
+  const app = await startOrderForm(t, criterion, options);
   const queries = [];
   app.store.setPluginPipeline(
     (context) => {
@@ -29,7 +30,7 @@ async function start(t, criterion) {
   // The request that the button sends, with the reference of the row flat (Delete) or wrapped (Deactivate).
   const post = (action, { roles = ['Editor'], token = app.portalToken } = {}) => {
     const reference = { LogicalName: 'x_order', Id: ORDER };
-    return fetch(`${app.url}/_services/${SERVICES[action]}/${SITE}`, {
+    return fetch(`${app.url}/_services/${SERVICE[action]}/${SITE}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -46,7 +47,7 @@ async function start(t, criterion) {
     /data-form-layout="([^"]*)"/.exec(html)[1].replaceAll(/&(quot|lt|gt|amp);/g, (_, name) => CHARACTERS[name]),
   );
   const links = [layout.DeleteActionLink, layout.DeactivateActionLink];
-  return { html, queries, post, rows, button, links };
+  return { html, queries, post, rows, button, links, activate: layout.ActivateActionLink };
 }
 const CHARACTERS = { quot: '"', lt: '<', gt: '>', amp: '&' };
 
@@ -151,6 +152,32 @@ for (const [title, criterion] of [
       assert.deepEqual([answer.status, await answer.text()], [204, ''], action);
       assert.deepEqual(rows(), after, action);
     }
+    // No query for the criterion goes out.
+    assert.deepEqual(queries, []);
+  });
+
+for (const [title, criterion, enabled] of [
+  ['a fetch that matches', fetchOf(named('Row%')), true],
+  ['a fetch that does not match', fetchOf(named('Other%')), false],
+  ['a filter that does not match', named('Other%'), true],
+  ['an aggregate that does not match', fetchOf(COUNT + named('Other%'), AGGREGATE), false],
+])
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, one run: the criterion of Activate hides its button as that of Deactivate does, and its request runs whatever the criterion answers. The refusals of the table permission: two runs
+  test(`Activate, ${title}: the button is ${enabled ? 'shown' : 'hidden'}, the table right decides the request`, async (t) => {
+    const options = { types: ['ActivateAction'], state: [1, 2] };
+    const { post, queries, rows, button, activate } = await start(t, criterion, options);
+    assert.ok(button('activate').includes(` data-url="/_services/action-activate/${SITE}"`));
+    assert.doesNotMatch(button('activate'), /hidden|display|data-pp-form-action/);
+    assert.deepEqual([activate.Enabled, activate.FilterCriteria], [enabled, criterion]);
+    queries.length = 0;
+    for (const roles of [['Reader'], ['Owner'], null]) {
+      const refused = await post('activate', { roles });
+      assert.equal(refused.status, roles ? 403 : 200);
+      assert.equal(refused.headers.has('x-responded-json'), !roles);
+      assert.deepEqual(rows(), [[1, 2]]);
+    }
+    assert.equal((await post('activate')).status, 204);
+    assert.deepEqual(rows(), [[0, 1]]);
     // No query for the criterion goes out.
     assert.deepEqual(queries, []);
   });

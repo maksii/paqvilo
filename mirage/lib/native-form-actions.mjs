@@ -123,9 +123,9 @@ export async function lookupViewContains(view, { entity, idColumn, recordId, web
 
 /**
  * The actions whose button posts to a service of the portal that knows no form: the criterion hides the button and never
- * refuses the request (recorded 2026-12-24, two runs). Table permissions alone decide who may delete or deactivate.
+ * refuses the request (recorded 2026-12-24, two runs; for Activate one run). Table permissions alone decide who may send it.
  */
-const SERVICE_ACTIONS = new Set(['DeleteAction', 'DeactivateAction']);
+const SERVICE_ACTIONS = new Set(['DeleteAction', 'DeactivateAction', 'ActivateAction']);
 export const isServiceAction = (action) => SERVICE_ACTIONS.has(action.Type);
 const isRecordAction = (action) =>
   nativeFormWorkflowId(action) || Object.values(NATIVE_STATE_ACTIONS).some(({ type }) => type === action.Type);
@@ -195,7 +195,7 @@ function reportRefusedRequest(filter, scope) {
 
 /**
  * Whether the button of an action is shown. Only a criterion that was asked and answered with no row hides it; one that is
- * not asked, or whose query fails, hides nothing (recorded 2026-12-24, two runs, for Delete and Deactivate).
+ * not asked, or whose query fails, hides nothing (recorded 2026-12-24, two runs; for Activate one run).
  * `scope.report(message)` tells the developer about a criterion without effect.
  */
 export async function nativeFormActionShown(action, scope) {
@@ -226,11 +226,12 @@ export async function nativeFormActionShown(action, scope) {
 
 /**
  * Whether the request of a configured state action may run, checked again inside its write. Deactivate runs whatever its
- * criterion answers, as its service does. LOCAL MODEL for the others, whose hosted request is not recorded: they need a
- * criterion that can be evaluated and that matches the record.
+ * criterion answers, as its service does. LOCAL MODEL for the others: they need a criterion that can be evaluated and that
+ * matches the record. This is Mirage's own form endpoint; the button of Activate posts to its service, which asks nothing.
  */
 export async function nativeFormActionAllowed(action, scope) {
-  return isServiceAction(action) || nativeFormActionApplies(action, scope);
+  const asksNothing = isServiceAction(action) && action.Type !== 'ActivateAction';
+  return asksNothing || nativeFormActionApplies(action, scope);
 }
 
 /** Evaluate the selected record against an exported action criterion using regular table permissions. */

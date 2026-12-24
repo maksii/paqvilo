@@ -404,10 +404,11 @@ takes its marks from the locale data (uncaptured).
   The page script does that: the served HTML holds the button without them, and `data-form-layout` holds
   `DeleteActionLink` or `DeactivateActionLink` with `"Enabled": false` and the `FilterCriteria` in clear text (recorded
   2026-12-24, two runs). So every visitor of the form can read the criterion: put no secret in it.
-  Activate and the table-specific actions below use the same rule; it is not recorded for them.
-- **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete or
-  Deactivate request for any row in its reach, whether the button is shown or hidden. The request names no form, asks no
-  criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports
+  Activate follows the same rule (recorded 2026-12-24, one run); on an active row its button is hidden whatever the
+  criterion answers. The table-specific actions below use the rule too, which is not recorded for them.
+- **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete,
+  Deactivate or Activate request for any row in its reach, whether the button is shown or hidden. The request names no
+  form, asks no criterion and answers 204 (recorded 2026-12-24, two runs; for Activate one run). Protect the rows with table permissions. The start reports
   such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
 - **Both requests work on every table for which the contact holds Delete (Delete) or Write (Deactivate), also when no
   form or list of the site offers the action.** With these rights on Anonymous Users they work for a visitor who is not
@@ -426,10 +427,10 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   address without a message (both recorded 2026-12-24, two runs). A modern list shows its error view; not recorded.
 - Not recorded, and answered by Mirage in its own way: a token that does not match (403), the `/_services/` addresses of
   the table-specific actions without these headers, and a Delete that a subgrid refuses by its own configuration.
-- The request of Activate, of a workflow and of the table-specific actions under a criterion is not recorded. Mirage
+- The request of the table-specific actions under a criterion is not recorded. Mirage
   checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
   `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML
-  answer 403 `FormActionFilterUnsupported`. So Mirage can show an Activate button whose request it refuses. Live mode
+  answer 403 `FormActionFilterUnsupported`. So Mirage can show a button whose request it refuses. Live mode
   asks a criterion through the connected portal's Web API, with the key as its only column.
   Repeated button IDs across forms dispatch through the button's full WebForms name.
 - A basic form `WorkflowAction` shows its **Run workflow** button (label, tooltip and dialog texts from the action and

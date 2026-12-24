@@ -5304,7 +5304,7 @@ function prepopulateValue(row, identity, now) {
   let actionsHtml = '';
   // The configured Create related record action as the layout configuration describes it.
   let createRelatedLink = null;
-  // The Delete and Deactivate actions there: the page script hides the button of one that is not enabled.
+  // The Delete, Deactivate and Activate actions there: the page script hides the button of one that is not enabled.
   const serviceActionLinks = {};
   let defaultButton = '';
   const renderedActions = [];
@@ -5368,7 +5368,7 @@ function prepopulateValue(row, identity, now) {
             action: action.Type,
             message,
           });
-        // Delete and Deactivate post to their service with or without a criterion; the form endpoint checks the others.
+        // Service actions post to their service with or without a criterion; the form endpoint checks the others.
         if (!isServiceAction(action)) {
           button.url = `/__sim/forms/entityform/${encodeURIComponent(definition?.id ?? name)}/submit`;
           button.index = index;
@@ -6623,17 +6623,19 @@ function constantSumMarkup(last, names, group) {
   return `<input name="${attr(names)}ConstantSumTotalValue${group}" type="text" value="0" id="ConstantSumTotalValue${group}" class="total" readonly="readonly" style="width:30px;"><span id="ConstantSumTotalValidator${group}" class="validator-text" style="visibility:hidden;">*</span>`;
 }
 
-// The served page holds each Delete and Deactivate button without `hidden`, and the answer of its criterion in the layout
-// configuration of the form (recorded 2026-12-24, two runs). platform-app-compat.js hides the button.
+// The served page holds each Delete, Deactivate and Activate button without `hidden`, and the answer of its criterion in the
+// layout configuration of the form (recorded 2026-12-24, two runs; for Activate one run, without its Type).
+// platform-app-compat.js hides the button.
+const SERVICE_ACTION_CODES = { DeleteAction: 4, DeactivateAction: 17, ActivateAction: 18 };
 const serviceActionLink = (action, shown) => ({
-  Type: action.Type === 'DeleteAction' ? 4 : 17,
+  Type: SERVICE_ACTION_CODES[action.Type],
   Enabled: shown,
   ...(action.FilterCriteria ? { FilterCriteria: action.FilterCriteria } : {}),
   FilterCriteriaId: action.FilterCriteria ? randomUUID() : EMPTY_GUID,
 });
 
 // The other actions are not recorded: a button that its criterion hides is served with the class and the style that the
-// page script gives a Delete or Deactivate button.
+// page script gives the button of a service action.
 function renderStateActionButton({ action, type, css, url, formLabel, index, hidden = false }) {
   let bound = index === undefined ? '' : ` data-pp-form-action="${type}" data-pp-action-index="${index}"`;
   if (hidden) bound += ' style="display: none;"';

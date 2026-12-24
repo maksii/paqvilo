@@ -11,8 +11,8 @@ import { openPortalPage } from './shared-browser.mjs';
 async function formPages(t) {
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   ownedFixture(t).add(() => browser.close());
-  return async (criterion) => {
-    const app = await startOrderForm(t, criterion);
+  return async (criterion, options) => {
+    const app = await startOrderForm(t, criterion, options);
     const context = await browser.newContext();
     await signInContext(context, app, CONTACT, { roles: ['Editor'] });
     const page = await context.newPage();
@@ -43,6 +43,25 @@ test('a criterion hides Delete and Deactivate or leaves them working', async (t)
   await page.locator('.modal-delete .modal-footer button.primary').click();
   assert.equal((await deleted).status(), 204);
   assert.deepEqual(rows(), []);
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, one run: a criterion without a row hides Activate on an inactive row; with a match it works, and on the active row it is hidden although the criterion matches
+test('a criterion hides Activate, and an active row does too', async (t) => {
+  const open = await formPages(t);
+  const options = { types: ['ActivateAction'], state: [1, 2] };
+  const button = (page) => page.locator('button.activate-link');
+  const { page: hidden } = await open(fetchOf(named('Other%')), options);
+  await hidden.locator('button.activate-link.hidden').waitFor({ state: 'attached' });
+  const { app, page } = await open(fetchOf(named('Row%')), options);
+  assert.equal(await button(page).isVisible(), true);
+  const reloaded = page.waitForEvent('load');
+  await button(page).click();
+  await reloaded;
+  assert.deepEqual(
+    app.store.tableRows('x_order').map((row) => [row.statecode, row.statuscode]),
+    [[0, 1]],
+  );
+  await page.locator('button.activate-link.hidden').waitFor({ state: 'attached' });
 });
 
 const ALERT = '.notifications > .notification.alert.alert-danger.error.alert-dismissible';

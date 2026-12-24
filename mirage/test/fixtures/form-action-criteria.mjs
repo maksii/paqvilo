@@ -5,7 +5,7 @@ import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
 
 /**
- * A site whose home page is the edit form of one order, with a Delete and a Deactivate action under one criterion. No
+ * A site whose home page is the edit form of one order, with actions (Delete and Deactivate) under one criterion. No
  * form, list or page names the table x_note. `rights` are the table permissions on both tables.
  */
 export const [CONTACT, SITE, ORDER, FORM, NOTE] = [1, 2, 3, 4, 5].map((n) => `72000000-0000-4000-8000-00000000000${n}`);
@@ -44,11 +44,16 @@ export const named = (pattern) =>
   `<filter type="and"><condition attribute="x_name" operator="like" value="${pattern}" /></filter>`;
 export const fetchOf = (body, { attributes = '', entity = 'x_order' } = {}) =>
   `<fetch version="1.0" mapping="logical"${attributes}><entity name="${entity}">${body}</entity></fetch>`;
-export async function startOrderForm(t, criterion, { rights = RIGHTS } = {}) {
+/** `types` are the actions of the form; `state` is the state and the status of the order. */
+export async function startOrderForm(
+  t,
+  criterion,
+  { rights = RIGHTS, types = ['DeleteAction', 'DeactivateAction'], state = [0, 1] } = {},
+) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'form-action-criteria-'));
   const owned = ownedFixture(t);
   owned.remove(() => fs.rm(root, { recursive: true, force: true }));
-  const actions = ['DeleteAction', 'DeactivateAction'].map((Type) => ({
+  const actions = types.map((Type) => ({
     Type,
     ...(criterion == null ? {} : { FilterCriteria: criterion }),
   }));
@@ -89,7 +94,7 @@ export async function startOrderForm(t, criterion, { rights = RIGHTS } = {}) {
       },
       tables: {
         contact: [{ contactid: CONTACT, fullname: 'Ada' }],
-        x_order: [{ x_orderid: ORDER, x_name: 'Row red', statecode: 0, statuscode: 1 }],
+        x_order: [{ x_orderid: ORDER, x_name: 'Row red', statecode: state[0], statuscode: state[1] }],
         x_note: [{ x_noteid: NOTE, x_name: 'Note', statecode: 0, statuscode: 1 }],
       },
       permissions: ['x_order', 'x_note'].flatMap((entity) =>

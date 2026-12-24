@@ -331,8 +331,9 @@ Then check the lists below for what your project uses.
 - An insert form now reads the record that a lookup names with `RetrieveMultiple` before the `Create`, and the `Create` names an
   empty lookup with null, as on a hosted site. Check plug-in steps on `RetrieveMultiple` of the looked-up table, and steps that
   test whether the Target contains the lookup.
-- The `FilterCriteria` of a Delete or Deactivate action of a basic form only hides the button, as on a live site. Whoever
-  holds the table right can send the request for any row in its reach, where Deactivate answered 403 before. Protect the
+- The `FilterCriteria` of a Delete, Deactivate or Activate action of a basic form only hides the button, as on a live
+  site. Whoever holds the table right can send the request for any row in its reach, where Deactivate and the button of
+  Activate answered 403 before. Protect the
   rows with table permissions. The start names such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`. Both
   requests also work on tables that no form or list offers: check who holds Delete and Write, Anonymous Users included.
 - Delete, Deactivate and Activate requests of `/_services/` answer as a live site. Without `X-Requested-With:
@@ -344,8 +345,8 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
 - The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
   row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
   criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, which
-  the page script adds to Delete and Deactivate: a test of the served HTML reads `Enabled` in `data-form-layout`.
-  Deactivate posts to `/_services/action-deactivate/` also with a criterion: change tests that expect otherwise.
+  the page script adds to Delete, Deactivate and Activate: a test of the served HTML reads `Enabled` in `data-form-layout`.
+  Deactivate and Activate post to their `/_services/` address also with a criterion: change tests that expect otherwise.
   [Actions, lookups and modals](../mirage/docs/forms-lists-parity.md#actions-lookups-and-modals) has the details.
 - A create dialog now shows a missing right in the validation summary, without `#MessagePanel`, and a subgrid's create
   dialog keeps the parent that the visitor chose. Check page scripts and tests that read `#MessagePanel` in the dialog.

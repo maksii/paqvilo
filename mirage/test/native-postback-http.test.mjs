@@ -445,7 +445,7 @@ test('a page whose second entityform tag is not rendered refuses a postback addr
   );
 });
 
-// @test-kind contract: the rendered local state button uses the form action endpoint and rechecks author-owned FetchXML before a write.
+// @test-kind contract: the form action endpoint, which the buttons of the table-specific actions use, rechecks author-owned FetchXML before a write. The button of Activate posts to its service (recorded 2026-12-24 on a Power Pages site, one run).
 test('a filtered state action refuses a stale button request and updates only the selected eligible record', async (t) => {
   const { app, route } = await fixture(t, {
     actionSettings: {
@@ -462,10 +462,9 @@ test('a filtered state action refuses a stale button request and updates only th
   for (const row of ['first-row', 'second-row'])
     await app.store.update('sample', row, { statecode: 1, statuscode: 2 }, { admin: true });
   const page = await (await fetch(app.url + route)).text();
-  const button = page.match(/<button[^>]*data-pp-form-action="activate"[^>]*>/)?.[0];
-  assert.ok(button, 'the matching record has a form-bound button');
-  const submitUrl = button.match(/data-url="([^"]+)"/)[1];
-  assert.equal(submitUrl, '/__sim/forms/entityform/second/submit');
+  assert.match(page, /<button class="activate-link [^"]*" data-url="\/_services\/action-activate\//);
+  assert.match(page, /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:true,/);
+  const submitUrl = '/__sim/forms/entityform/second/submit';
   const script = await fs.readFile(new URL('../lib/entity-grid-compat.js', import.meta.url), 'utf8');
   const begin = script.indexOf('  function formActionClick(');
   const end = script.indexOf("  document.addEventListener('click'", begin);
@@ -487,7 +486,7 @@ test('a filtered state action refuses a stale button request and updates only th
       closest: () => ({ closest: () => control }),
       getAttribute: (name) => (name === 'data-url' ? submitUrl : null),
       classList: { contains: () => false },
-      dataset: { ppFormAction: 'activate', ppActionIndex: button.match(/data-pp-action-index="([0-9]+)"/)[1] },
+      dataset: { ppFormAction: 'activate', ppActionIndex: '0' },
     };
     await click({ target: { closest: () => rendered }, preventDefault() {} });
     return response;
@@ -497,11 +496,10 @@ test('a filtered state action refuses a stale button request and updates only th
   const stale = await submit();
   assert.equal(stale.status, 403);
   assert.equal((await stale.json()).error.code, 'FormActionNotEnabled');
-  // The button is hidden, not absent (recorded 2026-12-24, two runs).
-  assert.match(
-    await (await fetch(app.url + route)).text(),
-    /<button class="activate-link [^"]* hidden" [^>]*style="display: none;">/,
-  );
+  // The button is hidden by the page script, not absent (recorded 2026-12-24, one run).
+  const ineligible = await (await fetch(app.url + route)).text();
+  assert.match(ineligible, /<button class="activate-link /);
+  assert.match(ineligible, /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:false,/);
   assert.equal(app.store.state.tables.sample[1].statecode, 1);
 
   await app.store.update('sample', 'second-row', { title: 'Second' }, { admin: true });

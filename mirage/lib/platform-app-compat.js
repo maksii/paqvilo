@@ -432,8 +432,9 @@
   ready(() => {
     for (const row of all('.form-custom-actions')) {
       const layout = formLayout(row.closest('[id^="EntityFormControl"]') || document);
-      if (layout.DeleteActionLink?.Enabled === false) hideAction(row.querySelector('button.delete-link'));
-      if (layout.DeactivateActionLink?.Enabled === false) hideAction(row.querySelector('button.deactivate-link'));
+      for (const kind of ['Delete', 'Deactivate', 'Activate'])
+        if (layout[`${kind}ActionLink`]?.Enabled === false)
+          hideAction(row.querySelector(`button.${kind.toLowerCase()}-link`));
       const control = row.closest('[id^="EntityFormControl"]') || document;
       const state = control.querySelector('input[id$="_EntityFormView_EntityState"]')?.value;
       if (state == null || state === '') continue;

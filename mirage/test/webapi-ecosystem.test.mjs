@@ -570,7 +570,7 @@ test('unsupported exported server logic answers in the camelCase envelope', asyn
 });
 
 // @test-kind contract: the finding is Mirage's own; it states what was recorded on 2026-12-24 (a criterion hides a button and refuses no request)
-test('a Delete or Deactivate action with a FilterCriteria is reported as no protection', () => {
+test('a Delete, Deactivate or Activate action with a FilterCriteria is reported as no protection', () => {
   const form = (name, ...actions) => ({ name, metadata: { adx_settings: JSON.stringify({ Actions: actions }) } });
   const FilterCriteria = '<fetch><entity name="x_order" /></fetch>';
   const criteria = (forms) =>
@@ -582,7 +582,11 @@ test('a Delete or Deactivate action with a FilterCriteria is reported as no prot
   assert.deepEqual(more, []);
   assert.deepEqual(
     [finding.severity, finding.count, finding.items],
-    ['warning', 2, ['basic form Order: DeleteAction', 'basic form Order: DeactivateAction']],
+    [
+      'warning',
+      3,
+      ['basic form Order: DeleteAction', 'basic form Order: DeactivateAction', 'basic form Note: ActivateAction'],
+    ],
   );
   assert.match(finding.message, /only hides the button.*Protect the rows with table permissions/);
   assert.deepEqual(
