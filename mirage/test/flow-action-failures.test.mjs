@@ -140,6 +140,7 @@ test('a retried 503 that never recovers fails the action with every attempt jour
   );
 });
 
+// @test-kind unproven: recorded for a child flow without a Response (2026-12-24, two runs): the code of the failed action is the name of its status; the rule is applied to a Response of 500
 test('a child flow Response of 500 fails the parent Workflow action', async () => {
   const definition = withHandlers({
     type: 'Workflow',
@@ -157,7 +158,7 @@ test('a child flow Response of 500 fails the parent Workflow action', async () =
   });
   assert.deepEqual(answer, {
     status: 502,
-    body: { status: 'Failed', code: null, error: 'ActionFailed', upstream: 500 },
+    body: { status: 'Failed', code: 'InternalServerError', error: 'ActionFailed', upstream: 500 },
   });
 });
 
