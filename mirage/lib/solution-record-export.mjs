@@ -325,15 +325,20 @@ function findNode(node, matches) {
   return null;
 }
 
-function writeInDocument(context, table, row, whole) {
+/** The element name, the key and the present element of a row in the document `root`, which a source or an import may have. */
+function placeInDocument(root, table, row) {
   const kind = IN_DOCUMENT[table];
   const name = typeof kind.node === 'function' ? kind.node(row) : kind.node;
   const key = kind.key?.(row) ?? braced(row[idColumnOf(table)]);
-  let node = findNode(
-    context.root,
-    (item) => lower(item.name) === lower(name) && guid(read(item, kind.id)) === guid(key),
-  );
-  // A view that comes with its table keeps the text of the archive.
+  const node = findNode(root, (item) => lower(item.name) === lower(name) && guid(read(item, kind.id)) === guid(key));
+  return { name, key, node };
+}
+
+function writeInDocument(context, table, row, whole) {
+  const kind = IN_DOCUMENT[table];
+  const { name, key, node: present } = placeInDocument(context.root, table, row);
+  let node = present;
+  // A view that comes with its table keeps the text of the archive, unless a request wrote it.
   if (node && whole) return;
   if (!node) {
     node = kind.attributes
@@ -467,13 +472,16 @@ function dropDeletedVariables({ state, solution, files, rowById }) {
 
 // The rows that joined the solution, by table: each has a solutioncomponent row, and a note that a request added it. A table
 // with all its parts brings its views, which are no members: `whole` says that the row is there for its table.
-function joinedRows({ state, solution, wholeTables, rowsOf, rowById }) {
+function joinedRows({ root, state, solution, wholeTables, rowsOf, rowById }) {
   const notes = state.dataverse?.solutionComponents ?? {};
   const noted = new Set(
     Object.values(notes)
       .flat()
       .map((entry) => `${entry.kind}|${guid(entry.name)}`),
   );
+  // An app of a source is in its document: it was published where it comes from.
+  const isExportedApp = (row) =>
+    isPublishedApp(state, row.appmoduleid) || Boolean(placeInDocument(root, 'appmodule', row).node);
   const members = (state.tables.solutioncomponent ?? [])
     .filter((row) => guid(row.solutionid) === guid(solution.solutionid))
     .map((row) => ({
@@ -482,10 +490,10 @@ function joinedRows({ state, solution, wholeTables, rowsOf, rowById }) {
     }))
     .filter(({ table, id }) => table && (VARIABLES.has(table) || noted.has(`${table}|${guid(id)}`)))
     .map(({ table, id }) => ({ table, row: rowById(table, id) }))
-    .filter(({ table, row }) => row && (table !== 'appmodule' || isPublishedApp(state, row.appmoduleid)));
+    .filter(({ table, row }) => row && (table !== 'appmodule' || isExportedApp(row)));
   const views = rowsOf('savedquery')
     .filter((row) => wholeTables.has(lower(row.returnedtypecode)) && managedValue(row.ismanaged) !== true)
-    .map((row) => ({ table: 'savedquery', row, whole: true }));
+    .map((row) => ({ table: 'savedquery', row, whole: !noted.has(`savedquery|${guid(row.savedqueryid)}`) }));
   return [...members, ...views];
 }
 

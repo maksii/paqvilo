@@ -219,6 +219,10 @@ const solutionHeaderOf = (headers) =>
   ).trim() || null;
 export const lastMetadataSeq = (api) => api.store.state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
 export function addSolutionComponents(api, solution, entries, options) {
+  noteComponents(api, solution, entries);
+  addSolutionComponentRows(api, solution, entries, options);
+}
+function noteComponents(api, solution, entries) {
   const state = api.store.state;
   let dataverse = state.dataverse;
   if (dataverse == null) {
@@ -236,7 +240,6 @@ export function addSolutionComponents(api, solution, entries, options) {
     if (!list.some((item) => `${item.kind}|${lower(item.logical)}|${lower(item.name ?? '')}` === key))
       list.push({ kind: entry.kind, logical: entry.logical, name: entry.name ?? null });
   }
-  addSolutionComponentRows(api, solution, entries, options);
 }
 
 /**
@@ -249,8 +252,9 @@ export function joinSolution(api, c, table, id) {
   const solution = name && solutionRowOf(api.store, name);
   if (!solution || solution.ismanaged === true) return;
   const entries = [{ kind: table, logical: table, name: id, id, type: RECORD_COMPONENT_TYPE[table] }];
-  // A view of a table that is in the solution with all its parts is there already.
-  if (table === 'savedquery' && wholeTables(api, solution).has(viewTable(api.store, id))) return;
+  // A view of a table that is in the solution with all its parts is there already: the note tells the export to write it anew.
+  if (table === 'savedquery' && wholeTables(api, solution).has(viewTable(api.store, id)))
+    return noteComponents(api, name, entries);
   if (table === 'appmodule') entries.push(appSettingOf(id));
   addSolutionComponents(api, name, withViewTables(api, entries));
 }

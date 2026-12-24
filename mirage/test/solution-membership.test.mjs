@@ -890,6 +890,7 @@ test('a text that was emptied is written empty and comes back empty, and a text 
   const org = await withSolution(t);
   await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
   for (const [set, body] of rows(messageOf(org))) await org.call('POST', set, body, 204, IN_CONTOSO);
+  await org.call('POST', 'PublishAllXml', {}, 204);
   await patchTexts(org, everyText(null));
   const never = await org.exported();
   // The names are always there; the custom API parts, the script and the definition have no description or label of their own.
@@ -929,4 +930,48 @@ test('a text that was emptied is written empty and comes back empty, and a text 
   const third = await organization(t, [emptied.zip]);
   for (const { set, columns: names, row } of await rowsOfTexts(third))
     for (const name of names) assert.equal(row[name] || null, null, `${set} ${name}`);
+});
+
+test('a changed view and a changed app of a Solution go into the export instead of their text in the file, also after a restart', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  const parts = Object.fromEntries(rows(messageOf(org)));
+  for (const set of ['savedqueries', 'appmodules'])
+    await org.call('POST', set, { ...parts[set], description: WORDS }, 204, IN_CONTOSO);
+  await org.call('POST', 'PublishAllXml', {}, 204);
+  const { zip } = await org.exported();
+
+  const fetchxml = FETCH.replace('</entity>', '<order attribute="xx_name" descending="true" /></entity>');
+  const imported = {
+    ...{ CustomizationFile: zip.toString('base64'), OverwriteUnmanagedCustomizations: false },
+    ...{ PublishWorkflows: false, ImportJobId: id('70') },
+  };
+  for (const from of ['source', 'import']) {
+    const zips = from === 'source' ? [zip] : [];
+    let target = await organization(t, zips);
+    if (from === 'import') await target.call('POST', 'ImportSolution', imported);
+    const check = async (description) => {
+      const root = (await target.exported()).xml('customizations.xml');
+      const [view] = descendants(root, 'savedquery');
+      const [app] = descendants(root, 'AppModule');
+      const text = (node, name) => descendants(node, name).map((item) => item.attrs.description);
+      assert.deepEqual(text(view, 'LocalizedName'), ['Sorted boxes'], from);
+      assert.deepEqual(text(app, 'LocalizedName'), ['Crates'], from);
+      assert.equal(descendants(view, 'order').length, 1, from);
+      assert.equal(childText(app, 'ClientType'), '2', from);
+      for (const node of [view, app]) assert.deepEqual(text(node, 'Description'), [description], from);
+    };
+    const patch = async (view, app) => {
+      await target.call('PATCH', `savedqueries(${ID.view})`, view, 204, IN_CONTOSO);
+      await target.call('PATCH', `appmodules(${ID.app})`, app, 204, IN_CONTOSO);
+    };
+    const description = 'New words';
+    await patch({ name: 'Sorted boxes', description, fetchxml }, { name: 'Crates', description, clienttype: 2 });
+    await check(description);
+    await patch({ description: null }, { description: null });
+    await check('');
+    await target.sim.close();
+    target = await organization(t, zips, { dir: target.dir });
+    await check('');
+  }
 });
