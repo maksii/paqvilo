@@ -735,6 +735,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Guided Setup chooses export folders, checks prerequisites and recovers an unfinished configuration on a narrow or wide
   screen. [Select existing worktrees](configuration.md#choose-an-existing-checkout-for-each-environment) per environment;
   Paqvilo reads local edits and leaves each branch in place.
+- **Cancel start** in setup works during the whole start and ends every command of it. Before, on a busy computer the
+  button could be missing until the start ended, or a start could go on after it was cancelled.
 - Setup keeps comments, formatting, file permissions, YAML merge keys and aliases when you edit, and does not let two
   sessions overwrite each other. It handles empty files, number names and symbolic links, asks for a restart after any
   loaded setting changes, and can cancel a long start.

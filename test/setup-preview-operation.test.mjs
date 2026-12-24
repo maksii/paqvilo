@@ -2,6 +2,8 @@
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { syncBuiltinESMExports } from 'node:module';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +20,7 @@ import {
 import { runStep, targetOf } from '../lense/setup/quick.mjs';
 import { startSetupServer } from '../lense/setup/server.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
-import { isAlive } from '../lense/process-identity.mjs';
+import { isAlive, processIdentity } from '../lense/process-identity.mjs';
 
 // `paqvilo mirage dev|start` exports MIRAGE_SETUP_RUNTIME to its child; inherited here it would rename restart commands.
 delete process.env.MIRAGE_SETUP_RUNTIME;
@@ -59,9 +61,17 @@ const numberIn = (file) => fs.readFile(file, 'utf8').then(Number, () => 0);
 const ENDLESS =
   "import fs from 'node:fs';\nfs.writeFileSync('build.tmp', String(process.pid));\nfs.renameSync('build.tmp', 'build.txt');\nsetInterval(() => {}, 1000);\n";
 
-/** The process ID of the running ENDLESS command, which ends with the test even when no stop ends it. */
-async function endlessBuild({ at, owner }) {
-  const build = await until(() => numberIn(at('build.txt')));
+/**
+ * The process ID of the running ENDLESS command, which ends with the test even when no stop ends it. A start that ends
+ * without the command fails the test with its reason.
+ */
+async function endlessBuild({ at, owner }, operation) {
+  const build = await until(async () => {
+    const value = await operation();
+    const pid = await numberIn(at('build.txt'));
+    assert.ok(pid || value?.state !== 'failed', value?.message);
+    return pid;
+  });
   owner.add(async () => {
     if (isAlive(build)) process.kill(build);
   });
@@ -105,6 +115,129 @@ const settled = (operation) =>
     return value && value.state !== 'running' && value;
   });
 
+/** Runs `code` first in each operation runner that this test starts, and in no other process. */
+async function inRunner({ at, owner }, code) {
+  await fs.writeFile(
+    at('in-runner.mjs'),
+    `import fs from 'node:fs';
+import child_process from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+if (/preview-runner/.test(process.argv[1] ?? '')) {
+  ${code}
+}
+`,
+  );
+  const options = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${options ?? ''} --import=${pathToFileURL(at('in-runner.mjs'))}`.trim();
+  owner.add(() => {
+    if (options === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = options;
+  });
+}
+const operationOf = ({ file, configuration }, action) =>
+  runPreviewOperation({ kind: 'catalogue', file, site: 'api', action, configuration });
+
+test('a start can be ended although its runner was faster than the setup process', async (t) => {
+  const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site(PRE_START)}`, 'build.mjs': ENDLESS });
+  const target = work.at('.paqvilo/setup/preview-operation.json');
+  await inRunner(
+    work,
+    `const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+  Object.defineProperty(process, 'stdin', {
+    ...stdin,
+    get() {
+      fs.writeFileSync(${JSON.stringify(work.at('waits'))}, '');
+      return stdin.get.call(this);
+    },
+  });`,
+  );
+  // The setup process is held before its first write until the runner has recorded itself or waits for that write.
+  const { writeFileSync } = fsSync;
+  const recordedItself = () => {
+    try {
+      return Boolean(JSON.parse(fsSync.readFileSync(target, 'utf8')).process);
+    } catch {
+      return false;
+    }
+  };
+  fsSync.writeFileSync = (file, ...rest) => {
+    if (file === target)
+      while (!recordedItself() && !fsSync.existsSync(work.at('waits')))
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    return writeFileSync(file, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    await operationOf(work, 'start');
+  } finally {
+    fsSync.writeFileSync = writeFileSync;
+    syncBuiltinESMExports();
+  }
+  const operation = () => previewOperation(work.file, work.configuration);
+  const build = await endlessBuild(work, operation);
+  const running = await operation();
+  work.owner.add(() => endStart({ pid: running.pid, process: processIdentity(running.pid) ?? OTHER_PROCESS }));
+  assert.equal(running.cancellable, true, 'the runner is recorded with its identity');
+  await operationOf(work, 'stop');
+  const ended = await settled(operation);
+  assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+  assert.deepEqual([running.pid, build].filter(isAlive), []);
+});
+
+test(
+  'a stop also ends the command that a start began while the stop listed its processes',
+  { skip: process.platform === 'win32' && 'Windows ends the tree of the runner by itself' },
+  async (t) => {
+    const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site(PRE_START)}`, 'build.mjs': ENDLESS });
+    const [held, listed, began] = ['held', 'listed', 'began'].map((name) => JSON.stringify(work.at(name)));
+    // The runner of the start is held before its command until the runner of the stop has read the process list, and the
+    // stop goes on with that list once the command runs.
+    await inRunner(
+      work,
+      `const { spawn, execFile } = child_process, { readdirSync } = fs;
+  const until = (file) => { while (!fs.existsSync(file)) pause(); };
+  const commandBegins = () => {
+    if (fs.existsSync(${listed})) return;
+    fs.writeFileSync(${listed}, '');
+    until(${began});
+  };
+  if (process.argv[3] === 'start')
+    child_process.spawn = (...args) => {
+      fs.writeFileSync(${held}, '');
+      until(${listed});
+      const child = spawn(...args);
+      fs.writeFileSync(${began} + '.tmp', String(child.pid));
+      fs.renameSync(${began} + '.tmp', ${began});
+      return child;
+    };
+  else {
+    fs.readdirSync = (folder, ...rest) => {
+      const names = readdirSync(folder, ...rest);
+      if (folder === '/proc') commandBegins();
+      return names;
+    };
+    child_process.execFile = (file, args, options, done) =>
+      execFile(file, args, options, (...answer) => {
+        if (file === 'ps' && args.includes('-A')) commandBegins();
+        done(...answer);
+      });
+  }
+  syncBuiltinESMExports();`,
+    );
+    const operation = () => previewOperation(work.file, work.configuration);
+    await operationOf(work, 'start');
+    await until(() => fsSync.existsSync(work.at('held')));
+    const { pid } = await cancellable(operation);
+    await operationOf(work, 'stop');
+    const command = await until(() => numberIn(work.at('began')));
+    work.owner.add(() => endStart({ pid: command, process: processIdentity(command) ?? OTHER_PROCESS }));
+    const ended = await settled(operation);
+    assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+    assert.deepEqual([pid, command].filter(isAlive), [], 'the runner and its command have ended');
+  },
+);
+
 test('a start that still builds is ended by a stop of its site, with the command it runs', async (t) => {
   const work = await workspace(t, {
     [CONFIG]: `defaultSite: api\nsites:\n  api:\n${site(PRE_START)}  other:\n${site()}`,
@@ -112,7 +245,7 @@ test('a start that still builds is ended by a stop of its site, with the command
   });
   const { operation, post } = await setupPage(work);
   assert.equal((await post({ action: 'start', site: 'api' })).status, 202);
-  const build = await endlessBuild(work);
+  const build = await endlessBuild(work, operation);
   const running = await cancellable(operation);
   for (const key of ['identity', 'revision', 'process']) assert.equal(Object.hasOwn(running, key), false, key);
   assert.equal((await post({ action: 'stop', site: 'other' })).status, 409, 'another site waits');
@@ -136,7 +269,7 @@ test('setup of another project file in the folder names a running start and leav
   const a = await setupPage(work, { project: 'a.project.json' });
   const b = await setupPage(work, { project: 'b.project.json' });
   assert.equal((await a.post({ action: 'start' })).status, 202);
-  const build = await endlessBuild(work);
+  const build = await endlessBuild(work, a.operation);
   const { pid } = await cancellable(a.operation);
   assert.deepEqual(await a.shown(), ['Starting the preview… this can take a minute.', 'Cancel start']);
   assert.deepEqual(await b.shown(), ['Starting the preview of a.project.json… this can take a minute.']);
@@ -195,19 +328,13 @@ test('a start may take longer than the limit of a stop', async (t) => {
     [CONFIG]: `sites:\n  api:\n${site(PRE_START)}`,
     'build.mjs':
       "await new Promise((resolve) => setTimeout(resolve, 2500));\nprocess.stderr.write('Invented build error\\n');\nprocess.exit(3);\n",
-    // Three minutes pass in half a second for the runner alone.
-    'clock.mjs': `if (/preview-runner/.test(process.argv[1] ?? '')) {
-  const real = globalThis.setTimeout;
-  globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 180_000 ? 500 : ms, ...rest);
-}
-`,
   });
-  const options = process.env.NODE_OPTIONS;
-  process.env.NODE_OPTIONS = `${options ?? ''} --import=${pathToFileURL(at('clock.mjs'))}`.trim();
-  owner.add(() => {
-    if (options === undefined) delete process.env.NODE_OPTIONS;
-    else process.env.NODE_OPTIONS = options;
-  });
+  // Three minutes pass in half a second for the runner alone.
+  await inRunner(
+    { at, owner },
+    `const real = globalThis.setTimeout;
+  globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 180_000 ? 500 : ms, ...rest);`,
+  );
   await runPreviewOperation({ kind: 'catalogue', file, site: 'api', action: 'start', configuration });
   const failed = await settled(() => previewOperation(file, configuration));
   assert.equal(failed.state, 'failed');

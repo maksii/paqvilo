@@ -16,7 +16,7 @@ const STILL_STOPPING =
   'The preview has not stopped yet: it is still finishing its work. Check its status again in a moment.';
 const KEPT_OUTPUT = 16 * 1024 * 1024;
 /** A start that is ended stops its preStart command and the half-started runtime itself within this time. */
-const END_START_GRACE_MS = 15_000;
+export const END_START_GRACE_MS = 15_000;
 
 function outputOf(stream) {
   let text = '';
@@ -29,11 +29,13 @@ function outputOf(stream) {
 
 /**
  * Runs `node <args>` to its end and resolves with { status, signal, stdout, stderr, error, limitMs }: limitMs is set when
- * the command was ended because it took longer than that limit. Without a limit it runs as long as it needs.
+ * the command was ended because it took longer than that limit. Without a limit it runs as long as it needs. `started`
+ * gets the child process as soon as it runs.
  */
-export function runCommand(args, { cwd, limitMs = null, spawnChild = spawn }) {
+export function runCommand(args, { cwd, limitMs = null, spawnChild = spawn, started }) {
   return new Promise((resolve) => {
     const child = spawnChild(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    started?.(child);
     const stdout = outputOf(child.stdout),
       stderr = outputOf(child.stderr);
     let timer;

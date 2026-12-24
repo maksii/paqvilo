@@ -538,8 +538,10 @@ async function beginOperation({ kind, file, site, action, selection, configurati
       JSON.stringify({ ...carried, cancel }),
       ...(token ? [START_TOKEN_OPTION, token] : []),
     ],
-    { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: true },
+    { cwd: path.dirname(file), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
   );
+  // A runner that has already ended is reported by its record.
+  child.stdin?.on('error', () => {});
   const record = {
     action,
     site,
@@ -548,8 +550,15 @@ async function beginOperation({ kind, file, site, action, selection, configurati
     pid: child.pid,
     at: new Date().toISOString(),
   };
-  // Written at once: the runner replaces it with its own record, which a later write would hide.
-  writeFileSync(target, JSON.stringify({ ...carried, ...record }));
+  // The runner waits until this record is written and then replaces it with its own. A write after that would remove the
+  // identity of the runner, and no stop could end the start.
+  try {
+    writeFileSync(target, JSON.stringify({ ...carried, ...record }));
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+  child.stdin?.end('\n');
   child.unref();
   return record;
 }

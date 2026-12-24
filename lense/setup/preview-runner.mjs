@@ -3,12 +3,15 @@
 // Arguments: <operation file> <start|stop|restart> <--config|--project> <file> <site> <resolved selection> <carried
 // record fields and the start to end first> [--start-token <token>], which identifies this process on Windows
 // (lense/process-identity.mjs).
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processIdentity, START_TOKEN_OPTION } from '../process-identity.mjs';
+import { exitStatus } from '../signal-forwarding.mjs';
 import {
   commandReport,
+  END_START_GRACE_MS,
   endStart,
   failureReason,
   runCommand,
@@ -38,6 +41,21 @@ const record = (value) =>
     }),
   );
 
+// A stop lists the processes of this start and then ends them. A command that began in between is not in that list: it is
+// found as the child of this process, which therefore stays until its command has ended. A signal to this process alone is
+// passed on after the time in which a stop ends all of them.
+let command = null;
+let ending = false;
+process.on('SIGTERM', () => {
+  if (!command) process.exit(exitStatus(null, 'SIGTERM'));
+  if (!ending) setTimeout(() => command.kill('SIGTERM'), END_START_GRACE_MS);
+  ending = true;
+});
+
+// Setup writes the first record and then a line. The end of the setup process, or a lost connection to it, counts as well.
+await once(process.stdin, 'readable').catch(() => {});
+process.stdin.destroy();
+
 const steps = action === 'restart' ? ['stop', 'start'] : [action];
 for (const step of steps) {
   began = new Date().toISOString();
@@ -57,8 +75,17 @@ for (const step of steps) {
   if (selection?.env) options.push('--env', selection.env);
   const result = await runCommand(
     [bin, 'mirage', step, flag, file, ...(site ? ['--site', site] : []), ...options, '--json'],
-    { cwd: path.dirname(file), limitMs: step === 'stop' ? STOP_LIMIT_MS : null },
+    {
+      cwd: path.dirname(file),
+      limitMs: step === 'stop' ? STOP_LIMIT_MS : null,
+      started: (child) => {
+        command = child;
+      },
+    },
   );
+  // The record belongs to the stop that ended this start.
+  if (ending) process.exit(exitStatus(null, 'SIGTERM'));
+  command = null;
   const json = commandReport(result);
   if (result.limitMs || result.status !== 0 || json?.ok === false) {
     record({ state: 'failed', step, message: failureReason(step, result) });
