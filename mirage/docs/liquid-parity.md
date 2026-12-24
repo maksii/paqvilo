@@ -254,7 +254,6 @@ A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}
 - `{{ params['q'] }}`. Mirage encodes it like `{{ params.q }}`. Since the site does not encode `{{ r['q'] }}`, add `escape`, or
   write `params.q`.
 - An `assign` with a filter of two different objects on one line. Mirage writes one filter for each, both before the first `|`.
-- An error text that quotes a visitor's text. Mirage prints it without a tag.
 
 The hosted site prints the texts of a variable that holds `request.params` as sent. Mirage does so for a parameter that you read by
 name. Where the whole collection is printed, Mirage encodes it, as a safeguard of its own.
@@ -274,6 +273,17 @@ collection on a page.
 **A variable with a name of one letter cannot name a template** (recorded 2026-12-24, two runs).
 `{% assign p = 'x_part' %}{% include p %}` prints `Liquid error: Length cannot be less than zero.` and a line
 `Parameter name: length`, although the template exists. Two letters and more work.
+
+**Error texts.** Two errors quote a value: `Template "…" not found.` of `include`, and `… is an invalid culture identifier.` of
+`format`. The words are the recorded ones. The rest differs on purpose:
+
+- The hosted site prints the value as it is. A visitor's `<b>` becomes a real tag of the page there.
+- Mirage encodes the value in these texts, as a safeguard of its own.
+
+> **Warning.** Never pass a visitor's text to `include`, or to `format` as the culture. Compare it with the names you allow, and
+> write the template name or the culture yourself.
+
+The other recorded errors do not quote the value.
 
 **Quotes do not protect an end mark** (recorded 2026-12-24, two runs). A tag ends at its first `%}`, and an output at its first
 `}}` or `%}`, also inside a quoted text. `X[{{ "a }} b" }}]` prints `X[ b" }}]`. An output that ends at `%}` stops the page:

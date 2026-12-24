@@ -245,6 +245,9 @@ Then check the lists below for what your project uses.
   That wrapper writes `data-languageContext` with a capital C; change a test that compares the text of the page.
 - `{% include p %}` with a variable of one letter prints `Liquid error: Length cannot be less than zero.`, as on a hosted
   site. Give the variable a longer name.
+- On a hosted site, `{% include params.x %}` and `{{ 5 | format: 'N2', params.x }}` print the visitor's text in the error
+  without encoding it. Mirage encodes it there. Never pass a visitor's text to `include` or as the culture of `format`. See
+  [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,
