@@ -891,16 +891,18 @@ function withStatedRoots(stated, roots) {
   return [...present, ...roots].filter(first).map(rootXml);
 }
 
+const statedRoots = (data) =>
+  parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents ?? [];
+const isManifest = ({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name);
+
 // The root components of the imports a solution came with. The types a solution's membership has are listed from it; what an
 // import stated of them is used for the ones that are still members.
 function importedRoots(entries, roots) {
   const members = rootsByKey(roots);
   return entries
-    .filter(({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name))
-    .flatMap(
-      ({ data }) => parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents,
-    )
-    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || sameRoot(members, item)));
+    .filter(isManifest)
+    .flatMap(({ data }) => statedRoots(data))
+    .filter((item) => !MEMBER_ROOT_TYPES.has(item.type) || sameRoot(members, item));
 }
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
@@ -2152,16 +2154,39 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
   listed[key] = tables;
 }
 
+// An earlier version stored behavior 0 for each imported table. The solution.xml that came with the import still states it: the
+// members take it from there once for a state, except the tables that a source states, so later changes stay.
+function restoreImportedBehaviors({ store, settings }) {
+  const dataverse = (store.state.dataverse ??= {});
+  const listed = (dataverse.sourceSolutions ??= {});
+  if (listed.importedBehaviors) return;
+  listed.importedBehaviors = true;
+  const org = settings.organizationId ?? organizationRecord(store)?.organizationid;
+  const layers = (dataverse.solutionAssets?.layers ?? []).toSorted((a, b) => a.sequence - b.sequence);
+  for (const { ownerSolutionId, entries } of layers) {
+    const solutionid = lower(ownerSolutionId);
+    for (const { content } of entries.filter(isManifest))
+      for (const [logical, behavior] of tableBehaviors(statedRoots(Buffer.from(content, 'base64')))) {
+        const row = tableMember(store, org, solutionid, logical);
+        if (row && listed[`behaviors/${solutionid}`]?.[logical] === undefined) row.rootcomponentbehavior = behavior;
+      }
+  }
+}
+
+function tableMember(store, org, solutionid, logical) {
+  const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org, store.state.mappings);
+  return rowsOf(store, 'solutioncomponent').find(
+    (item) => lower(item.solutionid) === solutionid && lower(item.objectid) === objectid,
+  );
+}
+
 // The members have the behavior that the source states, unless a request changed it since.
 function followBehaviors(store, org, solutionid, behaviors) {
   const listed = store.state.dataverse.sourceSolutions;
   const key = `behaviors/${solutionid}`;
   for (const [logical, behavior] of behaviors) {
     if (listed[key]?.[logical] === behavior) continue;
-    const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org, store.state.mappings);
-    const row = rowsOf(store, 'solutioncomponent').find(
-      (item) => lower(item.solutionid) === solutionid && lower(item.objectid) === objectid,
-    );
+    const row = tableMember(store, org, solutionid, logical);
     if (row) row.rootcomponentbehavior = behavior;
   }
   listed[key] = Object.fromEntries(behaviors);
@@ -2255,6 +2280,7 @@ export function install(api) {
   markStagedUpgrades(api.store.state);
   seedSourceSolutions(api);
   showEarlierSolutions(api.store);
+  restoreImportedBehaviors(api);
   const { store } = api;
   // A solution row deleted through the record pipeline (a Web API delete or a bulk delete) takes the holding markers that name
   // it. Inside a transaction the drop waits for the commit, so a rolled-back delete keeps its markers.
@@ -2462,6 +2488,7 @@ export function reset(api) {
     seedMappings(api.store);
     markStagedUpgrades(api.store.state);
     seedSourceSolutions(api);
+    restoreImportedBehaviors(api);
   });
 }
 
