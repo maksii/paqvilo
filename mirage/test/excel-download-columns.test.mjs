@@ -144,10 +144,10 @@ async function gridOf({ app, get }, kind) {
         .data.toString('utf8');
       const [xml] = sheet.match(/<row [^>]*>(?:(?!<\/row>).)*>F1<(?:(?!<\/row>).)*<\/row>/);
       const found = new Map(
-        [...xml.matchAll(/<c r="([A-Z])\d+"( t="inlineStr")?>(.*?)<\/c>/g)].map(([, letter, inline, content]) => [
-          letter,
-          inline ? content.replaceAll(/<[^>]*>/g, '') : Number(content.replaceAll(/<[^>]*>/g, '')),
-        ]),
+        [...xml.matchAll(/<c r="([A-Z])\d+"( t="inlineStr")?>(.*?)<\/c>/g)].map(([, letter, inline, content]) => {
+          const [, value] = /<(?:t|v)(?: [^>]*)?>([^<]*)</.exec(content);
+          return [letter, inline ? value : Number(value)];
+        }),
       );
       return columns.map((_, index) => found.get(String.fromCharCode(66 + index)));
     },
