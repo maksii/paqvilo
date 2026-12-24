@@ -343,7 +343,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   every row needs one. To keep the refusal in Mirage, set `observed.parentScopeUnboundCreate: parent-required`. A create or
   update that names a parent row out of reach now answers 403 `90040106`.
 - A portal Web API `PATCH` with `"<navigation>@odata.bind": null` now answers 500 `9004010A` and keeps the lookup, as on a
-  hosted site. Mirage emptied the lookup. Send `DELETE` to `<navigation>/$ref` to empty it.
+  hosted site. Mirage emptied the lookup. Send `DELETE` to `<navigation>/$ref` to empty it. In a
+  copy of the demo project, take over the change in `demo-workspace.js`.
 - A list, a subgrid, an `entityview` and the lookup dialog of a form now show the joined columns of their view also for rows that the visitor may not
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
