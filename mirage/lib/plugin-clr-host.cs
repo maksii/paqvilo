@@ -525,7 +525,7 @@ public static class PaqviloPluginHost {
  // System.Net.Http, which can have its own transport, in place of the one the HTTP check covers.
  //
  // A file of the package also wins over a handler of the plug-in that is there already: the sandbox asks the handler only for
- // an assembly the package does not have (recorded 2026-12-24, two runs: older file in the package, newer copy embedded).
+ // an assembly the package does not have (recorded 2026-12-24, two runs: the package's file older or newer than the copy).
  // For any other file the host is the last resort: a plug-in that embeds an assembly keeps getting that copy.
  // .NET asks the handlers in the order they were added, and a plug-in can add one at any time, so each one is asked from
  // here first. Only the field of the event lists them.

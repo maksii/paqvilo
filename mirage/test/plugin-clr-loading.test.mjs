@@ -271,6 +271,50 @@ test(
   },
 );
 
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): the package's file wins when it is newer than the embedded one, and when the plug-in loads its embedded one itself
+test(
+  'the file of the package wins in both directions, with a handler and with an embedded copy the plug-in loads itself',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await folder(t),
+      keyFile = strongNameKey(path.join(root, 'ctso.snk'));
+    const [older, newer] = await Promise.all(
+      ['1.0.0.0', '2.0.0.0'].map((value) =>
+        build(
+          root,
+          'Ctso.Helper',
+          `${version(value)}namespace Ctso { public static class Helper { public static string Version() { return "${value}"; } } }`,
+          { into: value, keyFile },
+        ),
+      ),
+    );
+    const load = async (file) =>
+      `System.Reflection.Assembly.Load(Convert.FromBase64String("${(await fs.readFile(file)).toString('base64')}"))`;
+    const handler = async (file) =>
+      `AppDomain.CurrentDomain.AssemblyResolve += (sender, request) => { if (new System.Reflection.AssemblyName(request.Name).Name != "Ctso.Helper") return null; trace.Trace("handler"); return ${await load(file)}; };`;
+    for (const [name, reference, packaged, first] of [
+      ['newer file', older, newer, await handler(older)],
+      ['own load', newer, older, `trace.Trace(${await load(newer)}.GetName().Version.ToString());`],
+      [
+        'own load and handler',
+        newer,
+        older,
+        `${await handler(newer)} trace.Trace(${await load(newer)}.GetName().Version.ToString());`,
+      ],
+    ]) {
+      const assembly = await build(
+        root,
+        'Contoso.Plugins',
+        plugin(`${first} trace.Trace(Use.Helper());`) +
+          ' namespace Contoso { static class Use { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] public static string Helper() { return Ctso.Helper.Version(); } } }',
+        { references: [clrSdk(), reference] },
+      );
+      const { traces } = await runUploaded(root, assembly, { packaged: [packaged] });
+      assert.deepEqual(traces, name === 'newer file' ? ['2.0.0.0'] : ['2.0.0.0', '1.0.0.0'], name);
+    }
+  },
+);
+
 test('a plug-in built against an older SDK version runs on the supplied SDK', { skip: CLR_SKIP }, async (t) => {
   const root = await folder(t);
   const sdk = await otherVersion(
