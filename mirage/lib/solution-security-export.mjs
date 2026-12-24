@@ -6,7 +6,7 @@ import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { readYaml, yamlNode } from './solution-yaml.mjs';
 import { classifyInventoryPath, maskingRuleOf, SECURITY_YAML_ROOTS } from './solution-inventory.mjs';
 import { DEPTH } from './dataverse-security.mjs';
-import { RECORD_COMPONENT_TYPE } from './solution-component-types.mjs';
+import { archiveFolder, RECORD_COMPONENT_TYPE } from './solution-component-types.mjs';
 
 const LANGUAGE = '1033';
 export const lower = (value) => String(value ?? '').toLowerCase();
@@ -269,10 +269,11 @@ export function deletedSecurityOf(root, state, solutionId = null) {
 // ---- Masking rules and their links
 
 const MASKING_NAME = { maskingrule: 'name', attributemaskingrule: 'uniquename' };
-// The name is a folder of the archive.
-export const folder = (name) => String(name).replace(/[\\/:*?"<>|]|^\.+/g, '_');
+// The name of a component is a folder of the archive.
+export const folder = archiveFolder;
 
-// The row of a masking file: the one its import wrote, also when it was renamed since, or else the one of that name.
+// The row of a masking file: the one its import wrote, also when it was renamed since, or else the one of that name. The file
+// states the name; its folder cannot hold every character.
 function maskingRowOf(state, table, name) {
   const imported = Object.values(state.dataverse?.managedLayers ?? {}).find(
     (record) => record.kind === table && lower(record.name) === lower(name),
@@ -377,12 +378,12 @@ const maskingTableOf = (name) => {
 };
 
 function presentMaskingFile(state, table, row, file) {
-  const node = file ? fileNode(file, table) : newMaskingNode(table, row);
-  const before = file && !isYaml(file.name) && serializeXml(node);
+  const node = file?.node ?? newMaskingNode(table, row);
+  const before = file && !isYaml(file.entry.name) && serializeXml(node);
   MASKING_WRITERS[table](node, row);
   const text = serializeXml(node);
-  const name = maskingPath(state, table, row, file?.name.replace(/\.ya?ml$/i, '.xml'));
-  return { ...file, name, data: text === before ? file.data : Buffer.from(text) };
+  const name = maskingPath(state, table, row, file?.entry.name.replace(/\.ya?ml$/i, '.xml'));
+  return { ...file?.entry, name, data: text === before ? file.entry.data : Buffer.from(text) };
 }
 
 /** The files of an export with the masking rules and links in their present state, and the ones of `solutionId` added. */
@@ -391,13 +392,14 @@ export function presentMaskingFiles(files, state, solutionId = null) {
   const present = files.flatMap((file) => {
     const masking = maskingTableOf(file.name);
     if (!masking) return [file];
-    const row = maskingRowOf(state, masking.table, masking.name);
+    const node = fileNode(file, masking.table);
+    const row = maskingRowOf(state, masking.table, read(node, MASKING_NAME[masking.table]) || masking.name);
     // A link outside the folder of its rule gets no row when its column has another link, so there no row is no deletion.
     if (!row) return masking.table === 'attributemaskingrule' && maskingRuleOf(file.name) === null ? [file] : [];
     const id = guid(row[`${masking.table}id`]);
     if (written.has(id)) return [];
     written.add(id);
-    return [presentMaskingFile(state, masking.table, row, file)];
+    return [presentMaskingFile(state, masking.table, row, { entry: file, node })];
   });
   for (const { solutionid, componenttype, objectid } of rows(state, 'solutioncomponent')) {
     const kind = Object.keys(MASKING_NAME).find((table) => RECORD_COMPONENT_TYPE[table] === componenttype);

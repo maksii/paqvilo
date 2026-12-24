@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { uuidV5 } from './uuid-v5.mjs';
 import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
+import { archiveFolder } from './solution-component-types.mjs';
 import { RECORD_FILTER_DEPTH, recordFilterAdmits } from './record-filter.mjs';
 
 export { uuidV5 };
@@ -988,6 +989,18 @@ const maskingId = (store, org, table, name) =>
     (record) => record.kind === table && key(record.name) === key(name),
   )?.logical ??
   uuidV5(org, `${table}:${key(name)}`);
+// The rule of a link: the file of a link names only the folder of its rule.
+function ruleOfLink(store, org, folder) {
+  const isOfFolder = (name) => key(archiveFolder(name)) === key(folder);
+  const row =
+    rowNamed(store, 'maskingrule', 'name', folder) ??
+    rowsOf(store, 'maskingrule').find(({ name }) => isOfFolder(name)) ??
+    Object.values(store.state.dataverse?.managedLayers ?? {}).find(
+      (record) => record.kind === 'maskingrule' && isOfFolder(record.name),
+    );
+  const id = row?.maskingruleid ?? row?.logical ?? maskingId(store, org, 'maskingrule', folder);
+  return { id, logical_name: 'maskingrule', name: row?.name ?? folder };
+}
 // ImportSolution gives it a new id (recorded 2026-12-24, two runs), also where it was deleted: its layers move there.
 function importedMaskingId(store, org, table, name, solutionId) {
   const known = maskingId(store, org, table, name);
@@ -1274,9 +1287,7 @@ function importMaskingRuleLink(store, org, solutionId, link) {
       uniquename: link.name,
       entityname: link.entity,
       attributelogicalname: link.attribute,
-      maskingruleid: link.rule
-        ? { id: maskingId(store, org, 'maskingrule', link.rule), logical_name: 'maskingrule', name: link.rule }
-        : null,
+      maskingruleid: link.rule ? ruleOfLink(store, org, link.rule) : null,
       ...ownerOf(store, org, 'attributemaskingrule', id, link, solutionId),
     },
   });

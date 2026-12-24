@@ -724,3 +724,34 @@ test('a reload applies the changed roles, profiles and masking rules of a source
     assert.equal((await org.access()).update, 4);
   }
 });
+
+// @test-kind contract: an export and its import into another organization give the same masking rules, whatever characters their names have
+test('a masking rule whose name cannot be a folder stays through two exports', async (t) => {
+  const org = await organization(t);
+  await org.importZip(zip('Tools', { role: { Read: 'Global' } }));
+  const IN_TOOLS = { 'MSCRM.SolutionUniqueName': 'Tools' };
+  const rule = { maskingruleid: id('e1'), name: 'x_Card/IBAN: old', regularexpression: '[0-9]', maskedcharacter: '#' };
+  await org.call('POST', 'maskingrules', rule, 204, IN_TOOLS);
+  const link = { uniquename: 'xx_box_text', entityname: 'xx_box', attributelogicalname: 'xx_text' };
+  const bind = { 'MaskingRuleId@odata.bind': `/maskingrules(${id('e1')})` };
+  await org.call('POST', 'attributemaskingrules', { ...link, ...bind }, 204, IN_TOOLS);
+  const maskingFiles = (archive) =>
+    Object.keys(textsOf(archive))
+      .filter((name) => name.startsWith('maskingrules/'))
+      .sort();
+  let archive = await zipFrom(org, 'Tools');
+  assert.equal(maskingFiles(archive).length, 2);
+  for (let round = 0; round < 2; round++) {
+    const other = await organization(t);
+    await other.importZip(archive);
+    const [imported] = await other.list('maskingrules');
+    assert.deepEqual([imported.name, imported.regularexpression], [rule.name, '[0-9]']);
+    const [column] = await other.list('attributemaskingrules');
+    assert.equal(column._maskingruleid_value, imported.maskingruleid, 'the column names the rule');
+    archive = await zipFrom(other, 'Tools');
+    assert.deepEqual(maskingFiles(archive), [
+      'maskingrules/x_Card_IBAN_ old/attributemaskingrules/xx_box_text/attributemaskingrule.xml',
+      'maskingrules/x_Card_IBAN_ old/maskingrule.xml',
+    ]);
+  }
+});

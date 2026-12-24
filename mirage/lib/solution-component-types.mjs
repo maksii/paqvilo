@@ -64,3 +64,6 @@ export function componentDefinitionRows() {
     solutioncomponenttype,
   }));
 }
+
+/** The folder of a Solution archive for a component of that name: the characters that a path cannot hold are underscores. */
+export const archiveFolder = (name) => String(name).replace(/[\\/:*?"<>|]|^\.+/g, '_');

@@ -1193,6 +1193,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   rules of its files. Before, they stayed with their privileges and permissions.
 - A reload applies changed roles, column security profiles and masking rules of a Solution source. Before, they needed a
   restart, so a role that you had narrowed kept its privileges until then.
+- A masking rule whose name has a character that a folder cannot have, such as `/` or `:`, is bound to its columns after
+  an import and stays in the next export. Before, the columns read null and the export lost the rule.
 - What `ImportSolution` wrote over a role, column security profile or masking rule of a Solution source stays after a
   restart, until the source itself changes that part. Before, the next start put the source's version back. A state file of
   an earlier version does not hold what the source said: its first start applies the source once more, so import the ZIP
