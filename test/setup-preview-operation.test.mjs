@@ -323,6 +323,45 @@ test('of two operations requested at once only one begins', async (t) => {
   assert.deepEqual([ended.state, ended.pid], ['done', first.value.pid], ended.message);
 });
 
+test('a start that finishes while a stop ends it leaves the record of the stop alone', async (t) => {
+  const work = await workspace(t, {
+    [CONFIG]: `sites:\n  api:\n${site()}`,
+    'command.mjs': `import fs from 'node:fs';
+setInterval(() => {
+  if (fs.existsSync('command.mjs') && !fs.existsSync('finish')) return;
+  console.log('{"ok":true}');
+  process.exit();
+}, 10);
+`,
+  });
+  const [command, go] = ['command.mjs', 'go'].map((name) => JSON.stringify(work.at(name)));
+  // The command of the start ends when the test says so, and the runner of the stop is held before its first record.
+  await inRunner(
+    work,
+    `const { spawn } = child_process, { writeFile } = fs.promises;
+  if (process.argv[3] === 'start')
+    child_process.spawn = (node, args, options) => spawn(node, [${command}], options);
+  else
+    fs.promises.writeFile = (...args) => {
+      while (fs.existsSync(${command}) && !fs.existsSync(${go})) pause();
+      return writeFile(...args);
+    };
+  syncBuiltinESMExports();`,
+  );
+  const operation = () => previewOperation(work.file, work.configuration);
+  await operationOf(work, 'start');
+  const { pid } = await cancellable(operation);
+  await operationOf(work, 'stop');
+  await fs.writeFile(work.at('finish'), '');
+  await until(() => !isAlive(pid));
+  const running = await operation();
+  assert.deepEqual([running.action, running.state], ['stop', 'running']);
+  await assert.rejects(operationOf(work, 'start'), { status: 409 });
+  await fs.writeFile(work.at('go'), '');
+  const ended = await settled(operation);
+  assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
+});
+
 /**
  * Another setup process that requests a stop. It is held where it has found no running operation, until `go` exists or
  * its folder is gone. `answer`: what the request gave, as text.

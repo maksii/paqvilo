@@ -4,8 +4,10 @@
 // record fields and the start to end first> [--start-token <token>], which identifies this process on Windows
 // (lense/process-identity.mjs).
 import { once } from 'node:events';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
 import { processIdentity, START_TOKEN_OPTION } from '../process-identity.mjs';
 import { exitStatus } from '../signal-forwarding.mjs';
@@ -25,9 +27,18 @@ const { cancel, ...carried } = JSON.parse(encodedState ?? '{}');
 const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
 // A later stop ends this process only while it is still the recorded one.
 const recordedProcess = tokenOption === START_TOKEN_OPTION ? `token:${token}` : processIdentity(process.pid);
+/** Whether the record names another runner: a stop that ends this start has written its own. */
+const replaced = () =>
+  waitOutSharingHold(target, () => fs.readFile(target, 'utf8')).then(
+    (text) => JSON.parse(text).pid !== process.pid,
+    () => false,
+  );
 let began;
-const record = (value) =>
-  replaceBytes(target, {
+let recorded = false;
+const record = async (value) => {
+  // A stop that writes its record between this read and the rename below is still overwritten.
+  if (recorded && (await replaced())) process.exit(exitStatus(null, 'SIGTERM'));
+  await replaceBytes(target, {
     bytes: JSON.stringify({
       ...carried,
       action,
@@ -39,6 +50,8 @@ const record = (value) =>
       ...value,
     }),
   });
+  recorded = true;
+};
 
 // A stop lists the processes of this start and then ends them. A command that began in between is not in that list: it is
 // found as the child of this process, which therefore stays until its command has ended. A signal to this process alone is
