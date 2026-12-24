@@ -265,7 +265,8 @@ column from the view.
 
 In a list, a subgrid and an `entityview` this also holds for a join inside a join, at any depth and over a lookup or the
 children of a row (recorded 2026-12-24, two runs, outer joins), and in the dialog that associates rows of a many-to-many
-subgrid, an Excel download and the calendar (recorded 2026-12-24, two runs, outer joins over lookups). In Liquid `fetchxml` such a join gets the filter of its
+subgrid, an Excel download and the calendar with its iCalendar address (recorded 2026-12-24, two runs, outer joins over
+lookups). In Liquid `fetchxml` such a join gets the filter of its
 permissions, and a table without any permission has no filter and shows all its rows. The portal Web API refuses that table
 with 403 `90040120`.
 
@@ -298,8 +299,8 @@ with 403 `90040120`.
 
 The default pipeline keeps the permissions of the joined table where nothing was recorded: the dialog that
 associates rows of a one-to-many subgrid, the portal search, the CSV
-download of a subgrid, the dataset code component of a subgrid, a join inside a join of a
-lookup dialog, a CSV download, the iCalendar address or the code component of a list, a many-to-many join, a join back to the listed table, a link
+download of a subgrid, the dataset code component of a subgrid, a join inside a join of a lookup dialog, a CSV download
+or the code component of a list, a many-to-many join, a join back to the listed table, a link
 in a `<filter>`, the joins inside these three, and enhanced authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site

@@ -285,14 +285,49 @@ test('a join inside a join shows its foreign rows in the dialog, the workbook an
   assert.ok(linksOf(calendar.sent.at(-1)).every(({ children }) => !children.some(({ name }) => name === 'filter')));
 });
 
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the iCalendar address over a join inside a join, both outer, has one event for each row of the listed table and no joined value
+test('the iCalendar address of a join inside a join has one event for each row, from the listed table only', async (t) => {
+  // The inner of the two joined tables has a permission here, of which the query may hold no filter.
+  const pairs = view(join('x_case', 'outer', `<attribute name="x_name"/>${join('x_acct')}`, 'p'), {
+    columns: ['x_name', 'p.x_name', 'j.x_name'],
+  });
+  const edit = (state) => {
+    state.mappings.x_case.fields.x_acct = { dataverseType: 'lookup', targets: ['x_acct'] };
+    state.tables.x_case.forEach((row, index) => {
+      row.x_acct = { id: state.tables.x_acct[index].x_acctid, logical_name: 'x_acct' };
+    });
+  };
+  const site = await calendarSite(t, { fields: { description: 'x_name' }, pairs, edit });
+  const { status, type, body } = await site.download(INNER);
+  assert.deepEqual([status, type], [200, 'text/calendar; charset=utf-8']);
+  assert.equal(body.match(/^BEGIN:VEVENT/gm).length, 3);
+  // The event's description is that of the row; the one of its alarm repeats the summary.
+  for (const name of ['F1', 'F2', 'F3']) assert.ok(body.includes(`SUMMARY:${name}\r\nDESCRIPTION:${name}\r\n`), name);
+  // X1 is the visitor's own joined row, X3 a foreign one: neither value is in the calendar.
+  assert.doesNotMatch(body, /X[13]/);
+  assert.ok(linksOf(site.sent.at(-1)).every(({ children }) => !children.some(({ name }) => name === 'filter')));
+  // Both joined tables are read without a permission, so the developer is told of both.
+  assert.deepEqual((await reported(site)).toSorted(), [
+    ['x_acct', 'Calendar', 1],
+    ['x_case', 'Calendar', 1],
+  ]);
+});
+
+// @test-kind security+unproven: only outer joins inside a join are recorded; the iCalendar address reads an inner one as its feed does
+test('the iCalendar address has the events of the feed over an inner join inside a join', async (t) => {
+  // The visitor has no permission on x_none, whose rows F1 to F3 reach through an inner join.
+  const calendar = await calendarSite(t, { pairs: chain('inner'), edit: linkOn });
+  const events = (await calendar.download(INNER)).body.match(/(?<=SUMMARY:)\S+/g).toSorted();
+  assert.deepEqual(events, ['F1', 'F2']);
+  assert.deepEqual(events, await titles(calendar, INNER));
+});
+
 // @test-kind security+unproven: these reads of a join inside a join are not recorded, so the inner join keeps its permission
-test('a join inside a join stays checked in a lookup dialog, a CSV download and the iCalendar address', async (t) => {
+test('a join inside a join stays checked in a lookup dialog and a CSV download', async (t) => {
   // x_none has no permission, so an inner join to it leaves no row.
   const site = await joinedViewSite(t, { views: { chain: chain() }, lookupView: chain(), edit: linkOn });
   assert.deepEqual((await site.lookupDialog()).rows, ['F1', 'F2', 'F3']);
   assert.match(await site.download('chain'), /\n"F2","X3",\r?\n/);
-  const calendar = await calendarSite(t, { pairs: chain('inner'), edit: linkOn });
-  assert.doesNotMatch((await calendar.download(INNER)).body, /SUMMARY/);
 });
 
 // @test-kind security+unproven: only the dialog of a many-to-many subgrid is recorded, so that of a one-to-many one keeps the permission of the joined table

@@ -1223,9 +1223,17 @@ const JOINED_TABLE_READS = {
 
 /**
  * The grids that read a table joined inside a join as they read one joined to the listed table (recorded 2026-12-24, two
- * runs; two runs for the associate dialog, the Excel download and the calendar feed).
+ * runs; two runs for the associate dialog, the Excel download, the calendar feed and the iCalendar address).
  */
-const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview', 'associate', 'excelDownload', 'calendarFeed']);
+const NESTED_JOIN_GRIDS = new Set([
+  'list',
+  'subgrid',
+  'entityview',
+  'associate',
+  'excelDownload',
+  'calendarFeed',
+  'iCalendar',
+]);
 
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
