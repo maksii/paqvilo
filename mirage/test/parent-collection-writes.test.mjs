@@ -10,27 +10,44 @@ import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.m
 const id = (tail) => `30000000-0000-4000-8000-0000000000${tail}`;
 const ME = id('0c');
 const [OWN, FOREIGN] = [id('61'), id('62')];
+const ACCOUNT = id('0a');
 const text = { dataverseType: 'nvarchar' };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
 const ref = (value, logical) => ({ id: value, logical_name: logical });
 const RIGHTS = ['read', 'create', 'update', 'append', 'appendTo'];
 
+const CONTACT = { scope: 'contact', field: 'x_owner' };
+const below = (parentPermissionId, entity, from, to) => ({
+  scope: 'parent',
+  parentPermissionId,
+  relationship: { entity, from, to },
+});
+
 /** A visitor who owns one of two folders; a permission on their notes has the Parent scope below that of the folder. */
-async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
+async function start(
+  t,
+  { folder = RIGHTS, note = RIGHTS, people = [], folderScope = CONTACT, more = [], observed } = {},
+) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-parent-collection-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const files = {
     'website.yml': `adx_websiteid: ${id('01')}\nadx_name: Contoso`,
-    'webrole.yml': `- adx_webroleid: ${id('70')}\n  adx_name: Member`,
-    'sitesetting.yml': ['x_folder', 'x_note']
+    'webrole.yml': `- adx_webroleid: ${id('70')}\n  adx_name: Member\n- adx_webroleid: ${id('7a')}\n  adx_name: Visitors\n  adx_anonymoususersrole: true`,
+    'sitesetting.yml': ['x_folder', 'x_note', 'contact']
       .map(
         (table) =>
-          `- adx_name: Webapi/${table}/enabled\n  adx_value: 'true'\n- adx_name: Webapi/${table}/fields\n  adx_value: 'x_name,x_folder,x_notes'`,
+          `- adx_name: Webapi/${table}/enabled\n  adx_value: 'true'\n- adx_name: Webapi/${table}/fields\n  adx_value: 'x_name,x_folder,x_notes,x_folders'`,
       )
       .join('\n'),
   };
   for (const [name, content] of Object.entries(files)) await fs.writeFile(path.join(directory, name), content);
-  const permission = (key, entity, operations, scope) => ({ id: key, entity, operations, roles: ['Member'], ...scope });
+  const permission = (key, entity, operations, scope) => ({
+    id: key,
+    entity,
+    operations,
+    roles: ['Member', 'Visitors'],
+    ...scope,
+  });
   const app = await createSimulator({
     sourceDir: directory,
     port: 0,
@@ -41,20 +58,25 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
       settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
       simulator: { permissionSource: 'configured', contactRoles: [{ contactId: ME, roleId: id('70') }] },
       permissions: [
-        permission('folders', 'x_folder', folder, { scope: 'contact', field: 'x_owner' }),
-        permission('notes', 'x_note', note, {
-          scope: 'parent',
-          parentPermissionId: 'folders',
-          relationship: { entity: 'x_folder', from: 'x_folder', to: 'x_folderid' },
-        }),
+        permission('people', 'contact', people, { scope: 'self' }),
+        permission('folders', 'x_folder', folder, folderScope),
+        permission('notes', 'x_note', note, below('folders', 'x_folder', 'x_folder', 'x_folderid')),
+        ...more.map(([entity, operations, scope]) => permission(`more-${entity}`, entity, operations, scope)),
       ].filter(({ operations }) => operations.length),
       mappings: {
-        contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname', fields: { fullname: text } },
+        account: { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name', fields: { name: text } },
+        contact: {
+          entitySet: 'contacts',
+          idColumn: 'contactid',
+          nameColumn: 'fullname',
+          fields: { fullname: text, parentcustomerid: lookup('account') },
+          relationships: { x_folders: { entity: 'x_folder', from: 'contactid', to: 'x_owner', many: true } },
+        },
         x_folder: {
           entitySet: 'x_folders',
           idColumn: 'x_folderid',
           nameColumn: 'x_name',
-          fields: { x_name: text, x_owner: lookup('contact') },
+          fields: { x_name: text, x_owner: lookup('contact'), x_account: lookup('account') },
           relationships: { x_notes: { entity: 'x_note', from: 'x_folderid', to: 'x_folder', many: true } },
         },
         x_note: {
@@ -66,9 +88,15 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
         },
       },
       tables: {
-        contact: [ME, id('0d')].map((contactid) => ({ contactid, fullname: 'Invented', statecode: 0 })),
+        account: [{ accountid: ACCOUNT, name: 'Contoso' }],
+        contact: [ME, id('0d')].map((contactid) => ({
+          contactid,
+          fullname: 'Invented',
+          statecode: 0,
+          parentcustomerid: contactid === ME ? ref(ACCOUNT, 'account') : null,
+        })),
         x_folder: [
-          { x_folderid: OWN, x_name: 'secret own', x_owner: ref(ME, 'contact') },
+          { x_folderid: OWN, x_name: 'secret own', x_owner: ref(ME, 'contact'), x_account: ref(ACCOUNT, 'account') },
           { x_folderid: FOREIGN, x_name: 'secret foreign', x_owner: ref(id('0d'), 'contact') },
         ],
         x_note: [
@@ -94,6 +122,7 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
       body: body && JSON.stringify(body),
     });
   return {
+    app,
     send,
     /** The status, code, message and inner code of a write. */
     async write(method, route, body) {
@@ -260,4 +289,63 @@ test('a DELETE of a collection reference keeps the child of another parent', asy
   const answer = await write('DELETE', `x_folders(${OWN})/x_notes(${id('72')})/$ref`);
   assert.deepEqual(answer, noLink('x_note', 'x_folder'));
   assert.deepEqual(notes(), BEFORE);
+});
+
+const FOLDERS = { set: 'x_folders', key: OWN, navigation: 'x_notes', child: id('71'), rights: ['folder', 'note'] };
+const PEOPLE = { set: 'contacts', key: ME, navigation: 'x_folders', child: OWN, rights: ['people', 'folder'] };
+const UNRECORDED = {
+  Global: [FOLDERS, { folderScope: { scope: 'global' } }],
+  Account: [FOLDERS, { folderScope: { scope: 'account', field: 'x_account' } }],
+  Parent: [FOLDERS, { folderScope: below('people', 'contact', 'x_owner', 'contactid'), people: RIGHTS }],
+  Self: [PEOPLE, { folderScope: below('people', 'contact', 'x_owner', 'contactid'), people: RIGHTS, note: [] }],
+  'Global, not signed in': [FOLDERS, { folderScope: { scope: 'global' } }, { cookie: '' }],
+  'Contact, enhanced authorization': [FOLDERS, {}],
+};
+for (const [scope, [{ set, key, navigation, child, rights }, site, headers]] of Object.entries(UNRECORDED))
+  // @test-kind security+unproven: only a Contact scope of the parent and a signed-in visitor under standard authorization are recorded; elsewhere a write through a collection asks for the rights on both rows
+  test(`a write through a collection needs the rights on both rows where it is not recorded (${scope})`, async (t) => {
+    const [parentRights, childRights] = rights;
+    for (const [grants, created, unlinked] of [
+      [{}, 204, 204],
+      [{ [childRights]: [] }, 403, 403],
+      [{ [childRights]: without('create') }, 403, 204],
+      [{ [childRights]: without('append') }, 403, 403],
+      [{ [childRights]: without('update') }, 403, 403],
+      [{ [parentRights]: without('read') }, 403, 403],
+      [{ [parentRights]: without('appendTo') }, 403, 403],
+      [{ [parentRights]: without('update') }, 403, 403],
+    ]) {
+      const { app, send, findings } = await start(t, { ...site, ...grants });
+      const enhanced = scope.endsWith('enhanced authorization');
+      if (enhanced) app.store.enhancedAuthorization = () => true;
+      // Under enhanced authorization a Parent scope admits no row while its lookup is empty, before or after the write.
+      const [create, unlink] = enhanced ? [403, 403] : [created, unlinked];
+      const label = JSON.stringify(grants);
+      const [childTable, column] = set === 'contacts' ? ['x_folder', 'x_owner'] : ['x_note', 'x_folder'];
+      const rows = () =>
+        app.store.state.tables[childTable].map((row) => [row.x_name, row[column]?.id ?? row[column] ?? null]);
+      const before = rows();
+      const response = await send('POST', `${set}(${key})/${navigation}`, { x_name: 'new' }, headers);
+      assert.equal(response.status, create, `POST ${label} ${await response.text()}`);
+      assert.deepEqual(rows(), create === 204 ? [...before, ['new', key]] : before, label);
+      assert.deepEqual(await findings('WEBAPI_COLLECTION_CREATE_UNCHECKED'), [], label);
+      const present = rows();
+      const answer = await send('DELETE', `${set}(${key})/${navigation}(${child})/$ref`, undefined, headers);
+      assert.equal(answer.status, unlink, `DELETE ${label} ${await answer.text()}`);
+      const emptied = present.map(([name, parent], index) => [name, index === 0 ? null : parent]);
+      assert.deepEqual(rows(), unlink === 204 ? emptied : present, label);
+    }
+  });
+
+// @test-kind security+unproven: the Contact scope decides only for the rows that it reaches, not for those of a Global permission beside it
+test('a Global permission beside the Contact one opens no create without the rights of the child', async (t) => {
+  const more = [['x_folder', RIGHTS, { scope: 'global' }]];
+  for (const observed of PIPELINES) {
+    const { write, notes } = await start(t, { note: without('create'), more, observed });
+    const create = (folder) => write('POST', `x_folders(${folder})/x_notes`, { x_name: 'new' });
+    assert.deepEqual((await create(FOREIGN)).slice(0, 2), [403, '90040103']);
+    assert.deepEqual(notes(), BEFORE);
+    assert.deepEqual(await create(OWN), [204]);
+    assert.deepEqual(notes(), { ...BEFORE, new: OWN });
+  }
 });

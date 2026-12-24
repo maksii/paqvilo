@@ -1193,11 +1193,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   (`POST <set>(<id>)/<navigation>`) and remove an own row from it (`DELETE <set>(<id>)/<navigation>(<child id>)/$ref`).
   Mirage answered 403 to both. For a parent out of reach the create now answers 403 `90040103` with the name of the parent
   table.
-- The create through the collection of a parent checks the table permission on the parent only, as recorded on a hosted site.
+- The create through the collection of a parent checks the table permission on the parent only, as recorded on a hosted site
+  for a signed-in visitor and a parent under the Contact scope. In other cases it needs the rights on both tables.
   The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` reports a row that the visitor's permissions on its own table do not allow.
 - The create through the collection of a parent needs Write on the parent, not Read or Append To. The removal of a child
   through its `$ref` needs Append To on the parent and Append on the child, not Write on one of them or Read on the parent
-  (recorded on a hosted site).
+  (recorded on a hosted site for the same case).
 - `DELETE <set>(<id>)/<navigation>/$ref?$id=…` answers 400 `9004010D` and keeps the link when `$id` is percent-encoded or
   relative, as the portal does. Write the absolute address without `encodeURIComponent`, or use the form with the key of the
   child.

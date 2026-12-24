@@ -661,7 +661,8 @@ These are the answers without Read on the parent permission (recorded 2026-12-22
 These cases were not recorded:
 
 - Update, delete, create and association of a child row still need Read on the parent permission. The writes through the
-  [collection of the parent row](#parent-scope-create) do not (recorded 2026-12-24, two runs).
+  [collection of the parent row](#parent-scope-create) do not when that permission has the Contact scope (recorded
+  2026-12-24, two runs).
 - [Enhanced authorization](#enhanced-authorization) still needs Read on the parent permission.
 - A chain of several parent permissions follows the recorded rule at each step.
 - The Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor has no Read on
@@ -1083,6 +1084,10 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
   404 `9004010D`.
 - The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` (warning) reports such a create, once for each relationship. Check which web
   roles have Write on the parent table.
+- All of this was recorded for a signed-in visitor whose permission on the parent table has the Contact scope, under standard
+  authorization. It is not recorded for a parent under another scope, for a visitor who is not signed in, or with enhanced
+  authorization. There Mirage asks for more: the `POST` needs Read, Write and Append To on the parent and Create, Write and
+  Append on the child, and the `DELETE` the same without Create.
 
 #### OData permission queries
 

@@ -10296,20 +10296,32 @@ export class DataStore {
     return context;
   }
   /**
-   * Whether a write creates a row through the one-to-many collection of its parent. The portal checks the parent row then
-   * and not the table permissions of the new row's table: Write, and none of Read, Append and Append To (recorded
-   * 2026-12-24, two runs). Enhanced authorization was not recorded and checks both.
+   * Whether the right of the visitor on a parent row decides a write through its one-to-many collection, so that the rights on
+   * the child row are not all asked (option `parentDecides`). Recorded 2026-12-24, two runs, for a signed-in visitor whose
+   * permission on the parent table has the Contact scope, under standard authorization. Another scope of the parent, a
+   * visitor who is not signed in and enhanced authorization are not recorded: the rights on both rows are asked there.
    */
-  createsThroughParent(options) {
-    return options.createdRow === true && !this.enhancedAuthorization();
+  parentDecides(operation, mapping, row, identity) {
+    if (!row || !identity?.contactId || this.enhancedAuthorization()) return false;
+    return this.rules(mapping.logicalName, operation, identity).some(
+      ({ id, scope }) =>
+        scope === 'contact' && this.allowed(mapping.logicalName, operation, row, identity, new Set(), id),
+    );
   }
   /**
-   * Whether a write removes a child row from the one-to-many collection of its parent. The portal asks for Append To on the
-   * parent and Append on the child, not for Write on one of them nor for Read on the parent (recorded 2026-12-24, two runs).
-   * Without association enforcement, or with enhanced authorization, which was not recorded, Write stays required.
+   * Whether a write creates a row through the collection of a parent that decides it: with Write on the parent, and without
+   * Read, Append and Append To on it or a right on the new row's table.
+   */
+  createsThroughParent(options) {
+    return options.createdRow === true && options.parentDecides === true;
+  }
+  /**
+   * Whether a write removes a child row from the collection of a parent that decides it: with Append To on the parent and
+   * Append on the child, and without Write on one of them or Read on the parent. Without association enforcement Write
+   * stays required.
    */
   unlinksThroughParent(options) {
-    return options.removedLink === true && this.associationEnforced() && !this.enhancedAuthorization();
+    return options.removedLink === true && options.parentDecides === true && this.associationEnforced();
   }
   /**
    * Whether a Parent scope gives a right on a child row of the addressed row. That row's own permission needs its scope and
@@ -10425,6 +10437,7 @@ export class DataStore {
       bypassStepIds: options.bypassStepIds,
       ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
       ...(options.removedLink === true ? { removedLink: true } : {}),
+      ...(options.parentDecides === true ? { parentDecides: true } : {}),
       ...(options.createdRow === true ? { createdRow: true, createdLink: { [relationship.to]: value } } : {}),
     });
   }

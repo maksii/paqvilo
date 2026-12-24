@@ -3820,16 +3820,17 @@ function prepareRow(t, policy, mapping, body, operation, id) {
 // the OData-EntityId and entityid headers of a create).
 // It asks for Write on the addressed row first; without it the answer names that row's table (recorded 2026-12-24, two runs
 // of a Parent scope below a Contact scope). The table permissions of the new row's own table are not asked (the same
-// recording), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. Read on the addressed row is not asked either
-// (recorded 2026-12-24, two runs); the answer holds nothing of that row. A many-to-many collection was not recorded and asks
-// for all of them.
+// recording), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. Read on the addressed row is not asked either;
+// the answer holds nothing of that row. Every state outside that recording (store.parentDecides) and a many-to-many
+// collection ask for all of them.
 async function createInNavigation(t) {
   const { mapping, store, target } = t;
   const navigation = target.segment;
   const rel = mapping.relationships[navigation];
   const { id } = locate(t, mapping, target.key);
   const parent = id == null ? null : store.findByKey(mapping, id, { readOnly: true });
-  const options = rel.intersect ? {} : { createdRow: true };
+  const parentDecides = !rel.intersect && store.parentDecides('update', mapping, parent, t.deps.identity);
+  const options = rel.intersect ? {} : { createdRow: true, parentDecides };
   if (parent) store.assertAssociationSourceWrite(mapping, parent, t.deps.identity);
   // The read answers for a row that does not exist.
   if (!parent || !store.createsThroughParent(options)) await readRecord(t, mapping, id, target.key);
@@ -4618,8 +4619,10 @@ async function reference(t) {
       ? locate(t, targetMapping, target.targetKey).id
       : referenced(t.url.searchParams.get('$id') ?? undefined, '$id').id;
   if (!assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId })) return sendNoContent(t);
-  assertReferenceAddress(t, { mapping, id, rel, navigation, targetId });
-  const unlink = { ...options, removedLink: !rel.intersect };
+  const parent = rel.intersect ? null : store.findByKey(mapping, id, { readOnly: true });
+  const parentDecides = store.parentDecides('appendTo', mapping, parent, t.deps.identity);
+  const unlink = { ...options, removedLink: !rel.intersect, parentDecides };
+  assertReferenceAddress(t, { mapping, id, rel, navigation, targetId, unlink });
   await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false, unlink));
   return sendNoContent(t);
 }
@@ -4628,13 +4631,13 @@ async function reference(t) {
 // a relative address of a linked child row reaches the organization as it is, which refuses it after the table permissions:
 // 400 9004010D, cdscode 0x80060888 (recorded 2026-12-24, two runs). A written out address removes the link (dec17-portal
 // r9-spare-listed-ab-1797673201428 ref-1n-collection-listed), and a site with the lookup unlink took an encoded one.
-function assertReferenceAddress(t, { mapping, id, rel, navigation, targetId }) {
+function assertReferenceAddress(t, { mapping, id, rel, navigation, targetId, unlink }) {
   if (rel.intersect || t.target.targetKey != null || absentChildLink(t, rel)) return;
   if (t.deps.portal?.observed?.webApiCollectionUnlink === 'lookup') return;
   if (/[?&](?:\$|%24)id=https?:\/\//i.test(t.url.search)) return;
   t.store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
+    ...unlink,
     portalRequest: true,
-    removedLink: true,
   });
   throw badRequest(
     '$id must be the absolute address of the row, not percent-encoded.',
