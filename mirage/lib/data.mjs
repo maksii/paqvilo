@@ -6937,9 +6937,11 @@ export class DataStore {
         ? lookup[1]
         : attribute;
     };
+    const isText = (attribute) =>
+      [null, 'string'].includes(fieldKind(this.fieldDefinition(mapping.logicalName, attribute, options.metadata)));
     // The scalar writer checks parsed paths. A slash in a quoted literal is part of its value.
     return compileODataPermissionQuery(
-      authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute }),
+      authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute, isText }),
       {
         permissions: this.portalPermissions ?? this.state.permissions,
         identity,
@@ -7034,7 +7036,8 @@ export class DataStore {
       )
         return this.queryCore(entity, params, identity, paging, options);
       const permissionQuery = observedQuery ?? this.portalODataQuery(mapping, p, identity, options);
-      const webApiOptions = { ...options, profile: 'webapi' };
+      // The query selects no key, and the answer has the key and the ETag of each row, as without a step.
+      const webApiOptions = { ...options, profile: 'webapi', keepsRowKey: options.includeKeys === true };
       const answer = yield* this.limitedPermissionFetch(permissionQuery.xml, identity, webApiOptions, permissionQuery);
       const result = { value: answer.entities };
       if (p.$count === 'true') result['@odata.count'] = answer.total_record_count;
@@ -7359,7 +7362,8 @@ export class DataStore {
         // The SDK main result includes its primary Attribute independently of
         // the public transport's selected fields. Preserve that projection
         // while retaining a deliberate changed primary output from a plugin.
-        if ((answer.sdkHiddenId || (source && !own(source, mapping.idColumn))) && equal(row[mapping.idColumn], e.id))
+        const hiddenKey = answer.sdkHiddenId && !options.keepsRowKey;
+        if ((hiddenKey || (source && !own(source, mapping.idColumn))) && equal(row[mapping.idColumn], e.id))
           delete row[mapping.idColumn];
         return row;
       });
@@ -10650,7 +10654,7 @@ export class DataStore {
         bypassStepIds: options.bypassStepIds,
       })
     )
-      return options.sdkResult
+      return options.sdkResult || options.keepsRowKey
         ? execute(permissionQuery.xml)
         : Object.assign(this.fetchXmlCore(permissionQuery.xml, identity, executionOptions), {
             xml: permissionQuery.xml,

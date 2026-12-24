@@ -857,6 +857,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   with a `count`.
 - A list, subgrid, lookup dialog, calendar, download or timeline whose read fails is now listed in the diagnostics with the
   code and the text of the error. Before, only its answer had them. Correct a test that expects no diagnostics there.
+- A plug-in step on a portal OData list sees the `$filter` of the request as the hosted site sends it: a single condition
+  without a filter of its own, and `startswith`, `contains` and `endswith` as `like`. The list then also answers the key and
+  the ETag of each row, which it left out for a table with such a step.
 - Two table permissions with the same parent permission and the same relationship each add their joins and their condition to a
   query, as on the hosted site. Mirage merged them, so a query near the limit of 15 joins can now fail. Remove the
   repeated permission.

@@ -719,7 +719,7 @@ function addScopedGrantPath(context, state, grant) {
   }
   const path = permissionGrantPath(context, state, grant);
   if (!path) return;
-  // Equal paths are not merged: each permission adds its joins and its condition (recorded 2026-12-24, seen once).
+  // Equal paths are not merged: each permission adds its joins and its condition (recorded 2026-12-24, two runs).
   state.accepted.push(grant);
   context.grantPaths.push(describeGrantPath(grant, path.descriptors));
   const joins = buildPermissionJoins(context, state, path.descriptors);

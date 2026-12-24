@@ -115,7 +115,7 @@ test('role union preserves alternatives and does not merge an identical grant pa
   const alternateItem = { ...item, id: 'alternate-item', parentPermissionId: alternateAccount.id };
   const duplicate = { ...item, id: 'duplicate-item' };
   const query = compile([base, account, item, alternate, alternateAccount, alternateItem, duplicate]);
-  // Two records with one path each add their joins (recorded live 2026-12-24, seen once).
+  // Two records with one path each add their joins (recorded live 2026-12-24, two runs).
   assert.equal(query.permissionLinkCount, 9);
   assert.deepEqual(query.grantIds, ['item-grant', 'alternate-item', 'duplicate-item']);
   assert.match(query.xml, /entityname="generated_alias_access_0" attribute="principal"/);

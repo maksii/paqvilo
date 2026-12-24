@@ -317,7 +317,21 @@ Contact columns, add two joins to a Liquid query and to a Web API `fetchXml` que
 Two permission records with the same path, that is the same parent permission and the same relationship, are not merged either:
 each adds its joins and its condition, and the rows are not doubled. With four Parent permissions, Liquid, `fetchXml`, reads by
 ID and the entity list send one flat `hint="union"` filter and four joins; an OData list nests its filters as
-`or(or(or(1, 2), 3), 4)`, after the conditions of `$filter` (all seen once, 2026-12-24).
+`or(or(or(1, 2), 3), 4)` (recorded 2026-12-24, two runs).
+
+A `$filter` never widens an OData list: it stands in a filter of its own before the filter of the permissions, inside one outer
+`<filter type="and">`. So a row that the visitor may not read stays out, also when an `or` names it. The nesting is that
+of the `$filter`, with the conditions before the inner filters (recorded 2026-12-24, two runs; P is the filter of the permissions):
+
+| `$filter`                                                   | Inside the outer `and`                    |
+| ----------------------------------------------------------- | ----------------------------------------- |
+| `x_name eq 'A'`                                             | `A`, `P`: one condition has no own filter |
+| `x_name eq 'A' or x_name eq 'B' or x_name eq 'C'`           | `or(C, or(A, B))`, `P`                    |
+| `startswith(x_name,'R') and x_name ne 'A'`                  | `and(like 'R%', ne A)`, `P`               |
+| `x_name eq 'A' or x_name eq 'B' and startswith(x_name,'R')` | `or(A, and(B, like 'R%'))`, `P`           |
+
+Mirage writes this query for plug-in steps on the read. `contains` and `endswith` become `like` in the same way, which was not
+recorded. A `$filter` with `not`, a path through a lookup or a lambda keeps a query of Mirage's own.
 
 With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two runs, with 16 Parent permissions):
 
@@ -458,7 +472,8 @@ joined row.
 | An aggregate over rows that two many-to-many permission paths reach                    | Recorded 2026-12-22, two runs |
 | Contact, account and self scopes without a parent                                      | Inferred: no join adds a row  |
 | Two Parent permissions that add the same join, in Liquid and the Web API               | Recorded 2026-12-23, two runs |
-| Four Parent permissions, two of them with the same join or the same path, in each read | Seen once, 2026-12-24         |
+| Four Parent permissions, two of them with the same join or the same path, in each read | Recorded 2026-12-24, two runs |
+| The query of an OData list with `$filter` under four Parent permissions                | Recorded 2026-12-24, two runs |
 | 23 and 24 Parent permissions of one step beside two many-to-many ones, in each read    | Recorded 2026-12-24, two runs |
 | 6 Parent permissions of two steps and a lookup in `$expand`                            | Recorded 2026-12-24, two runs |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |

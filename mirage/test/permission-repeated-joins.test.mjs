@@ -205,7 +205,7 @@ test('fetchXml sends a join and an OData list a filter for each of two permissio
   );
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: four Parent permissions without a web role of their own, two of them with the same join
+// @test-kind observation: recorded live 2026-12-23 and 2026-12-24, two runs: four Parent permissions without a web role of their own, two of them with the same join
 test('each Parent permission adds a join, also when two of them add the same one', (t) => {
   const store = open(t, ['x_c1', 'x_c2'], recorded);
   const condition = (index, column) =>
@@ -1064,7 +1064,7 @@ const fourPaths = {
   ],
 };
 for (const [name, paths] of Object.entries(fourPaths))
-  // @test-kind observation: recorded live 2026-12-24, seen once: the queries of four Parent permissions, two of them through one lookup or with one path
+  // @test-kind observation: recorded live 2026-12-24, two runs: the queries of four Parent permissions, two of them through one lookup or with one path
   test(`four Parent permissions, ${name}, are not merged in any query`, async (t) => {
     const { state } = open(t, ['x_c1', 'x_c2', 'x_c3', 'x_c4'], paths);
     const { app, read, page, list } = await openSite(t, state, null, limitFiles);
@@ -1111,11 +1111,8 @@ for (const [name, paths] of Object.entries(fourPaths))
     const plain = await query(() => read('?$select=x_name'));
     assert.ok(plain.includes(`<attribute name="x_name" />${nested}`), plain);
     const filtered = await query(() => read("?$select=x_name&$filter=x_name eq 'Both'"));
-    const [, reader] = /<attribute name="x_name" \/><filter type="and">(.*)<\/filter><\/entity>/.exec(filtered);
-    assert.ok(
-      reader.endsWith(`<condition attribute="x_name" operator="eq" value="Both" /></filter>${nested}`),
-      filtered,
-    );
+    const reader = '<condition attribute="x_name" operator="eq" value="Both" />';
+    assert.ok(filtered.includes(`<attribute name="x_name" /><filter type="and">${reader}${nested}</filter>`), filtered);
     // The rows are not doubled.
     const names = (await read('?$select=x_name&$orderby=x_name')).body.value.map((row) => row.x_name);
     assert.deepEqual(names, [...new Set(names)]);
@@ -1125,6 +1122,78 @@ for (const [name, paths] of Object.entries(fourPaths))
       names,
     );
   });
+
+const equals = (name, operator = 'eq') => `<condition attribute="x_name" operator="${operator}" value="${name}" />`;
+const starts = equals('R%', 'like');
+const group = (type, ...parts) => `<filter type="${type}">${parts.join('')}</filter>`;
+/** The $filter, its part of the query and the rows of the list; R07 is foreign. */
+const readerFilters = [
+  ["x_name eq 'R01' or x_name eq 'R03'", group('or', equals('R01'), equals('R03')), ['R01', 'R03']],
+  [
+    "x_name eq 'R01' or x_name eq 'R03' or x_name eq 'R07'",
+    group('or', equals('R07'), group('or', equals('R01'), equals('R03'))),
+    ['R01', 'R03'],
+  ],
+  [
+    "startswith(x_name,'R') and (x_name eq 'R01' or x_name eq 'R07')",
+    group('and', starts, group('or', equals('R01'), equals('R07'))),
+    ['R01'],
+  ],
+  [
+    "x_name eq 'R07' or x_name eq 'R03' and startswith(x_name,'R')",
+    group('or', equals('R07'), group('and', equals('R03'), starts)),
+    ['R03'],
+  ],
+  ["startswith(x_name,'R') and x_name ne 'R01'", group('and', starts, equals('R01', 'ne')), ['R02', 'R03', 'R04']],
+  ["x_name eq 'R04'", equals('R04'), ['R04']],
+];
+
+// @test-kind observation: recorded live 2026-12-24, two runs: the query and the rows of an OData list with $filter under four Parent permissions
+test('an OData list writes the filter of the request before that of the permissions', async (t) => {
+  const paths = fourPaths['two through the same lookup'];
+  const { state } = open(t, ['x_c1', 'x_c2', 'x_c3', 'x_c4'], paths);
+  const child = (name, tail, lookup, up) => ({ x_childid: id(tail), x_name: name, [lookup]: parent(up) });
+  state.tables.x_child = [
+    child('R01', 'b1', 'x_parent', 'a1'),
+    child('R02', 'b2', 'x_parent', 'a1'),
+    child('R03', 'b3', 'x_p1', 'a1'),
+    child('R04', 'b4', 'x_p2', 'a1'),
+    child('R07', 'b7', 'x_parent', 'a2'),
+  ];
+  const { app, read } = await openSite(t, state, null);
+  const sent = [];
+  app.store.setPluginPipeline(
+    ({ stage, query }) => {
+      if (stage === 10) sent.push(query.query);
+    },
+    ({ operation, entity }) => operation === 'retrievemultiple' && entity === 'x_child',
+  );
+  const any = ([column, lookup]) =>
+    group(
+      'and',
+      `<condition attribute="${lookup}" operator="not-null" />`,
+      group(
+        'and',
+        `<link-entity name="x_parent" to="${lookup}" from="x_parentid" link-type="any">${group('and', `<condition attribute="${column}" operator="eq" value="{${contact.id.toUpperCase()}}" />`)}</link-entity>`,
+      ),
+    );
+  const [first, second, third, fourth] = paths.map(any);
+  const permissions = group('or', group('or', group('or', first, second), third), fourth);
+  for (const [filter, expected, rows] of readerFilters) {
+    const { status, body } = await read(
+      `?$select=x_name&$orderby=x_name&$count=true&$filter=${encodeURIComponent(filter)}`,
+    );
+    assert.equal(status, 200, filter);
+    assert.deepEqual([body.value.map((row) => row.x_name), body['@odata.count']], [rows, rows.length], filter);
+    assert.equal(
+      sent.pop(),
+      '<fetch distinct="false" useraworderby="true" no-lock="false" mapping="logical" page="1" count="5000" ' +
+        'returntotalrecordcount="true"><entity name="x_child"><attribute name="x_name" />' +
+        `${group('and', expected, permissions)}<order attribute="x_name" descending="false" /></entity></fetch>`,
+      filter,
+    );
+  }
+});
 
 // @test-kind observation: recorded live 2026-12-24, two runs: 23 permissions of one step beside two many-to-many ones answer in an OData list, and 24 beside two fail
 test('a many-to-many path costs two links of an OData list beside paths of one step', (t) => {
@@ -1158,7 +1227,7 @@ test('a many-to-many path costs two links of an OData list beside paths of one s
   assert.deepEqual([answers(23), answers(24)], [true, false]);
 });
 
-// @test-kind observation: recorded live 2026-12-23, seen once: the filter of an OData list with three permissions, and the flat one of a query with joins
+// @test-kind observation: recorded live 2026-12-23 and 2026-12-24, two runs: the filter of an OData list with more than two permissions, and the flat one of a query with joins
 test('an OData list nests the or of more than two permissions to the left', (t) => {
   const store = open(t, ...sameLookup(3));
   const { xml } = store.portalODataQuery(

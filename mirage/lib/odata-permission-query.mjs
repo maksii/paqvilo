@@ -157,10 +157,25 @@ function serializeODataPermissionQuery(element) {
     : `<${element.name}${attrs} />`;
 }
 
+const TEXT_PATTERNS = {
+  startswith: (value) => `${value}%`,
+  endswith: (value) => `%${value}`,
+  contains: (value) => `%${value}%`,
+};
+/** The `like` condition of a text function over a column of the table. */
+function textCondition({ name, args: [subject, text] }, logical, isText) {
+  const pattern = TEXT_PATTERNS[name];
+  const column = subject?.type === 'path' && subject.segments.length === 1 ? logical(subject.segments[0]) : null;
+  if (!pattern || !column || !isText(column) || text?.type !== 'literal' || text.kind !== 'string')
+    fail('This scalar OData conversion requires a text function over a text column of the table and a text.');
+  return condition(column, 'like', pattern(text.value));
+}
+
 /** Convert authored OR terms to the witnessed right-nested OData writer tree. Routing through
  * QueryExpression introduces its independent 16-level SDK execution bound and
- * would reject valid, actually witnessed eighteen-term OData filters. */
-export function authoredScalarODataFetch(table, params, { resolveAttribute } = {}) {
+ * would reject valid, actually witnessed eighteen-term OData filters.
+ * `isText(column)` allows startswith (recorded 2026-12-24, two runs), contains and endswith (inferred) over a text column. */
+export function authoredScalarODataFetch(table, params, { resolveAttribute, isText } = {}) {
   const p = params instanceof URLSearchParams ? Object.fromEntries(params) : params;
   if (Object.keys(p).some((name) => !['$select', '$filter', '$orderby', '$count'].includes(name)))
     fail('This scalar OData authoring adapter requires separately qualified top, navigation or continuation support.');
@@ -181,6 +196,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
       );
     if (ast.type === 'and')
       return node('filter', { type: 'and' }, [expression(ast.left, depth + 1), expression(ast.right, depth + 1)]);
+    if (isText && ast.type === 'string') return textCondition(ast, logical, isText);
     if (
       ast.type !== 'compare' ||
       ast.left.type !== 'path' ||
@@ -571,12 +587,19 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute } = {
       return [];
     }
   };
+  // The filter of the request stands before that of the permissions and keeps a filter of its own, also an "and"; a single
+  // condition has none (recorded 2026-12-24, two runs).
+  const readerTerms = (authoredTerm) => {
+    if (!authoredTerm) return [];
+    const [only, ...others] = authoredTerm.children;
+    return only?.name === 'condition' && !others.length ? [only] : [authoredTerm];
+  };
   const alternatives = global ? [] : grants.flatMap(alternative);
   const permissionFilter = alternatives.length ? binaryOr(alternatives) : null;
   // Without a filter of the request, the "or" of several permissions is the root filter (recorded 2026-12-23, two runs).
   let rootFilter = authoredFilter;
   if (permissionFilter && !authoredFilter && alternatives.length > 1) rootFilter = permissionFilter;
-  else if (permissionFilter) rootFilter = filter([...(authoredFilter ? [authoredFilter] : []), permissionFilter]);
+  else if (permissionFilter) rootFilter = filter([...readerTerms(authoredFilter), permissionFilter]);
   // The native OData writer emits each filter's scalar Conditions before its
   // nested Filters/AnyAllFilterLinkEntity, retaining nesting and stable peers.
   const filterChildRank = (child) => {
