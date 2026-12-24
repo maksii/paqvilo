@@ -14,6 +14,7 @@ import { clientManagedControlsRuntime, validateManagedControlDefinition } from '
 import { mountRichTextEditors } from './richtext-client.mjs';
 import { standardTable } from './solution-standard.mjs';
 import { customTable, notesRichTextEnabled, PORTAL_COMMENT_TABLE } from './portal-timeline.mjs';
+import { TIMELINE_METADATA_TYPE, timelineFileRules } from './timeline-files.mjs';
 import { clientLocalSelfOriginRuntime } from './local-self-origin.mjs';
 import { clientDateControlsRuntime } from './date-controls.mjs';
 import {
@@ -28,6 +29,7 @@ import {
   executeGridQuery,
   readDenied,
   gridMasked,
+  protectConfiguration,
   settingsJson,
 } from './native-services.mjs';
 import { dynamicFilterColumn, hidesFilterPanel, metaFilterGroups } from './metafilters.mjs';
@@ -3762,15 +3764,6 @@ function prepopulateValue(row, identity, now) {
       field: field.name,
       message: `The hosted form renders ${field.label} with MscrmControls.RichTextEditorV2.RichTextEditorControlV2 from /_pcfwebresource; Mirage renders its local rich text editor in its place.`,
     });
-  // Timeline metadata (adx_type 756150000): Learn names its settings but not the adx_timeline_settings shape.
-  if (metadataRows.some((row) => Number(fieldOf(row, 'type')) === 756150000))
-    options.diagnostic?.({
-      code: 'FORM_TIMELINE_METADATA_UNSUPPORTED',
-      severity: 'warning',
-      component: kind,
-      form: definition?.name ?? name,
-      message: 'Timeline form metadata is not applied locally; notes follow the Notes metadata and the form timeline.',
-    });
   // A column placed on the form more than once renders only its first cell (see layout below).
   const byName = new Map();
   for (const field of fields) if (!byName.has(field.name)) byName.set(field.name, field);
@@ -4587,14 +4580,18 @@ function prepopulateValue(row, identity, now) {
       continue;
     }
     if (cell.type === 'notes') {
-      const row = metadataFor(metadataRows, 100000005, () => true);
-      const settings = { ...cell.settings, ...settingsJson(fieldOf(row, 'notes_settings')) };
+      // A notescontrol whose default tab is ActivitiesTab is the activity timeline: it lists the record's activities
+      // instead of its notes and adds portal comments, not notes.
+      const timeline = String(cell.defaultTab ?? '').toLowerCase() === 'activitiestab';
+      const settings = { ...cell.settings, ...notesControlSettings(metadataRows, timeline) };
       const createConfigured = settings.CreateEnabled === true;
       const target = { objectid: { id, logical_name: schema.entity } };
       // A form whose notes allow adding carries its note attachment settings, even when the
       // visitor may not add.
       if (settings.CreateEnabled === true)
-        settings.attachmentToken = noteAttachmentToken(definition?.id ?? name, settings);
+        settings.attachmentToken = timeline
+          ? timelineAttachmentToken(metadataRows, settings, formLanguage)
+          : noteAttachmentToken(definition?.id ?? name, settings);
       for (const [flag, operation] of [
         ['CreateEnabled', 'create'],
         ['EditEnabled', 'update'],
@@ -4611,9 +4608,6 @@ function prepopulateValue(row, identity, now) {
         !store.allowed(schema.entity, 'appendTo', record, identity)
       )
         settings.CreateEnabled = false;
-      // A notescontrol whose default tab is ActivitiesTab is the activity timeline: it lists the record's activities
-      // instead of its notes and adds portal comments, not notes.
-      const timeline = String(cell.defaultTab ?? '').toLowerCase() === 'activitiestab';
       if (timeline) {
         settings.EditEnabled = false;
         settings.DeleteEnabled = false;
@@ -6075,6 +6069,44 @@ function noteAttachmentToken(formId, settings) {
   });
 }
 
+const timelineMetadata = (rows) => metadataFor(rows, TIMELINE_METADATA_TYPE, () => true);
+
+/** The settings of a notes control: a timeline's own metadata, else the Notes metadata (for a timeline not recorded). */
+function notesControlSettings(rows, timeline) {
+  const row = timeline ? timelineMetadata(rows) : null;
+  if (row) return settingsJson(fieldOf(row, 'timeline_settings'));
+  return settingsJson(
+    fieldOf(
+      metadataFor(rows, 100000005, () => true),
+      'notes_settings',
+    ),
+  );
+}
+
+/**
+ * The file rules that a timeline's page sends back with a comment, signed: the service trusts them. The platform encrypts
+ * them. A timeline with Notes metadata only was not recorded: its files stay unchecked.
+ */
+function timelineAttachmentToken(rows, settings, language) {
+  const text = (value, fallback) => formText(value, fallback, language);
+  const rules = timelineFileRules(settings, text);
+  return protectConfiguration(timelineMetadata(rows) ? rules : { ...rules, restrict: false, maximumSize: 0 });
+}
+
+const TIMELINE_ADD_LABEL = 'Add a Comment';
+/** The texts and the file field of the add dialog; a timeline's come from CreateDialog (recorded 2026-12-24, two runs). */
+function noteAddDialog(settings, timeline, language) {
+  if (!timeline) return null;
+  const dialog = settings.CreateDialog ?? {};
+  const text = (name, fallback) => formText(dialog[name], fallback, language);
+  return {
+    title: text('Title', TIMELINE_ADD_LABEL),
+    field: text('NoteFieldLabel', 'Comment'),
+    file: dialog.DisplayAttachFile === false ? null : text('AttachFileLabel', 'Attach a file'),
+    submit: text('PrimaryButtonText', 'Submit'),
+    close: text('CloseButtonText', 'Cancel'),
+  };
+}
 function renderNotesControl({
   record,
   id,
@@ -6097,9 +6129,10 @@ function renderNotesControl({
   const addEnabled = settings.CreateEnabled === true;
   const urls = notesServiceUrls(websiteId, timeline);
   const editor = rich ? noteRichTextEditors(controlId, richTextCompatibility) : null;
+  const addDialog = noteAddDialog(settings, timeline, language);
   if (bs.v5)
-    return `${info}<div class="control"><div id="notescontrol">${notesControlV5({ record, id, entity, websiteId, settings, page, addEnabled, bs, rowspan, urls, editor, timeline })}</div></div>`;
-  return `${info}<div class="control"><div id="notescontrol"><div class="col-md-8 entity-notes" data-url-get="${urls.get}" data-url-add="${urls.add}" data-url-edit="${urls.edit}" data-url-delete="${urls.delete}" data-url-get-attachments=""${timeline ? ' data-is-timeline="True"' : ''}${editor ? ' data-rte-enabled="True"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-use-scrolling-pagination="False" data-hide-field-label="False" data-orders='[{"Attribute":"createdon","Alias":null,"Direction":null}]' data-target="${attr(JSON.stringify({ Id: canonicalId(id), LogicalName: entity, Name: record?.name ?? null }))}" data-pagesize="${Number(settings.PageSize) || 10}"><div class="notes-empty message"><div class="alert alert-block alert-info">${escape(page('EmptyMessage', 'There are no notes to display.'))}</div></div><div class="notes-access-denied message"><div class="alert alert-block alert-danger">You don't have permissions to view these notes.</div></div><div class="notes-error message"><div class="alert alert-block alert-danger">An error occurred while loading notes.<span class="details"></span></div></div><div class="notes-loading message text-center"><span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...</div><div class="notes" tabindex="0"></div><div class="note-actions row"><div class="col-sm-3">${legacyNotesAddLink(addEnabled, page)}</div><div class="notes-pagination col-sm-9" data-pages="1" data-pagesize="${Number(settings.PageSize) || 10}" data-current-page="1"></div></div>${legacyNoteDialog(bs, 'add', editor?.add)}${legacyNoteDialog(bs, 'edit', editor?.edit)}${legacyNoteDialog(bs, 'delete')}${editor?.script ?? ''}</div></div></div>`;
+    return `${info}<div class="control"><div id="notescontrol">${notesControlV5({ record, id, entity, websiteId, settings, page, addEnabled, bs, rowspan, urls, editor, timeline, addDialog })}</div></div>`;
+  return `${info}<div class="control"><div id="notescontrol"><div class="col-md-8 entity-notes" data-url-get="${urls.get}" data-url-add="${urls.add}" data-url-edit="${urls.edit}" data-url-delete="${urls.delete}" data-url-get-attachments=""${timeline ? ' data-is-timeline="True"' + attachmentAttribute(settings) : ''}${editor ? ' data-rte-enabled="True"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-use-scrolling-pagination="False" data-hide-field-label="False" data-orders='[{"Attribute":"createdon","Alias":null,"Direction":null}]' data-target="${attr(JSON.stringify({ Id: canonicalId(id), LogicalName: entity, Name: record?.name ?? null }))}" data-pagesize="${Number(settings.PageSize) || 10}"><div class="notes-empty message"><div class="alert alert-block alert-info">${escape(page('EmptyMessage', 'There are no notes to display.'))}</div></div><div class="notes-access-denied message"><div class="alert alert-block alert-danger">You don't have permissions to view these notes.</div></div><div class="notes-error message"><div class="alert alert-block alert-danger">An error occurred while loading notes.<span class="details"></span></div></div><div class="notes-loading message text-center"><span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...</div><div class="notes" tabindex="0"></div><div class="note-actions row"><div class="col-sm-3">${legacyNotesAddLink(addEnabled, page('AddNoteButtonLabel', timeline ? TIMELINE_ADD_LABEL : 'Add a note'))}</div><div class="notes-pagination col-sm-9" data-pages="1" data-pagesize="${Number(settings.PageSize) || 10}" data-current-page="1"></div></div>${legacyAddDialog(bs, editor?.add, addDialog ?? undefined)}${legacyNoteDialog(bs, 'edit', editor?.edit)}${legacyNoteDialog(bs, 'delete')}${editor?.script ?? ''}</div></div></div>`;
 }
 
 // The notes services, or the activity timeline's (the platform's default portal route, EntityActivity/GetActivities),
@@ -6121,8 +6154,8 @@ export function portalCommentAllowed(store, entity, id, record, identity) {
 }
 
 function notesServiceUrls(websiteId, timeline) {
-  // The timeline adds portal comments through EntityActivity/AddPortalComment and neither edits nor deletes (the
-  // open-sourced portal's NotesControlTemplate; the hosted add request was not captured).
+  // The timeline adds portal comments through EntityActivity/AddPortalComment (recorded 2026-12-24, two runs) and neither
+  // edits nor deletes (the open-sourced portal's NotesControlTemplate).
   if (timeline)
     return {
       get: `/_portal/${websiteId}/EntityActivity/GetActivities`,
@@ -6165,20 +6198,37 @@ function notesInfoMarkup(bs, label) {
   return `<div class="${infoClass}"><label for="notescontrol">${escape(label ?? 'Notes')}</label></div>`;
 }
 
-function legacyNotesAddLink(addEnabled, page) {
+function legacyNotesAddLink(addEnabled, label) {
   if (!addEnabled) return '';
-  return `<a class="btn btn-default addnote" href="#">${escape(page('AddNoteButtonLabel', 'Add a note'))}</a>`;
+  return `<a class="btn btn-default addnote" href="#">${escape(label)}</a>`;
+}
+
+const attachmentAttribute = (settings) =>
+  settings.attachmentToken ? ` data-attachmentsettings="${attr(settings.attachmentToken)}"` : '';
+
+const LEGACY_ADD_NOTE = {
+  title: 'Add a note',
+  field: 'Note',
+  file: 'Attach a file',
+  submit: 'Add Note',
+  close: 'Cancel',
+};
+function legacyAddDialog(bs, richField, dialog = LEGACY_ADD_NOTE) {
+  const { title, field, file, submit, close } = dialog;
+  const multiple = dialog === LEGACY_ADD_NOTE ? '' : ' multiple="multiple"';
+  const fileRow = file
+    ? `<div class="form-group"><label class="col-sm-3 control-label" for="note-file">${escape(file)}</label><div class="col-sm-9 form-control-static"><input id="note-file"${multiple} name="file" type="file"></div></div>`
+    : '';
+  return nativeModal({
+    bs,
+    className: 'modal-addnote',
+    title: escape(title),
+    body: `<div class="addnote form-horizontal"><div class="form-group"><label id="note_label" class="col-sm-3 control-label required" for="note-text">${escape(field)}</label><div class="col-sm-9">${richField ?? '<textarea id="note-text" name="text" class="form-control" cols="20" rows="6"></textarea>'}</div></div>${fileRow}</div>`,
+    footer: `<button class="primary btn btn-primary" type="button">${escape(submit)}</button><button class="cancel btn btn-default" ${bs.dismiss}="modal" type="button">${escape(close)}</button>`,
+  });
 }
 
 function legacyNoteDialog(bs, kind, richField = null) {
-  if (kind === 'add')
-    return nativeModal({
-      bs,
-      className: 'modal-addnote',
-      title: 'Add a note',
-      body: `<div class="addnote form-horizontal"><div class="form-group"><label id="note_label" class="col-sm-3 control-label required" for="note-text">Note</label><div class="col-sm-9">${richField ?? '<textarea id="note-text" name="text" class="form-control" cols="20" rows="6"></textarea>'}</div></div><div class="form-group"><label class="col-sm-3 control-label" for="note-file">Attach a file</label><div class="col-sm-9 form-control-static"><input id="note-file" name="file" type="file"></div></div></div>`,
-      footer: `<button class="primary btn btn-primary" type="button">Add Note</button><button class="cancel btn btn-default" ${bs.dismiss}="modal" type="button">Cancel</button>`,
-    });
   if (kind === 'edit')
     return nativeModal({
       bs,
@@ -6221,12 +6271,59 @@ function notesListOrders(settings) {
     Direction: /^desc/i.test(String(order.Direction)) || Number(order.Direction) === 1 ? 1 : 0,
   }));
 }
+const noteButtonV5 = (bs, label, primary = false) =>
+  `<button aria-label="${attr(label)}" class="${primary ? 'primary btn btn-primary' : 'cancel btn btn-default'}"${primary ? '' : ' ' + bs.dismiss + '="modal"'} tabindex="0" title="${attr(label)}" type="button">${escape(label)}</button>`;
+function noteRowV5(labelHtml, textarea, richField, name = 'Note') {
+  const field =
+    richField ??
+    `<textarea aria-label="${attr(name)}" class="form-control" cols="20"${textarea} name="text" rows="9" tabindex="0"></textarea>`;
+  return `<div class="row mb-3">${labelHtml}<div class="col-md-9">${field}</div></div>`;
+}
+const noteFileRowV5 = (wrapper, accept, label = 'Attach a file', multiple = '') =>
+  `<div class="row mb-3"><label aria-label="${attr(label)}" class="col-form-label fw-bold col-md-3">${escape(label)}</label><div class="col-md-9"${wrapper}><div class="form-control-plaintext"><input${accept} aria-label="Choose File"${multiple} name="file" tabindex="0" type="file"></div></div></div>`;
+/** The add dialog of the notes control; `dialog` holds the texts of a timeline, which takes several files. */
+function noteAddDialogV5({ bs, target, websiteId, urls, editor, dialog }) {
+  const { title, field, file, submit, close } = dialog ?? {
+    title: 'Add note',
+    field: 'Note',
+    file: 'Attach a file',
+    submit: ' Add note',
+    close: 'Cancel',
+  };
+  const url = dialog ? urls.add : `/_services/entity-form-addnote/${websiteId}`;
+  const label = `<label class="col-form-label fw-bold col-md-3" id="note_label_add">${escape(field)}</label>`;
+  const multiple = dialog ? ' multiple="multiple"' : '';
+  const fileRow = file ? noteFileRowV5('', ' accept="*"', file, multiple) : '';
+  return nativeModal({
+    bs,
+    className: 'modal-addnote',
+    title: escape(title),
+    body: `<div class="  addnote" data-bs-target="${target}" data-url="${url}">${noteRowV5(label, ' maxlength="100000"', editor?.add, field)}${fileRow}</div>`,
+    footer: `${noteButtonV5(bs, submit, true)}${noteButtonV5(bs, close)}`,
+  });
+}
+/** What a timeline and the notes control write differently on the same element. */
+const NOTES_ELEMENT_V5 = { className: 'col-lg-8 entity-notes', is: 'False', addLabel: 'Add a note' };
+const TIMELINE_ELEMENT_V5 = { className: 'col-md-12 entity-timeline', is: 'True', addLabel: TIMELINE_ADD_LABEL };
 /**
  * Bootstrap 5 notes control (the platform's timeline-less notes list): plain status messages,
  * the list title, and add/edit/delete dialogs with the platform's fixed labels. The platform's
  * data-attachmentsettings is an encrypted value and is not reproduced.
  */
-function notesControlV5({ id, entity, websiteId, settings, page, addEnabled, bs, rowspan, urls, editor, timeline }) {
+function notesControlV5({
+  id,
+  entity,
+  websiteId,
+  settings,
+  page,
+  addEnabled,
+  bs,
+  rowspan,
+  urls,
+  editor,
+  timeline,
+  addDialog,
+}) {
   const pageSize = Number(rowspan) > 0 ? Number(rowspan) : NOTES_PAGE_SIZE_V5;
   const orders = notesListOrders(settings);
   const regarding = { Id: canonicalId(id), LogicalName: entity, Name: null, KeyAttributes: [], RowVersion: null };
@@ -6251,34 +6348,19 @@ function notesControlV5({ id, entity, websiteId, settings, page, addEnabled, bs,
           "<span class='fa fa-eye-slash' aria-hidden='true'></span> Private",
         ),
       });
-  const button = (label, primary = false) =>
-    `<button aria-label="${attr(label)}" class="${primary ? 'primary btn btn-primary' : 'cancel btn btn-default'}"${primary ? '' : ' ' + bs.dismiss + '="modal"'} tabindex="0" title="${attr(label)}" type="button">${escape(label)}</button>`;
-  const noteRow = (labelHtml, textarea, richField) => {
-    const field =
-      richField ??
-      `<textarea aria-label="Note" class="form-control" cols="20"${textarea} name="text" rows="9" tabindex="0"></textarea>`;
-    return `<div class="row mb-3">${labelHtml}<div class="col-md-9">${field}</div></div>`;
-  };
-  const fileRow = (wrapper, accept) =>
-    `<div class="row mb-3"><label aria-label="Attach a file" class="col-form-label fw-bold col-md-3">Attach a file</label><div class="col-md-9"${wrapper}><div class="form-control-plaintext"><input${accept} aria-label="Choose File" name="file" tabindex="0" type="file"></div></div></div>`;
+  const button = (label, primary) => noteButtonV5(bs, label, primary);
   const deleteTitle = "<span class='fa fa-trash-o' aria-hidden='true'></span> Delete note";
   // Each dialog renders only when its operation is enabled (none without metadata).
   const dialogs = [
     addEnabled
-      ? nativeModal({
-          bs,
-          className: 'modal-addnote',
-          title: 'Add note',
-          body: `<div class="  addnote" data-bs-target="${crlfAttr(dialogTarget)}" data-url="/_services/entity-form-addnote/${websiteId}">${noteRow('<label class="col-form-label fw-bold col-md-3" id="note_label_add">Note</label>', ' maxlength="100000"', editor?.add)}${fileRow('', ' accept="*"')}</div>`,
-          footer: `${button(' Add note', true)}${button('Cancel')}`,
-        })
+      ? noteAddDialogV5({ bs, target: crlfAttr(dialogTarget), websiteId, urls, editor, dialog: addDialog })
       : '',
     settings.EditEnabled === true
       ? nativeModal({
           bs,
           className: 'modal-editnote',
           title: 'Edit note',
-          body: `<div class="  editnote" data-bs-target="${crlfAttr(dialogTarget)}" data-url="/_services/entity-form-updatenote/${websiteId}">${noteRow('<label class="required col-form-label fw-bold col-md-3" id="note_label_edit">Note</label>', '', editor?.edit)}${fileRow(' tabindex="0"', '')}</div>`,
+          body: `<div class="  editnote" data-bs-target="${crlfAttr(dialogTarget)}" data-url="/_services/entity-form-updatenote/${websiteId}">${noteRowV5('<label class="required col-form-label fw-bold col-md-3" id="note_label_edit">Note</label>', '', editor?.edit)}${noteFileRowV5(' tabindex="0"', '')}</div>`,
           footer: `${button('Update note', true)}${button('Cancel')}`,
         })
       : '',
@@ -6294,7 +6376,8 @@ function notesControlV5({ id, entity, websiteId, settings, page, addEnabled, bs,
       : '',
   ].join('');
   // The accepted attachment types come with the configured add, even when this visitor may not add.
-  return `<div class="col-lg-8 entity-notes"${settings.attachmentToken ? ' data-add-accept-types="*"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}"${settings.attachmentToken ? ' data-attachmentsettings="' + attr(settings.attachmentToken) + '"' : ''} data-bs-target="${attr(JSON.stringify(regarding))}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-hide-field-label="False" data-is-timeline="${timeline ? 'True' : 'False'}" data-orders="${attr(JSON.stringify(orders))}" data-pagesize="${pageSize}" data-rte-enabled="${editor ? 'True' : 'False'}" data-url-add="${urls.add}" data-url-delete="${urls.delete}" data-url-edit="${urls.edit}" data-url-get="${urls.get}" data-url-get-attachments="" data-url-get-attachments-count="" data-use-scrolling-pagination="False" disable-validation="false">${page('ListTitle', '') ? '<div class="col-md-12 page-header mr-0"><h3>' + escape(page('ListTitle', '')) + '</h3></div>' : ''}${template}${message('notes-empty message', 'EmptyMessage', '<div class="alert alert-block alert-warning">There are no notes to display.</div>')}${message('notes-access-denied message', 'AccessDeniedMessage', '<div class="alert alert-block alert-danger">You don\'t have permissions to view notes.</div>')}${message('notes-error message', 'ErrorMessage', '<div class="alert alert-block alert-danger">Error completing request. <span class="details"></span></div>')}<div class="notes-loading message text-center" role="presentation" tabindex="0">${loading}</div><div class="notes"></div><div class="notes-loading-more message text-center">${loading}</div><div class="note-actions row">${addEnabled ? '<div class="col-md-3"><a class="addnote btn btn-default" href="#" role="button">' + escape(page('AddNoteButtonLabel', 'Add a note')) + '</a></div>' : ''}<div class="notes-pagination col-md-9" data-current-page="1" data-pages="1" data-pagesize="${pageSize}"></div></div>${dialogs}${editor?.script ?? ''}</div>`;
+  const element = timeline ? TIMELINE_ELEMENT_V5 : NOTES_ELEMENT_V5;
+  return `<div class="${element.className}"${settings.attachmentToken ? ' data-add-accept-types="*"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}"${attachmentAttribute(settings)} data-bs-target="${attr(JSON.stringify(regarding))}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-hide-field-label="${element.is}" data-is-timeline="${element.is}" data-orders="${attr(JSON.stringify(orders))}" data-pagesize="${pageSize}" data-rte-enabled="${editor ? 'True' : 'False'}" data-url-add="${urls.add}" data-url-delete="${urls.delete}" data-url-edit="${urls.edit}" data-url-get="${urls.get}" data-url-get-attachments="" data-url-get-attachments-count="" data-use-scrolling-pagination="${element.is}" disable-validation="false">${page('ListTitle', '') ? '<div class="col-md-12 page-header mr-0"><h3>' + escape(page('ListTitle', '')) + '</h3></div>' : ''}${template}${message('notes-empty message', 'EmptyMessage', '<div class="alert alert-block alert-warning">There are no notes to display.</div>')}${message('notes-access-denied message', 'AccessDeniedMessage', '<div class="alert alert-block alert-danger">You don\'t have permissions to view notes.</div>')}${message('notes-error message', 'ErrorMessage', '<div class="alert alert-block alert-danger">Error completing request. <span class="details"></span></div>')}<div class="notes-loading message text-center" role="presentation" tabindex="0">${loading}</div><div class="notes"></div><div class="notes-loading-more message text-center">${loading}</div><div class="note-actions row">${addEnabled ? '<div class="col-md-3"><a class="addnote btn btn-default" href="#" role="button">' + escape(page('AddNoteButtonLabel', element.addLabel)) + '</a></div>' : ''}<div class="notes-pagination col-md-9" data-current-page="1" data-pages="1" data-pagesize="${pageSize}"></div></div>${dialogs}${editor?.script ?? ''}</div>`;
 }
 
 /** Selected option values of a multi-select column: a record array, a comma list or the control's posted JSON array. */

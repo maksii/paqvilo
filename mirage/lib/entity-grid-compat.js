@@ -2,7 +2,7 @@
  * Local compatibility runtime for the managed Power Pages entity grid, lookup
  * modal, subgrid, associate dialog, notes and SharePoint document controls. It binds the
  * server-rendered native markup (div.entity-grid[data-view-layouts], .entity-lookup,
- * .entity-associate, .entity-notes, .sharepoint-grid) and uses the native JSON services under
+ * .entity-associate, .entity-notes, .entity-timeline, .sharepoint-grid) and uses the native JSON services under
  * /_services/... with the __RequestVerificationToken header. Requests are sent
  * through jQuery.ajax/XMLHttpRequest because authored scripts observe them there.
  * Events: "loaded" (bubbling, after rows render), "refresh" and "metafilter".
@@ -2552,38 +2552,50 @@
         isPrivate: String(modal.querySelector('input[name="isPrivate"]')?.checked ?? false),
         attachmentSettings: container.getAttribute('data-attachmentsettings') ?? '', // NOSONAR: actual attributes exclude inherited dataset values
       };
-      const body = input?.files?.[0] ? new FormData() : new URLSearchParams();
+      const files = [...(input?.files ?? [])];
+      const body = files.length ? new FormData() : new URLSearchParams();
       for (const [name, value] of Object.entries(fields)) body.append(name, value);
-      body.append('file', input?.files?.[0] ?? '');
+      // A comment takes several files, and its request names no file field without one (recorded 2026-12-24, two runs).
+      if (timeline) for (const file of files) body.append('file', file);
+      else body.append('file', files[0] ?? '');
       return body;
     };
-    const submit = (modal, url, extra) =>
-      (bs5
-        ? post(url, formBody(modal, extra), { json: false, form: true })
-        : readFile(modal.querySelector('input[type="file"]')).then((file) =>
-            post(
-              url,
-              {
-                ...extra,
-                text: noteField(modal).get(),
-                isPrivate: modal.querySelector('input[name="isPrivate"]')?.checked ?? false,
-                file,
-              },
-              { json: true },
-            ),
-          )
+    // The timeline disables the button that was pressed while its request runs (recorded 2026-12-24, two runs).
+    const busy = (modal, disabled) => {
+      const primary = timeline && modal.querySelector('.modal-footer .primary');
+      if (primary) primary.disabled = disabled;
+    };
+    const submit = (modal, url, extra) => {
+      busy(modal, true);
+      return (
+        bs5 || timeline
+          ? post(url, formBody(modal, extra), { json: false, form: true })
+          : readFile(modal.querySelector('input[type="file"]')).then((file) =>
+              post(
+                url,
+                {
+                  ...extra,
+                  text: noteField(modal).get(),
+                  isPrivate: modal.querySelector('input[name="isPrivate"]')?.checked ?? false,
+                  file,
+                },
+                { json: true },
+              ),
+            )
       )
+        .finally(() => busy(modal, false))
         .then(() => {
           hideModal(modal);
           // The Bootstrap 5 add dialog is reset: an empty note and a fresh file input without
           // the label and tab stop the dialog markup gave the first one.
-          if (bs5 && modal.matches('.modal-addnote')) {
+          if ((bs5 || timeline) && modal.matches('.modal-addnote')) {
             noteField(modal).set('');
             const input = modal.querySelector('input[type="file"]');
             if (input) {
               const fresh = document.createElement('input');
               fresh.type = 'file';
               fresh.name = input.name;
+              fresh.multiple = input.multiple;
               if (input.hasAttribute('accept')) fresh.setAttribute('accept', input.getAttribute('accept'));
               input.replaceWith(fresh);
             }
@@ -2596,9 +2608,10 @@
             .querySelector('.modal-body')
             .insertAdjacentHTML(
               'afterbegin',
-              `<div class="alert alert-block alert-danger error">${esc(error.message)}</div>`,
+              `<div class="alert alert-block alert-danger error${timeline ? ' clearfix' : ''}">${esc(error.message)}</div>`,
             );
         });
+    };
     container.querySelector('.addnote')?.addEventListener('click', (event) => {
       event.preventDefault();
       const modal = dialog('.modal-addnote');
@@ -2987,7 +3000,7 @@
 
   function initialise(root = document) {
     // Notes load before the grids: the notes POST precedes the subgrid POST.
-    for (const notes of root.querySelectorAll('.entity-notes')) initNotes(notes);
+    for (const notes of root.querySelectorAll('.entity-notes, .entity-timeline')) initNotes(notes);
     for (const documents of root.querySelectorAll('.sharepoint-grid')) initSharePoint(documents);
     initialisePageGrids(root);
     for (const lookup of root.querySelectorAll('.entity-lookup')) initLookup(lookup);

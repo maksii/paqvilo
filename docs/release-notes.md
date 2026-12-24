@@ -327,6 +327,11 @@ Then check the lists below for what your project uses.
 - A create dialog now shows a missing right in the validation summary, without `#MessagePanel`, and a subgrid's create
   dialog keeps the parent that the visitor chose. Check page scripts and tests that read `#MessagePanel` in the dialog.
   `observed.formSubmissionErrorMarkup` or `observed.formSubmissionErrorMessage` keeps the panel.
+- A timeline now follows its form metadata of type Timeline and refuses files by type and size, as on a live site. Settings
+  under other names than a live site reads refuse every file: correct the keys that the warning
+  `FORM_TIMELINE_KEY_WITHOUT_EFFECT` names. It replaces `FORM_TIMELINE_METADATA_UNSUPPORTED`. The control has the class
+  `entity-timeline` instead of `entity-notes` on Bootstrap 5, and a script that posts a file must send the page's
+  `attachmentSettings`.
 
 #### Queries and Web API
 
@@ -971,6 +976,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   chooses one, and none for any other. A client without these cookies gets UTC. With a `timeZoneCode` that names no
   zone, the form refuses the dates and saves nothing.
 - After a post a form keeps the date text that was posted, also a refused one; a new page shows the saved date.
+- A timeline comment takes several files, and its dialog shows the texts of the form and the reason of a refusal. As on a
+  live site, a good file beside one that is too big stores the comment although the answer is 500.
+  [Files of a timeline comment](../mirage/docs/forms-lists-parity.md#notes-and-the-activity-timeline) lists the answers.
 
 #### Portal Web API and queries
 

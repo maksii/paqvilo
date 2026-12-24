@@ -73,8 +73,7 @@ const MATRIX = {
   subgrid_name: { elsewhere: ['platform.test.mjs', 'adx_subgrid_name'] },
   subgrid_settings: { elsewhere: ['subgrid-actions.test.mjs', 'subgrid_settings'] },
   notes_settings: { elsewhere: ['form-dialogs-notes.test.mjs', 'notes_settings'] },
-  // Learn lists the Timeline settings by label only; the adx_timeline_settings shape is not documented.
-  timeline_settings: { diagnostic: 'FORM_TIMELINE_METADATA_UNSUPPORTED' },
+  timeline_settings: { elsewhere: ['timeline-files.test.mjs', 'timeline metadata'] },
 };
 // The writable columns the Learn reference lists for mspp_entityformmetadata, without the mspp_ prefix.
 const DOCUMENTED_COLUMNS = `adddescription attributelogicalname constantsummaximumtotal constantsumminimumtotal
@@ -325,14 +324,12 @@ test('Randomize Option Set Values shuffles the rendered options', async () => {
   assert.deepEqual(order(shuffled.html), ['2', '1']);
 });
 
-test('Timeline metadata, whose settings shape is undocumented, is reported when the export has it', async () => {
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a timeline reads its settings from this metadata, so the form no longer reports it as not applied
+test('Timeline metadata is applied and not reported', async () => {
   const { diagnostics } = await render([
     { kind: 'basicformmetadata', adx_entityform: 'form', adx_type: 756150000, adx_timeline_settings: '{}' },
   ]);
-  assert.deepEqual(
-    diagnostics.map((entry) => entry.code),
-    ['FORM_TIMELINE_METADATA_UNSUPPORTED'],
-  );
+  assert.deepEqual(diagnostics, []);
 });
 
 test('Geolocation Lookup Validator is reported as hosted-only when the export uses it', async () => {

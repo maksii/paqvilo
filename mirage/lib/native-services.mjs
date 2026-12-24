@@ -39,6 +39,7 @@ import {
   TIMELINE_MAX_PAGE_SIZE,
   timelineViewSelection,
 } from './portal-timeline.mjs';
+import { TIMELINE_FAILURE_MESSAGE, timelineFileAccepted, timelineFileFits } from './timeline-files.mjs';
 import {
   platformResourceHeaders,
   siteHeaders,
@@ -2772,13 +2773,16 @@ const bodyTokenAccepted = (token, context) =>
   sameToken(token, context.expectedBodyCsrf ? context.expectedBodyCsrf(token) : context.csrf) ||
   sameToken(token, context.adminToken);
 
-/** A note form body: JSON, urlencoded fields or multipart (the file part becomes {name, type, content}). */
+/** A note form body: JSON, urlencoded fields or multipart (a file part becomes {name, type, content}), and its files. */
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function readNoteBody(req) {
   const type = String(req.headers['content-type'] ?? '')
     .split(';')[0]
     .trim()
     .toLowerCase();
-  if (!type || type === 'application/json') return { body: await readJson(req, 64 * 1024 * 1024), native: false };
+  if (!type || type === 'application/json') {
+    const body = await readJson(req, 64 * 1024 * 1024);
+    return { body, files: body.file?.name ? [body.file] : [], native: false };
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of requestChunks(req)) {
@@ -2787,7 +2791,8 @@ const bodyTokenAccepted = (token, context) =>
     chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks);
-  const body = {};
+  const body = {},
+    files = [];
   if (type === 'application/x-www-form-urlencoded') {
     for (const [name, value] of new URLSearchParams(bytes.toString('utf8'))) body[name] = value;
   } else if (type === 'multipart/form-data') {
@@ -2799,16 +2804,18 @@ const bodyTokenAccepted = (token, context) =>
     }
     for (const [name, value] of data) {
       if (typeof value === 'string') body[name] = value;
-      else if (value.size || value.name)
+      else if (value.size || value.name) {
         body[name] = {
           name: value.name,
           type: value.type,
           content: Buffer.from(await value.arrayBuffer()).toString('base64'),
         };
+        if (name === 'file' && value.name) files.push(body[name]);
+      }
     }
   } else fail('Unsupported note form content type', 415, 'UnsupportedMediaType');
   if (typeof body.isPrivate === 'string') body.isPrivate = /^true$/i.test(body.isPrivate);
-  return { body, native: true };
+  return { body, files, native: true };
 }
 
 /** The note subject's creation stamp, as the platform writes it: M/d/yyyy h:mm:ss AM UTC. */
@@ -2856,8 +2863,8 @@ async function readJson(req, limit = 4 * 1024 * 1024) {
   }
 }
 
-function sendJson(res, status, value, headers = {}) {
-  const body = Buffer.from(JSON.stringify(value));
+function sendJson(res, status, value, headers = {}, serialize = JSON.stringify) {
+  const body = Buffer.from(serialize(value));
   // The services answer with the page no-cache policy and frame confinement.
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -3085,12 +3092,12 @@ async function runHostedWorkflow(body, context) {
   fail(message, answer.status, answer.body?.error?.code ?? 'WorkflowFailed');
 }
 
+// The platform's JSON writer escapes apostrophes.
+const platformJson = (value) => JSON.stringify(value).replaceAll("'", String.raw`\u0027`);
+
 /** The platform's answer to a workflow whose table holds no such record: 500 with the Dataverse message (captured). */
 function sendWorkflowRecordNotFound(res, message) {
-  // The platform's JSON writer escapes apostrophes.
-  const body = Buffer.from(
-    JSON.stringify({ InternalServerError: 500, Message: message }).replaceAll("'", String.raw`\u0027`),
-  );
+  const body = Buffer.from(platformJson({ InternalServerError: 500, Message: message }));
   res.writeHead(500, {
     'content-type': 'application/json; charset=utf-8',
     ...PAGE_HEADERS,
@@ -3766,17 +3773,40 @@ function commentLookup(context, column, target, id) {
     : { [column]: { id: canonical(id), logical_name: target.logicalName } };
 }
 
-/**
- * Adds a portal comment to the regarding record's timeline, as the open-sourced portal's EntityActivityController
- * AddPortalComment and ActivityDataAdapter.CreatePortalComment do (the hosted request was not captured; hosted F3 runs a/b
- * record its result): the visitor needs Create and Append on the portal comment and AppendTo on the record; the comment
- * is created regarding the record with the text in its description, direction Incoming, the record's owner as owner,
- * the contact as Sender and the owner (unless a team) as To recipient, then updated to Completed / Received. Both writes
- * are portal calls of the contact. A chosen file becomes a note regarding the comment.
- */
-async function handleAddPortalComment(req, res, context) {
-  if (req.method !== 'POST') fail('AddPortalComment accepts POST only', 405, 'MethodNotAllowed');
-  const { body, native } = await readNoteBody(req);
+/** The file rules that the page's form metadata gave, from the setting text that the page sends back unchanged. */
+function submittedFileRules(token) {
+  const rules = unprotectConfiguration(token);
+  if (rules?.t !== 'timeline-files') fail('Invalid_Request', 403, 'Invalid_Request');
+  return rules;
+}
+
+const fileBytes = (file) => Buffer.from(String(file.content ?? ''), 'base64').length;
+
+/** Refuses files with the message of the live site alone, as recorded; the error is on the request's trace as well. */
+function sendCommentFileRefusal(res, status, message) {
+  res[HTTP_ERROR] = { code: 'CommentFileRefused', message };
+  sendJson(res, status, { Message: message }, {}, platformJson);
+}
+
+/** Stores a file of a portal comment as a note regarding the comment. */
+async function addCommentFile(context, commentId, file, writer) {
+  const note = {
+    subject: '',
+    notetext: '',
+    objecttypecode: PORTAL_COMMENT_TABLE,
+    objectid: { id: commentId, logical_name: PORTAL_COMMENT_TABLE },
+    filename: String(file.name).slice(0, 255),
+    mimetype: noteMediaType(file.type).slice(0, 255),
+    documentbody: String(file.content ?? ''),
+    filesize: fileBytes(file),
+  };
+  noteFileTrace(context, note, 'upload');
+  await portalRecordWrites(context.store, { portalRequest: true }).create('annotation', note, writer);
+}
+
+/** The checked parts of a comment request: who writes what on which record. Nothing is stored before it returns. */
+async function submittedComment(req, context) {
+  const { body, files, native } = await readNoteBody(req);
   if (
     native &&
     req.headers.__requestverificationtoken === undefined &&
@@ -3795,6 +3825,30 @@ async function handleAddPortalComment(req, res, context) {
   if (!regarding) fail('The regarding record was not found', 404, 'NotFound');
   if (!portalCommentAllowed(context.store, target.logicalName, id, regarding, context.identity))
     fail("You don't have the appropriate permissions.", 403, 'PermissionDenied');
+  return { body, files, native, contact, id, text, target, regarding };
+}
+
+/**
+ * Adds a portal comment to the regarding record's timeline, as the open-sourced portal's EntityActivityController
+ * AddPortalComment and ActivityDataAdapter.CreatePortalComment do (hosted F3 runs a/b record the stored comment): the
+ * visitor needs Create and Append on the portal comment and AppendTo on the record; the comment
+ * is created regarding the record with the text in its description, direction Incoming, the record's owner as owner,
+ * the contact as Sender and the owner (unless a team) as To recipient, then updated to Completed / Received. Both writes
+ * are portal calls of the contact.
+ *
+ * Each file becomes a note regarding the comment (recorded 2026-12-24, two runs). The types of all files are checked
+ * before anything is stored, the size of a file when it is its turn: a first file that is too big stores nothing (400),
+ * a later one leaves the comment and the files before it (500).
+ */
+async function handleAddPortalComment(req, res, context) {
+  if (req.method !== 'POST') fail('AddPortalComment accepts POST only', 405, 'MethodNotAllowed');
+  const { body, files, native, contact, id, text, target, regarding } = await submittedComment(req, context);
+  const rules = files.length ? submittedFileRules(body.attachmentSettings) : null;
+  if (files.some((file) => !timelineFileAccepted(rules, file)))
+    return sendCommentFileRefusal(res, 400, rules.typeMessage);
+  const fits = (file) => timelineFileFits(rules, fileBytes(file));
+  const [firstFile, ...laterFiles] = files;
+  if (firstFile && !fits(firstFile)) return sendCommentFileRefusal(res, 400, rules.sizeMessage);
   const ownerId = canonical(regarding.ownerid?.id ?? regarding.ownerid);
   const ownerTable = regarding.ownerid?.logical_name ?? regarding.owneridtype ?? (ownerId ? 'systemuser' : null);
   const owner = ownerId && ownerTable ? { id: ownerId, logical_name: ownerTable } : null;
@@ -3835,25 +3889,16 @@ async function handleAddPortalComment(req, res, context) {
           { ...values, statecode, statuscode },
           writer,
         );
-        if (body.file?.name) {
-          const note = {
-            subject: '',
-            notetext: '',
-            objecttypecode: PORTAL_COMMENT_TABLE,
-            objectid: { id: commentId, logical_name: PORTAL_COMMENT_TABLE },
-            filename: String(body.file.name).slice(0, 255),
-            mimetype: noteMediaType(body.file.type).slice(0, 255),
-            documentbody: String(body.file.content ?? ''),
-          };
-          note.filesize = Buffer.from(note.documentbody, 'base64').length;
-          noteFileTrace(context, note, 'upload');
-          await portalRecordWrites(context.store, { portalRequest: true }).create('annotation', note, writer);
-        }
+        if (firstFile) await addCommentFile(context, commentId, firstFile, writer);
         return commentId;
       },
       { incremental: true },
     ),
   );
+  for (const file of laterFiles) {
+    if (!fits(file)) return sendCommentFileRefusal(res, 500, TIMELINE_FAILURE_MESSAGE);
+    await context.change(() => addCommentFile(context, created, file, writer));
+  }
   if (native) return sendEmpty(res, 201);
   return sendJson(res, 201, { Id: created });
 }

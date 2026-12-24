@@ -237,7 +237,7 @@ takes its marks from the locale data (uncaptured).
   on the server as in the browser: `FormConstantSumInvalid`, `FormMultipleChoiceInvalid` and `FormRankOrderTie`
   re-render the form with the group's message and the posted values, together with the messages of other fields. A
   Geolocation Lookup Validator needs the hosted map service and reports
-  `FORM_GEOLOCATION_VALIDATOR_HOSTED`; Timeline metadata reports `FORM_TIMELINE_METADATA_UNSUPPORTED`.
+  `FORM_GEOLOCATION_VALIDATOR_HOSTED`.
 - **Checkboxes** follow ASP.NET successful-control rules: a non-empty posted value (including a script's custom value)
   saves `true`, empty or omitted saves `false`. Only editable checkboxes rendered by the selected form participate.
   Boolean radio and select controls decode `1`/`0` and reject other text; the JSON API requires typed Booleans.
@@ -574,10 +574,34 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   `adx_portalcomment` and AppendTo on the record, otherwise the control is hidden and the service answers 403. The
   service creates the comment (text in `description`, no subject, direction Incoming, regarding the record, owned by
   the record's owner) with the contact as Sender, the owner as To Recipient (not for a team) and the Owner and
-  Regarding parties, then updates it to Completed / Received; both writes are portal calls of the contact, and a chosen
-  file becomes a note on the comment. The messages and parties are as a hosted Customer Self-Service site records them;
-  the route and the permission checks follow the open-sourced portal code. A later read of the comment by a platform
-  step is not simulated, and the timeline does not list activity attachments.
+  Regarding parties, then updates it to Completed / Received; both writes are portal calls of the contact. The messages
+  and parties are as a hosted Customer Self-Service site records them; the permission checks follow the open-sourced
+  portal code. A later read of the comment by a platform step is not simulated, and the timeline does not list activity
+  attachments.
+- **Files of a timeline comment.** The settings are in the form metadata of type Timeline (`timeline_settings`), on a basic
+  form and on a multistep form step alike. The keys are `CreateEnabled`, `AddNoteButtonLabel`, `CreateDialog` (`Title`,
+  `NoteFieldLabel`, `DisplayAttachFile`, `AttachFileLabel`, `PrimaryButtonText`, `CloseButtonText`), `AttachFileAccept`,
+  `AttachFileAcceptExtensions`, `AttachFileRestrictAccept`, `AttachFileRestrictErrorMessage`, `AttachFileMaximumSize`
+  (KB) and `AttachFileMaximumSizeErrorMessage`. Without this metadata, or with `CreateEnabled` false, there is no Add
+  button. The page sends every chosen file unchecked and `AddPortalComment` decides. A file passes if its stated type or
+  its extension is accepted, and becomes a note on the comment. The recorded answers (2026-12-24, two runs):
+
+  | Files                                   | Answer                                                            | Stored                      |
+  | --------------------------------------- | ----------------------------------------------------------------- | --------------------------- |
+  | none, or all accepted                   | 201, empty body                                                   | the comment and its files   |
+  | one with neither type nor extension     | 400 `The uploaded file does not match the required MIME type(s).` | nothing                     |
+  | one above the limit                     | 400 `The uploaded file size exceeds the maximum allowed size.`    | nothing                     |
+  | a good one and then one above the limit | 500 `We're sorry, but something went wrong. …`                    | the comment and a good file |
+
+  The form's own messages replace the texts of both 400 answers. The dialog stays open with the text and the chosen files.
+  **Two surprises:** settings under other names, such as `AcceptMimeTypes` or `MaximumFileSize`, have no effect and the
+  timeline then refuses every file; the start names such a form with `FORM_TIMELINE_KEY_WITHOUT_EFFECT`. And a good file
+  beside one that is too big stores the comment although the answer is 500, so sending it again stores it twice.
+
+  Not recorded: a timeline with metadata of type Notes only (its button follows those settings and its files are not
+  checked), `AttachFileRestrictAccept` false, several files that begin with one that is too big (refused with 400 here),
+  Bootstrap 3, and a request whose `attachmentSettings` are missing or changed (refused with 403 here).
+
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal
   Timeline View** (the activitypointer view `620cdb5e-d7c9-e511-80d1-00155d20b011`, or that name in the Solutions). The
   view's first order sets the order; the default is newest first by `createdon`. Each admitted table is read through
@@ -589,9 +613,11 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
 - **CustomerSupport/DisplayAllUserActivitiesOnTimeline.** Unless this setting is `true`, a case (`incident`) timeline
   shows only portal comments (`adx_portalcomment`), and `PORTAL_TIMELINE_PORTAL_COMMENTS_ONLY` says so. Other tables
   are not restricted.
-- The timeline service shape, the page size limits, the portal-comment rule and the `DefaultTabId` rule come from the
-  open-sourced portal code (xRM Portals Community Edition: `EntityActivityController`, `ActivityDataAdapter`,
-  `ViewDataAdapter`, `FormXmlCellMetadata`). No live capture confirms them, and the activity card markup is local.
+- The shape of the activity list service, the page size limits and the portal-comment rule come from the open-sourced
+  portal code (xRM Portals Community Edition: `EntityActivityController`, `ActivityDataAdapter`,
+  `ViewDataAdapter`, `FormXmlCellMetadata`). No live capture confirms them, and the activity card markup and its pager are local. The
+  `DefaultTabId` rule was recorded on 2026-12-24 (two runs): a `notescontrol` without it is the notes control, which
+  ignores the Timeline metadata.
 
 ## Liquid form tags
 

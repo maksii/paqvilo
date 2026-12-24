@@ -1381,7 +1381,9 @@ export function buildSite(identity = readIdentity()) {
     },
   ];
   addSurveyForms(SURVEY, basicForm, metaOn, EDIT, QUERY, MESSAGE, ATTRIBUTE);
-  // Timeline metadata (Learn: "Basic form metadata type = Timeline"); keys follow the notes settings shape.
+  // Timeline metadata (Learn: "Basic form metadata type = Timeline"); keys follow the notes settings shape. A live site
+  // reads other names (mirage/docs/forms-lists-parity.md): of these only CreateEnabled has an effect, and a comment's file
+  // is refused. The baseline keeps them, as its reference site stores them.
   const timelineSettings = json({
     CreateEnabled: true,
     CreateDialogOptions: { DisplayAttachFile: true, ...untypedDialog('TimelineModal', 'Add baseline timeline entry') },
@@ -3853,7 +3855,7 @@ const CAVEATS = [
       'pp.msmeta.timeline_settings',
     ],
     reason:
-      "Learn names the timeline settings by display name only; the JSON keys follow the notes settings shape. Shape verified: the export stores adx_type 756150000 and adx_timeline_settings unchanged, and names the record '<form name> ' (empty target), as for notes. Rendering of these keys is not verified.",
+      "Learn names the timeline settings by display name only; the JSON keys follow the notes settings shape. Shape verified: the export stores adx_type 756150000 and adx_timeline_settings unchanged, and names the record '<form name> ' (empty target), as for notes. A live site reads other names (AttachFileAccept, AttachFileMaximumSize, CreateDialog, ...): of these keys only CreateEnabled has an effect (recorded 2026-12-24).",
   },
   {
     catalog: ['pp.template.builtin.layouts'],
