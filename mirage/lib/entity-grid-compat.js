@@ -366,9 +366,6 @@
       xhr.send(form ? body : JSON.stringify(body));
     });
   }
-  function confirmFormWorkflow(row, button, body) {
-    confirmFormDialog(row, button, body, '.modal-form-workflow', () => ({ workflowId: button.dataset.ppWorkflowId }));
-  }
   // Resolve Case asks for the resolution subject and description in its dialog, then posts them with the action.
   function confirmResolveCase(row, button, body) {
     confirmFormDialog(row, button, body, '.modal-resolvecase', (modal) => ({
@@ -428,7 +425,6 @@
           pageUrl: location.pathname + location.search,
         }
       : { entityReference: reference };
-    if (formAction === 'workflow') return confirmFormWorkflow(row, button, body);
     if (formAction === 'resolve-case') return confirmResolveCase(row, button, body);
     // Qualify confirms first only when its dialog is drawn (an action with ShowModal 1, legacy entity-form.js).
     if (
@@ -475,7 +471,7 @@
   document.addEventListener('click', (event) => {
     if (
       event.target.closest(
-        '.form-custom-actions button.delete-link, .form-custom-actions button.activate-link, .form-custom-actions button.deactivate-link, .form-custom-actions button.create-related-record-link, .form-custom-actions button.form-workflow-link, .form-custom-actions button[data-pp-form-action]',
+        '.form-custom-actions button.delete-link, .form-custom-actions button.activate-link, .form-custom-actions button.deactivate-link, .form-custom-actions button.create-related-record-link, .form-custom-actions button[data-pp-form-action]',
       )
     )
       void formActionClick(event);

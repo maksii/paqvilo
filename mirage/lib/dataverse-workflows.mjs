@@ -2357,8 +2357,6 @@ export function workflowExtension(config = {}) {
       api.executePortalListWorkflow = (input) =>
         attempt(api, settings, null, () => portalListRun(api, settings, input), input.verify);
       api.processActionSteps = (request) => processActionSteps(api, settings, request);
-      api.hasPortalFormWorkflow = (workflowId, entity) =>
-        Boolean(portalFormWorkflow(api.store, settings, workflowId, entity));
       api.executePortalFormWorkflow = (input) =>
         attempt(api, settings, null, () => portalFormRun(api, settings, input), input.verify);
       api.hasPortalInvitationWorkflow = (workflowId) =>
