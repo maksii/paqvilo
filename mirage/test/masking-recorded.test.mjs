@@ -282,6 +282,13 @@ test('$orderby sorts by stored values for every caller', async () => {
     }
 });
 
+/** An answer without the port, the row versions and the metadata version, whose digits can match a stored value by chance. */
+const withoutVaryingNumbers = (text) =>
+  text
+    .replaceAll(/(http:\/\/127\.0\.0\.1):\d+/g, '$1')
+    .replaceAll(/"@odata\.etag":"W\/\\"\d+\\""/g, '"@odata.etag":""')
+    .replace(/("@Microsoft\.Dynamics\.CRM\.globalmetadataversion":)"\d+"/, '$1""');
+
 // @test-kind security: the paging link of an order on a masked column names no stored value; the live cookie is not recorded
 test('the pages of an order on a masked column carry no stored value', async () => {
   for (const [column, ordered] of [
@@ -294,7 +301,11 @@ test('the pages of an order on a masked column carry no stored value', async () 
       while (path) {
         const { status, text, body } = await get('none', path, 'odata.maxpagesize=1,odata.include-annotations="*"');
         assert.equal(status, 200, text);
-        assert.equal(decodeURIComponent(decodeURIComponent(text)).includes(ordered), false, text);
+        assert.equal(
+          decodeURIComponent(decodeURIComponent(withoutVaryingNumbers(text))).includes(ordered),
+          false,
+          text,
+        );
         names.push(...body.value.map((row) => row.x_name));
         path = body['@odata.nextLink']?.split('/v9.2/')[1];
       }
