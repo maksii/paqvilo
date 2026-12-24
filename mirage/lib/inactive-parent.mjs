@@ -4,6 +4,8 @@
  * Recorded on a hosted site with the chain account permission <- step <- leaf (2026-12-23): the conditions of a chain end at
  * the inactive level.
  * - The level directly below it asks for nothing: every row is open to each visitor who holds that permission.
+ *   Beside another permission with Read on the same table it adds nothing: only the rows of the other one are left
+ *   (2026-12-24, two runs). Writes beside another permission are not recorded.
  * - Each level further down asks for a filled lookup to the level above it (recorded for three levels).
  * - A permission without a web role of its own lives from the role of its parent only while that parent is active. Directly
  *   below the inactive level it has no effect, and neither has a permission below it.
@@ -89,7 +91,8 @@ function liveSite(facts, effect, gap) {
       : `${quoted(rule)} has no active web role of its own, so it has no effect.`;
   if (effect === 'unknown') return gap.why(facts);
   const holders = `to every visitor who holds the permission ${quoted(rule)}`;
-  if (effect === 'all') return `The live site then shows ALL rows of ${rule.entity} ${holders}.${changes(facts)}`;
+  if (effect === 'all')
+    return `The live site then shows ALL rows of ${rule.entity} ${holders} and no other one with Read on this table.${changes(facts)} Beside another one it shows no additional rows.`;
   const rows = `all rows of ${rule.entity} with a filled ${relationship.referencingAttribute} lookup, whoever they belong to,`;
   if (above.depth > 1)
     return `A chain this deep is not recorded. By the recorded rule the live site shows ${rows} ${holders}, if the lookups above are filled too.${changes(facts)}`;

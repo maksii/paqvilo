@@ -17,7 +17,7 @@ import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.m
 const id = (tail) => `20000000-0000-4000-8000-0000000000${tail}`;
 const ME = id('0c');
 const ROLE = id('70');
-const SCOPE = { global: 756150000, account: 756150002, parent: 756150003 };
+const SCOPE = { global: 756150000, contact: 756150001, account: 756150002, parent: 756150003 };
 const OPEN = 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED';
 const CLOSED = 'PERMISSION_PARENT_MISSING';
 const text = { dataverseType: 'nvarchar' };
@@ -72,6 +72,9 @@ const RELATIONSHIPS = [
   oneToMany('x_step_part', 'x_part', 'x_step', 'x_step'),
   oneToMany('x_part_piece', 'x_piece', 'x_part', 'x_part'),
   oneToMany('x_step_acct', 'x_acct', 'x_step', 'x_step'),
+  oneToMany('x_person_part', 'x_part', 'x_person', 'contact'),
+  oneToMany('x_person_case', 'x_case', 'x_person', 'contact'),
+  oneToMany('x_case_part', 'x_part', 'x_lcase', 'x_case'),
   '<EntityRelationship Name="x_step_accts"><EntityRelationshipType>ManyToMany</EntityRelationshipType><FirstEntityName>x_step</FirstEntityName><SecondEntityName>x_acct</SecondEntityName><IntersectEntityName>x_step_accts</IntersectEntityName></EntityRelationship>',
 ].join('');
 
@@ -104,7 +107,12 @@ const state = () => ({
       { x_acct: lookup('x_acct'), x_item: lookup('x_item') },
       { x_acct: toOne('x_acct', 'x_acct'), x_item: toOne('x_item', 'x_item') },
     ),
-    x_part: mapping('x_part', { x_step: lookup('x_step') }, { x_step: toOne('x_step', 'x_step') }),
+    x_part: mapping(
+      'x_part',
+      { x_step: lookup('x_step'), x_person: lookup('contact'), x_lcase: lookup('x_case') },
+      { x_step: toOne('x_step', 'x_step'), x_lcase: toOne('x_case', 'x_lcase') },
+    ),
+    x_case: mapping('x_case', { x_person: lookup('contact') }),
     x_piece: mapping('x_piece', { x_part: lookup('x_part') }, { x_part: toOne('x_part', 'x_part') }),
   },
   tables: {
@@ -612,6 +620,82 @@ test('without the Write right, no row below an inactive permission can be change
   }
 });
 
+/** A second permission on x_part for the same visitor: it gives `foreign` by its own person, `loose` through its own case. */
+const SECOND = {
+  contact: {
+    records: {
+      own: permission('45', 'Own parts', 'x_part', 'contact', { adx_contactrelationship: 'x_person_part' }),
+    },
+    row: 'foreign',
+    list: `<condition attribute="x_person" operator="eq" value="{${ME.toUpperCase()}}" />`,
+    filter: `<condition attribute="x_person" operator="eq" value="${ME}" />`,
+  },
+  'parent through another active table': {
+    records: {
+      cases: permission('46', 'Cases', 'x_case', 'contact', { adx_contactrelationship: 'x_person_case' }),
+      own: permission('45', 'Parts of cases', 'x_part', 'parent', {
+        adx_parententitypermission: id('46'),
+        adx_parentrelationship: 'x_case_part',
+      }),
+    },
+    row: 'loose',
+    filter: `<condition entityname="generated_alias_x_case_0" attribute="x_person" operator="eq" value="${ME}" />`,
+  },
+};
+const withSecond = (change, { records }) => ({ ...writable(change), ...records });
+function secondState() {
+  const initial = state();
+  initial.tables.x_case = [{ x_caseid: id('91'), x_name: 'C1', x_person: ref('0c', 'contact') }];
+  const rows = Object.fromEntries(initial.tables.x_part.map((row) => [row.x_name, row]));
+  rows.foreign.x_person = ref('0c', 'contact');
+  rows.loose.x_lcase = ref('91', 'x_case');
+  return initial;
+}
+for (const [kind, second] of Object.entries(SECOND))
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: beside a second active permission on the same table, a permission directly below an inactive one adds no row and no condition; with every level active both conditions stand in one filter
+  test(`beside a second permission, only the rows of that one are left (${kind})`, async (t) => {
+    for (const [change, expected] of [
+      [middleInactive, [second.row]],
+      [allActive, [second.row, 'mine'].sort()],
+    ]) {
+      const directory = await writeExport(t, withSecond(change, second));
+      const { api, liquid } = await start(t, directory, { initial: secondState() });
+      assert.deepEqual(names(await api('x_parts?$select=x_name')), expected);
+      assert.equal((await api('x_parts?$select=x_name&$count=true')).body['@odata.count'], expected.length);
+      const fetchXml = encodeURIComponent(rowsOf('x_part'));
+      assert.deepEqual(names(await api(`x_parts?fetchXml=${fetchXml}`)), expected);
+      for (const [row, tail] of Object.entries(PARTS)) {
+        const { status, body } = await api(`x_parts(${id(tail)})?$select=x_name`);
+        const answer = expected.includes(row) ? [200, row] : REFUSED;
+        assert.deepEqual([status, body.x_name ?? body.error.code], answer, row);
+      }
+      const { rows, xml } = await liquid('parts');
+      assert.equal(rows, expected.map((row) => `${row};`).join(''));
+      if (change !== middleInactive) continue;
+      const only = `<filter type="and"><filter type="or" hint="union">${second.filter}</filter></filter>`;
+      assert.match(xml, /^<fetch [^>]*distinct="true"/);
+      assert.ok(xml.includes(only), xml);
+    }
+  });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the OData list query beside a second permission of the Contact scope
+test('the OData list query beside a second permission carries only the condition of that one', () => {
+  const contact = { ...PART, id: 'own', scope: 'contact', field: 'x_person', relationship: undefined };
+  const { xml } = compileODataPermissionQuery(rowsOf('x_part'), {
+    permissions: [EVERY_ROW, contact],
+    identity: { contactId: ME, roles: ['Member'] },
+  });
+  assert.ok(xml.replace(/>\s+</g, '><').includes(`<filter type="and">${SECOND.contact.list}</filter>`), xml);
+});
+
+// @test-kind unproven: no recording has a write beside a second permission; the write right of the permission below the inactive one still reaches every row, and the read rule is not applied to it
+test('beside a second permission, a write right below an inactive one still reaches every row', async (t) => {
+  const directory = await writeExport(t, withSecond(middleInactive, SECOND.contact));
+  const { write } = await start(t, directory, { initial: secondState() });
+  for (const tail of Object.values(PARTS))
+    assert.equal((await write('PATCH', `x_parts(${id(tail)})`, { x_name: 'changed' })).status, 204);
+});
+
 // @test-kind contract: the finding warns that writes and deletes are open too, for the rights that the permission gives
 test('the finding names the rights that reach the rows of other visitors', async (t) => {
   for (const [rights, sentence] of [
@@ -756,11 +840,13 @@ test('a permission below an inactive one adds nothing to the limit of joins and 
   const copies = (grant, length) => Array.from({ length }, (_, index) => ({ ...grant, id: `${grant.id}-${index}` }));
   const none = { list: false, fetchXml: false, byId: false };
   for (const grant of [LOOKUP_FILLED, EVERY_ROW]) assert.deepEqual(refused(copies(grant, 30)), none, grant.id);
-  // Beside others, only the others count: 15 joins and 27 filter links fit.
+  // Beside others, only the others count (directly below the inactive one: recorded 2026-12-24, two runs): 15 joins and 27
+  // filter links fit.
   for (const count of [15, 16, 27, 28]) {
     const expected = { list: count > 27, fetchXml: count > 15, byId: count > 15 };
     assert.deepEqual(refused(ordinary(count)), expected, `${count} alone`);
-    assert.deepEqual(refused([...copies(LOOKUP_FILLED, 5), ...ordinary(count)]), expected, `${count} beside others`);
+    for (const grant of [LOOKUP_FILLED, EVERY_ROW])
+      assert.deepEqual(refused([...copies(grant, 5), ...ordinary(count)]), expected, `${count} beside ${grant.id}`);
   }
 });
 
@@ -856,7 +942,7 @@ test('each permission below an inactive parent permission gives one warning that
   assert.equal(path.basename(open.file), 'steps.tablepermission.yml');
   assert.equal(
     open.message,
-    'The parent permission "Accounts" of "Steps" is switched off in the portal export. The live site then shows ALL rows of x_step to every visitor who holds the permission "Steps". They can also change and delete these rows. Mirage does the same. Switch "Steps" off too, or switch "Accounts" on.',
+    'The parent permission "Accounts" of "Steps" is switched off in the portal export. The live site then shows ALL rows of x_step to every visitor who holds the permission "Steps" and no other one with Read on this table. They can also change and delete these rows. Beside another one it shows no additional rows. Mirage does the same. Switch "Steps" off too, or switch "Accounts" on.',
   );
   assert.equal(higher.code, OPEN);
   assert.equal(path.basename(higher.file), 'parts.tablepermission.yml');

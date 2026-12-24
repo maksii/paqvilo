@@ -351,7 +351,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - With `settings.childPermissionRoles: intersect`, a child table permission whose web roles are all inactive or missing is
   now closed. Before, it opened for every web role of its parent permission.
 - An active child permission whose parent permission is switched off now shows all rows of its table to every visitor who
-  holds it, as a hosted site does. With the Write or Delete right they can also change or delete these rows. A permission
+  holds it, as a hosted site does. Beside another permission with Read on the table it shows no additional rows. With the Write or Delete right they can also change or delete these rows. A permission
   further below does so for all rows with a filled parent lookup. Mirage kept these
   tables closed and said that the child had no effect. Run
   `mirage inspect` and look for the finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED`: it names both permissions and the

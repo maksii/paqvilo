@@ -136,6 +136,7 @@ import {
   withNestedLinks,
   grantsRight,
   belowInactiveParent,
+  decidingReads,
   filledLookup,
   openViewJoins,
   PARENT_OF_READ,
@@ -5552,9 +5553,10 @@ export class DataStore {
         (unusable || !anonymous || this.grantsWithoutContact(p)),
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
-    return this.portalAuthorization
+    const usable = this.portalAuthorization
       ? this.portalAuthorization.filterRules(granted, entity, operation, identity)
       : granted;
+    return operation === 'read' && !unusable ? decidingReads(usable) : usable;
   }
   /**
    * Whether a table permission can grant anything to a visitor without a contact. The

@@ -22,6 +22,15 @@ export const parentRight = (operation) =>
 export const grantsRight = (grant, right) => right === PARENT_OF_READ || (grant.operations ?? ['read']).includes(right);
 /** Whether each right of this permission meets every row of its table: its parent permission is inactive (inactive-parent.mjs). */
 export const belowInactiveParent = (grant) => Boolean(grant.observedOrphanParent?.field);
+/**
+ * The permissions that decide which rows a read of their table meets. One directly below an inactive parent adds no condition
+ * to the filter: alone it leaves the filter empty, which means every row, and beside another permission only the rows of that
+ * one are left (recorded 2026-12-24, two runs). Writes beside another permission are not recorded.
+ */
+export function decidingReads(grants) {
+  const others = grants.filter((grant) => !belowInactiveParent(grant));
+  return others.length ? others : grants;
+}
 /** The lookup column that each right of this permission only asks to be filled, further below an inactive permission. */
 export const filledLookup = (grant) => grant.observedOrphanAncestor?.field;
 /** Whether the rights of a permission cover every row of its table. */
@@ -391,7 +400,7 @@ function writeDistinct(context, grantIds) {
     tree.attrs.distinct = 'true';
   } else if (defaultDistinct && (defaultGlobalDistinct || !global)) tree.attrs.distinct ??= 'true';
 }
-/** A query that one of its permissions opens below an inactive parent has no distinct and no join (recorded 2026-12-23, two runs). */
+/** A query that a permission directly below an inactive parent opens has no distinct and no join (recorded 2026-12-23, two runs). */
 const meetsEveryRow = (grants) => grants.some(belowInactiveParent);
 function finishPermissionQuery(context, permissionGranted, grantIds = []) {
   const { tree, root, forceScopedDistinct, operation, unscopedCreate } = context;
@@ -444,9 +453,10 @@ function finishPermissionQuery(context, permissionGranted, grantIds = []) {
 function selectPermissionGrants(context, entity, right) {
   const { rules, identity, permissions } = context;
   if (rules) return rules(entity, right, identity);
-  return permissions.filter((grant) =>
+  const selected = permissions.filter((grant) =>
     isSelectedGrant(grant, entity, right, identity, context.availableRoles, context.availableIds),
   );
+  return right === 'read' ? decidingReads(selected) : selected;
 }
 
 function isSelectedGrant(grant, entity, right, identity, availableRoles, availableIds) {
@@ -687,7 +697,7 @@ function compileScopedPermissionPaths(context, grants, rank) {
     for (const link of context.authoredLinks.filter((link) => link.attrs.alias))
       sequence.set(link.attrs.name, (sequence.get(link.attrs.name) ?? 0) + 1);
   const state = { aliases, sequence, byId, links: [], conditions: [], seenPaths: new Set(), accepted: [] };
-  // The recorded query keeps the permission filter without a condition. Other permissions of the table change no row then.
+  // The recorded query keeps the permission filter without a condition. A read has no other permission here (decidingReads).
   const open = grants.filter(belowInactiveParent);
   state.accepted.push(...open);
   context.grantPaths.push(...open.map((grant) => describeGrantPath(grant, [])));

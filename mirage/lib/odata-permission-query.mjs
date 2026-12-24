@@ -1,6 +1,12 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
-import { grantsRight, PARENT_OF_READ, permissionOrderGraphFingerprint, opensEveryRow } from './permission-query.mjs';
+import {
+  decidingReads,
+  grantsRight,
+  PARENT_OF_READ,
+  permissionOrderGraphFingerprint,
+  opensEveryRow,
+} from './permission-query.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 
@@ -67,18 +73,19 @@ const braced = (value) => {
 function readGrants(permissions, identity, rules) {
   const roleIds = new Set((identity.roleIds ?? []).map(key)),
     roles = new Set(identity.roles ?? []);
-  return (entity, right = 'read') =>
-    rules
-      ? rules(entity, right, identity)
-      : permissions.filter(
-          (grant) =>
-            grant.enabled !== false &&
-            (grant.entity === entity || grant.entity === '*') &&
-            grantsRight(grant, right) &&
-            (identity.roleSource === 'memberships' && (grant.imported || grant.roleIds?.length)
-              ? (grant.roleIds ?? []).some((role) => roleIds.has(key(role)))
-              : !grant.roles?.length || grant.roles.some((role) => roles.has(role))),
-        );
+  return (entity, right = 'read') => {
+    if (rules) return rules(entity, right, identity);
+    const selected = permissions.filter(
+      (grant) =>
+        grant.enabled !== false &&
+        (grant.entity === entity || grant.entity === '*') &&
+        grantsRight(grant, right) &&
+        (identity.roleSource === 'memberships' && (grant.imported || grant.roleIds?.length)
+          ? (grant.roleIds ?? []).some((role) => roleIds.has(key(role)))
+          : !grant.roles?.length || grant.roles.some((role) => roles.has(role))),
+    );
+    return right === 'read' ? decidingReads(selected) : selected;
+  };
 }
 
 /** Structural calibration features, not an authorization or admission result.
@@ -286,7 +293,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
   const selected = readGrants(permissions, identity, rules);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
   let grants = selected(table);
-  // A permission below an inactive parent sends no filter either (recorded 2026-12-23, two runs).
+  // A permission below an inactive parent, without another one, sends no filter either (recorded 2026-12-23, two runs).
   const global = bypass || identity.admin || grants.some(opensEveryRow);
   if (!global && !grants.length)
     throw new DataError(`Table permission denies read on ${table}`, 403, 'PermissionDenied');

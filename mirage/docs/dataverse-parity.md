@@ -806,9 +806,17 @@ intersect`, which only narrows a permission that has web roles of its own.
 The rows are better proven than the queries. One level further down, two runs saw the query of Liquid and of the OData list,
 and one run that of `fetchXml`. Directly below the inactive permission, one run of this chain saw the OData list query.
 
-Such a permission adds nothing to the [limit of joins and filter links](#joins-that-permissions-add). Beside a permission one level
-further down, the other permissions of the table count as usual. A permission directly below the inactive one opens every row,
-so Mirage sends no join for the others, as beside a Global permission; that mix is not recorded.
+A permission directly below the inactive one opens every row only when the visitor holds no other permission with Read on the
+table. It adds no condition to the filter, and an empty filter means every row. Beside another permission only the rows of
+that one are left, and the query is the one that the other permission gives alone. This was recorded on 2026-12-24, in two
+runs, for a second permission with the Contact scope and one with a Parent scope, with Liquid, `fetchXml`, an OData list and
+reads by id.
+
+What a write reaches beside another permission is not recorded. Mirage then still lets a write or delete right of the
+permission below the inactive one reach every row, also rows that the visitor cannot read.
+
+Such a permission adds nothing to the [limit of joins and filter links](#joins-that-permissions-add). The other permissions of the
+table count as usual.
 
 To close the tables, switch the permissions below off too, or switch the parent permission on. `mirage inspect` lists each
 such permission with its file, and the running portal shows the same finding:
@@ -840,7 +848,8 @@ In these cases Mirage applies the recorded rule, but no recording confirms it:
   is not known: Mirage joins the tables in between.
 - The OData list query three or more levels below the inactive permission.
 - A permission further down that has no web role of its own, below an active parent with a role.
-- A visitor who also holds another permission on the same table. Mirage shows all rows that one of them opens.
+- A visitor who also holds another permission on the same table, one level further down. Mirage shows all rows that one of
+  them opens.
 
 Only an inactive parent permission in the portal export counts. A parent permission that the export lacks, a relationship
 that no selected Solution defines and a cycle keep the child permission closed. So does a parent permission that you delete
