@@ -4,139 +4,31 @@
 // Invented schema and values, loopback only.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
-import { startSecuredOrganization, APPS } from './support/secured-reads.mjs';
+import {
+  A,
+  K,
+  LOOKUPS,
+  NEW_BOX,
+  NEW_PART,
+  RIGHTS,
+  X,
+  linkOf,
+  noCreate,
+  noUpdate,
+  organization,
+  reset,
+  start,
+  stop,
+  stored,
+  user,
+  web,
+} from './support/hidden-lookups.mjs';
 import { execute, pair, refValue, valueEl } from './support/soap-requests.mjs';
 
-const id = (n) => `66666666-6666-4666-8666-000000000${n}`;
-const [A, X, K, NEW_BOX, NEW_PART] = [101, 102, 201, 301, 302].map(id);
-const CALLER_APP = '66666666-6666-4666-8666-666666666660';
-// The four lookups by the caller's permissions: neither, create only, update only, both.
-const RIGHTS = { x_none: [0, 0], x_create: [4, 0], x_update: [0, 4], x_all: [4, 4] };
-const LOOKUPS = Object.keys(RIGHTS);
-const secured = (type, targets) => ({
-  dataverseType: type,
-  targets,
-  columnMetadata: { type, isCustomField: true, isSecured: true },
-});
-const table = (logicalName, entitySet, fields, relationships) => ({
-  logicalName,
-  entitySet,
-  idColumn: `${logicalName}id`,
-  nameColumn: 'x_name',
-  fields: { x_name: { dataverseType: 'nvarchar' }, ...fields },
-  relationships,
-});
-const byLookup = (value) => Object.fromEntries(LOOKUPS.map((name) => value(name)));
-const mappings = {
-  x_box: table(
-    'x_box',
-    'x_boxes',
-    {},
-    byLookup((name) => [
-      `${name}_parts`,
-      { entity: 'x_part', from: 'x_boxid', to: name, many: true, schemaName: `x_box_part_${name}`, partner: name },
-    ]),
-  ),
-  x_part: table(
-    'x_part',
-    'x_parts',
-    {
-      ...byLookup((name) => [name, secured('lookup', ['x_box'])]),
-      x_cust: secured('customer', ['account', 'contact']),
-    },
-    {
-      ...byLookup((name) => [
-        name,
-        {
-          entity: 'x_box',
-          from: name,
-          to: 'x_boxid',
-          many: false,
-          schemaName: `x_box_part_${name}`,
-          partner: `${name}_parts`,
-        },
-      ]),
-      x_cust_account: { entity: 'account', from: 'x_cust', to: 'accountid', many: false },
-    },
-  ),
-  account: {
-    ...table('account', 'accounts', {}, {}),
-    nameColumn: 'name',
-    fields: { name: { dataverseType: 'nvarchar' } },
-  },
-};
+before(() => start('PAQ_HIDDEN_LOOKUP_WRITES'));
+after(stop);
 
-let organization, user;
-before(async () => {
-  organization = await startSecuredOrganization({
-    envPrefix: 'PAQ_HIDDEN_LOOKUP_WRITES',
-    mappings,
-    tls: createSelfSignedCertificate(),
-    apps: { admin: APPS.admin, caller: { appId: CALLER_APP, role: 'System Customizer' } },
-  });
-  const { tables } = organization.store.state;
-  user = tables.systemuser.find((row) => row.applicationid === CALLER_APP).systemuserid;
-  await organization.store.transact(() => {
-    const { tables: rows } = organization.store.state;
-    const profile = { id: id(901) };
-    (rows.fieldsecurityprofile ??= []).push({ fieldsecurityprofileid: profile.id, name: 'Invented' });
-    (rows.systemuserprofiles ??= []).push({
-      systemuserprofileid: id(902),
-      systemuserid: { id: user },
-      fieldsecurityprofileid: profile,
-    });
-    for (const [n, name] of LOOKUPS.entries())
-      (rows.fieldpermission ??= []).push({
-        fieldpermissionid: id(910 + n),
-        fieldsecurityprofileid: profile,
-        entityname: 'x_part',
-        attributelogicalname: name,
-        canread: 0,
-        cancreate: RIGHTS[name][0],
-        canupdate: RIGHTS[name][1],
-        canreadunmasked: 0,
-      });
-  });
-});
-after(() => organization?.close());
-
-// The rows of one write: the parents A and X and the child K, whose lookup names `parent`.
-const reset = (lookup, parent) =>
-  organization.store.transact(() => {
-    const { tables } = organization.store.state;
-    tables.x_box = [A, X].map((x_boxid, n) => ({ x_boxid, x_name: 'AX'[n], versionnumber: n + 1 }));
-    tables.x_part = [
-      { x_partid: K, x_name: 'K', versionnumber: 9, [lookup]: parent ? { id: parent, logical_name: 'x_box' } : null },
-    ];
-    tables.account = [{ accountid: A, name: 'Contoso', versionnumber: 3, ownerid: { id: user } }];
-  });
-const stored = () => {
-  const { x_box: boxes, x_part: children } = organization.store.state.tables;
-  return { boxes, children, child: children.find((row) => row.x_partid === K) };
-};
-const linkOf = (row, lookup) => row[lookup]?.id ?? row[lookup] ?? null;
-
-const refused = (operation, code) => (lookup) => ({
-  status: 403,
-  code,
-  message: `Caller user with Id ${user} does not have ${operation} permissions to a ${lookup} secured field on entity x_part. The requested operation could not be completed.`,
-});
-const noUpdate = refused('update', '0x8004f507');
-const noCreate = refused('create', '0x8004f502');
-// A Web API write without a Prefer header, as recorded.
-const web = (method, route, body) => async () => {
-  const response = await fetch(`${organization.transport.origin}/api/data/v9.2/${route}`, {
-    method,
-    headers: { authorization: `Bearer ${organization.tokens.caller}`, 'content-type': 'application/json' },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await response.text();
-  if (response.status < 400) return { status: response.status };
-  const { code, message } = JSON.parse(text).error;
-  return { status: response.status, code, message };
-};
 // The fault of a SOAP answer is HTTP 500 with the code and text of the Web API.
 const faultOf = ({ status, text }) =>
   status === 200
@@ -389,4 +281,24 @@ test('no other way writes a hidden link', async () => {
   assert.deepEqual(await web('PATCH', `x_parts(${K})`, customer)(), noUpdate('x_cust'));
   assert.deepEqual(await web('POST', 'x_parts', { x_name: 'new', ...customer })(), noCreate('x_cust'));
   assert.equal(stored().child.x_cust ?? null, null);
+});
+
+// @test-kind security: a new parent posted under a stored child follows the recorded rule of every other link write; the request itself is not recorded
+test('a new parent posted to a stored child needs the update permission and stays only with its link', async () => {
+  for (const lookup of LOOKUPS)
+    for (const parent of [null, A, X]) {
+      await reset(lookup, parent);
+      const answer = await web('POST', `x_parts(${K})/${lookup}`, { x_boxid: NEW_BOX, x_name: 'New' })();
+      const label = `${lookup}, linked to ${parent}`;
+      const { boxes, child } = stored();
+      const allowed = RIGHTS[lookup][1] !== 0;
+      assert.deepEqual(answer, allowed ? { status: 204 } : noUpdate(lookup), label);
+      assert.equal(linkOf(child, lookup), allowed ? NEW_BOX : parent, label);
+      assert.equal(child.versionnumber === 9, !allowed, `${label}: a refused write leaves the child as it was`);
+      assert.deepEqual(
+        boxes.map((row) => row.x_boxid),
+        allowed ? [A, X, NEW_BOX] : [A, X],
+        `${label}: the new parent of a refused link is taken back`,
+      );
+    }
 });

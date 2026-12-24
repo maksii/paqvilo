@@ -1,5 +1,5 @@
 import { columnsOfKey, displayLabel, duplicateKeyError, keyLabel, upsertRefusal } from './upsert-target.mjs';
-import { ownsChange, runOwned } from './dataverse-transaction-context.mjs';
+import { ownsChange, runAtomic, runOwned } from './dataverse-transaction-context.mjs';
 import { QUERY_FAULTS } from './dataverse-condition-checks.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { untrackedMember } from './state-tracking.mjs';
@@ -180,6 +180,7 @@ import {
   isSystemAdministrator,
   maskedOperand,
   unknownPropertyError,
+  writtenColumns,
 } from './dataverse-fls.mjs';
 import { changeKey, createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
 import {
@@ -6220,6 +6221,38 @@ export function createRecordHandlers({
     );
   }
 
+  // The related rows inside an internal create (the portal Web API passes them on, the store writes them): each is a create
+  // of its own table and a link, as deepPayload checks them for the Dataverse Web API. Answers the keys that hold them.
+  function assertNestedCreates(c, mapping, data) {
+    const nested = new Set();
+    if (!c.user || !security()) return nested;
+    for (const [key, value] of Object.entries(data)) {
+      if (!value || typeof value !== 'object') continue;
+      const bind = key.endsWith(BIND);
+      const rel = navigationOf(mapping, bind ? key.slice(0, -BIND.length) : key);
+      if (!rel || (Object.hasOwn(value, 'id') && Object.hasOwn(value, 'logical_name'))) continue;
+      if (bind)
+        assertLinkWrites(c, { mapping, rel, relatedIds: [value].flat().map((link) => parseEntityReference(link)?.id) });
+      else {
+        nested.add(key);
+        assertNestedRows(c, { mapping, navigation: key, rel, id: data[mapping.idColumn] }, [value].flat());
+      }
+    }
+    return nested;
+  }
+  function assertNestedRows(c, parent, children) {
+    const target = store.resolveMapping(parent.rel.entity);
+    for (const child of children) {
+      if (!child || typeof child !== 'object') continue;
+      const keys = assertNestedCreates(c, target, child);
+      const kindOf = (column) => fieldKind(readDefinition(target, column));
+      for (const column of writtenColumns(store, target, child, { create: true, linkedKeys: keys, kindOf }))
+        if (!security().canWrite(c.user, target.logicalName, column, 'create'))
+          throw denied('create', c.user, column, target.logicalName);
+      assertNestedLink(c, parent, child[target.idColumn]);
+    }
+  }
+
   // Resolve earlier payload IDs just before the nested create. A single-valued navigation runs before its container
   // is inserted. Its return lookup can name that exact row, without making pending rows visible to other requests.
   const deferredBinds = new WeakMap();
@@ -6920,11 +6953,14 @@ export function createRecordHandlers({
     };
     readPayload(related);
     if (rel.many === false || rel.intersect) {
-      // The new row is then linked as a $ref write links it.
-      const created = await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
-      const id = /\(([^)]+)\)$/.exec(created.headers['OData-EntityId'])[1]; // NOSONAR: the short entity URL createEntity wrote; a key may hold '(', so [^()] would differ
-      if (rel.many === false) await setLookupRef(c, { set: mapping.entitySet, id });
-      else await addCollectionRef(c, mapping, id);
+      // The new row is then linked as a $ref write links it, in one transaction: a refused link leaves no new row.
+      const link = async () => {
+        const created = await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
+        const id = /\(([^)]+)\)$/.exec(created.headers['OData-EntityId'])[1]; // NOSONAR: the short entity URL createEntity wrote; a key may hold '(', so [^()] would differ
+        if (rel.many === false) await setLookupRef(c, { set: mapping.entitySet, id });
+        else await addCollectionRef(c, mapping, id);
+      };
+      await change(() => runAtomic({ store, changes }, link, { pluginVisible: false }));
       return relatedAnswer(c);
     }
     const back = Object.entries(store.relationshipsFor(mapping)).find(
@@ -8744,7 +8780,13 @@ export function createRecordHandlers({
     if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
     if (c.user && (!authorized || authorizeOwner)) deferCreatedRow(c, mapping, data);
     derivedCreateColumns.set(data, defaultCreateState(mapping, data));
-    const hookInfo = { operation: 'create', data, existing: null, sync };
+    const hookInfo = {
+      operation: 'create',
+      data,
+      existing: null,
+      sync,
+      linkedKeys: assertNestedCreates(c, mapping, data),
+    };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
     if (hookInfo.keep) return hookInfo.keep;
     const write = sync ? store.createRecord : store.createRecordAsync;

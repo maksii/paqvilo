@@ -904,6 +904,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   these from a caller without the permission. If such a write now answers 403 `0x8004f507` or 404 `0x80040217`, give the
   caller the update permission on the lookup in a column security profile. A bind through a navigation property with
   another name than its column, such as a customer column, is checked too.
+- **A portal with enhanced authorization checks secured columns of related rows.** A portal Web API `POST` that creates
+  related rows, or binds stored children to a new parent, now needs the column permissions of the visitor's mapped user
+  on those rows. Before, only the columns of the first row were checked. If such a request now fails, give the mapped user
+  or its team the permission in a column security profile.
+- A `POST` to `child(id)/parent` or to a many-to-many collection leaves no new row when the link is refused.
 - The text of a refused write of a secured column starts with "Caller user with Id" instead of "SystemUser user with Id".
 - A `POST` that sets a secured lookup to null needs no create permission on it.
 - `Disassociate` empties the lookup of a one-to-many relationship also when it names another row.

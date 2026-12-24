@@ -168,6 +168,28 @@ export function denied(operation, user, name, entity) {
   );
 }
 
+const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
+/**
+ * The columns a write names: a bind by the lookup its navigation property sets, whatever that property is called. A create
+ * that names a lookup as null sets nothing. linkedKeys: the keys that link the row to one the same request creates.
+ */
+export function writtenColumns(store, mapping, data, { create = false, linkedKeys, kindOf }) {
+  const written = new Set();
+  for (const [name, value] of Object.entries(data)) {
+    if (linkedKeys?.has(name)) continue;
+    const nav = name.endsWith(BIND) ? name.slice(0, -BIND.length) : null;
+    const rel =
+      nav === null
+        ? null
+        : (standardNavigation(store, mapping.logicalName, nav, mapping.relationships) ??
+          inheritedNavigation(store, mapping.logicalName, nav));
+    const column = rel?.many === false ? rel.from : (nav ?? name);
+    if (create && value === null && (nav !== null || LOOKUP_KINDS.has(kindOf(column)))) continue;
+    written.add(column);
+  }
+  return written;
+}
+
 // The type of a column as the platform names it in the refusal of a masking rule.
 function platformType(field) {
   const kind = fieldKind(field);
@@ -531,26 +553,6 @@ function createFieldSecurity({
     return operation === 'create' ? access.create : access.update;
   }
 
-  // The columns a write names: a bind by the lookup its navigation property sets, whatever that property is called.
-  const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
-  function writtenColumns(mapping, data, create, linkedKeys) {
-    const written = new Set();
-    for (const [name, value] of Object.entries(data)) {
-      if (linkedKeys?.has(name)) continue;
-      const nav = name.endsWith(BIND) ? name.slice(0, -BIND.length) : null;
-      const rel =
-        nav === null
-          ? null
-          : (standardNavigation(store, mapping.logicalName, nav, mapping.relationships) ??
-            inheritedNavigation(store, mapping.logicalName, nav));
-      const column = rel?.many === false ? rel.from : (nav ?? name);
-      if (create && value === null && (nav !== null || LOOKUP_KINDS.has(fieldKind(mappingField(mapping, column)))))
-        continue;
-      written.add(column);
-    }
-    return written;
-  }
-
   // Masks a secured column the user can read and answers whether they can; maskRow nulls one they cannot.
   // view ({ unmask, single, formatted }) is a read the caller receives: a readable column with a masking rule answers its masked value
   // unless the read asked UnMaskedData and CanReadUnmasked allows it (All Records, or One Record on a single-record read).
@@ -750,7 +752,11 @@ function createFieldSecurity({
       const recordId = operation === 'update' ? (idOf(mapping, existing) ?? c.target?.id) : undefined;
       const secured = securedNames(mapping);
       if (!secured.length) return;
-      const written = writtenColumns(mapping, data, operation === 'create', linkedKeys);
+      const written = writtenColumns(store, mapping, data, {
+        create: operation === 'create',
+        linkedKeys,
+        kindOf: (column) => fieldKind(mappingField(mapping, column)),
+      });
       for (const name of secured) {
         if (!written.has(name)) continue;
         if (writable(c.user, mapping.logicalName, name, operation, recordId)) continue;

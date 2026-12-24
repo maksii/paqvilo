@@ -567,6 +567,10 @@ Two access rules have no recording: Power Pages column permissions, and a column
 [enhanced authorization](#enhanced-authorization). The second one follows the rule recorded for Dataverse callers. Check both
 on your site before you rely on them.
 
+Mirage checks a Power Pages column permission in the portal Web API only. For a lookup it checks a request that names the
+lookup of the row itself. It does not check it when the link is written from the parent (`parent(id)/children/$ref`, a new
+child inside a new parent), nor in forms and subgrid actions. This is not recorded either.
+
 ### Join budgets
 
 Backend retrieval and FetchXmlToQueryExpression controls distinguish two budgets: 15 ordinary joins and 27 ordinary
@@ -1008,6 +1012,12 @@ Not recorded:
 
 - Reads by plug-ins and flows, SOAP, TDS and portals with enhanced authorization. Mirage applies the same rule there.
 - Writes by plug-ins and flows, and a new parent that binds stored children. Mirage asks for the update permission.
+- `POST` of `child(id)/parent`, a new parent for a stored child. Mirage asks for the update permission. When it refuses, it
+  creates no parent.
+- Writes by bulk messages, `Merge` and imports. Mirage asks for the permission of the create or update they hold.
+- Writes by a portal with [enhanced authorization](#enhanced-authorization). Mirage applies the same rules to the mapped
+  user: in forms, in subgrid actions and in the portal Web API. A portal without it writes as its application user, so
+  the column security of a visitor does not count there.
 
 ### Hidden columns in the Dataverse Web API
 
