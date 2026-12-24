@@ -484,8 +484,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   should not have them.
 - A Create permission of the Parent scope now admits a new row without a parent for a signed-in visitor, as a hosted site
   does: one level below a permission with the Global, Account, Contact or Self scope, and two levels below one with the
-  Account or Self scope. Mirage refused it, and still does in a longer chain. Require the parent lookup in the table
-  or the form if every row needs one. To keep the refusal in Mirage, set
+  Account or Self scope. Mirage refused it, and still does in a longer chain. A visitor who is not signed in can
+  do the same through `/_api` one and two levels below an Account permission and one level below a Self one, when the web
+  role for anonymous users has all rights on every permission of the chain. Remove Create from that role if such visitors
+  should not add rows. Require the parent lookup in the table or the form if every row needs one. To keep the refusal in Mirage, set
   `observed.parentScopeUnboundCreate: parent-required`. A create or update that names a parent row out of reach now answers
   403 `90040106`.
 - A portal Web API `PATCH` with `"<navigation>@odata.bind": null` now answers 500 `9004010A` and keeps the lookup, as on a

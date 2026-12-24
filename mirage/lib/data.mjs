@@ -2028,9 +2028,27 @@ function permissionIdentityRelationshipAllows(store, rule, row, identity, memo) 
  * (2026-12-24, two runs each). 'inactive' is a permission that is switched off.
  */
 const UNBOUND_CREATE_LEVELS = { global: 1, contact: 1, account: 2, self: 2, inactive: 2 };
+/**
+ * The same for a visitor who is not signed in (2026-12-24, two runs), by POST /_api. Every permission of the chain gave the
+ * visitor all rights.
+ */
+const ANONYMOUS_CREATE_LEVELS = { account: 2, self: 1 };
+function createsWithoutSignIn(store, rule, identity) {
+  if (identity.requestPart || store.enhancedAuthorization()) return false;
+  if (store.observed?.parentScopeUnboundCreate) return false;
+  const { scope, levels, chain = [] } = permissionChainTop(store, rule);
+  return (
+    levels <= (ANONYMOUS_CREATE_LEVELS[scope] ?? 0) &&
+    chain.every(
+      (permission) =>
+        PERMISSION_OPERATIONS.every((operation) => grantsRight(permission, operation)) &&
+        store.rules(permission.entity, 'read', identity).includes(permission),
+    )
+  );
+}
 // A Create whose row names no parent through a Parent-scope grant's lookup. The portal admits it in the recorded cases, and
-// the scope then limits later reads and writes (dataverse-parity.md "Parent-scope create"). Any other chain, and a visitor
-// who is not signed in, still need the parent, except directly below an inactive permission.
+// the scope then limits later reads and writes (dataverse-parity.md "Parent-scope create"). Any other chain still needs the
+// parent. For a visitor who is not signed in: directly below an inactive permission and createsWithoutSignIn.
 // observed.parentScopeUnboundCreate: parent-required refuses it, global-chain admits it under a Global root at any level, for
 // every visitor, and under no other active root.
 // Null: this rule decides nothing about the row.
@@ -2049,16 +2067,20 @@ function unboundParentCreate(store, operation, row, rule, identity) {
   } else if (mode === 'global-chain') return scope === 'global' || null;
   // Recorded under standard authorization only.
   else if (store.enhancedAuthorization()) return null;
-  return (!isAnonymous(identity) && levels <= (UNBOUND_CREATE_LEVELS[scope] ?? 0)) || null;
+  if (isAnonymous(identity)) return createsWithoutSignIn(store, rule, identity) || null;
+  return levels <= (UNBOUND_CREATE_LEVELS[scope] ?? 0) || null;
 }
-/** The scope of the first permission above a Parent scope that has another one, and how many levels it is above `rule`. */
+/**
+ * The first permission above a Parent scope that has another one: its scope, how many levels it is above `rule`, and the
+ * permissions from `rule` up to it.
+ */
 function permissionChainTop(store, rule) {
-  const seen = new Set();
+  const chain = [];
   let current = rule;
   while (current && (current.scope ?? 'global') === 'parent') {
-    if (seen.has(current.id)) return {};
-    seen.add(current.id);
-    if (belowInactiveParent(current)) return { scope: 'inactive', levels: seen.size };
+    if (chain.includes(current)) return {};
+    chain.push(current);
+    if (belowInactiveParent(current)) return { scope: 'inactive', levels: chain.length };
     const parentId = current.parentPermissionId ?? current.parentId;
     current =
       parentId == null
@@ -2067,7 +2089,7 @@ function permissionChainTop(store, rule) {
             (p) => p.enabled !== false && equal(p.id, parentId),
           );
   }
-  return current ? { scope: current.scope ?? 'global', levels: seen.size } : {};
+  return current ? { scope: current.scope ?? 'global', levels: chain.length, chain: [...chain, current] } : {};
 }
 
 function permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation }) {
@@ -5649,29 +5671,30 @@ export class DataStore {
     // First which permissions decide, then what they give a visitor without a contact: one that gives nothing still closes
     // the rights that it shares with a permission directly below an inactive one.
     const deciding = decidingGrants(usable, operation);
-    return anonymous ? deciding.filter((p) => this.grantsWithoutContact(p, operation)) : deciding;
+    return anonymous ? deciding.filter((p) => this.grantsWithoutContact(p, operation, identity)) : deciding;
   }
   /**
    * Whether a table permission counts for a visitor without a contact. For a read, the
    * Contact, Account and Self scopes and parent chains rooted in them count: the portal
    * compares with the empty id (visitorId), so a list answers 200 without rows and a read by
-   * id 403 90040120 (recorded 2026-12-24, two runs). Writes through these scopes are not
-   * recorded: none of them gives one. A permission directly below an inactive one gives each
+   * id 403 90040120 (recorded 2026-12-24, two runs). They give no write, except a create
+   * without a parent below them (createsWithoutSignIn). A permission directly below an inactive one gives each
    * of its rights (recorded 2026-12-24, two runs), where recordedRequest lets it count.
    */
-  grantsWithoutContact(rule, operation, seen = new Set()) {
+  grantsWithoutContact(rule, operation, visitor, seen = new Set()) {
     const scope = rule.scope ?? 'global';
     if (scope === 'global' || scope === 'custom') return true;
     if (['contact', 'account', 'self'].includes(scope)) return operation === 'read' || isParentOfRead(operation);
     if (rule.observedOrphanParent?.field) return true;
     if (scope !== 'parent' || seen.has(rule.id)) return false;
+    if (operation === 'create' && createsWithoutSignIn(this, rule, visitor)) return true;
     seen.add(rule.id);
     const parentId = rule.parentPermissionId ?? rule.parentId;
     const parent =
       parentId == null
         ? null
         : (this.portalPermissions ?? this.state.permissions).find((p) => p.enabled !== false && equal(p.id, parentId));
-    return Boolean(parent) && this.grantsWithoutContact(parent, operation, seen);
+    return Boolean(parent) && this.grantsWithoutContact(parent, operation, visitor, seen);
   }
   /**
    * Per-evaluation indexes and results for table-permission checks. Parent

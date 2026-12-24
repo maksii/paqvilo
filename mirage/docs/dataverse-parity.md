@@ -1060,6 +1060,12 @@ this visitor, so it closes the rights that it gives itself and no other one.
 As for every visitor, a write without the anti-forgery token answers 401 `90040107` and changes nothing. The Delete and
 Deactivate services and forms are not recorded for this visitor, and Mirage refuses them.
 
+Below an active Account permission (one and two levels) and one level below an active Self permission, a Parent permission
+gives such a visitor the create of a row **without** a parent (recorded 2026-12-24 through `/_api`, two runs, with all six
+rights on every permission of the chain): 204, and the row exists with an empty lookup. A `POST` that names a parent answers
+403 `90040106`. The visitor reaches no row afterwards, the new one included: 403 `90040120` for a read by ID, `90040102` for a
+`PATCH` and `90040104` for a `DELETE`.
+
 To close such a table to these visitors, switch the permission off or remove the web role for anonymous users from it.
 `observed.tablePermissionOrphans: closed` closes it in Mirage only.
 
@@ -1069,7 +1075,8 @@ These cases are not recorded:
 - [The other cases below an inactive permission](#not-recorded-below-an-inactive-permission): Mirage keeps them closed.
 - `PUT` below an inactive permission, and a second permission there with the Account or Self scope or with Create: Mirage
   applies the rule above.
-- Changes through a Contact, Account, Self or Parent permission of an active chain: Mirage refuses them.
+- Changes through a Contact, Account, Self or Parent permission of an active chain, except those named below: Mirage refuses
+  them.
 - Joins and `$expand`: Mirage shows no row of a table that only Contact, Account or Self permissions, or Parent ones below
   them, cover.
 
@@ -1082,8 +1089,10 @@ reads and writes, so the visitor may not be able to read the new row back. This 
 - One and two levels below an Account or a Self permission, and below an inactive permission of a [recorded chain](#inactive-parents).
 - One level below a Contact or a Global permission.
 
-Directly below an inactive Parent permission it was recorded for a visitor who is not signed in too. Mirage refuses the
-create where it is not recorded: in a longer chain, for a visitor who is not signed in, under a Custom Access root and with
+For a visitor who is not signed in it was recorded through `/_api` directly below an inactive Parent permission, one and two
+levels below an Account permission and one level below a Self one, the last three with all six rights on
+[every permission of the chain](#visitors-who-are-not-signed-in). Mirage refuses the create where it is not recorded: in a
+longer chain, in a form or below another permission for a visitor who is not signed in, under a Custom Access root and with
 enhanced authorization. The row must name a parent there. A permission that `observed.tablePermissionOrphans: unrestricted`
 opens admits the create in every chain below an inactive permission and for every visitor.
 
