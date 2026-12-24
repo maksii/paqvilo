@@ -21,6 +21,8 @@ function noted(value) {
     ? `sha256:${createHash('sha256').update(text).digest('hex')}`
     : text;
 }
+/** Whether a Solution source wrote the row, which then notes what the source said. */
+export const isFromSource = (row) => Boolean(row?.[FROM_SOURCE]);
 /** The `columns` that go together with `column`, itself included. */
 export const togetherWith = (column) => TOGETHER.find((columns) => columns.includes(column)) ?? [column];
 /** What a source says in its `row`: each column that is not empty, a long text as its hash. */

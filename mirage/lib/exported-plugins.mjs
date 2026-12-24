@@ -75,6 +75,7 @@ import {
   writesTargets,
 } from './plugin-single-multiple.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { isManagedLayer } from './solution-managed-source.mjs';
 import { ownershipOf } from './dataverse-security.mjs';
 import { portalCall, portalCallerUserId } from './plugin-portal-caller.mjs';
 import {
@@ -428,6 +429,16 @@ function importPluginLayer(layer, maps, diagnostics, fingerprint) {
   }
 }
 
+const managedRegistrations = (layers) => [
+  ...new Set(
+    layers
+      .filter(isManagedLayer)
+      .flatMap((layer) => (layer.documents ?? []).map((document) => document.facts.plugins))
+      .flatMap((facts) => [...(facts?.assemblies ?? []), ...(facts?.types ?? []), ...(facts?.steps ?? [])])
+      .map((fact) => fact.id),
+  ),
+];
+
 // The files alone cannot tell whether a step's images reach a handler, assembly or endpoint; the operation catalogue
 // decides that (plugin-step-report.mjs). Only what no configuration can run is a finding here.
 function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
@@ -460,6 +471,7 @@ export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessL
   const diagnostics = [],
     fingerprint = createHash('sha256');
   for (const layer of layers) importPluginLayer(layer, maps, diagnostics, fingerprint);
+  const managed = managedRegistrations(layers);
   const steps = [...maps.steps.values()].map((exported) => {
     const namedTypes = [...maps.types.values()].filter((item) => exported.typeName && item.name === exported.typeName);
     const type = maps.types.get(exported.typeId) ?? (namedTypes.length === 1 ? namedTypes[0] : null);
@@ -524,6 +536,8 @@ export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessL
     assemblies: [...maps.assemblies.values()],
     types: [...maps.types.values()],
     steps,
+    // The ids of the registrations that a managed Solution has.
+    ...(managed.length ? { managed } : {}),
     ...(maps.messages.size ||
     Object.values(sdkMessages).some((message) => message.availability != null || message.filterAvailability)
       ? {

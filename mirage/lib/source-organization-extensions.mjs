@@ -8,6 +8,7 @@ import {
 } from './dataverse-customapi.mjs';
 import { parseDuplicateRuleXml } from './dataverse-duplicates.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { isManagedLayer } from './solution-managed-source.mjs';
 import { readSolutionWorkflows, workflowExtension } from './dataverse-workflows.mjs';
 import { solutionPluginExtension } from './dataverse-plugin-registration.mjs';
 import { addonHandlerExtension, withUnchangedMetadata } from './dataverse-addon-common.mjs';
@@ -23,14 +24,18 @@ const idKey = (value) =>
     .replace(/[{}]/g, '')
     .toLowerCase();
 
-// One row per id: the later layer's row wins, as for tables.
+// One row per id: the later layer's row wins, as for tables. A component that a managed Solution has stays managed.
+function layeredRows(list, idColumn) {
+  const rows = new Map();
+  for (const row of list) {
+    const id = idKey(row[idColumn]);
+    rows.set(id, rows.get(id)?.ismanaged ? { ...row, ismanaged: true } : row);
+  }
+  return [...rows.values()];
+}
 const layered = (rows) =>
-  Object.fromEntries(
-    Object.entries(rows).map(([logical, list]) => [
-      logical,
-      [...new Map(list.map((row) => [idKey(row[`${logical}id`]), row])).values()],
-    ]),
-  );
+  Object.fromEntries(Object.entries(rows).map(([logical, list]) => [logical, layeredRows(list, `${logical}id`)]));
+const marked = (rows, managed) => rows.map((row) => ({ ...row, ismanaged: managed }));
 
 function seedLogicalRows(store, seeded, logical, rows) {
   // An explicitly declared normalized schema snapshot owns the entire operation table, including an empty array representing deletion.
@@ -132,10 +137,10 @@ function readSolutionCatalogs(layers, customapis, { folderFiles, text, diagnosti
     NS = '6ba7b811-9dad-11d1-80b4-00c04fd430c8',
     idOf = (name) => uuidV5(NS, 'catalog:' + String(name).toLowerCase()),
     context = { rows, NS, idOf, customapis, text, diagnostic };
-  for (const files of folderFiles(layers, /^catalogs$/i))
+  for (const { files } of folderFiles(layers, /^catalogs$/i))
     for (const file of files.filter((item) => /^[^/]+\/[^/]+\/catalog\.xml$/i.test(item.name)))
       appendCatalogFile(file, context);
-  for (const files of folderFiles(layers, /^assets$/i))
+  for (const { files } of folderFiles(layers, /^assets$/i))
     for (const file of files.filter((item) => /^[^/]+\/catalogassignments\.xml$/i.test(item.name)))
       appendCatalogAssignmentFile(file, context);
   return layered(rows);
@@ -169,14 +174,15 @@ export async function sourceOrganizationExtensions({
 } = {}) {
   const layersOf = () => (typeof layers === 'function' ? layers() : layers) ?? [];
   const pluginsOf = () => (typeof plugins === 'function' ? plugins() : plugins);
-  // Files of one top-level folder of each distinct layer, from a directory or a Solution ZIP (solutionLayerFiles).
+  // Files of one top-level folder of each distinct layer, from a directory or a Solution ZIP (solutionLayerFiles), and
+  // whether that is a managed Solution.
   const folderFiles = (layers, folder) =>
     [...new Map(layers.filter((layer) => layer?.dir).map((layer) => [layer.dir, layer])).values()].map((layer) => {
       try {
-        return solutionLayerFiles(layer, folder);
+        return { files: solutionLayerFiles(layer, folder), managed: isManagedLayer(layer) };
       } catch (error) {
         diagnostic({ code: 'SOLUTION_LAYER_COMPONENTS_UNREADABLE', source: layer.dir, message: error.message });
-        return [];
+        return { files: [], managed: false };
       }
     });
   const text = (file) => file.read().toString('utf8');
@@ -188,14 +194,14 @@ export async function sourceOrganizationExtensions({
       .map((file) => ({ path: file.name.slice(file.name.indexOf('/') + 1), text: text(file) }));
   const readSolutionCustomApis = (layers) => {
     const { fxexpression } = layered({
-      fxexpression: folderFiles(layers, /^fxexpressions$/i).flatMap(
-        (files) => parseFxExpressionFiles(relative(files)).fxexpression,
+      fxexpression: folderFiles(layers, /^fxexpressions$/i).flatMap(({ files, managed }) =>
+        marked(parseFxExpressionFiles(relative(files)).fxexpression, managed),
       ),
     });
     const rows = { fxexpression, customapi: [], customapirequestparameter: [], customapiresponseproperty: [] };
-    for (const files of folderFiles(layers, /^customapis$/i)) {
+    for (const { files, managed } of folderFiles(layers, /^customapis$/i)) {
       const parsed = parseCustomApiFiles(relative(files), { fxexpressions: fxexpression });
-      for (const logical of Object.keys(parsed)) rows[logical].push(...parsed[logical]);
+      for (const logical of Object.keys(parsed)) rows[logical].push(...marked(parsed[logical], managed));
     }
     return layered(rows);
   };
@@ -203,10 +209,15 @@ export async function sourceOrganizationExtensions({
   // all its conditions, so the later layer's file replaces the rule with its conditions.
   const readSolutionDuplicateRules = (layers) => {
     const rules = new Map();
-    for (const files of folderFiles(layers, /^duplicaterules$/i)) {
+    for (const { files, managed } of folderFiles(layers, /^duplicaterules$/i)) {
       for (const file of files.filter((item) => /^[^/]+\/[^/]+\/duplicaterule\.xml$/i.test(item.name))) {
         const parsed = parseDuplicateRuleXml(text(file));
-        rules.set(parsed.duplicaterule.duplicateruleid, parsed);
+        const id = parsed.duplicaterule.duplicateruleid;
+        const ismanaged = managed || rules.get(id)?.duplicaterule.ismanaged === true;
+        rules.set(id, {
+          duplicaterule: { ...parsed.duplicaterule, ismanaged },
+          duplicaterulecondition: marked(parsed.duplicaterulecondition, ismanaged),
+        });
       }
     }
     const parsed = [...rules.values()];

@@ -51,6 +51,7 @@ test('Solution connection references are seeded as unbound rows with a diagnosti
       connectionreferencedisplayname: 'Unbound reference',
       connectionid: null,
       connectorid: '/providers/Microsoft.PowerApps/apis/shared_fxother',
+      ismanaged: false,
       statecode: 0,
       statuscode: 1,
     },

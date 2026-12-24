@@ -65,7 +65,8 @@ export function componentParameters(parameters) {
   return given;
 }
 
-// member: the archive holds it. A row that only the request names belongs to the organization, not to the solution.
+// member: the archive holds it. A row that only the request names belongs to the organization, not to the solution, and stays
+// managed or not. The import marks a member itself.
 const component = (kind, id, row, { member = true, given = false } = {}) => ({
   kind,
   id,
@@ -105,6 +106,7 @@ export function referenceComponents(store, { references }, given) {
       {
         ...row,
         connectionid: connectionid ?? known?.connectionid ?? null,
+        ismanaged: known?.ismanaged ?? false,
         ...(displayname ? { connectionreferencedisplayname: displayname } : {}),
       },
       { member: held.has(name), given: Boolean(entity) },
@@ -151,7 +153,7 @@ export function variableComponents(store, { definitions, values: archived }, giv
       return component(
         VALUE,
         id,
-        { ...row, environmentvariabledefinitionid },
+        { ...row, environmentvariabledefinitionid, ismanaged: held?.ismanaged ?? false },
         { member: Boolean(archived[name]), given: given[VALUE].get(name)?.value != null },
       );
     }),

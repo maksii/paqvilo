@@ -2754,7 +2754,7 @@ export function createMetadataService({
       { picklist: 'Picklist', boolean: 'Boolean', state: 'State', status: 'Status' }[set.type] ?? 'Picklist',
     IsGlobal: true,
     IsCustomOptionSet: true,
-    IsManaged: false,
+    IsManaged: set.managed === true,
     IntroducedVersion: set.introducedVersion ?? null,
     IsCustomizable: {
       Value: set.isCustomizable ?? true,
@@ -2804,8 +2804,8 @@ export function createMetadataService({
       IsGlobal: true,
       // The standard file's sets (standardGlobalOptionSets) are platform sets, not created ones.
       IsCustomOptionSet: !standardGlobalOptionSets()[name],
-      // true while a managed layer holds the set (dataverse-metadata-relationships.mjs projectManagedFlags).
-      IsManaged: set.managedLayer === true,
+      // true while a managed layer holds the set (dataverse-metadata-relationships.mjs projectManagedFlags), or a managed source.
+      IsManaged: set.managedLayer === true || set.managed === true,
       IntroducedVersion: set.IntroducedVersion ?? set.introducedVersion ?? null,
       IsCustomizable: set.IsCustomizable ?? {
         Value: set.isCustomizable ?? true,

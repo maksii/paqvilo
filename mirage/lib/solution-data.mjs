@@ -342,6 +342,7 @@ export function solutionSeedRows(
           isrequired: variable.isRequired,
           secretstore: variable.secretStore,
           valueschema: variable.valueSchema,
+          ismanaged: variable.managed === true,
           statecode: 0,
           statuscode: 1,
         }).filter(([, value]) => value !== undefined),
@@ -353,6 +354,7 @@ export function solutionSeedRows(
         environmentvariabledefinitionid: definitionId,
         schemaname: variable.schemaName,
         value: String(localValue ?? variable.value),
+        ismanaged: variable.valueManaged === true,
         statecode: 0,
         statuscode: 1,
       });
@@ -375,6 +377,7 @@ export function solutionSeedRows(
           description: solution?.description,
           connectionid: profile?.connectionId ?? null,
           connectorid: profile?.connectorId ?? solution?.connectorId,
+          ismanaged: solution?.managed === true,
           statecode: 0,
           statuscode: 1,
         }).filter(([, value]) => value !== undefined),

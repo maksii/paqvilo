@@ -964,6 +964,11 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
   256 and 256 MiB. An import runs no script, assembly, control or workflow XAML; it keeps them and an export writes them
   again. An imported custom API adds no `customapi` row. `PublishWorkflows` does not activate imported workflows;
   it decides the state of plug-in steps only. Export-settings flags are not modelled.
+- The rows of a Solution source have `ismanaged` as those of an import have it: true when a managed solution among the
+  sources has the component, else false. This goes for forms, views, web resources, apps, site maps, processes, plug-in
+  registrations, custom APIs, duplicate rules, environment variables with their values and connection references, and
+  for `IsManaged` of a global choice. You can still change and delete the rows of a managed source. The tables,
+  columns, keys and relationships of a managed source still answer `IsManaged` false.
 - An import adds the plug-in assemblies, types, steps and images of the zip as rows, as a Solution source does. The
   enabled steps then [run](dataverse-plugins.md#uploaded-assemblies-run-by-default) when they are called.
   [`PublishWorkflows` decides](dataverse-plugins.md#plug-in-steps-of-an-import) which steps are enabled. An assembly in
@@ -1040,8 +1045,7 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   not recorded: Mirage writes `<Descriptions>`.
 - Descriptions of web resources, forms, views, apps, processes, plug-in assemblies, steps and connection references are
   read from a Solution source at each start. `ImportSolution` reads the ones of web resources, forms, views, apps and
-  processes. An unmanaged ZIP wins over a change; a ZIP without the element leaves the description as it is. An import
-  makes no rows of plug-in assemblies, steps or connection references: use a source for these. A source brings the
+  processes. An unmanaged ZIP wins over a change; a ZIP without the element leaves the description as it is. A source brings the
   processes of its `Workflows/*.data.xml` files and the ones that only `customizations.xml` holds, as in a Solution ZIP.
   Where both hold a process, its own file counts.
 - You can change a row that comes from a source: a web resource, form, view, app, site map, process, plug-in assembly,

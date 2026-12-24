@@ -24,6 +24,7 @@ import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, describedIn, parseSolutionXml } from './solution-xml.mjs';
 import { isDeletedProcess, processKey, withKeptChanges } from './kept-source-columns.mjs';
+import { managedMark } from './solution-managed-source.mjs';
 import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
 import {
   FAILED_STEP_CODE,
@@ -309,7 +310,7 @@ export async function readSolutionWorkflows(layers = [], { diagnostic = () => {}
     const files = workflowFiles(layer, diagnostic);
     if (files) {
       for (const fact of workflowFacts(files, layer.publisherPrefix))
-        facts.set(fact.id, laterFact(facts.get(fact.id), fact));
+        facts.set(fact.id, { ...laterFact(facts.get(fact.id), fact), ...managedMark(layer, facts.get(fact.id)) });
     }
   }
   return [...facts.values()];
@@ -327,6 +328,7 @@ function definitionRowOf(fact, organizationId) {
     statuscode: fact.state === STATE_ACTIVATED ? STATUS.activated : STATUS.draft,
     ...(fact.xaml !== null ? { xaml: fact.xaml } : {}),
     ...(fact.clientdata !== null ? { clientdata: fact.clientdata } : {}),
+    ismanaged: fact.managed === true,
   };
 }
 
@@ -394,6 +396,7 @@ function activationRowOf(definition, id, activationId) {
     parentworkflowid: lookup('workflow', bare(id)),
     statecode: STATE_ACTIVATED,
     statuscode: STATUS.activated,
+    ...(definition.ismanaged === undefined ? {} : { ismanaged: definition.ismanaged }),
   };
 }
 

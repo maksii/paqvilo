@@ -21,6 +21,8 @@ const system = (name) =>
 const keyOf = (table, id) => `${table}/${lower(id)}`;
 const idOf = (table) => (table === 'systemform' ? 'formid' : `${table}id`);
 const WORKFLOW = 'workflow';
+// Only a Solution decides it: a row of an earlier version, which has no such column, was not changed by a person.
+const MANAGED = 'ismanaged';
 const settingsOf = (state) => {
   const settings = ((state.dataverse ??= {}).sourceSolutionComponents ??= { version: 1, baseline: {}, overlays: {} }); // NOSONAR: preserve proxy access and assignment order
   settings.baseline ??= {};
@@ -31,7 +33,8 @@ function deltaOf(source, row, idColumn) {
   const values = {},
     unset = [];
   for (const name of new Set([...Object.keys(source ?? {}), ...Object.keys(row ?? {})])) {
-    if (name === idColumn || system(name) || isDeepStrictEqual(source?.[name], row?.[name])) continue;
+    if (name === idColumn || name === MANAGED || system(name) || isDeepStrictEqual(source?.[name], row?.[name]))
+      continue;
     if (!own(row, name)) unset.push(name);
     else values[name] = copy(row[name]);
   }
@@ -159,6 +162,9 @@ export function createSourceSolutionComponentStorage({ store, components, entity
   };
 
   const updateReconciledRow = (state, row, current) => {
+    // A row of an earlier version only gets its column: that is no new version of it.
+    const isMarked = row && current && own(row, MANAGED) && !own(current, MANAGED);
+    if (isMarked && isDeepStrictEqual(row, { ...current, [MANAGED]: row[MANAGED] })) return row;
     if (row && current && !isDeepStrictEqual(row, current)) {
       state.rowVersion = Math.max(state.rowVersion ?? 0, Number(current.__simVersion ?? 0)) + 1;
       row.__simVersion = state.rowVersion;

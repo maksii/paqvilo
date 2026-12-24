@@ -29,6 +29,7 @@ import {
 } from './solution-xml.mjs';
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
+import { isManagedLayer } from './solution-managed-source.mjs';
 import { importSolutionPlugins, resolvePluginSourceFiles } from './exported-plugins.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
@@ -747,16 +748,7 @@ function selectFormTabs(tree, definition, lcid) {
     requestedTables: names ? [...names] : null,
     forms: dedupe(forms, 'form'),
     views: dedupe(views, 'view'),
-    sourceComponents: [
-      ...new Map(
-        scan.layers
-          .flatMap((layer) => layer.documents.flatMap((document) => document.facts.recordComponents ?? []))
-          .map((component) => [
-            `${component.kind}/${component.id}`,
-            { ...component, row: { ...component.row, name: pickLabel(component.labels, lcid) ?? component.row.name } },
-          ]),
-      ).values(),
-    ],
+    sourceComponents: sourceComponentsOf(scan.layers, lcid),
     plugins,
     diagnostics,
     filesRead: candidates.length,
@@ -764,6 +756,19 @@ function selectFormTabs(tree, definition, lcid) {
     contentFingerprint: solutionContentFingerprint(scan.layers, { lcid, files: candidates, sideHashes }),
   };
   return portal ? withPortalLayouts(portal, metadata) : metadata;
+}
+
+// The records of the documents, one for each component: the later layer's definition wins.
+function sourceComponentsOf(layers, lcid) {
+  const components = new Map();
+  for (const layer of layers)
+    for (const component of layer.documents.flatMap((document) => document.facts.recordComponents ?? [])) {
+      const key = `${component.kind}/${component.id}`;
+      const ismanaged = isManagedLayer(layer) || components.get(key)?.row.ismanaged === true;
+      const name = pickLabel(component.labels, lcid) ?? component.row.name;
+      components.set(key, { ...component, row: { ...component.row, name, ismanaged } });
+    }
+  return [...components.values()];
 }
 
 // The findings of the Solution files alone, by the findings list of a result that also holds the portal's.

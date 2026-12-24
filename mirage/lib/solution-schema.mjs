@@ -37,6 +37,7 @@ import { DataError } from './data-error.mjs';
 import { parseAppDefinitions, embeddedAppComponents, parseDashboards } from './model-driven/solution.mjs';
 import { solutionDocumentComponents } from './dataverse-solution-components.mjs';
 import { processesIn, processesOf } from './solution-process-files.mjs';
+import { managedMark } from './solution-managed-source.mjs';
 import YAML from 'yaml';
 import { parseSolutionFormulaDocument, solutionFormulaResolver } from './solution-formulas.mjs';
 import {
@@ -2445,9 +2446,11 @@ export function environmentVariableFacts(envDefinitions, envValues, diagnostics,
         secretStore: definition.secretStore,
         valueSchema: definition.valueSchema,
         source: definition.source,
+        managed: definition.managed,
         value: value?.value,
         valueId: value?.valueId,
         valueSource: value?.source,
+        valueManaged: value?.managed,
       });
     });
   for (const [name, value] of Object.entries(envValues))
@@ -2480,12 +2483,18 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
       ...mergeLayerOptionSet(earlier, optionSet),
       source: doc.file,
       ...sources,
+      ...managedMark(layer, earlier),
     };
   }
-  for (const definition of facts.envDefinitions ?? [])
-    state.envDefinitions[norm(definition.schemaName)] = { ...definition, source: doc.file, layer: layer.index };
-  for (const value of facts.envValues ?? [])
-    state.envValues[norm(value.schemaName)] = { ...value, source: doc.file, layer: layer.index };
+  const placeOf = (earlier) => ({ source: doc.file, layer: layer.index, ...managedMark(layer, earlier) });
+  for (const definition of facts.envDefinitions ?? []) {
+    const key = norm(definition.schemaName);
+    state.envDefinitions[key] = { ...definition, ...placeOf(state.envDefinitions[key]) };
+  }
+  for (const value of facts.envValues ?? []) {
+    const key = norm(value.schemaName);
+    state.envValues[key] = { ...value, ...placeOf(state.envValues[key]) };
+  }
   // Solution connection references (Customizations.xml <connectionreferences>, YAML connectionreferences/): the later
   // layer replaces the fields it exports. Deployment profiles bind their connection ids (solution-data.mjs).
   for (const config of facts.imageConfigs ?? [])
@@ -2495,8 +2504,7 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
     state.connectionReferences[key] = {
       ...state.connectionReferences[key],
       ...reference,
-      source: doc.file,
-      layer: layer.index,
+      ...placeOf(state.connectionReferences[key]),
     };
   }
 }

@@ -1346,6 +1346,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Dataverse Web API, SDK and SOAP
 
+- The rows of a Solution source have `ismanaged`: true for a managed Solution, else false. Before, it was null, so
+  `$filter=ismanaged eq false` found no form, view, web resource, process, plug-in step or variable of a source. `IsManaged`
+  of a global choice of a managed source is true. The rows can be changed and deleted as before
+  ([Solutions](../mirage/docs/dataverse-api.md)).
 - [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with binds to a parent or earlier sibling.
   Multipart batches accept LF line endings, many-to-many links read and write through the intersect set and `$ref`, and a
   many-to-many `$expand` reads beside a nested lookup.

@@ -22,7 +22,7 @@ import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertifi
 import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
-import { withKeptChanges } from './kept-source-columns.mjs';
+import { isFromSource, withKeptChanges } from './kept-source-columns.mjs';
 import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 
 const NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // same as dataverse-api.mjs DATAVERSE_NAMESPACE
@@ -884,10 +884,15 @@ function replaceMessages(store) {
 // The Solution's rows as a start writes them, with the columns that a person changed; a reset (`restore`) keeps none of these.
 function sourcePluginRows(store, plugins, org, restore) {
   const rows = solutionPluginRows(plugins, { organizationId: org });
+  const managed = new Set(plugins.managed);
   for (const logical of Object.keys(rows)) {
     const idOf = (row) => String(row[`${logical}id`]).toLowerCase();
     const stored = new Map(restore ? [] : store.tableRows(logical).map((row) => [idOf(row), row]));
-    rows[logical] = rows[logical].map((row) => withKeptChanges(row, stored.get(idOf(row))));
+    // An image belongs to the Solution of its step.
+    const isManaged = (row) => managed.has(row.sdkmessageprocessingstepid ?? idOf(row));
+    rows[logical] = rows[logical].map((row) =>
+      withKeptChanges({ ...row, ismanaged: isManaged(row) }, stored.get(idOf(row))),
+    );
   }
   return rows;
 }
@@ -1534,8 +1539,9 @@ function validateStep({ store, principals, c, data, existing, operation }) {
 
 function validateStepCore({ store, data, existing, operation, val }) {
   // A managed level-zero (Microsoft registered) step is read-only (documented 0x8004419a); a local reading of the row's
-  // flags, not publisher or ownership evidence.
-  if (operation === 'update' && existing?.ismanaged === true && Number(existing.customizationlevel) === 0)
+  // flags, not publisher or ownership evidence. The step of a managed source stays open for changes, as its other rows do.
+  const isLevelZero = existing?.ismanaged === true && Number(existing.customizationlevel) === 0;
+  if (operation === 'update' && isLevelZero && !isFromSource(existing))
     throw fail('A Microsoft registered SDK message processing step cannot be modified.', '0x8004419a');
   const messageRefId = ref(data, existing, 'sdkmessageid');
   const filterRefId = ref(data, existing, 'sdkmessagefilterid');
