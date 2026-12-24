@@ -310,6 +310,9 @@ const notFound = (logical, id) =>
 const rowById = (store, logical, column, id) =>
   id == null ? null : (store.tableRows(logical).find((row) => same(row[column], id)) ?? null);
 const organizationOf = (store) => String(organizationRecord(store)?.organizationid ?? '').toLowerCase();
+/** The organization id that the ids of messages, filters and images are made of. */
+export const registrationOrganization = (api) =>
+  organizationOf(api.store) || String(api.settings?.organizationId ?? '').toLowerCase();
 const idOf = (bind) => /\(([^()]*)\)\s*$/.exec(String(bind))?.[1].replace(/[{}]/g, '').toLowerCase() ?? null;
 
 // A lookup's id: the nav@odata.bind the write carries, else the column (data first, then the existing row).
@@ -406,20 +409,22 @@ function tableMessages(logical, mapping) {
   ];
 }
 
+const filterRow = (org, availability, message, logical, allowed, defaultAvailability = 0) => ({
+  sdkmessagefilterid: filterId(org, message, logical),
+  sdkmessageid: messageId(message),
+  primaryobjecttypecode: logical,
+  secondaryobjecttypecode: 'none',
+  iscustomprocessingstepallowed: allowed,
+  isvisible: true,
+  availability: own(own(availability, message.toLowerCase())?.filters ?? {}, logical) ?? defaultAvailability,
+  organizationid: org,
+});
+
 // The filter rows: one per (message, table) for every mapping (STANDARD_TABLE_FILTERS, else tableMessages), the native
 // 'none' filters (NONE_FILTERS), and one per custom API (customApiFilterRow).
 function filterRows(store, org, availability) {
   const rows = [];
-  const filter = (message, logical, allowed, defaultAvailability = 0) => ({
-    sdkmessagefilterid: filterId(org, message, logical),
-    sdkmessageid: messageId(message),
-    primaryobjecttypecode: logical,
-    secondaryobjecttypecode: 'none',
-    iscustomprocessingstepallowed: allowed,
-    isvisible: true,
-    availability: own(own(availability, message.toLowerCase())?.filters ?? {}, logical) ?? defaultAvailability,
-    organizationid: org,
-  });
+  const filter = (...parts) => filterRow(org, availability, ...parts);
   for (const [logical, mapping] of Object.entries(store.state.mappings ?? {})) {
     const standard = own(STANDARD_TABLE_FILTERS, logical);
     if (standard) {
@@ -688,7 +693,8 @@ function stepFromRow(store, row, images, contractOf) {
       : {}),
     // A step on a 'none' filter is unfiltered, like one registered with no filter.
     messageFilterId: entity ? String(filter.sdkmessagefilterid).toLowerCase() : null,
-    unfiltered: entity === null,
+    // A filter that is not there (its table is missing) leaves the step without a table: it must not run for each one.
+    unfiltered: entity === null && (Boolean(filter) || idOfValue(row.sdkmessagefilterid) == null),
     typeSourceFile: null,
     assemblyId: assembly?.pluginassemblyid ?? null,
     assemblyName: assembly?.name ?? null,
@@ -891,7 +897,7 @@ const seed = (api, plugins = null, rows = {}) =>
   withUnchangedMetadata(api, () => seedRegistrations(api, plugins, rows));
 function seedRegistrations(api, plugins, solutionRows) {
   const { store } = api;
-  const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
+  const org = registrationOrganization(api);
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
   const names = [...(api.registry?.names?.() ?? []), ...stepMessages].map((name) => requestMessage(name));
   replaceMessages(store);
@@ -913,6 +919,33 @@ function seedRegistrations(api, plugins, solutionRows) {
   store.state.dataverse.customApiMessages = rememberedApiNames(store);
   for (const [logical, rows] of Object.entries(solutionRows)) upsert(store, logical, `${logical}id`, rows);
   addTypeExportKeys(store);
+}
+
+/**
+ * Adds the message and filter rows that the steps of an imported Solution name and the organization lacks, as a source adds
+ * them at a start. Without its filter a step would run for every table.
+ */
+export function addStepMessages(api, plugins) {
+  const { store } = api;
+  const org = registrationOrganization(api);
+  const availability = sourceAvailability(plugins);
+  const known = (logical, id) => rowById(store, logical, `${logical}id`, id);
+  for (const { message, entity } of plugins.steps) {
+    if (!message) continue;
+    const id = messageId(message);
+    if (!known('sdkmessage', id)) {
+      const row = messageRows(store, org, [requestMessage(message)], availability).find((item) =>
+        same(item.sdkmessageid, id),
+      );
+      store.insertRow('sdkmessage', store.state.tables.sdkmessage, row);
+    }
+    if (entity && !known('sdkmessagefilter', filterId(org, message, entity)))
+      store.insertRow(
+        'sdkmessagefilter',
+        store.state.tables.sdkmessagefilter,
+        filterRow(org, availability, message, entity, true),
+      );
+  }
 }
 
 // A plug-in type that an earlier release or a data pack wrote has no export key yet (keepTypeExportKey).
@@ -1119,8 +1152,14 @@ function validateAssembly({ store, data, existing }) {
     );
 }
 
-function validateAssemblyContentSize(content) {
-  const bytes = base64Bytes(content);
+/** The checks of an upload that an assembly of an imported Solution has to pass too: `row` as registered, `bytes` of its file. */
+export function assertImportedAssembly(row, bytes = 0) {
+  assertContentSize(bytes);
+  assertSandboxIsolation(row);
+}
+
+const validateAssemblyContentSize = (content) => assertContentSize(base64Bytes(content));
+function assertContentSize(bytes) {
   if (bytes > SIXTEEN_MB)
     throw fail(
       `The assembly content size '${bytes} bytes' has exceeded the maximum value allowed for isolated plug-ins '${SIXTEEN_MB} bytes'.`,
@@ -1904,7 +1943,7 @@ export function solutionPluginExtension(plugins) {
     store.state.dataverse ??= {};
     store.state.dataverse.sourceSeeded ??= {};
     const seeded = store.state.dataverse.sourceSeeded;
-    const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
+    const org = registrationOrganization(api);
     const rows = current ? sourcePluginRows(store, current, org, restore) : {};
     const changes = {};
     // Images before steps before types before assemblies, so no removed row is left pointing at a removed parent.

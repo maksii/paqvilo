@@ -7,6 +7,14 @@ import {
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
+import {
+  ASSEMBLY_LIMIT,
+  addAssemblyContent,
+  assemblyFileName,
+  readExportedAssembly,
+  reportAssemblyProblem,
+  stepTypeName,
+} from './solution-assembly-content.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { portalField as field } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -21,7 +29,7 @@ import {
 } from './solution-xml.mjs';
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
-import { importSolutionPlugins, pluginUnsupported, resolvePluginSourceFiles } from './exported-plugins.mjs';
+import { importSolutionPlugins, resolvePluginSourceFiles } from './exported-plugins.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
 import { unknownPluginTypeFindings } from './custom-api-plugin-type.mjs';
@@ -1122,7 +1130,6 @@ export function applySolutionMetadata(portal, metadata) {
 // diagnostic and its steps stay placeholders. The side-file hashes of solutionContentFingerprint already cover the files.
 // pluginAssemblyBuilds (a trusted folder of locally built assemblies, <registered name>.dll) replaces those bytes when its
 // file has the registered identity (name, version, public key token); its bytes join the fingerprint here.
-const ASSEMBLY_LIMIT = 16 * 1024 * 1024;
 const registeredToken = (assembly) =>
   /(?:^|,)\s*PublicKeyToken\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
 
@@ -1216,44 +1223,6 @@ function exportedAssemblyFiles() {
   };
 }
 
-// The exported file: { bytes, facts } or { problem: [code, message] }.
-function readExportedAssembly(layers, layerFiles, assembly, name) {
-  const key = name.toLowerCase();
-  const owner = layers.find((layer) => layer.documents?.some((document) => document.file === assembly.sourceFile));
-  const entry = (owner ? [owner] : [...layers].reverse()).map((layer) => layerFiles(layer).get(key)).find(Boolean);
-  if (!entry)
-    return {
-      problem: [
-        'PLUGIN_ASSEMBLY_CONTENT_MISSING',
-        `The exported assembly file ${name} is not in the Solution source; its steps need uploaded content or a trusted descriptor to run.`,
-      ],
-    };
-  let bytes, facts;
-  try {
-    bytes = entry.read(ASSEMBLY_LIMIT);
-    facts = inspectAssembly(bytes);
-  } catch (error) {
-    const reason = error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be read (${error.message})`;
-    return { problem: ['PLUGIN_ASSEMBLY_CONTENT_INVALID', `The exported assembly file ${name} ${reason}.`] };
-  }
-  if (
-    String(facts.name).toLowerCase() !== String(assembly.name).toLowerCase() ||
-    (assembly.version && facts.version !== assembly.version)
-  )
-    return {
-      problem: [
-        'PLUGIN_ASSEMBLY_CONTENT_INVALID',
-        `The exported assembly file ${name} is ${facts.name} ${facts.version}, not the registered ${assembly.name} ${assembly.version ?? ''}.`.trimEnd(),
-      ],
-    };
-  return { bytes, facts };
-}
-
-const stepTypeName = (step) =>
-  String(step.typeName ?? '')
-    .split(',')[0]
-    .trim();
-
 function reportInvalidAssemblyBuild(plugins, assembly, build, name) {
   const used = name ? `the exported assembly file ${name} is used` : 'it is not used';
   plugins.diagnostics.push({
@@ -1313,46 +1282,20 @@ function reportLocalAssemblyBuild(plugins, assembly, { local, exported, name }) 
   });
 }
 
-// A registration whose type the file does not define (the exported file is older than its step registrations) could only
-// fail to load at its first run; it is unsupported from the start, with the reason, so mode selection skips it.
-function markStepsMissingFromAssembly(plugins, assembly, { facts, local, name }) {
-  const defined = new Set(facts.types.map((type) => type.fullName));
-  for (const step of plugins.steps ?? []) {
-    const typeName = stepTypeName(step);
-    if (step.assemblyId !== assembly.id || !typeName || defined.has(typeName)) continue;
-    step.typeMissingFrom = local ? local.file : name;
-    if (local) step.typeMissingBuild = true;
-    step.unsupported = pluginUnsupported(step);
-    plugins.diagnostics.push({
-      code: 'PLUGIN_TYPE_NOT_IN_ASSEMBLY',
-      stepId: step.id,
-      assemblyId: assembly.id,
-      sourceFile: step.sourceFile ?? null,
-      message: step.unsupported,
-    });
-  }
-}
-
 function attachAssemblyContent(assembly, build, { plugins, layers, layerFiles, digest }) {
-  const name = String(assembly.binaryPath ?? '')
-    .replaceAll('\\', '/')
-    .replace(/^\/+/, '');
+  const name = assemblyFileName(assembly);
   if (!name && !build) return;
   const exported = name ? readExportedAssembly(layers, layerFiles, assembly, name) : null;
   if (build?.invalid) reportInvalidAssemblyBuild(plugins, assembly, build, name);
   const local = build && !build.invalid ? build : null;
   if (!local && (!exported || exported.problem)) {
-    if (exported?.problem) {
-      const [code, message] = exported.problem;
-      plugins.diagnostics.push({ code, assemblyId: assembly.id, sourceFile: assembly.sourceFile ?? null, message });
-    }
+    if (exported?.problem) reportAssemblyProblem(plugins, assembly, exported.problem);
     return;
   }
   const { bytes, facts } = local ?? exported;
   if (local) reportLocalAssemblyBuild(plugins, assembly, { local, exported, name });
-  assembly.content = Buffer.from(bytes).toString('base64');
   digest.update(assembly.id).update(bytes);
-  markStepsMissingFromAssembly(plugins, assembly, { facts, local, name });
+  addAssemblyContent(plugins, assembly, { bytes, facts, local, name });
 }
 
 function assertSelectedBuild(plugins, assembly, folder, build) {

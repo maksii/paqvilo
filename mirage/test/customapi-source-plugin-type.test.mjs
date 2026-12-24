@@ -382,7 +382,7 @@ test('an import that brings a plug-in package is not refused for a type the ZIP 
   assert.equal(answer.status, 204, answer.text);
 });
 
-// @test-kind contract: ImportSolution keeps custom APIs, assemblies and steps as Solution content and registers none of them (mirage/docs/dataverse-api.md)
+// @test-kind contract: ImportSolution keeps custom APIs as Solution content and registers none of them (mirage/docs/dataverse-api.md)
 test('ImportSolution registers no custom API', async (t) => {
   const source = await organization(t, { Contoso: { ...TYPES, ...customApi('x_ByKey', byKey(KEYED)) } });
   const exported = await source.call('POST', 'ExportSolution', { SolutionName: 'Contoso', Managed: false });

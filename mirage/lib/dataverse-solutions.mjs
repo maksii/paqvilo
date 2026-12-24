@@ -54,6 +54,8 @@ import {
   referenceComponents,
   variableComponents,
 } from './solution-variable-import.mjs';
+import { archivePlugins, pluginComponents } from './solution-plugin-import.mjs';
+import { addStepMessages, registrationOrganization } from './dataverse-plugin-registration.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { isPlatformColumn, partOwners, rowOwners, tableBehaviors } from './managed-takeover.mjs';
@@ -1196,6 +1198,7 @@ function readArchiveParts(base64) {
   }
   const documents = docs.map((doc) => ({ ...doc, file: doc.name, ...parseZipDocument(doc.xml, doc) }));
   completeAttributes(documents);
+  archive.documents = documents;
   archive.variables = archiveVariables(documents);
   for (const doc of documents) {
     const { facts } = doc;
@@ -2030,22 +2033,28 @@ export function stampImportedRow(store, caller, row, mapping, { existing }) {
   return row;
 }
 
-// Refuses custom APIs whose plug-in type neither the organization, this archive nor an earlier import holds. An import adds no
-// plugintype row, so the types of earlier imports are read from their kept files. Nothing is refused when those files do not
-// tell which types they bring (archivePluginTypeIds).
+// Refuses custom APIs whose plug-in type neither the organization nor this archive holds. An import of an earlier release added
+// no plugintype row, so a type without a record of its import is read from the kept files. Nothing is refused when the files do
+// not tell which types they bring (archivePluginTypeIds).
 function assertPluginTypes(api, archive) {
   const entries = archive.assetEntries ?? [];
   if (!archive.manifest || !entries.some((entry) => /^customapis\//i.test(entry.name))) return;
   const imported = solutionAssetLayers(api.store.state).flatMap((layer) =>
     layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
   );
-  const brought = archivePluginTypeIds([...imported, ...entries]);
-  if (!brought) return;
+  const earlier = archivePluginTypeIds(imported);
+  const brought = archivePluginTypeIds(entries);
+  if (!earlier || !brought) return;
+  const recorded = api.store.state.dataverse?.solutionPayloads ?? {};
   assertImportedPluginTypes({
     solution: archive.holdingFor ?? archive.solution.uniqueName,
     manifest: parseSolutionXml(archive.manifest.xml, { recover: true }),
     entries,
-    known: new Set([...api.store.tableRows('plugintype').map((row) => lower(row.plugintypeid)), ...brought]),
+    known: new Set([
+      ...api.store.tableRows('plugintype').map((row) => lower(row.plugintypeid)),
+      ...brought,
+      ...earlier.filter((id) => !Object.hasOwn(recorded, id)),
+    ]),
   });
 }
 
@@ -2082,10 +2091,12 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
               ...inventory.flatMap((record) => record.diagnostics ?? []),
             ];
           }
+          const plugins = archivePlugins(archive.documents, archive.assetEntries, api.store.observed);
           const components = [
             ...(archive.payloadComponents ?? []),
             ...variableComponents(api.store, archive.variables, archive.given, DEFAULT_LCID),
             ...referenceComponents(api.store, archive.variables, archive.given),
+            ...pluginComponents(plugins, registrationOrganization(api)),
           ];
           applySolutionPayloads(api.store.state, solution.solutionid, components, {
             overwrite,
@@ -2094,6 +2105,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
             takes: archive.solution.managed === true ? rowOwners(api) : undefined,
             stamp: (row, mapping, options) => stampImportedRow(api.store, caller, row, mapping, options),
           });
+          addStepMessages(api, plugins);
           writeJob(api, { jobId, archive, log, progress: 100 });
         },
         { isolated: true },

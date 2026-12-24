@@ -30,8 +30,11 @@ export const TABLE = metadata('EntityMetadata', {
   Attributes: [text('xx_name', { IsPrimaryName: true })],
 });
 
-/** An organization over the Solution files `zips`, with an administrator's `call` that answers the body of the response. */
-export async function organization(t, zips = [], { dir } = {}) {
+/**
+ * An organization over the Solution files `zips`, with an administrator's `call` that answers the body of the response.
+ * `settings` are more options of the simulator.
+ */
+export async function organization(t, zips = [], { dir, ...settings } = {}) {
   if (!dir) {
     dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'solution-membership-'));
     ownedFixture(t).remove(() => removeFixtureDirectory(dir));
@@ -46,6 +49,7 @@ export async function organization(t, zips = [], { dir } = {}) {
   const sim = await createSimulator({
     ...{ runtime: { kind: 'dataverse-api' }, solutionRoots, solutionOrder: 'explicit', port: 0, watch: false },
     stateFile: path.join(dir, 'state/state.json'),
+    ...settings,
     dataverse: {
       ...{ enabled: true, port: 0 },
       applications: [

@@ -27,8 +27,8 @@ placeholder.
 | Disabled        | Skips the step deliberately and records the choice                                                      |
 
 - **Uploaded content runs by default.** A step whose assembly has content (uploaded through the Web API, SOAP or the
-  Plug-in Registration Tool, from a `pluginpackage`, or read from a Solution export's `.dll`) runs it in the CLR host,
-  as the platform runs every registered plug-in. See [uploaded assemblies](#uploaded-assemblies-run-by-default).
+  Plug-in Registration Tool, from a `pluginpackage`, read from a Solution export's `.dll`, or imported with
+  `ImportSolution`) runs it in the CLR host, as the platform runs every registered plug-in. See [uploaded assemblies](#uploaded-assemblies-run-by-default).
 - **An exported step without bytes** (a Power Pages export carries none) runs original code only through a trusted
   `pluginRuntimes` descriptor ([original assembly registration](#original-assembly-registration)). Discovery alone
   never enables a DLL; missing CLR prerequisites do not prevent mocks or disabled choices.
@@ -105,7 +105,8 @@ an exported assembly names (`FileName`, `PluginAssemblies/<name>-<id>/<name>.dll
 version, and reports `PLUGIN_ASSEMBLY_CONTENT_MISSING` or `PLUGIN_ASSEMBLY_CONTENT_INVALID` otherwise. A step whose
 registered type the file does not define is unsupported (`PLUGIN_TYPE_NOT_IN_ASSEMBLY`). Assembly content is inspected
 as bounded PE/CLI data for identity and declared types; it executes only when an enabled step of one of its types runs.
-Offline Only registrations stay in the inventory and never run.
+Offline Only registrations stay in the inventory and never run. `ImportSolution` reads the zip in the same way and adds
+the same rows.
 
 When the committed `.dll` is older than the sources, set `pluginAssemblyBuilds` (catalogue `mirage` section or project
 file, relative to that file) to the folder of your local builds, trusted like data packs. A file
