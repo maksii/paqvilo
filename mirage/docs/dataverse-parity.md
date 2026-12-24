@@ -253,7 +253,8 @@ lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an 
 ##### Joined tables of lists, subgrids and entityview
 
 The view of a list, a subgrid, an `entityview` or the lookup dialog of a form (recorded 2026-12-24, two runs) gets no
-permission filter for a table that it joins. The same holds for the dialog that associates rows of a many-to-many subgrid, the Excel download of a list
+permission filter for a table that it joins. The same holds for the dialog that associates rows of a subgrid (many-to-many and one-to-many, the latter
+recorded with an outer link), the Excel download of a list
 and the calendar of a list with its iCalendar address (recorded 2026-12-24, two runs), the CSV download of a list and the Excel download of a subgrid
 (recorded 2026-12-24, two runs), and the dataset code component of a list (recorded 2026-12-24, two runs, an outer link). A permission on the
 joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
@@ -273,7 +274,9 @@ with 403 `90040120`.
 - The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
   the list changes neither the rows nor the query.
 - The search looks at columns of the listed table only. A sort by a joined column is accepted, but the query has no order.
-  This also holds for the dialog that associates rows (recorded 2026-12-24, two runs, for a many-to-many subgrid).
+  This also holds for the dialog that associates rows (recorded 2026-12-24, two runs, for each kind of subgrid). The
+  search is an `or` filter inside an `and` filter. The dialog of a one-to-many subgrid offers every row that the visitor
+  may read, also those that belong to the parent record already; its query has no condition on the parent.
   A sort by a column of a join inside a join orders the listed table by its own column of that name. When the listed table
   has no such column, the order of the view stays (recorded 2026-12-24, two runs).
 - The dataset code component of a list posts to the same service. A filter on the alias of the join (`entityname`) finds
@@ -297,10 +300,10 @@ with 403 `90040120`.
 - A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
   view form of such a lookup is checked.
 
-The default pipeline keeps the permissions of the joined table where nothing was recorded: the dialog that
-associates rows of a one-to-many subgrid, the portal search, the CSV
-download of a subgrid, the dataset code component of a subgrid, a join inside a join of a lookup dialog, a CSV download
-or the code component of a list, a many-to-many join, a join back to the listed table, a link
+The default pipeline keeps the permissions of the joined table where nothing was recorded: the portal search, the CSV
+download of a subgrid, the dataset code component of a subgrid, a join inside a join of the dialog that associates rows
+of a one-to-many subgrid, of a lookup dialog, of a CSV download or of the code component of a list, a many-to-many join,
+a join back to the listed table, a link
 in a `<filter>`, the joins inside these three, and enhanced authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site

@@ -1213,7 +1213,7 @@ const JOINED_TABLE_READS = {
   csvDownload: 'unchecked', // of a list (recorded 2026-12-24, two runs)
   calendarFeed: 'unchecked', // of a list
   iCalendar: 'unchecked', // the iCalendar address of a list (recorded 2026-12-24, two runs)
-  associateOneToMany: null, // the dialog of a one-to-many subgrid
+  associateOneToMany: 'unchecked', // the dialog of a one-to-many subgrid (recorded 2026-12-24, two runs)
   view: null, // the portal search
   codeComponentList: 'unchecked', // the dataset code component of a list (recorded 2026-12-24, two runs)
   codeComponent: null, // the dataset code component of another grid
@@ -1346,7 +1346,8 @@ function applySearch(fetch, search, columns, metadata, entity, { masked = null, 
     if (condition) conditions.push(condition);
   }
   if (!conditions.length) return;
-  rootEntity(fetch).children.push(filterNode('or', conditions));
+  // Recorded 2026-12-24, two runs: the search is an "or" filter inside an "and" filter.
+  rootEntity(fetch).children.push(filterNode('and', [filterNode('or', conditions)]));
 }
 
 function searchCondition(fetch, column, metadata, entity, masked, pattern) {

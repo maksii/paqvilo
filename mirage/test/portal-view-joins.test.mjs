@@ -369,14 +369,12 @@ async function askedOpen(kind, request = {}, extra = {}, model = {}) {
 const FEED = { calendarWindow: { from: 0, to: 1, feed: true } };
 const PCF = { secure: { pcf: true } };
 
-// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download of another grid than a list, an Excel download of another one than a list or a subgrid, a calendar of another grid, the associate dialog of a one-to-many subgrid, the portal search and the dataset code component of another grid than a list
+// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download of another grid than a list, an Excel download of another one than a list or a subgrid, a calendar of another grid, the portal search and the dataset code component of another grid than a list
 test('only the recorded grids ask to read joined tables unchecked', async () => {
   for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
     assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
   // The portal search reads views of the kind "view".
   assert.deepEqual(await askedOpen('view'), [null]);
-  // The associate dialog of a one-to-many subgrid.
-  assert.deepEqual(await askedOpen('associate'), [null]);
   assert.deepEqual(await askedOpen('list', { download: true }), [null]);
   assert.deepEqual(await askedOpen('subgrid', { download: 'csv' }), [null]);
   assert.deepEqual(await askedOpen('list', { download: 'csv' }, PCF), [null]);
@@ -393,6 +391,11 @@ test('only the recorded grids ask to read joined tables unchecked', async () => 
 // @test-kind security+observation: recorded 2026-12-24, two runs; list-code-component-joins.test.mjs shows the rows
 test('the dataset code component of a list asks to read joined tables unchecked', async () => {
   assert.deepEqual(await askedOpen('list', {}, PCF), [{ name: 'View' }]);
+});
+
+// @test-kind security+observation: recorded 2026-12-24, two runs; list-joined-columns.test.mjs shows the rows
+test('the associate dialog of a one-to-many subgrid asks to read joined tables unchecked', async () => {
+  assert.deepEqual(await askedOpen('associate'), [{ name: 'View' }]);
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two runs; list-joined-columns.test.mjs shows the rows

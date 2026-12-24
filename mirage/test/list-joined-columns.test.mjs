@@ -330,15 +330,29 @@ test('a join inside a join stays checked in a lookup dialog and a CSV download',
   assert.match(await site.download('chain'), /\n"F2","X3",\r?\n/);
 });
 
-// @test-kind security+unproven: only the dialog of a many-to-many subgrid is recorded, so that of a one-to-many one keeps the permission of the joined table
-test('the associate dialog of a one-to-many subgrid keeps the permission of the joined table', async (t) => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, with the outer join of the view; the dialog's grid was asked with the configuration of the page
+test('the associate dialog of a one-to-many subgrid offers every readable row and shows its foreign joined values', async (t) => {
   const site = await joinedViewSite(t, {
     subgrids: { Owned: { view: cases, relationship: 'x_item_refs', associate: true } },
   });
-  assert.deepEqual((await site.associateDialog('Owned')).rows, ['F1/X1', 'F2', 'F3']);
-  for (const search of ['X1', 'X3'])
+  // Every row belongs to the parent already.
+  const opened = await site.associateDialog('Owned');
+  assert.deepEqual([opened.rows, opened.count], [['F1/X1', 'F2/X3', 'F3'], 3]);
+  assert.equal(sentOf(opened.sent, 'condition').length, 0);
+  assert.ok(
+    sentOf(opened.sent, 'link-entity').every(({ children }) => !children.some(({ name }) => name === 'filter')),
+  );
+  for (const search of ['X1', 'X3', '*X3'])
     assert.deepEqual((await site.associateDialog('Owned', { search })).rows, [], search);
-  assert.deepEqual(await reported(site), []);
+  const found = await site.associateDialog('Owned', { search: 'F1' });
+  assert.deepEqual(found.rows, ['F1/X1']);
+  // The search is an "or" filter inside an "and" filter, on the name of the listed table.
+  assert.match(
+    found.sent,
+    /<filter type="and">\s*<filter type="or">\s*<condition attribute="x_name" operator="like" value="F1%"\s*\/>\s*<\/filter>\s*<\/filter>/,
+  );
+  assert.equal(sentOf(found.sent, 'condition').length, 1);
+  assert.deepEqual(await reported(site), [['x_case', 'entity-subgrid-data.json', 5]]);
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two runs, for the grids of a list: the listed table's own permission holds

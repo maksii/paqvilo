@@ -478,12 +478,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
   which names the view and the table, and remove the join and its column where the values must stay hidden.
-  The dialog that associates rows of a many-to-many subgrid and the Excel download of a list show these values too, and the calendar of a list,
-  its iCalendar address included, shows the rows that such a join selects. The CSV download of a list and the Excel download of a subgrid show them as well. The CSV download of a subgrid and that dialog of a one-to-many
-  subgrid keep the permission, because they were not recorded.
-  In a list, a subgrid, an `entityview`, that dialog, an Excel download and the calendar, its iCalendar address
-  included, this includes a join inside a join, also to a table without any permission. A sort by a column of such a join
-  now orders the listed table by its column of the same name.
+  The dialog that associates rows of a subgrid, one-to-many or many-to-many, and the Excel download of a list show these
+  values too, and the calendar of a list, its iCalendar address included, shows the rows that such a join selects. The CSV
+  download of a list and the Excel download of a subgrid show them as well. The CSV download of a subgrid keeps the
+  permission, because it was not recorded.
+  In a list, a subgrid, an `entityview`, the dialog of a many-to-many subgrid, an Excel download and the calendar, its
+  iCalendar address included, this includes a join inside a join, also to a table without any permission. A sort by a
+  column of such a join now orders the listed table by its column of the same name.
+- The search of a list, a subgrid or a lookup dialog now stands in the query as an `or` filter inside an `and` filter, as
+  on a hosted site. Update a plug-in step or a test that reads the filter of this query.
 - The dataset code component of a list now shows the joined values of its view also for rows that the visitor may not
   read, as on a hosted site, and can filter by them with the alias of the join. A filter attribute written as
   `alias.column` answers 500, and a sort by a joined column sends no order. Correct tests that expect empty values or that

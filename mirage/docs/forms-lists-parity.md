@@ -566,10 +566,12 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   its own label. A column override's `DisplayName` replaces the entire heading, followed in precedence by an explicit
   cell label. Joins without a known lookup label keep the target label alone.
 - A list, its Excel download, a subgrid, an `entityview` and the dialogs that look up rows or associate those of a
-  many-to-many subgrid show the joined columns of a view for rows that the visitor may not read, and the
+  subgrid show the joined columns of a view for rows that the visitor may not read, and the
   finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
   a sort by a joined column sends no order. The dialog that associates rows searches and sorts in the same way, and it
-  offers rows that are associated already. The dataset code component of a list shows these values too, filters by
+  offers rows that are associated already, also those of a one-to-many subgrid that belong to the parent record
+  (recorded 2026-12-24, two runs). For that dialog the click on **Add existing** is not recorded: its grid was asked with
+  the configuration that the page holds. The dataset code component of a list shows these values too, filters by
   them and sorts by none of them ([code components](code-components.md#data-transport)). See
   [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).
 - A calendar shows columns of the listed table only. When a calendar field of the list names a joined column, such as
