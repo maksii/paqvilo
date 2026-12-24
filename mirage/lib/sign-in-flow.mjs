@@ -676,7 +676,7 @@ export function createExternalSignIn({
       : null;
   const callbackPaths = () => new Set(providerList().map((provider) => trimPath(provider.callbackPath)));
   const noStore = { 'cache-control': 'no-cache, no-store' };
-  const redirect = (res, location, route, cookies = []) => {
+  const redirect = (res, location, route, cookies = [], headers = noStore) => {
     // Only these responses clear an active session. Anonymous redirects and IdP callbacks are not new sign-outs.
     if (route === 'sign-out' || route === 'sign-out-external') {
       const context = trace?.getStore();
@@ -686,7 +686,7 @@ export function createExternalSignIn({
     }
     res.writeHead(302, {
       location,
-      ...noStore,
+      ...headers,
       ...(cookies.length ? { 'set-cookie': cookies.flat() } : {}),
       'x-sim-route': route,
     });
@@ -728,6 +728,7 @@ export function createExternalSignIn({
       parameters = {},
       cookies = [],
       siteAdmission = false,
+      headers,
     },
   ) {
     if (provider.type !== 'openidconnect')
@@ -774,10 +775,9 @@ export function createExternalSignIn({
     }
     for (const [name, value] of Object.entries(parameters)) params.set(name, value);
     const maxAge = Math.max(60, Math.round(provider.nonceLifetimeMs / 1000));
-    return redirect(res, `${meta.config.authorization_endpoint}?${params}`, 'external-login', [
-      `${nonceCookieName(nonce)}=N; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`,
-      ...cookies,
-    ]);
+    const nonceCookie = `${nonceCookieName(nonce)}=N; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+    const location = `${meta.config.authorization_endpoint}?${params}`;
+    return redirect(res, location, 'external-login', [nonceCookie, ...cookies], headers);
   }
   // The challenge of a provider the administration console names with a sign-in ticket: ExternalLogin's redirect, with the
   // caller's cookies (the session sign-out and the ticket's binding clear) on the same answer.
@@ -792,10 +792,11 @@ export function createExternalSignIn({
   }
   // Admission needs the built-in Microsoft Entra provider.
   const admissionProvider = () => idp && providerList().find((candidate) => candidate.builtIn);
-  async function beginSiteAdmission(res, returnUrl, { cookies = [] } = {}) {
+  async function beginSiteAdmission(res, returnUrl, { cookies = [], headers } = {}) {
     const provider = admissionProvider();
     if (!provider) return false;
-    await challenge(res, provider, { returnUrl, language: languageCode(null), siteAdmission: true, cookies });
+    const language = languageCode(null);
+    await challenge(res, provider, { returnUrl, language, siteAdmission: true, cookies, headers });
     return true;
   }
   async function externalLogin(req, res, url, { language }) {

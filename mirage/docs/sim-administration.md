@@ -164,17 +164,33 @@ admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, no
 A visitor without admission, also with an unknown or ended admission cookie or only a portal sign-in, gets nothing of
 the site and no session cookie:
 
-| Request                                            | Without `X-Requested-With`               | With `X-Requested-With: XMLHttpRequest`  |
-| -------------------------------------------------- | ---------------------------------------- | ---------------------------------------- |
-| `GET`, `POST` of a page or a web file              | 302 to the sign-in                       | 200, empty, `X-Responded-JSON`           |
-| `GET`, `POST` of `/_api/...`                       | 302 to the sign-in                       | 401, empty                               |
-| Anything else (`HEAD`, `/_...`, `/resource/`, ...) | 302 for a document, else 401 with a code | 302 for a document, else 401 with a code |
+| `X-Requested-With`       | Path starts with `/_api/` | Any other path                 |
+| ------------------------ | ------------------------- | ------------------------------ |
+| Exactly `XMLHttpRequest` | 401, empty                | 200, empty, `X-Responded-JSON` |
+| Another value, or none   | 302 to the sign-in, empty | 302 to the sign-in, empty      |
 
-`Accept` does not matter in the first two rows. Their answers have no content type, and those for a script are not to be
-cached. `X-Responded-JSON` names the status 401 and the site's `/SignIn?ReturnUrl=...`. This was recorded on a hosted
-private site (2026-12-24, two runs). Not recorded: the last row, other values of `X-Requested-With`, the value of
-`X-Responded-JSON` on a web file and on `POST`, and the cache headers of the 302. `/_sim/`, `/_setup/` and
-`/.well-known/paqvilo` are Mirage's own and keep their answers.
+- The method and `Accept` do not matter. The header value and `/_api/` are case-sensitive, and the path is
+  percent-decoded first: `/%5fapi/contacts` is the Web API, `/_API/contacts` is not.
+- `/_services/`, `/_portal/`, `/_resources/`, `/resource/`, `/robots.txt` and `/SignIn` are refused like a page.
+- The answers have no content type and are not to be cached. `X-Responded-JSON` names the status 401 and the site's
+  `/SignIn?ReturnUrl=...`.
+
+Three requests are answered without admission. They hold nothing of the site:
+
+| Request                          | Answer                                                                             |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET`, `HEAD /_services/about`   | 200, the platform's fixed status page, also when an endpoint mock has this address |
+| `GET /_layout/tokenhtml`         | 200, an anti-forgery token and its cookie; no write is accepted without admission  |
+| `GET /favicon.ico`, no such file | 404, a short text                                                                  |
+
+This was recorded on two hosted private sites (2026-12-24, three runs). Where something was not recorded, the address
+stays closed: a `favicon.ico` that the site has, `HEAD` of the other two addresses, `HEAD` of the status page with
+`XMLHttpRequest`, and other spellings of the three. A site with `observed.servicesAbout: not-served` refuses the status
+page too. A hosted site sometimes answers the missing `favicon.ico` with a longer page; Mirage always sends the text.
+
+`/_sim/`, `/_setup/` and `/.well-known/paqvilo` are Mirage's own and keep their answers. Mirage's own origin check also
+stays: it refuses a request that another origin sends with 403, where a hosted site answers 302 to an `OPTIONS` request
+with an `Origin`.
 
 A refused address (500) and a request that another origin sends (403) get no cookie either.
 

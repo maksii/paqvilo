@@ -208,11 +208,15 @@ Then check the lists below for what your project uses.
 - `observeContext` fails, instead of waiting for ever, when a page answers nothing for 15 seconds, and a page whose script
   never ends does not count as settled. The lifecycle observers reject in the same way. Correct such a page.
 - A private site with `privateSiteContactIds` answers a visitor without admission as a hosted site does, no longer with
-  401 for every request. A `GET` or `POST` of a page, a web file or `/_api` answers 302 to the sign-in, whatever
-  `Accept` says. With `X-Requested-With: XMLHttpRequest`, `/_api` answers 401 and a page or web file 200; both have no
-  body, so `error.code` is gone. A test client must not follow the redirect (`redirect: 'manual'`), or it reads the
-  sign-in page's 200. Expect 302, or send `X-Requested-With` and expect 401 on `/_api`. Never take a 200 as admission
-  without checking the content.
+  401 for every request. Every method and every address of the site, also `/_services/` and `/resource/`, answers 302 to
+  the sign-in, whatever `Accept` says. With the exact header `X-Requested-With: XMLHttpRequest`, a path that starts with
+  `/_api/` answers 401 and any other path 200; both have no body, so `error.code` is gone. A test client must not follow
+  the redirect (`redirect: 'manual'`), or it reads the sign-in page's 200. Expect 302, or send `X-Requested-With` and
+  expect 401 on `/_api/`. Never take a 200 as admission without checking the content.
+- **Three addresses of a private site answer without admission**, as on a hosted site: `/_services/about` (the
+  platform's status page), `/_layout/tokenhtml` (an anti-forgery token) and a missing `/favicon.ico` (404). Do not use
+  them to check that a visitor was admitted. See
+  [Sign-in and administration](../mirage/docs/sim-administration.md).
 
 #### Pages and Liquid
 

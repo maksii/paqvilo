@@ -1,5 +1,6 @@
 // @test-kind security+contract: the local private-site admission gate protects portal surfaces independently of portal web roles and contact sign-in.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { choose, client, initialState, postBack, simulator, startSignIn } from './support/external-sign-in.mjs';
@@ -36,12 +37,10 @@ test('private-site admission uses a separate local Entra session and only its ap
   });
   const browser = client(app);
   for (const route of ['/', '/_api/contacts']) await assertSentToSignIn(await browser.request(route), idp, route);
-  // Not recorded: the platform's own addresses keep the local refusal.
-  for (const route of ['/_layout/tokenhtml', '/resource/powerappsportal/img/Lock.png']) {
-    const result = await browser.request(route);
-    assert.equal(result.status, 401, route);
-    assert.equal((await result.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED');
-  }
+  // Recorded 2026-12-24 on two Power Pages sites, three runs that agree: /resource/ is refused like a page, and the
+  // anti-forgery fragment is answered without admission. Both were a local 401 here before.
+  await assertSentToSignIn(await browser.request('/resource/powerappsportal/img/Lock.png'), idp);
+  assert.equal((await browser.request('/_layout/tokenhtml')).status, 200);
   const contactSession = app.signIn('alex');
   await assertSentToSignIn(await browser.request('/', { headers: { cookie: contactSession.cookieHeader } }), idp);
 
@@ -200,14 +199,15 @@ const API_REQUESTS = [
 ];
 
 /** A private site with a web file and a writable table, and visitors that hold no admission. */
-async function visitors(t) {
+async function visitors(t, options = {}) {
   const clock = fixedClock(Date.parse('2026-04-01T08:00:00.000Z'));
   const state = initialState();
   state.settings = { permissionMode: 'permissive' };
+  state.simulator.endpoints = options.endpoints ?? [];
   const { app, idp } = await simulator(t, [...ENTRA, ...WEB_API], state, {
     clock,
-    files: THEME,
-    observed,
+    files: { ...THEME, ...options.files },
+    observed: { ...observed, ...options.observed },
     identityProvider: { privateSiteContactIds: ['alex'] },
   });
   const admitted = client(app);
@@ -248,7 +248,8 @@ async function unadmitted(site, requests, headers, check) {
   const rows = site.contacts();
   for (const [visitor, cookie] of Object.entries(site.cookies))
     for (const [method, route] of requests) {
-      const init = method === 'POST' ? site.write(headers) : { method, headers: { ...headers } };
+      const reads = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+      const init = reads ? { method, headers: { ...headers } } : { ...site.write(headers), method };
       if (cookie) init.headers.cookie = cookie;
       const answer = await client(site.app).request(route, init);
       await check(answer, `${visitor}: ${method} ${route} ${JSON.stringify(headers)}`, route);
@@ -290,26 +291,201 @@ test('a private site answers a script with an empty 200, or 401 on the Web API, 
   }
 });
 
-// @test-kind security: what was not recorded (HEAD, other methods, /_services/, the platform's own addresses, another X-Requested-With) keeps the local refusal and gives nothing
-test('a private site refuses the requests that were not recorded', async (t) => {
+const cacheHeaders = (answer) => ['cache-control', 'pragma', 'expires'].map((name) => answer.headers.get(name));
+/** The refusals of the recording: 302 to the sign-in, and for a script 401 on the Web API and an empty 200 elsewhere. */
+async function assertRefused(site, answer, message, { script = false, api = false } = {}) {
+  assert.deepEqual(cacheHeaders(answer), NO_CACHE, message);
+  assert.equal(answer.headers.get('x-frame-options'), 'SAMEORIGIN', message);
+  assert.ok(answer.headers.get('x-ms-request-id'), message);
+  assert.ok(answer.headers.get('server-timing'), message);
+  assert.equal(answer.headers.get('content-length'), '0', message);
+  if (!script) {
+    assert.equal(answer.headers.get('x-responded-json'), null, message);
+    return assertSentToSignIn(answer, site.idp, message);
+  }
+  assert.equal(answer.status, api ? 401 : 200, message);
+  assert.equal(answer.headers.has('x-responded-json'), !api, message);
+  assert.deepEqual(answer.headers.getSetCookie(), [], message);
+  return assertNothingOfTheSite(answer, message);
+}
+const isApi = (route) => route.startsWith('/_api/');
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: a private site refuses HEAD, PUT, PATCH, DELETE, OPTIONS and TRACE as it refuses GET (TRACE without X-Requested-With only). Replaces the local 401 that stood here while these methods were not recorded
+test('a private site refuses every method as it refuses GET', async (t) => {
+  const site = await visitors(t);
+  const requests = ['HEAD', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].flatMap((method) =>
+    ['/', '/theme.css', '/_api/contacts(alex)'].map((route) => [method, route]),
+  );
+  await unadmitted(site, requests, {}, (answer, message) => assertRefused(site, answer, message));
+  await unadmitted(site, requests, SCRIPT, (answer, message, route) =>
+    assertRefused(site, answer, message, { script: true, api: isApi(route) }),
+  );
+  // fetch does not send TRACE.
+  const traced = await new Promise((resolve, reject) => {
+    http.request(site.app.url, { method: 'TRACE', agent: false }, resolve).on('error', reject).end();
+  });
+  traced.resume();
+  assert.equal(traced.statusCode, 302);
+  assert.equal(new URL(traced.headers.location).origin, site.idp.origin);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: only the exact value XMLHttpRequest makes a script; each of these values answers 302 as no header does. Replaces the local 401 that stood here while other values were not recorded
+test('a private site takes another X-Requested-With for none', async (t) => {
+  const site = await visitors(t);
+  const values = ['xmlhttprequest', 'XMLHTTPREQUEST', 'fetch', 'com.contoso.app', '', 'XMLHttpRequest, XMLHttpRequest'];
+  for (const value of values)
+    await unadmitted(site, [...SITE_REQUESTS, ...API_REQUESTS], { 'x-requested-with': value }, (answer, message) =>
+      assertRefused(site, answer, message),
+    );
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: the platform's own addresses are refused like a page; no exported page or file is needed for it
+test('a private site refuses the addresses of the platform like a page', async (t) => {
+  const site = await visitors(t);
+  const requests = [
+    ...['/_services/auth/publickey', '/_services/auth/authorize', '/_services/nothing', '/_portal/nothing'],
+    ...['/_resources/nothing', '/_odata', '/resource/nothing', '/robots.txt', '/sitemap.xml', '/SignIn', '/register'],
+    ...['/Account/Login/Login', '/Account/Login/Register', '/no-such-page/'],
+  ].map((route) => ['GET', route]);
+  requests.push(['POST', '/_services/auth/token']);
+  await unadmitted(site, requests, {}, (answer, message) => assertRefused(site, answer, message));
+  await unadmitted(site, requests, SCRIPT, (answer, message) => assertRefused(site, answer, message, { script: true }));
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, runs that agree: %5f counts as _ and _api is compared case-sensitively, whatever the method (/_API/ with GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS); the return URL is the path and query as sent, encoded once more
+test('a private site knows the Web API by its decoded lower-case path', async (t) => {
+  const site = await visitors(t);
+  const spellings = ['/%5fapi/contacts', '/%5Fapi/contacts', '/_API/contacts'].map((route) => ['GET', route]);
+  await unadmitted(site, spellings, {}, (answer, message) => assertRefused(site, answer, message));
+  await unadmitted(site, spellings.slice(0, 2), SCRIPT, (answer, message) =>
+    assertRefused(site, answer, message, { script: true, api: true }),
+  );
+  const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+  const pages = [
+    ['/_API/contacts', '%2F_API%2Fcontacts', methods],
+    ['/no-such-page/?a=1&b=two%20words', '%2Fno-such-page%2F%3Fa%3D1%26b%3Dtwo%2520words', ['GET']],
+  ];
+  for (const [route, returnUrl, sent] of pages) {
+    const requests = sent.map((method) => [method, route]);
+    await unadmitted(site, requests, SCRIPT, async (answer, message) => {
+      const { headers } = JSON.parse(answer.headers.get('x-responded-json'));
+      assert.equal(headers.location, `${site.app.url}/SignIn?ReturnUrl=${returnUrl}`, message);
+      await assertRefused(site, answer, message, { script: true });
+    });
+  }
+});
+
+// The recorded status page: CRLF line ends, none after the last line, 276 bytes.
+const STATUS_PAGE = [
+  '<!DOCTYPE html >',
+  '<html>',
+  '  <head>',
+  '    <title>Portals</title>',
+  '    <link href="/css/bootstrap.min.css" rel="stylesheet" />',
+  '  </head>',
+  '  <body>',
+  '    <div class="container">',
+  '      <div>',
+  '        <h2>Portals</h2>',
+  '      </div>',
+  '    </div>',
+  '  </body>',
+  '</html>',
+  '<!-- Page OK -->',
+].join('\r\n');
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: /_services/about, /_layout/tokenhtml and a missing /favicon.ico are answered without admission, with and without X-Requested-With, and hold only this. The request-binding cookie is Mirage's own (lib/portal-request-tokens.mjs)
+test('a private site answers three addresses without admission and gives nothing of the site there', async (t) => {
+  const site = await visitors(t, {
+    // A mock of the address does not speak to a visitor without admission.
+    endpoints: [{ path: '/_services/about', method: 'GET', status: 200, body: { invented: 'mock' } }],
+  });
+  for (const headers of [{}, SCRIPT, { ...SCRIPT, 'sec-fetch-site': 'same-origin' }]) {
+    await unadmitted(site, [['GET', '/_services/about']], headers, async (answer, message) => {
+      assert.equal(answer.status, 200, message);
+      assert.equal(answer.headers.get('content-type'), 'text/html; charset=utf-8', message);
+      assert.equal(answer.headers.get('content-length'), '276', message);
+      assert.deepEqual(cacheHeaders(answer), NO_CACHE, message);
+      assert.deepEqual(answer.headers.getSetCookie(), [], message);
+      assert.equal(await answer.text(), STATUS_PAGE, message);
+    });
+    await unadmitted(site, [['GET', '/_layout/tokenhtml']], headers, async (answer, message) => {
+      assert.equal(answer.status, 200, message);
+      assert.equal(answer.headers.get('content-type'), 'text/html; charset=utf-8', message);
+      assert.deepEqual(cacheHeaders(answer), NO_CACHE, message);
+      const input = /^<input name="__RequestVerificationToken" type="hidden" value="([0-9a-f]{64})" \/>$/;
+      assert.match(await answer.text(), input, message);
+      const names = answer.headers.getSetCookie().map((line) => line.slice(0, line.indexOf('=')));
+      assert.ok(names.includes('__RequestVerificationToken'), message);
+      const own = names.filter((name) => name !== '__RequestVerificationToken');
+      for (const name of own) assert.match(name, /-request-binding-\d$/, message);
+    });
+    await unadmitted(site, [['GET', '/favicon.ico']], headers, async (answer, message) => {
+      assert.equal(answer.status, 404, message);
+      assert.equal(answer.headers.get('content-type'), null, message);
+      assert.deepEqual(answer.headers.getSetCookie(), [], message);
+      const text = await answer.text();
+      assert.equal(text.length, 86, message);
+      assert.match(text, /^This is a marker file/, message);
+    });
+  }
+  await unadmitted(site, [['HEAD', '/_services/about']], {}, async (answer, message) => {
+    assert.equal(answer.status, 200, message);
+    assert.equal(answer.headers.get('content-length'), '276', message);
+    assert.equal(await answer.text(), '', message);
+  });
+});
+
+// @test-kind security: only the recorded requests are answered without admission; a neighbouring address, another method, a favicon that exists, a site without the status page and a token from the open address open nothing
+test('nothing beside the three recorded addresses opens without admission', async (t) => {
+  const site = await visitors(t);
+  const closed = [
+    ['HEAD', '/_layout/tokenhtml'],
+    ['HEAD', '/favicon.ico'],
+    ...['/_services/about', '/_layout/tokenhtml', '/favicon.ico'].map((route) => ['POST', route]),
+    ...['/_services/about/', '/_Services/About', '/_services/about/x', '/%5fservices/about'].map((r) => ['GET', r]),
+    ...['/_layout/tokenhtml/', '/_layout/TokenHtml', '/_layout/', '/Favicon.ico'].map((route) => ['GET', route]),
+    ...['/_portal/site/Layout/GetAntiForgeryToken', '/_services/agent/botconfiguration'].map((r) => ['GET', r]),
+  ];
+  await unadmitted(site, closed, {}, (answer, message) => assertRefused(site, answer, message));
+  const fragment = await fetch(site.app.url + '/_layout/tokenhtml');
+  const token = /value="([0-9a-f]{64})"/.exec(await fragment.text())[1];
+  await unadmitted(site, [['POST', '/_api/contacts']], { __RequestVerificationToken: token }, (answer, message) =>
+    assertRefused(site, answer, message),
+  );
+
+  const icon = 'adx_webfileid: icon\nadx_name: favicon.ico\nadx_partialurl: favicon.ico\nadx_parentpageid: home';
+  const other = await visitors(t, {
+    files: {
+      'web-files/favicon.webfile.yml': `${icon}\nfilename: favicon.ico\nmimetype: image/x-icon`,
+      'web-files/favicon.ico': 'invented icon',
+    },
+    observed: { servicesAbout: 'not-served' },
+  });
+  const requests = ['/favicon.ico', '/_services/about'].map((route) => ['GET', route]);
+  await unadmitted(other, requests, {}, (answer, message) => assertRefused(other, answer, message));
+});
+
+// @test-kind security+contract: an address of Mirage itself on the portal listener is no address of the site: it keeps its own refusal, and a site that nobody can enter opens none of the three addresses
+test("Mirage's own addresses and a site that nobody can enter keep the local refusal", async (t) => {
   const site = await visitors(t);
   const refused = async (answer, message) => {
     assert.equal(answer.status, 401, message);
-    const body = await answer.text();
-    if (body) assert.equal(JSON.parse(body).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED', message);
+    assert.equal((await answer.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED', message);
     assert.deepEqual(answer.headers.getSetCookie(), [], message);
   };
-  const addresses = [
-    ['HEAD', '/'],
-    ['HEAD', '/theme.css'],
-    ['PATCH', '/_api/contacts(alex)'],
-    ['DELETE', '/_api/contacts(alex)'],
-    ['GET', '/_services/about'],
-    ['GET', '/_layout/tokenhtml'],
-  ];
-  await unadmitted(site, addresses, {}, refused);
-  for (const value of ['fetch', 'xmlhttprequest'])
-    await unadmitted(site, [...SITE_REQUESTS, ...API_REQUESTS], { 'x-requested-with': value }, refused);
+  for (const headers of [{}, SCRIPT])
+    for (const route of ['/_sim/sign-in', '/__sim-static/pcf-host.js'])
+      await refused(await fetch(site.app.url + route, { headers, redirect: 'manual' }), route);
+  assert.equal((await fetch(`${site.app.adminOrigin}/_sim/api/status`)).status, 200);
+  assert.equal((await fetch(`${site.app.url}/.well-known/paqvilo`)).status, 200);
+
+  const { app } = await simulator(t, [], initialState(), {
+    observed,
+    identityProvider: { privateSiteContactIds: ['alex'] },
+  });
+  for (const route of ['/_services/about', '/_layout/tokenhtml', '/favicon.ico'])
+    await refused(await fetch(app.url + route, { redirect: 'manual' }), route);
 });
 
 // @test-kind contract: Mirage's own sign-in ends a followed redirect, so a client that follows redirects does not loop

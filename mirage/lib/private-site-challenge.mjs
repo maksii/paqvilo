@@ -1,31 +1,56 @@
-// How a private site answers a visitor that it has not admitted. Recorded live 2026-12-24 without any cookie, two runs that
-// agree, for GET and POST of a page, a web file and /_api/<set>:
-//   without X-Requested-With: 302 to the sign-in, whatever Accept says, without a content type or a body
-//   with X-Requested-With: XMLHttpRequest: /_api answers 401, a page or web file 200 with the refusal in X-Responded-JSON
-//     (its value was read on a page only); both without a content type or a body, and not to be cached
-// HEAD, other methods, /_services/ and other values of X-Requested-With were not recorded.
+// How a private site answers a visitor that it has not admitted. Recorded live 2026-12-24 without any cookie, three runs on
+// two sites that agree, for GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS and TRACE:
+//   X-Requested-With exactly XMLHttpRequest: 401 for a path that starts with /_api/ (lower case, after percent-decoding),
+//     200 with the refusal in X-Responded-JSON for any other path
+//   any other value, or none: 302 to the sign-in, whatever Accept says
+// All without a body or a content type, and not to be cached. The platform's own addresses (/_services/, /_portal/,
+// /resource/, ...) are refused like a page, except the three of answeredWithoutAdmission.
 import { documentNavigation } from './admin-origin.mjs';
 
-const RECORDED_METHODS = new Set(['GET', 'POST']);
-// The other addresses that start like this are the platform's and Mirage's own.
-const OWN_ADDRESS = /^\/(?:_|resource\/)/i;
+// Mirage's own addresses on the portal listener; a hosted site has none of them.
+const OWN_ADDRESS = /^\/__sim(?:[/-]|$)/;
+const ANSWERED = new Map([
+  ['/_services/about', 'about'],
+  ['/_layout/tokenhtml', 'token'],
+  ['/favicon.ico', 'favicon'],
+]);
 
-const recorded = (req, pathname) => {
-  const path = pathname.replace(/\/{2,}/g, '/');
-  return RECORDED_METHODS.has(req.method) && (path.startsWith('/_api/') || !OWN_ADDRESS.test(path));
-};
+const NOT_CACHED = Object.freeze({
+  'cache-control': 'no-cache, no-store, must-revalidate',
+  pragma: 'no-cache',
+  expires: '-1',
+});
+/** The headers that every refusal has in common. */
+export const REFUSAL_HEADERS = Object.freeze({ ...NOT_CACHED, 'content-length': '0' });
+
+const fromScript = (req) => req.headers['x-requested-with'] === 'XMLHttpRequest';
 const wantsDocument = (req) =>
   documentNavigation(req) || (['GET', 'HEAD'].includes(req.method) && /\btext\/html\b/i.test(req.headers.accept ?? ''));
 
-/** 'redirect' to the sign-in, 'script' for the answer to a script, or null for the local refusal. */
-export function privateSiteChallenge(req, pathname) {
-  const requestedWith = req.headers['x-requested-with'];
-  if (recorded(req, pathname)) {
-    if (requestedWith === undefined) return 'redirect';
-    if (requestedWith === 'XMLHttpRequest') return 'script';
+function webApiPath(pathname) {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // A path that cannot be decoded is read as it was sent.
   }
-  // Not recorded: only a request for a document is sent to the sign-in.
-  return wantsDocument(req) ? 'redirect' : null;
+  return path.replace(/\/{2,}/g, '/').startsWith('/_api/');
+}
+
+/** 'redirect' to the sign-in, 'script' for the answer to a script, or null for the local refusal of an own address. */
+export function privateSiteChallenge(req, pathname) {
+  if (OWN_ADDRESS.test(pathname)) return wantsDocument(req) ? 'redirect' : null;
+  return fromScript(req) ? 'script' : 'redirect';
+}
+
+/**
+ * The address that a private site answers without admission: 'about', 'token', 'favicon' (only where the site has no such
+ * file), or null. Exactly the recorded requests: GET, and HEAD of the status page without X-Requested-With.
+ */
+export function answeredWithoutAdmission(req, pathname) {
+  const address = ANSWERED.get(pathname) ?? null;
+  if (req.method === 'GET') return address;
+  return req.method === 'HEAD' && address === 'about' && !fromScript(req) ? address : null;
 }
 
 /**
@@ -35,15 +60,34 @@ export function privateSiteChallenge(req, pathname) {
 export const respondedJson = (status, location) =>
   JSON.stringify({ status, headers: { location } }).replaceAll('/', String.raw`\/`);
 
-/** The answer to a script; `signIn` is the site's sign-in address with its return URL. */
-export function answerPrivateSiteScript(res, pathname, signIn) {
-  const api = pathname.replace(/\/{2,}/g, '/').startsWith('/_api/');
-  res.writeHead(api ? 401 : 200, {
-    'cache-control': 'no-cache, no-store, must-revalidate',
-    pragma: 'no-cache',
-    expires: '-1',
-    ...(api ? {} : { 'x-responded-json': respondedJson(401, signIn) }),
-    'content-length': '0',
+/** The answer to a script; `signIn` is the site's sign-in address with its return URL, `headers(status)` the site's own. */
+export function answerPrivateSiteScript(res, pathname, signIn, headers) {
+  const status = webApiPath(pathname) ? 401 : 200;
+  res.writeHead(status, {
+    ...headers(status),
+    ...REFUSAL_HEADERS,
+    ...(status === 401 ? {} : { 'x-responded-json': respondedJson(401, signIn) }),
   });
   res.end();
+}
+
+// The recorded 404 of a missing /favicon.ico has two bodies: the first answer of a run a longer HTML page, each later one
+// this text without a content type or a site header. Mirage always sends the text.
+const FAVICON_BODY = 'This is a marker file generated by the precompilation tool, and should not be deleted!';
+
+export function answerMissingFavicon(res) {
+  res.writeHead(404, { 'content-length': Buffer.byteLength(FAVICON_BODY) });
+  res.end(FAVICON_BODY);
+}
+
+/** The status page as a private site sends it: with the headers of its refusals. */
+export function answerStatusPage(req, res, document, headers) {
+  const body = Buffer.from(document, 'utf8');
+  res.writeHead(200, {
+    ...headers,
+    ...NOT_CACHED,
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': body.byteLength,
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
 }

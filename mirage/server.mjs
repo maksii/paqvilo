@@ -581,7 +581,14 @@ import {
   nativeViewStateKey,
 } from './lib/native-postback.mjs';
 import { visitorZone, visitorZoneCookie } from './lib/portal-visitor-zone.mjs';
-import { answerPrivateSiteScript, privateSiteChallenge } from './lib/private-site-challenge.mjs';
+import {
+  answeredWithoutAdmission,
+  answerMissingFavicon,
+  answerPrivateSiteScript,
+  answerStatusPage,
+  privateSiteChallenge,
+  REFUSAL_HEADERS,
+} from './lib/private-site-challenge.mjs';
 import { readVisitor, newVisitor, visitorCookieName } from './lib/visitor-session.mjs';
 import { handleNativeService, antiForgeryCookie, portalNotes } from './lib/native-services.mjs';
 import { handlePublishingPreview } from './lib/publishing-preview.mjs';
@@ -3013,14 +3020,63 @@ async function startSimulator(options) {
     if (routed) routed.httpError = { code, message };
     return json(res, status, { error: { code, message } }, { 'cache-control': 'no-store' });
   };
+  // The headers of the site that every answer to a visitor without admission has (recorded 2026-12-24).
+  const unadmittedHeaders = (req, status) => ({
+    ...everyResponseHeaders(portal, { status }),
+    'x-frame-options': siteHeaders(portal)['x-frame-options'],
+    ...correlationHeaders(status, { method: req.method }),
+  });
   // The hosted answer to a script without admission names the sign-in and does not send the browser there.
-  const challengePrivateSiteScript = (res, url) => {
+  const challengePrivateSiteScript = (req, res, url) => {
     const routed = trace.getStore();
     const refusal = { code: 'PRIVATE_SITE_ACCESS_REQUIRED', message: 'Private site admission is required.' };
     if (routed) routed.httpError = refusal;
     // Recorded without a language code, unlike the address that signInAddress() (lib/redirects.mjs) writes.
     const signIn = `${localOrigin}/SignIn?ReturnUrl=${encodeURIComponent(url.pathname + url.search)}`;
-    return answerPrivateSiteScript(res, url.pathname, signIn);
+    return answerPrivateSiteScript(res, url.pathname, signIn, (status) => unadmittedHeaders(req, status));
+  };
+  // The anti-forgery fragment (/_layout/tokenhtml). Native: a self-closing hidden input plus the anti-forgery cookie token,
+  // with the page headers the platform sends on it (lib/response-headers.mjs tokenHtmlHeaders).
+  const answerTokenHtml = (req, res, { renewSession = false } = {}) => {
+    const token = requestTokens.issue(req, res);
+    const paired = pairedPortalRequest(req);
+    if (paired && token) res.appendHeader('set-cookie', antiForgeryCookie(token));
+    // With the gateway's request id and Server-Timing of a GET (r4-spare-a-1797651277754 and r4-spare-b-1797651408711
+    // csrf-token-endpoint).
+    const headers = {
+      'content-type': 'text/html; charset=utf-8',
+      ...tokenHtmlHeaders(portal, { confinement: confinementPolicy() }),
+      ...correlationHeaders(200),
+      ...(paired ? {} : { 'set-cookie': antiForgeryCookie(token) }),
+    };
+    if (renewSession) appendApplicationSessionRenewal(req, res, headers);
+    res.writeHead(200, headers);
+    return res.end(`<input name="__RequestVerificationToken" type="hidden" value="${token}" />`);
+  };
+  const siteHasFavicon = async () => {
+    const entries = [...portal.webFiles, ...portal.pages];
+    if (entries.some((entry) => normalizePortalPath(entry.url) === '/favicon.ico')) return true;
+    if (!portal.codeSite?.entryFile) return false;
+    return Boolean((await resolveCompiledCodeSiteFile(portal.codeSite, '/favicon.ico'))?.file);
+  };
+  // The three addresses that a private site answers without admission. They are answered here with their fixed content, so
+  // no pack, endpoint mock or page of the site speaks to such a visitor. True when the request was answered.
+  const answerWithoutAdmission = async (req, res, url) => {
+    const address = answeredWithoutAdmission(req, url.pathname);
+    if (address === 'token') {
+      answerTokenHtml(req, res);
+      return true;
+    }
+    if (address === 'about' && (config().observed ?? portal.observed)?.servicesAbout !== 'not-served') {
+      answerStatusPage(req, res, SERVICES_ABOUT_DOCUMENT, unadmittedHeaders(req, 200));
+      return true;
+    }
+    if (address === 'favicon' && !(await siteHasFavicon())) {
+      frontEndAnswers.add(res);
+      answerMissingFavicon(res);
+      return true;
+    }
+    return false;
   };
   // Advanced form sessions of this runtime (lib/form-service.mjs) and the anonymous visitor
   // cookie that keeps an anonymous visitor's sessions to its browser session.
@@ -8793,13 +8849,17 @@ async function startSimulator(options) {
       // A refusal starts no session: the cookie of an anonymous visitor's first page is dropped.
       res.removeHeader('set-cookie');
       if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, portal.observed);
-      // A site that nobody can enter keeps the refusal that names its reason.
+      // A site that nobody can enter keeps the refusal that names its reason, for every address.
+      if (!externalSignIn.canAdmitSite()) return refusePrivateSite(res);
+      if (await answerWithoutAdmission(req, res, url)) return;
       const challenge = privateSiteChallenge(req, url.pathname);
-      if (challenge === 'script' && externalSignIn.canAdmitSite()) return challengePrivateSiteScript(res, url);
+      if (challenge === 'script') return challengePrivateSiteScript(req, res, url);
       // The hosted site's redirect to the sign-in already carries timeZoneCode (lib/portal-visitor-zone.mjs).
       const cookies = [visitorZoneCookie(req.headers.cookie) ?? []];
       const returnUrl = safeReturnUrl(url.pathname + url.search);
-      if (challenge === 'redirect' && (await externalSignIn.beginSiteAdmission(res, returnUrl, { cookies }))) return;
+      const headers = { ...unadmittedHeaders(req, 302), ...REFUSAL_HEADERS };
+      if (challenge === 'redirect' && (await externalSignIn.beginSiteAdmission(res, returnUrl, { cookies, headers })))
+        return;
       return refusePrivateSite(res);
     }
     if (!onAdmin(req) && !onApps(req) && localAccounts.enabled) {
@@ -9096,22 +9156,7 @@ async function startSimulator(options) {
         res.writeHead(404, { ...headers, 'content-length': 0 });
         return res.end();
       }
-      // Native: a self-closing hidden input plus the anti-forgery cookie token, with the page
-      // headers the platform sends on it (lib/response-headers.mjs tokenHtmlHeaders).
-      const token = requestTokens.issue(req, res);
-      const paired = pairedPortalRequest(req);
-      if (paired && token) res.appendHeader('set-cookie', antiForgeryCookie(token));
-      // With the gateway's request id and Server-Timing of a GET (r4-spare-a-1797651277754 and r4-spare-b-1797651408711
-      // csrf-token-endpoint).
-      const headers = {
-        'content-type': 'text/html; charset=utf-8',
-        ...tokenHtmlHeaders(portal, { confinement: confinementPolicy() }),
-        ...correlationHeaders(200),
-        ...(paired ? {} : { 'set-cookie': antiForgeryCookie(token) }),
-      };
-      if (req.method === 'GET') appendApplicationSessionRenewal(req, res, headers);
-      res.writeHead(200, headers);
-      return res.end(`<input name="__RequestVerificationToken" type="hidden" value="${token}" />`);
+      return answerTokenHtml(req, res, { renewSession: true });
     }
     if (summaryProvider && [PORTAL_SEARCH_SUMMARY, PORTAL_SEARCH_SUMMARY_STREAM].includes(url.pathname))
       return handleSearchSummary(req, res, ownOrigin, url.pathname === PORTAL_SEARCH_SUMMARY_STREAM);
