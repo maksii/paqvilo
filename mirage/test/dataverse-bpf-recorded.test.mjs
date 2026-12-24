@@ -232,6 +232,32 @@ test('the stage rows give the stages of a flow without a readable list', async (
   assert.deepEqual(seen(), [P2, path(P1, P2), 0, 1]);
 });
 
+// @test-kind unproven: the refusal is recorded for a record without an instance; with one, every kind of create gives it too
+test('a stage of another flow is refused in every write that creates an instance', async (t) => {
+  const { send, rows, seen, order, post } = await start(t);
+  const record = await order();
+  const columns = (stage) => ({
+    'bpf_x_orderid@odata.bind': `/x_orders(${record})`,
+    'activestageid@odata.bind': `/processstages(${stage})`,
+  });
+  const writes = {
+    POST: (stage) => post(record, stage),
+    PATCH: (stage) => send('PATCH', `/x_flows(${id(501)})`, columns(stage)),
+  };
+  for (const name of ['CreateMultiple', 'UpsertMultiple'])
+    writes[name] = (stage) =>
+      send('POST', `/x_flows/${CRM}.${name}`, {
+        Targets: [{ '@odata.type': `${CRM}.x_flow`, businessprocessflowinstanceid: id(501), ...columns(stage) }],
+      });
+  for (const [name, write] of Object.entries(writes)) {
+    assert.deepEqual(refusal(await write(Q1)), notValid(Q1), name);
+    assert.deepEqual([rows().length, ...seen()], [1, P1, P1, 0, 1], name);
+  }
+  // Mirage stores the row of an upsert, with the path to its stage.
+  assert.equal((await writes.PATCH(P2)).status, 204);
+  assert.equal(rows().at(-1).traversedpath, path(P1, P2));
+});
+
 // @test-kind unproven: no recording has a flow whose stages cannot be read; it is finished, abandoned and reactivated, and a sent path is stored
 test('an instance of a flow without readable stages can be finished', async (t) => {
   const { store, rows, patch, post, order } = await start(t);

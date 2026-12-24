@@ -322,8 +322,8 @@ function checkInstanceWrite(api, mapping, info) {
   if (operation === 'delete' || !data) return;
   const flow = flowOf(api.store, mapping);
   if (!flow) return;
+  // Only a single create answers with the stored row; the bulk and upsert writes store theirs, so all are checked.
   if (operation === 'create') info.keep = storedInstance(api.store, mapping, flow, data);
-  if (info.keep) return;
   const stage = writtenId(data, 'activestageid');
   // An empty stage leaves the instance where it is.
   if (stage === '') for (const name of keysOf(data, 'activestageid')) delete data[name];
