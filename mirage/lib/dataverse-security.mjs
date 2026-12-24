@@ -689,10 +689,12 @@ function rowOf(store, logical, id) {
   return row;
 }
 
-function lookupRow(store, logical, id) {
-  const row = rowOf(store, logical, id);
-  return { id: row[TABLE_DEFS[logical].id], logical_name: logical, name: row[TABLE_DEFS[logical].name] ?? '' };
-}
+const refOf = (logical, row) => ({
+  id: row[TABLE_DEFS[logical].id],
+  logical_name: logical,
+  name: row[TABLE_DEFS[logical].name] ?? '',
+});
+const lookupRow = (store, logical, id) => refOf(logical, rowOf(store, logical, id));
 
 /** Owner columns for a row owned by a systemuser or team: ownerid, the matching owning column (the other null) and the owner's business unit. */
 export function ownerColumns(store, ownerRef) {
@@ -840,9 +842,47 @@ const INHERITED_DEFAULT = 1;
 const depthMaskOf = (depth) =>
   DEPTH[Object.keys(DEPTH).find((name) => key(name) === key(depth))] ??
   (Number.isInteger(Number(depth)) && Object.values(DEPTH).includes(Number(depth)) ? Number(depth) : null);
+// The privilege rows of each role and the privileges by id while one importSolutionSecurity runs, so that it reads
+// roleprivileges once and not for each role. The roles it changes are written together at its end.
+const grantIndexes = new WeakMap();
+function withGrantIndex(store, fn) {
+  const ofRole = new Map();
+  for (const row of rowsOf(store, 'roleprivileges')) {
+    const role = key(refId(row.roleid));
+    if (ofRole.has(role)) ofRole.get(role).push(row);
+    else ofRole.set(role, [row]);
+  }
+  const index = { ofRole, changed: new Set(), privileges: new Map() };
+  for (const row of rowsOf(store, 'privilege')) index.privileges.set(key(row.privilegeid), row);
+  grantIndexes.set(store, index);
+  try {
+    const result = fn();
+    writeChangedGrants(store, index);
+    return result;
+  } finally {
+    grantIndexes.delete(store);
+  }
+}
+function writeChangedGrants(store, { ofRole, changed }) {
+  if (!changed.size) return;
+  const rows = rowsOf(store, 'roleprivileges');
+  // The rows of a role stand together, so they are taken out in runs.
+  let end = rows.length;
+  while (end > 0) {
+    let start = end;
+    while (start > 0 && changed.has(key(refId(rows[start - 1].roleid)))) start--;
+    if (start < end) rows.splice(start, end - start);
+    end = start - 1;
+  }
+  for (const role of changed) for (const row of ofRole.get(role)) rows.push(row);
+  seedRows.delete(rows); // the seed index no longer matches the rewritten rows
+}
+const grantRowsOf = (store, roleId) =>
+  grantIndexes.has(store)
+    ? (grantIndexes.get(store).ofRole.get(key(roleId)) ?? [])
+    : rowsOf(store, 'roleprivileges').filter((g) => sameId(refId(g.roleid), roleId));
 const grantSignature = (store, roleId) =>
-  rowsOf(store, 'roleprivileges')
-    .filter((g) => sameId(refId(g.roleid), roleId))
+  grantRowsOf(store, roleId)
     .map(
       (g) =>
         `${key(refId(g.privilegeid))}:${g.privilegedepthmask}${refId(g.recordfilterid) ? ':' + key(refId(g.recordfilterid)) : ''}`,
@@ -857,13 +897,14 @@ const grantSignature = (store, roleId) =>
  * `applied` mark of its securityrole layer). Shared by importSolutionSecurity and the uninstall restore.
  */
 export function applyRoleGrants(store, roleid, grants) {
-  removeWhere(rowsOf(store, 'roleprivileges'), (g) => sameId(refId(g.roleid), roleid));
-  for (const grant of grants) {
-    const id = uuidV5(roleid, grant.privilegeid);
-    rowsOf(store, 'roleprivileges').push({
-      roleprivilegeid: id,
-      roleid: lookupRow(store, 'role', roleid),
-      privilegeid: lookupRow(store, 'privilege', grant.privilegeid),
+  const index = grantIndexes.get(store);
+  const role = grants.length ? lookupRow(store, 'role', roleid) : null;
+  const written = grants.map((grant) => {
+    const privilege = index?.privileges.get(key(grant.privilegeid));
+    return {
+      roleprivilegeid: uuidV5(roleid, grant.privilegeid),
+      roleid: { ...role },
+      privilegeid: privilege ? refOf('privilege', privilege) : lookupRow(store, 'privilege', grant.privilegeid),
       privilegedepthmask: grant.mask,
       ...(grant.recordFilterId
         ? {
@@ -874,9 +915,18 @@ export function applyRoleGrants(store, roleid, grants) {
             },
           }
         : {}),
-    });
+    };
+  });
+  if (index) {
+    index.ofRole.set(key(roleid), written);
+    index.changed.delete(key(roleid)); // one that changes again is written last
+    index.changed.add(key(roleid));
+  } else {
+    const rows = rowsOf(store, 'roleprivileges');
+    removeWhere(rows, (g) => sameId(refId(g.roleid), roleid));
+    for (const row of written) rows.push(row);
+    seedRows.delete(rows); // the seed index no longer matches the rewritten rows
   }
-  seedRows.delete(rowsOf(store, 'roleprivileges')); // the seed index no longer matches the rewritten rows
   return grantSignature(store, roleid);
 }
 
@@ -1136,7 +1186,10 @@ export function importSolutionSecurity(
     root = rootId(org);
   const diagnostics = [];
   const privileges = new Map(rowsOf(store, 'privilege').map((row) => [key(row.name), row]));
-  for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
+  if (securityRoles.length)
+    withGrantIndex(store, () => {
+      for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
+    });
   for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profile);
   for (const rule of maskingRules) importMaskingRule(store, org, solutionId, rule);
   for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);

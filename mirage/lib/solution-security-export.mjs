@@ -45,10 +45,10 @@ const maskOf = (level) => DEPTH[Object.keys(DEPTH).find((name) => lower(name) ==
 
 // A grant through a record filter is not written: its form in an export is not recorded, and without the filter it would
 // give more.
-function grantsOfRole(state, roleid, privileges) {
+function grantsOfRole(roleid, privileges) {
   const grants = new Map();
-  for (const row of rows(state, 'roleprivileges')) {
-    if (guid(refId(row.roleid)) !== guid(roleid) || refId(row.recordfilterid)) continue;
+  for (const row of privileges.ofRole.get(guid(roleid)) ?? []) {
+    if (refId(row.recordfilterid)) continue;
     const name = privileges.nameOf.get(guid(refId(row.privilegeid)));
     const level = levelOf(row.privilegedepthmask);
     if (name && level) grants.set(lower(name), { name, level });
@@ -93,7 +93,7 @@ function reportInheritance(role, diagnostic) {
 function writeRole(node, state, role, privileges, diagnostic) {
   writeProperties(node, [['name', role.name]]);
   reportInheritance(role, diagnostic);
-  const grants = grantsOfRole(state, role.roleid, privileges);
+  const grants = grantsOfRole(role.roleid, privileges);
   const list = listOf(node, 'RolePrivileges');
   list.children = list.children.filter((item) => {
     const name = lower(read(item, 'name'));
@@ -219,7 +219,13 @@ export function writePresentSecurity(root, state, solutionId = null, diagnostic 
   const privileges = {
     names: new Set(privilegeRows.map((row) => lower(row.name))),
     nameOf: new Map(privilegeRows.map((row) => [guid(row.privilegeid), row.name])),
+    ofRole: new Map(),
   };
+  for (const row of rows(state, 'roleprivileges')) {
+    const role = guid(refId(row.roleid));
+    if (privileges.ofRole.has(role)) privileges.ofRole.get(role).push(row);
+    else privileges.ofRole.set(role, [row]);
+  }
   for (const [name, component] of Object.entries(COMPONENTS)) {
     const added = rows(state, 'solutioncomponent')
       .filter((row) => solutionId && guid(row.solutionid) === guid(solutionId) && row.componenttype === component.type)

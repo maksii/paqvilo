@@ -6,6 +6,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
+import { DataStore } from '../lib/data.mjs';
+import { importSolutionSecurity, uuidV5 } from '../lib/dataverse-security.mjs';
+import { writePresentSecurity } from '../lib/solution-security-export.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { restartableOrganization } from './support/restartable-organization.mjs';
@@ -462,4 +465,47 @@ test('what an import wrote over a source stays at a start, until the source chan
   await write('Contoso', customizations(all));
   await restart();
   assert.equal((await state()).update, 4);
+});
+
+// @test-kind contract: Paqvilo's own cost of an import: the privilege rows of the organization are read a fixed number of times, however many roles the Solution has. Counted, never timed.
+test('an import and an export of many roles read the privileges of the organization a fixed number of times', async (t) => {
+  const org = id('c0');
+  const reads = async (roles) => {
+    const store = await new DataStore().init();
+    t.after(() => store.close());
+    const { tables } = store.state;
+    store.state.dataverse ??= {};
+    tables.businessunit = [{ businessunitid: uuidV5(org, 'businessunit:root'), name: 'Contoso' }];
+    tables.privilege = ['Read', 'Write'].map((name) => ({ privilegeid: uuidV5(org, name), name: `prv${name}xx_box` }));
+    const names = Array.from({ length: roles }, (_, index) => `x Clerk ${index}`);
+    const definition = (depth) => ({
+      securityRoles: names.map((name) => ({
+        ...{ id: uuidV5(org, name), name },
+        privileges: tables.privilege.map((privilege) => ({ name: privilege.name, depth })),
+      })),
+    });
+    importSolutionSecurity(store, org, definition('Basic'));
+    // Rows of another role, which no import changes.
+    let count = 0;
+    const roleid = { id: id('c9'), logical_name: 'role', name: 'x Other' };
+    for (const [index, { privilegeid }] of tables.privilege.entries())
+      tables.roleprivileges.push(
+        Object.defineProperty(
+          { roleprivilegeid: id(`d${index}`), privilegeid: { id: privilegeid }, privilegedepthmask: 1 },
+          'roleid',
+          { enumerable: true, get: () => (count++, roleid) },
+        ),
+      );
+    importSolutionSecurity(store, org, definition('Global'), { solutionId: org });
+    tables.solutioncomponent = tables.role.map((role) => ({
+      ...{ solutionid: org, componenttype: 20, objectid: role.roleid },
+    }));
+    const root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
+    writePresentSecurity(root, store.state, org);
+    const [list] = root.children;
+    assert.equal(list.children.length, roles);
+    assert.equal(tables.roleprivileges.length, 2 * roles + 2);
+    return count;
+  };
+  assert.equal(await reads(12), await reads(3));
 });

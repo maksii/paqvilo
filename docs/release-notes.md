@@ -1137,6 +1137,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   restart, until the source itself changes that part. Before, the next start put the source's version back. A state file of
   an earlier version does not hold what the source said: its first start applies the source once more, so import the ZIP
   again after the upgrade.
+- An import, a start and an export with many Solution roles read the role privileges once, not once for each role. With 150
+  roles of 400 privileges each, a start took 23 seconds before and takes under one second now.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,
