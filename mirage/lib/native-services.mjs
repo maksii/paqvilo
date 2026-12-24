@@ -1194,6 +1194,7 @@ const JOINED_TABLE_READS = {
   associate: 'unchecked', // the dialog of a many-to-many subgrid (recorded 2026-12-24, two runs), as the next two
   excelDownload: 'unchecked', // of a list
   calendarFeed: 'unchecked', // of a list
+  associateOneToMany: null, // the dialog of a one-to-many subgrid
   view: null, // the portal search
   codeComponent: null, // a dataset code component, which can send conditions of its own
   calendar: null, // the iCalendar address
@@ -1209,6 +1210,7 @@ function gridReadKind(model, request, context) {
   const isList = model.kind === 'list';
   if (context.calendarWindow) return isList && context.calendarWindow.feed ? 'calendarFeed' : 'calendar';
   if (request.download) return isList && request.download === 'excel' ? 'excelDownload' : 'download';
+  if (model.kind === 'associate' && !model.relationship?.intersect) return 'associateOneToMany';
   return model.kind;
 }
 

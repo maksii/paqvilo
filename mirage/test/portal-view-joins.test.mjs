@@ -351,7 +351,7 @@ test('reads of a joined table that are not recorded stay closed', async (t) => {
 });
 
 /** The view that each query of a grid of this kind asks the store to read with its joins open, null for a checked one. */
-async function askedOpen(kind, request = {}, extra = {}) {
+async function askedOpen(kind, request = {}, extra = {}, model = {}) {
   const views = [{ id: 'v', name: 'View', fetchXml: joinedViews.x_case.fetchXml, fields: [] }];
   const base = { entity: 'x_ref', idColumn: 'x_refid', settings: {}, userFilters: {}, filter: {}, views };
   const related = { cell: { id: 'Grid' }, relationship: { many: true }, calendar: { start: 'x_start', end: 'x_end' } };
@@ -363,18 +363,20 @@ async function askedOpen(kind, request = {}, extra = {}) {
     },
   };
   const context = { portal: { website: {} }, store: {}, identity: {}, metadata: null, config: {}, readProvider };
-  await executeGridQuery({ ...base, ...related, kind }, request, { ...context, ...extra });
+  await executeGridQuery({ ...base, ...related, ...model, kind }, request, { ...context, ...extra });
   return given;
 }
 const FEED = { calendarWindow: { from: 0, to: 1, feed: true } };
 const PCF = { secure: { pcf: true } };
 
-// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download, the iCalendar address, a download or a calendar of another grid, the portal search and a dataset code component
+// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download, the iCalendar address, a download or a calendar of another grid, the associate dialog of a one-to-many subgrid, the portal search and a dataset code component
 test('only the recorded grids ask to read joined tables unchecked', async () => {
   for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
     assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
   // The portal search reads views of the kind "view".
   assert.deepEqual(await askedOpen('view'), [null]);
+  // The associate dialog of a one-to-many subgrid.
+  assert.deepEqual(await askedOpen('associate'), [null]);
   for (const download of [true, 'csv']) assert.deepEqual(await askedOpen('list', { download }), [null], `${download}`);
   // A dataset code component sends conditions of its own, which could test every column of the joined rows.
   assert.deepEqual(await askedOpen('list', {}, PCF), [null]);
@@ -389,8 +391,9 @@ test('only the recorded grids ask to read joined tables unchecked', async () => 
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two agreeing runs, for a visitor whose Liquid and Web API reads leave the foreign value empty; list-joined-columns.test.mjs shows the rows
-test('an associate dialog, the Excel download and the calendar feed of a list ask to read joined tables unchecked', async () => {
-  assert.deepEqual(await askedOpen('associate'), [{ name: 'View' }]);
+test('a many-to-many associate dialog, the Excel download and the calendar feed of a list ask to read joined tables unchecked', async () => {
+  const manyToMany = { relationship: { many: true, intersect: { entity: 'x_item_ref' } } };
+  assert.deepEqual(await askedOpen('associate', {}, {}, manyToMany), [{ name: 'View' }]);
   assert.deepEqual(await askedOpen('list', { download: 'excel' }), [{ name: 'View' }]);
   assert.deepEqual(await askedOpen('list', {}, FEED), [{ name: 'View' }]);
 });

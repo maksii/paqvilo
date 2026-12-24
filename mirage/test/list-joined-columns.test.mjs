@@ -149,6 +149,17 @@ test('a CSV download and the iCalendar address keep the permission of the joined
   assert.deepEqual(await reported(calendar), []);
 });
 
+// @test-kind security+unproven: only the dialog of a many-to-many subgrid is recorded, so that of a one-to-many one keeps the permission of the joined table
+test('the associate dialog of a one-to-many subgrid keeps the permission of the joined table', async (t) => {
+  const site = await joinedViewSite(t, {
+    subgrids: { Owned: { view: cases, relationship: 'x_item_refs', associate: true } },
+  });
+  assert.deepEqual((await site.associateDialog('Owned')).rows, ['F1/X1', 'F2', 'F3']);
+  for (const search of ['X1', 'X3'])
+    assert.deepEqual((await site.associateDialog('Owned', { search })).rows, [], search);
+  assert.deepEqual(await reported(site), []);
+});
+
 // @test-kind security+observation: recorded 2026-12-24, two runs, for the grids of a list: the listed table's own permission holds
 test('the permission of the listed table holds in the dialog, the workbook and the calendar', async (t) => {
   // F1 and F3 are the visitor's; F1 leads to the foreign X3.

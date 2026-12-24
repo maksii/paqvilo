@@ -411,8 +411,8 @@ takes its marks from the locale data (uncaptured).
   The suffix appears in the layout column's `Name` and the rendered header. The target attribute's metadata keeps
   its own label. A column override's `DisplayName` replaces the entire heading, followed in precedence by an explicit
   cell label. Joins without a known lookup label keep the target label alone.
-- A list, its Excel download, a subgrid, an `entityview` and the dialogs that look up or associate rows show the joined columns of a
-  view for rows that the visitor may not read, and the
+- A list, its Excel download, a subgrid, an `entityview` and the dialogs that look up rows or associate those of a
+  many-to-many subgrid show the joined columns of a view for rows that the visitor may not read, and the
   finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
   a sort by a joined column sends no order. The dialog that associates rows searches and sorts in the same way, and it
   offers rows that are associated already. See
