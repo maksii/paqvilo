@@ -978,6 +978,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `ExportSolution` writes roles, column security profiles, masking rules and their links as they are now. Before, it wrote
   them as they were imported, so an import of the export undid a change. It also writes the ones that a request added to
   the Solution with [`MSCRM.SolutionUniqueName`](../mirage/docs/dataverse-api.md#security-messages-and-field-security).
+- `isinherited` and the descriptions of [Solution roles and profiles](../mirage/docs/dataverse-api.md#users-roles-and-privileges)
+  are imported and exported. Before, a role with `isinherited="0"` also gave its members access to their own rows. Correct a
+  test that relied on this access.
+- A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
+  next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
+- Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,
+  the start put the ones of the source back. A role that you only renamed now counts as changed, so later imports leave it as
+  it is.
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection

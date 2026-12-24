@@ -795,6 +795,8 @@ function roleIdByName(store, organizationId, role) {
   return rowsOf(store, 'role').find((row) => key(row.name) === key(role))?.roleid ?? roleIdOf(organizationId, role);
 }
 
+/** The isinherited of a role that states none (Learn entities/role): direct user access level and team privileges. */
+export const INHERITED_DEFAULT = 1;
 // Privilege depth names of a Solution role file -> privilegedepthmask (Basic 1, Local 2, Deep 4, Global 8).
 const depthMaskOf = (depth) =>
   DEPTH[Object.keys(DEPTH).find((name) => key(name) === key(depth))] ??
@@ -860,7 +862,7 @@ const permissionSignature = (store, profileId) =>
 /** Replaces a field security profile's fieldpermission rows and returns its permission signature (the layer's `applied` mark). */
 function applyProfilePermissions(store, profileId, permissions) {
   const rows = rowsOf(store, 'fieldpermission');
-  const profile = rowsOf(store, 'fieldsecurityprofile').find((p) => sameId(p.fieldsecurityprofileid, profileId));
+  const profile = rowOfId(store, 'fieldsecurityprofile', profileId);
   const ref = { id: profileId, logical_name: 'fieldsecurityprofile', name: profile?.name };
   removeWhere(rows, (p) => sameId(refId(p.fieldsecurityprofileid), profileId));
   for (const permission of permissions) {
@@ -886,47 +888,83 @@ function removeProfile(store, profileId) {
 }
 
 const rowNamed = (store, table, column, name) => rowsOf(store, table).find((row) => key(row[column]) === key(name));
+const rowOfId = (store, table, id) => rowsOf(store, table).find((row) => sameId(row[`${table}id`], id));
+// The rule that a Solution names: the row of that name, or the one its import wrote and that was renamed since.
 const maskingRuleId = (store, org, name) =>
-  rowNamed(store, 'maskingrule', 'name', name)?.maskingruleid ?? uuidV5(org, `maskingrule:${key(name)}`);
-const upsertRow = (store, table, idColumn, id, values) => {
-  const rows = rowsOf(store, table);
-  if (!rows.some((row) => sameId(row[idColumn], id))) rows.push({ [idColumn]: id });
-  Object.assign(
-    rows.find((row) => sameId(row[idColumn], id)),
-    values,
-  );
-};
-const rowSecurity = (table, idColumn, columns) => {
-  const found = (store, id) => rowsOf(store, table).find((row) => sameId(row[idColumn], id));
-  const signature = (store, id) => JSON.stringify(columns.map((name) => refId(found(store, id)?.[name]) ?? null));
+  rowNamed(store, 'maskingrule', 'name', name)?.maskingruleid ??
+  Object.values(store.state.dataverse?.managedLayers ?? {}).find(
+    (record) => record.kind === 'maskingrule' && key(record.name) === key(name),
+  )?.logical ??
+  uuidV5(org, `maskingrule:${key(name)}`);
+
+// A component of one row. Its signature is the list of what its Solution defines, as JSON.
+const rowSecurity = (table, columns) => ({
+  signature: (store, id) => {
+    const row = rowOfId(store, table, id);
+    return JSON.stringify(columns.map((name) => refId(row?.[name]) ?? null));
+  },
+  apply(store, id, body) {
+    insertMissing(rowsOf(store, table), `${table}id`, { [`${table}id`]: id });
+    Object.assign(rowOfId(store, table, id), body);
+    return this.signature(store, id);
+  },
+  remove: (store, id) => removeWhere(rowsOf(store, table), (row) => sameId(row[`${table}id`], id)),
+});
+// A role or profile: its own row and the rows of what it gives. A body is { row, grants }; an older state file holds the grants
+// alone, which say nothing of a row that was deleted.
+const grantingSecurity = (table, columns, { apply, remove, signature }) => {
+  const own = rowSecurity(table, columns);
   return {
-    signature,
-    // A row that is gone comes back with the next import, as a role does: its column must not read clear.
-    missing: (store, id) => !found(store, id),
+    signature: (store, id) => JSON.stringify([signature(store, id), ...JSON.parse(own.signature(store, id))]),
     apply(store, id, body) {
-      upsertRow(store, table, idColumn, id, body);
-      return signature(store, id);
+      const { row, grants } = Array.isArray(body) ? { grants: body } : body;
+      if (row) own.apply(store, id, row);
+      if (rowOfId(store, table, id)) apply(store, id, grants);
+      return this.signature(store, id);
     },
-    remove: (store, id) => removeWhere(rowsOf(store, table), (row) => sameId(row[idColumn], id)),
+    remove,
   };
 };
 
 /** The one security-layer table: how popLayers restores a lower layer's body ([apply]) or removes the component ([remove]). */
 export const SECURITY_LAYERS = Object.freeze({
-  securityrole: { apply: applyRoleGrants, remove: removeRoleGrants, signature: grantSignature },
-  fieldsecurityprofile: { apply: applyProfilePermissions, remove: removeProfile, signature: permissionSignature },
-  maskingrule: rowSecurity('maskingrule', 'maskingruleid', ['regularexpression', 'maskedcharacter']),
-  attributemaskingrule: rowSecurity('attributemaskingrule', 'attributemaskingruleid', [
-    'entityname',
-    'attributelogicalname',
-    'maskingruleid',
+  securityrole: grantingSecurity('role', ['name', 'description', 'isinherited'], {
+    apply: applyRoleGrants,
+    remove: removeRoleGrants,
+    signature: grantSignature,
+  }),
+  fieldsecurityprofile: grantingSecurity('fieldsecurityprofile', ['name', 'description'], {
+    apply: applyProfilePermissions,
+    remove: removeProfile,
+    signature: permissionSignature,
+  }),
+  maskingrule: rowSecurity('maskingrule', [
+    'regularexpression',
+    'maskedcharacter',
+    'name',
+    'displayname',
+    'description',
   ]),
+  attributemaskingrule: rowSecurity('attributemaskingrule', ['entityname', 'attributelogicalname', 'maskingruleid']),
 });
+const SECURITY_TABLE = { securityrole: 'role' };
+
+// Whether the component is still as its last import left it. The mark of an older state file has fewer members: of a masking
+// rule only its expression and character; of a role or profile only its grants, not as JSON. The import wrote the name then,
+// but never the members after it, so a value there is a person's.
+function isUnchanged(applied, present) {
+  const now = JSON.parse(present);
+  if (applied.startsWith('[')) return JSON.parse(applied).every((member, index) => member === now[index]);
+  const [grants, , ...unwritten] = now;
+  return grants === applied && unwritten.every((member) => member === null);
+}
 
 // A managed definition is a layer on the component's stack; it is applied unless the component was changed after its last
-// import (an unmanaged layer on top, activeOnTop), which stays. An unmanaged definition is applied the same way but adds no layer.
+// import (an unmanaged layer on top, activeOnTop), which stays. A component whose row is gone comes back whole: a role without
+// its privileges, or a column without its mask, is not what the Solution defines. An unmanaged definition is applied the same
+// way but adds no layer.
 function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body }) {
-  const { apply, signature, missing } = SECURITY_LAYERS[kind];
+  const security = SECURITY_LAYERS[kind];
   let dataverse = store.state.dataverse;
   if (dataverse == null) {
     dataverse = {};
@@ -945,8 +983,11 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     activeOnTop: false,
     seq: 0,
   });
-  const customized = record.applied != null && !missing?.(store, id) && signature(store, id) !== record.applied;
-  if (!customized) record.applied = apply(store, id, body);
+  const customized =
+    record.applied != null &&
+    Boolean(rowOfId(store, SECURITY_TABLE[kind] ?? kind, id)) &&
+    !isUnchanged(record.applied, security.signature(store, id));
+  if (!customized) record.applied = security.apply(store, id, body);
   record.activeOnTop = customized;
   const entry = { solutionid, version: null, body, seq: 0 };
   const at = record.stack.findIndex((item) => sameId(item.solutionid, solutionid));
@@ -969,8 +1010,9 @@ export const hasSolutionSecurity = (source) =>
  * Users and teams get the roles and profiles from project data (settings users' roles, /_sim/, the Web API associations).
  * A managed definition is a layer on the role's stack (state.dataverse.managedLayers, kind securityrole): a new definition
  * replaces the privilege set (the platform's replace behavior for custom security roles) unless the
- * role was changed after the last import (AddPrivilegesRole, ReplacePrivilegesRole: an unmanaged layer on top), which stays.
- * An unmanaged definition is applied when the role is new or unchanged since its last import. Returns the diagnostics.
+ * role was changed after the last import (AddPrivilegesRole, ReplacePrivilegesRole, an update: an unmanaged layer on top), which
+ * stays. An unmanaged definition is applied when the role is new, deleted or unchanged since its last import. Returns the
+ * diagnostics.
  */
 export function importSolutionSecurity(
   store,
@@ -983,8 +1025,7 @@ export function importSolutionSecurity(
   const diagnostics = [];
   const privileges = new Map(rowsOf(store, 'privilege').map((row) => [key(row.name), row]));
   for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
-  const profileRows = rowsOf(store, 'fieldsecurityprofile');
-  for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profileRows, profile);
+  for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profile);
   for (const rule of maskingRules) importMaskingRule(store, org, solutionId, rule);
   for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);
   return diagnostics;
@@ -1025,20 +1066,21 @@ function importMaskingRuleLink(store, org, solutionId, link) {
     },
   });
 }
+const importedRoleId = (org, role) =>
+  key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
+const importedProfileId = (org, profile) =>
+  profile.id && GUID_RE.test(profile.id) ? key(profile.id) : uuidV5(org, `fieldsecurityprofile:${key(profile.name)}`);
+// Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
+function importGranting(store, org, kind, id, definition, solutionId, { row, grants }) {
+  const table = SECURITY_TABLE[kind] ?? kind;
+  const owner = { ismanaged: definition.managed === true, ...(solutionId ? { solutionid: solutionId } : {}) };
+  pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
+    solutionid: solutionId ?? definition.solution ?? null,
+    body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
+  });
+  Object.assign(rowOfId(store, table, id), owner);
+}
 function importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics) {
-  const roleid = key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
-  insertMissing(rowsOf(store, 'role'), 'roleid', {
-    roleid,
-    name: role.name,
-    businessunitid: lookupRow(store, 'businessunit', root),
-    organizationid: org,
-  });
-  const row = rowsOf(store, 'role').find((r) => sameId(r.roleid, roleid));
-  Object.assign(row, {
-    name: role.name,
-    ismanaged: role.managed === true,
-    ...(solutionId ? { solutionid: solutionId } : {}),
-  });
   const grants = [];
   for (const privilege of role.privileges ?? []) {
     const found = privileges.get(key(privilege.name)),
@@ -1055,28 +1097,19 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
     }
     grants.push({ privilegeid: found.privilegeid, mask });
   }
-  pushSecurityLayer(store, org, 'securityrole', roleid, role.name, role.managed === true, {
-    solutionid: solutionId ?? role.solution ?? null,
-    body: grants,
+  importGranting(store, org, 'securityrole', importedRoleId(org, role), role, solutionId, {
+    row: {
+      isinherited: role.isInherited ?? INHERITED_DEFAULT,
+      businessunitid: lookupRow(store, 'businessunit', root),
+      organizationid: org,
+    },
+    grants,
   });
 }
-function importSecurityProfile(store, org, solutionId, profileRows, profile) {
-  const profileId =
-    profile.id && GUID_RE.test(profile.id) ? key(profile.id) : uuidV5(org, `fieldsecurityprofile:${key(profile.name)}`);
-  let row = profileRows.find((p) => sameId(p.fieldsecurityprofileid, profileId));
-  if (!row) {
-    profileRows.push({ fieldsecurityprofileid: profileId });
-    row = profileRows.at(-1); // the stored row: a paged table keeps a copy of what it takes
-  }
-  Object.assign(row, {
-    name: profile.name,
-    ismanaged: profile.managed === true,
-    ...(solutionId ? { solutionid: solutionId } : {}),
-  });
+function importSecurityProfile(store, org, solutionId, profile) {
   // The definition replaces the profile's permissions, as a managed import replaces a role's privileges.
-  pushSecurityLayer(store, org, 'fieldsecurityprofile', profileId, profile.name, profile.managed === true, {
-    solutionid: solutionId ?? profile.solution ?? null,
-    body: profile.permissions ?? [],
+  importGranting(store, org, 'fieldsecurityprofile', importedProfileId(org, profile), profile, solutionId, {
+    grants: profile.permissions ?? [],
   });
 }
 

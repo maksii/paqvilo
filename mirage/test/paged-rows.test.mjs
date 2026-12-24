@@ -345,5 +345,11 @@ test('an imported column security profile keeps its name in a paged table', asyn
   store.state.tables.fieldsecurityprofile = store.ensureRecordSession().from([], { primaryKey });
   importSolutionSecurity(store, guid(1), { fieldSecurityProfiles: [{ id: guid(2), name: 'Contoso profile' }] });
   const [profile] = readRecordValues(store.state.tables.fieldsecurityprofile);
-  assert.deepEqual({ ...profile }, { fieldsecurityprofileid: guid(2), name: 'Contoso profile', ismanaged: false });
+  assert.deepEqual(
+    { ...profile },
+    {
+      ...{ fieldsecurityprofileid: guid(2), name: 'Contoso profile', description: null },
+      ismanaged: false,
+    },
+  );
 });

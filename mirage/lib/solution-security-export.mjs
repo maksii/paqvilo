@@ -4,7 +4,7 @@
 // request added to the solution (joinSolution) is written new. The layout of the masking files is recorded from two exports.
 import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { classifyInventoryPath, maskingRuleOf } from './solution-inventory.mjs';
-import { DEPTH } from './dataverse-security.mjs';
+import { DEPTH, INHERITED_DEFAULT } from './dataverse-security.mjs';
 
 const LANGUAGE = '1033';
 export const lower = (value) => String(value ?? '').toLowerCase();
@@ -52,8 +52,22 @@ function grantsOfRole(state, roleid, privileges) {
   return grants;
 }
 
+// The properties of a role or profile, where they differ from what the file says or leaves to the default. No recorded export
+// has a description: it is written where the file has it, or else as an attribute, as the name is.
+function writeProperties(node, properties) {
+  for (const [name, text, absent] of properties) {
+    if ((read(node, name) ?? absent) === text) continue;
+    if (read(node, name) === undefined) node.attrs[name] = text;
+    else write(node, [name], text);
+  }
+}
+
 function writeRole(node, state, role, privileges) {
-  if (read(node, 'name') !== role.name) write(node, ['name'], role.name);
+  writeProperties(node, [
+    ['name', role.name],
+    ['description', role.description ?? '', ''],
+    ['isinherited', String(role.isinherited ?? INHERITED_DEFAULT), String(INHERITED_DEFAULT)],
+  ]);
   const grants = grantsOfRole(state, role.roleid, privileges);
   const list = listOf(node, 'RolePrivileges');
   list.children = list.children.filter((item) => {
@@ -77,7 +91,10 @@ const PERMISSIONS = [
 const permissionKey = (entity, attribute) => `${lower(entity)}|${lower(attribute)}`;
 
 function writeProfile(node, state, profile) {
-  if (read(node, 'name') !== profile.name) write(node, ['name'], profile.name);
+  writeProperties(node, [
+    ['name', profile.name],
+    ['description', profile.description ?? '', ''],
+  ]);
   const permissions = new Map(
     rows(state, 'fieldpermission')
       .filter((row) => guid(refId(row.fieldsecurityprofileid)) === guid(profile.fieldsecurityprofileid))

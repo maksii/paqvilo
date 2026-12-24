@@ -248,16 +248,21 @@ Solution role by its name. Profiles are assigned through `systemuserprofiles` an
 **Solution roles and profiles.** Roles are read from `Roles/*.xml`, `<Roles>` and the YAML layout's `roles/*.yml`
 (privilege names with depths `Basic`, `Local`, `Deep`, `Global`); field security profiles from `<FieldSecurityProfiles>`
 and `fieldsecurityprofiles/*.yml` (`canread`, `cancreate`, `canupdate`, `canreadunmasked`). A later Solution layer
-replaces a role's privileges and a profile's permissions. A privilege the organization does not have is not granted and
+replaces a role's privileges and a profile's permissions. The `description` of both and the `isinherited` of a role are read
+too, as an attribute or an element; a role that states no `isinherited` gets the default, 1. A privilege the organization does not have is not granted and
 is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`. `ImportSolution` imports
 roles and profiles the same way. Roles and profiles share one layer table: a managed import pushes a layer, the next
 managed import replaces it unless the role or profile was changed after its last import (`AddPrivilegesRole`,
-`ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits), which stays on top. Uninstalling a managed solution
+`ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits, another name, description or `isinherited`), which stays on
+top as a whole, also at the next start. A role or profile that you delete comes back with its privileges or permissions at the
+next start, when a Solution source has it, and with the next import. Uninstalling a managed solution
 restores the layer below; uninstalling the last solution that carries a role or profile removes it with its privileges
 or field permissions and its user and team associations. Masking rules and their links share this layer table
 ([masking rules of a Solution](#security-messages-and-field-security)).
 
-`ExportSolution` writes the present privileges and permissions and leaves out deleted roles and profiles. A create or
+`ExportSolution` writes the present names, descriptions, `isinherited`, privileges and permissions and leaves out deleted
+roles and profiles. Where Dataverse writes a description is not recorded: Mirage
+writes it where the source has it, or else as the attribute `description`. A create or
 update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds the role or profile to it, as do
 `AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` with that header, and `AddSolutionComponent` with
 type 20 (role) or 70 (profile). A privilege with a record filter is not written: how Dataverse exports it is not
@@ -1427,10 +1432,10 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   - **Masking rules of a Solution.** Mirage imports them from a folder, a ZIP and `ImportSolution`, in the layout two
     exports had (2026-12-23, one unmanaged and one managed): `maskingrules/<rule>/maskingrule.xml` and, for each column
     of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
-    rule a link belongs to. A rule changed after its import stays as it is, as a changed role does. An export writes the present rules and links into the same
-    folders. A rule or link that you create through the Web API is in the export when the request names the Solution in
+    rule a link belongs to. A rule changed after its import, also in its name or labels only, stays as it is, as a
+    changed role does. An export writes the present rules and links into the same folders. A rule or link that you create through the Web API is in the export when the request names the Solution in
     `MSCRM.SolutionUniqueName`; it gets no `solutioncomponent` row, because its component type is not recorded. The next
-    start reads a deleted rule or link from the source again. When the rule of a link is missing or has no expression, the column reads null.
+    start reads a deleted rule or link from the source again, as it does a deleted role. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
     `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
   - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`

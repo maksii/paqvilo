@@ -549,6 +549,7 @@ const ELEMENTS = {
         id: value(node, 'fieldsecurityprofileid'),
         name: value(node, 'name'),
         permissions: fieldPermissionsOf(node),
+        ...securityPropertiesOf(node),
       }),
   },
   role: {
@@ -559,6 +560,7 @@ const ELEMENTS = {
         id: value(node, 'id', 'roleid'),
         name: value(node, 'name'),
         privileges: rolePrivilegesOf(node),
+        ...securityPropertiesOf(node),
       }),
   },
   maskingrule: {
@@ -617,6 +619,18 @@ function descendantsNamed(node, name) {
   visit(node);
   return found;
 }
+// The description of a role or profile and the isinherited of a role (0: team privileges only), where the file states them.
+function securityPropertiesOf(node) {
+  const isInherited = value(node, 'isinherited');
+  return statedProperties({
+    description: value(node, 'description'),
+    isInherited: ['0', '1'].includes(isInherited) ? Number(isInherited) : null,
+  });
+}
+const statedProperties = ({ description, isInherited }) => ({
+  ...(description == null ? {} : { description }),
+  ...(isInherited == null ? {} : { isInherited }),
+});
 // <RolePrivileges><RolePrivilege name="prvReadx_item" level="Global" /> -> [{ name, depth }] (depth Basic, Local, Deep or Global).
 function rolePrivilegesOf(node) {
   return descendantsNamed(node, 'roleprivilege')
@@ -681,7 +695,8 @@ function maskingDefinition(record) {
 
 /**
  * The security definitions of a Solution source: `{ securityRoles: [{ id, name, solution, managed, privileges }],
- * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }], maskingRules, maskingRuleLinks }` from inventory
+ * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }], maskingRules, maskingRuleLinks }` (a role also has the
+ * `isInherited` and both the `description` that the file states) from inventory
  * records (role, fieldsecurityprofile, maskingrule and attributemaskingrule). A later layer replaces a role's privilege set
  * and a profile's permissions (Learn how-managed-solutions-merged, "Replace behavior for custom security roles"), also under
  * another name of the same id.
@@ -707,9 +722,9 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
       managed: managed.has(String(record.solution ?? '').toLowerCase()),
     };
     if (record.component === 'role' && Array.isArray(record.privileges))
-      define(roles, { ...base, privileges: record.privileges });
+      define(roles, { ...base, ...statedProperties(record), privileges: record.privileges });
     if (record.component === 'fieldsecurityprofile' && Array.isArray(record.permissions))
-      define(profiles, { ...base, permissions: record.permissions });
+      define(profiles, { ...base, ...statedProperties(record), permissions: record.permissions });
     const masking = maskingDefinition(record);
     const known = record.component === 'maskingrule' ? maskingRules : maskingRuleLinks;
     if (masking && (masking.complete || !known.has(record.name.toLowerCase())))

@@ -7,11 +7,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { DataStore } from '../lib/data.mjs';
 import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { childText, descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { classifySolutionPath, scanSolutionSources } from '../lib/solution-schema.mjs';
 import { inventoryEntry, securityDefinitions } from '../lib/solution-inventory.mjs';
+import { importSolutionSecurity, uuidV5 } from '../lib/dataverse-security.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { clientCredentialsCall } from './support/web-api.mjs';
@@ -531,4 +533,166 @@ test('a column masked in a YAML repository reads masked, and an export writes th
   const target = await organization(t, { Fabrikam: FOLDER });
   await target.importZip(zip);
   assert.equal(await target.text(), '**-12');
+});
+
+// The same Solution with a role that gives team privileges only, and with descriptions.
+const PROPERTIES = {
+  'Roles/x Clerk.xml': SECURITY['Roles/x Clerk.xml'].replace('>', ' isinherited="0" description="Clerks">'),
+  'Other/FieldSecurityProfiles.xml': PROFILE_XML.replace(
+    '<FieldPermissions>',
+    '<Description>Readers</Description><FieldPermissions>',
+  ),
+};
+const stateOf = async ({ call }) => {
+  const role = await call('GET', `roles(${ROLE})?$select=name,description,isinherited`);
+  const profile = await call('GET', `fieldsecurityprofiles(${PROFILE})?$select=name,description`);
+  const { RolePrivileges } = await call('GET', `RetrieveRolePrivilegesRole(RoleId=${ROLE})`);
+  const permissions = (await call('GET', 'fieldpermissions')).value.map((row) => [
+    row.attributelogicalname,
+    row.canread,
+    row.canupdate,
+  ]);
+  return {
+    role: [role.name, role.description, role.isinherited],
+    profile: [profile.name, profile.description],
+    grants: RolePrivileges.map((item) => `${item.PrivilegeName.toLowerCase()} ${item.Depth}`).sort(),
+    permissions,
+  };
+};
+const GRANTS = ['prvdeletexx_box Global', 'prvreadxx_box Global', 'prvwritexx_box Global'];
+const removeBoth = async ({ call }) => {
+  await call('DELETE', `roles(${ROLE})`, undefined, 204);
+  await call('DELETE', `fieldsecurityprofiles(${PROFILE})`, undefined, 204);
+};
+const toolsZip = (files = PROPERTIES) =>
+  solutionZip('Tools', {
+    'customizations.xml': `<ImportExportXml><Roles>${files['Roles/x Clerk.xml']}</Roles>${files['Other/FieldSecurityProfiles.xml']}</ImportExportXml>`,
+    'solution.xml': manifest('Tools', 0).replace(
+      '<RootComponents />',
+      `<RootComponents><RootComponent type="20" id="{${ROLE}}" behavior="0" /><RootComponent type="70" id="{${PROFILE}}" behavior="0" /></RootComponents>`,
+    ),
+  });
+
+// @test-kind contract: the guide's rule of a deleted component of a Solution (Solution roles and profiles): it comes back whole at the next start and with the next import
+test('a deleted role or profile comes back with everything it gives, at a start and with an import', async (t) => {
+  const whole = {
+    ...{ role: ['x Clerk', 'Clerks', 0], profile: ['x Readers', 'Readers'] },
+    ...{ grants: GRANTS, permissions: [['xx_text', 4, 4]] },
+  };
+  const source = await organization(t, { Contoso: { ...FOLDER, ...PROPERTIES } });
+  const before = securityOf((await source.exported('Contoso')).files);
+  await removeBoth(source);
+  await source.restart();
+  assert.deepEqual(await stateOf(source), whole);
+  assert.deepEqual(securityOf((await source.exported('Contoso')).files), before);
+
+  const target = await organization(t, { Contoso: FOLDER });
+  await target.importZip(toolsZip());
+  await removeBoth(target);
+  await target.importZip(toolsZip());
+  assert.deepEqual(await stateOf(target), whole);
+  assert.deepEqual(securityOf((await target.exported('Tools')).files), before);
+});
+
+// @test-kind contract: Learn "Security Role (Role) table reference": isinherited is 0 (team privileges only) or 1, the default; an export and its import give the same role
+test('isinherited and the descriptions of roles and profiles are read, exported and imported', async (t) => {
+  const source = await organization(t, { Contoso: { ...FOLDER, ...PROPERTIES } });
+  const imported = await stateOf(source);
+  assert.deepEqual(
+    [imported.role, imported.profile],
+    [
+      ['x Clerk', 'Clerks', 0],
+      ['x Readers', 'Readers'],
+    ],
+  );
+  await source.call('PATCH', `roles(${ROLE})`, { isinherited: 1, description: 'New & old' }, 204);
+  await source.call('PATCH', `fieldsecurityprofiles(${PROFILE})`, { description: null }, 204);
+  const { zip, files } = await source.exported('Contoso');
+  assert.match(files['customizations.xml'], /<Role [^>]*isinherited="1"/);
+  const target = await organization(t, { Fabrikam: FOLDER });
+  await target.importZip(zip);
+  const copy = await stateOf(target);
+  assert.deepEqual(
+    [copy.role, copy.profile],
+    [
+      ['x Clerk', 'New & old', 1],
+      ['x Readers', null],
+    ],
+  );
+  assert.deepEqual(copy.grants, imported.grants);
+
+  // A file that states neither gives the default, and an export of the unchanged role adds nothing to it.
+  const plain = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
+  const { role, profile } = await stateOf(plain);
+  assert.deepEqual(
+    [role, profile],
+    [
+      ['x Clerk', null, 1],
+      ['x Readers', null],
+    ],
+  );
+  assert.doesNotMatch((await plain.exported('Contoso')).files['customizations.xml'], /isinherited|description/i);
+  await plain.call('PATCH', `roles(${ROLE})`, { isinherited: 0 }, 204);
+  assert.match((await plain.exported('Contoso')).files['customizations.xml'], /<Role [^>]*isinherited="0"/);
+});
+
+// @test-kind contract: the guide's rule of a changed component of a Solution (Solution roles and profiles): it stays as it is at the next start
+test('changed names and labels of rules, roles and profiles stay at the next start', async (t) => {
+  const org = await organization(t, { Contoso: { ...FOLDER, ...MASKING, ...PROPERTIES } });
+  const { call } = org;
+  const [rule] = (await call('GET', 'maskingrules')).value;
+  const read = async () => {
+    const { value } = await call('GET', 'maskingrules?$select=name,displayname,description');
+    const { role, profile } = await stateOf(org);
+    return { rules: value.map((row) => [row.name, row.displayname, row.description]), role, profile };
+  };
+  // Labels alone, without a change of what the rule, role or profile does.
+  await call('PATCH', `maskingrules(${rule.maskingruleid})`, { displayname: 'All digits', description: null }, 204);
+  await call('PATCH', `roles(${ROLE})`, { description: 'Changed' }, 204);
+  await call('PATCH', `fieldsecurityprofiles(${PROFILE})`, { description: 'Changed' }, 204);
+  await org.restart();
+  const labels = { rules: [['x_Digits', 'All digits', null]], role: ['x Clerk', 'Changed', 0] };
+  assert.deepEqual(await read(), { ...labels, profile: ['x Readers', 'Changed'] });
+  await call('PATCH', `maskingrules(${rule.maskingruleid})`, { name: 'x_Numbers' }, 204);
+  await call('PATCH', `roles(${ROLE})`, { name: 'x Officer' }, 204);
+  await call('PATCH', `fieldsecurityprofiles(${PROFILE})`, { name: 'x Watchers' }, 204);
+  await org.restart();
+  assert.deepEqual(await read(), {
+    rules: [['x_Numbers', 'All digits', null]],
+    ...{ role: ['x Officer', 'Changed', 0], profile: ['x Watchers', 'Changed'] },
+  });
+  assert.equal(await org.text(), 'AB-**');
+  const { files } = await org.exported('Contoso');
+  assert.deepEqual(Object.keys(securityOf(files).roles), ['x Officer']);
+});
+
+// @test-kind contract: the guide keeps state files across versions, and a state file of 1.0.0 marks an imported role or profile with its grants alone and a rule with its expression and character
+test('a state file with the older marks takes a new definition and keeps what a person changed', async (t) => {
+  const org = '77777777-7777-4777-8777-0000000000c1';
+  const definition = (extra = {}) => ({
+    fieldSecurityProfiles: [{ id: PROFILE, name: 'x Readers', permissions: [], ...extra }],
+    securityRoles: [{ id: ROLE, name: 'x Clerk', privileges: [], ...extra }],
+    maskingRules: [{ name: 'x_Digits', regularExpression: '[0-9]', maskedCharacter: '*', ...extra }],
+  });
+  const older = async (change = () => {}) => {
+    const store = await new DataStore().init();
+    t.after(() => store.close());
+    store.state.dataverse ??= {};
+    store.state.tables.businessunit = [{ businessunitid: uuidV5(org, 'businessunit:root'), name: 'Contoso' }];
+    importSolutionSecurity(store, org, definition());
+    for (const record of Object.values(store.state.dataverse.managedLayers))
+      record.applied = record.kind === 'maskingrule' ? JSON.stringify(['[0-9]', '*']) : '';
+    Object.assign(store.state.tables.role[0], { isinherited: undefined, description: undefined });
+    change(store.state.tables);
+    importSolutionSecurity(store, org, definition({ description: 'New' }));
+    const { role, fieldsecurityprofile, maskingrule } = store.state.tables;
+    return [
+      role[0].description ?? null,
+      role[0].isinherited,
+      fieldsecurityprofile[0].description,
+      maskingrule[0].description,
+    ];
+  };
+  assert.deepEqual(await older(), ['New', 1, 'New', 'New']);
+  assert.deepEqual(await older(({ role }) => Object.assign(role[0], { isinherited: 0 })), [null, 0, 'New', 'New']);
 });
