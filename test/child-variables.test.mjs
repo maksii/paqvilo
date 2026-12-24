@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CHILD_VARIABLES, ENV_SETTINGS, loadCatalogue, readEnvSettings } from '../lense/config.mjs';
 import { cli, workspace } from './mirage-stop-workspace.mjs';
+import { sourceFiles } from './source-files.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -32,14 +33,9 @@ const NOT_IN_A_CHILD = {
 /** The PAQVILO_* names in the runtime sources of lense/ and mirage/. */
 function namesInSources() {
   const names = new Set();
-  for (const folder of ['lense', 'mirage'])
-    for (const name of fs.readdirSync(path.join(root, folder), { recursive: true })) {
-      // mirage/testing is part of the package, mirage/test and mirage/test-* are not.
-      if (/(?:^|[\\/])(?:node_modules|docs|test|test-[^\\/]*)[\\/]/.test(name)) continue;
-      if (!/\.(?:mjs|cjs|js|cs)$/.test(name)) continue;
-      const text = fs.readFileSync(path.join(root, folder, name), 'utf8');
-      for (const [found] of text.matchAll(/\bPAQVILO_[A-Z0-9]+(?:_[A-Z0-9]+)*/g)) names.add(found);
-    }
+  for (const file of ['lense', 'mirage'].flatMap((folder) => sourceFiles(folder, ['mjs', 'cjs', 'js', 'cs'])))
+    for (const [found] of fs.readFileSync(file, 'utf8').matchAll(/\bPAQVILO_[A-Z0-9]+(?:_[A-Z0-9]+)*/g))
+      names.add(found);
   return names;
 }
 
