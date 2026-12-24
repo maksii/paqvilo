@@ -1216,7 +1216,8 @@ The Power Pages host also serves the reads that join other facts to an activity.
     for each `$expand`, and `WEBAPI_ADDRESS_TOO_LONG`, whose `path` has `<id>` too. So have `CALENDAR_JOINED_COLUMN`, once
     for each calendar address, and `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. Two pages or two tables give two entries.
     Details that depend on the visitor or the request, such as `grantPaths` or the number of rows in the message, are those
-    of the latest occurrence.
+    of the latest occurrence. The `path` of these findings has `<id>` for each key in a Web API or OData address, so the
+    reads of all rows by ID are one entry. The request of `traceId` holds the address as it was asked.
   - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
     `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same.
   - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.

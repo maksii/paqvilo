@@ -167,6 +167,8 @@ Then check the lists below for what your project uses.
   `lastTime` (latest), and `status.diagnostics` counts these entries. In a test or a script that counts occurrences, add up
   `count`; one that looks for findings after a time compares `lastTime`, or reads `/_sim/api/logs?type=diagnostic`, which
   has a line for each. See [the findings that are listed once](../mirage/docs/sim-administration.md#activity-and-trace-routes).
+  A finding about the query of a Web API read by ID has `<id>` for the key in `path`, so all rows share one entry. Match
+  that text in a test that looked for the ID of a row.
 - `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read `/_sim/api/mappings`,
   `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now `capabilityReport`.
 - Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your Solutions

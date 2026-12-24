@@ -46,6 +46,9 @@ const QUERY_FINDINGS = new Set([
   'WEBAPI_NESTED_EXPAND_EMPTY',
 ]);
 const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path'];
+// The address of a portal Web API or OData feed read, and a key in it: what stands in parentheses, quoted text included.
+const KEYED_ADDRESS = /^\/_(?:api|odata)\//i;
+const ADDRESS_KEY = /\((?:'(?:[^']|'')*'|[^()'/])*\)/g;
 
 // The severity of a diagnostic: its own when valid, else derived from its code, its error and its HTTP status.
 function diagnosticSeverity(entry) {
@@ -64,6 +67,15 @@ export const withSeverity = (entry) => {
 
 // What an occurrence says without when it was and in which activity.
 const withoutOccurrence = ({ time: _time, traceId: _trace, spanId: _span, ...finding }) => finding;
+
+/**
+ * The finding with `<id>` for each key of its address: the read of every row by ID is one cause, and the list holds no ID.
+ */
+function withoutRowKeys(finding) {
+  if (!KEYED_ADDRESS.test(finding.path ?? '')) return finding;
+  const [address, ...query] = finding.path.split('?');
+  return { ...finding, path: [address.replace(ADDRESS_KEY, '(<id>)'), ...query].join('?') };
+}
 
 /** Whether two findings have one cause: the same query of the project, else the same finding word for word. */
 function sameCause(a, b) {
@@ -113,7 +125,8 @@ export function createDiagnosticLog({ limit }) {
     /** `repeats`: a finding about the project that every request to the same page raises again. */
     record(entry, { repeats = false } = {}) {
       const recorded = withSeverity(entry);
-      if (repeats || QUERY_FINDINGS.has(recorded.code)) return recordCause(recorded);
+      if (QUERY_FINDINGS.has(recorded.code)) return recordCause(withoutRowKeys(recorded));
+      if (repeats) return recordCause(recorded);
       const buffer = PLUGIN_OUTPUT.has(recorded.code) ? buffers.output : buffers.findings;
       return keep(buffer, { sequence: ++sequence, entry: recorded });
     },

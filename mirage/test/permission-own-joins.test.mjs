@@ -126,6 +126,18 @@ for (const [name, edit] of Object.entries(variants))
     });
   });
 
+// @test-kind contract: mirage/docs/sim-administration.md: the finding of reads by ID names no row, and all rows are one entry
+test('the reads by ID that fail for every row are one finding without the ID of a row', async (t) => {
+  const { api, findings } = await openSite(t, 16);
+  for (const route of [own, foreign, own]) assert.deepEqual(await api(route), failedCheck);
+  const listed = await findings('PERMISSION_LINK_BUDGET_EXCEEDED');
+  assert.deepEqual(
+    listed.map(({ path, count }) => [path, count]),
+    [['/_api/x_children(<id>)', 3]],
+  );
+  for (const tail of ['b1', 'bf']) assert.ok(!JSON.stringify(listed).includes(id(tail)), tail);
+});
+
 test('sixteen permissions on a joined table refuse the query', async (t) => {
   const { api, text } = await openSite(t, 16, { liquid: { lines: printed(REFERENCE) } });
   assert.deepEqual(await api(byFetch('x_lines', REFERENCE)), refused);

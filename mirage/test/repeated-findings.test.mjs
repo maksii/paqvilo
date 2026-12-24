@@ -45,6 +45,31 @@ test('each activity finds the cause as it was then, once, until the cause is rem
   assert.deepEqual(seen(), []);
 });
 
+test('a finding about a query has no key of a row in its address, and the reads by ID of all rows are one entry', () => {
+  const log = createDiagnosticLog({ limit: 20 });
+  const code = 'PERMISSION_LINK_BUDGET_EXCEEDED';
+  const paths = [
+    `/_api/x_items(${id(31)})`,
+    `/_api/x_items(${id(32)})`,
+    `/_api/x_items(x_code='a(b) ''c''',x_number=2)`,
+    `/_api/x_items(${id(31)})/x_notes(${id(32)})/`,
+    `/_odata/Items(guid'${id(31)}')`,
+    `/_api/x_items(<id>)?$expand=x_note($select=...;$expand=x_task($select=...))`,
+    '/people-(all)/',
+  ];
+  for (const path of paths) log.record({ code, table: 'x_item', path });
+  assert.deepEqual(
+    log.list().map((entry) => [entry.path, entry.count]),
+    [
+      ['/_api/x_items(<id>)', 3],
+      ['/_api/x_items(<id>)/x_notes(<id>)/', 1],
+      ['/_odata/Items(<id>)', 1],
+      ['/_api/x_items(<id>)?$expand=x_note($select=...;$expand=x_task($select=...))', 1],
+      ['/people-(all)/', 1],
+    ],
+  );
+});
+
 test('a finding of a page repeats only when all its fields are the same, and other findings keep an entry each', () => {
   const log = createDiagnosticLog({ limit: 20 });
   const texts = (code) => log.list().filter((entry) => entry.code === code);
