@@ -1335,8 +1335,9 @@ class SubstitutionTag extends RawBlock {
     let template;
     try {
       fresh.provenance = context.provenance;
-      // The filters the site writes are in the body already: it is a part of the text of its page.
-      template = context.engine.parse(this.source, this.provenanceSource(context), () => false);
+      // The site writes its filters into the body twice (recorded 2026-12-24, two runs): with the text of its page, where
+      // they are in it already, and again here.
+      template = context.engine.parse(this.source, this.provenanceSource(context));
     } catch (error) {
       if (!(error instanceof LiquidSyntaxError)) throw error;
       context.diagnostic('liquid-syntax-error', error.message);

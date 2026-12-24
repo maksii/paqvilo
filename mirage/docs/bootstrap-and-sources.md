@@ -211,10 +211,10 @@ says so. The same warning names a web file of text whose type neither its name n
 snippet prints a visitor's text that a hosted site
 [does not encode](liquid-parity.md#text-from-the-request-and-the-user): `{{- params.q }}`, an output of
 `{%- assign a = params.q %}`, `{{ r['q'] }}` after `{% assign r = params %}`, an output of `{% assign a = params['q'] %}`,
-`{{ request['params'].q }}`, `{{ user['fullname'] }}`, and such a text as the template of `include` or the culture of
+`{{ request['params'].q }}`, `{{ user['fullname'] }}`, `{{ Params.q }}`, `{{ params.q | escape_once }}`, and such a text as the template of `include` or the culture of
 `format`. It names only a value that is certainly one: a member of `params`, `request.url` or a name of the
 user, read directly or through the only `assign` of a variable. So a template without a warning can still print such a text,
-for example through `append` or an `include` parameter.
+for example through `replace` or an `include` parameter.
 
 ## Bootstrap report
 

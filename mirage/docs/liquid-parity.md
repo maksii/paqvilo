@@ -159,14 +159,17 @@ HTML-encodes a text. Mirage does the same. This was recorded on 2026-12-22 with 
 equal results. The rule does not depend on `liquidRuntimeCompatibility`. With `Site/EnableDefaultHtmlEncoding` set to
 `false` nothing is written, and every text prints as it was sent.
 
-> **Warning.** Five common forms print a visitor's text **without** encoding on the hosted site, markup included:
+> **Warning.** Seven common forms print a visitor's text **without** encoding on the hosted site, markup included:
 >
 > - an output with a hyphen on the left: `{{- params.q }}`;
 > - an `assign` with a hyphen on the left, when no `assign` without one stands before it on the line:
 >   `{%- assign a = params.q -%}{{ a }}`;
 > - a member in brackets of a variable that holds a whole object: `{% assign r = params %}{{ r['q'] }}`;
 > - an `assign` with brackets directly behind `params` or `user`: `{% assign a = params['q'] %}{{ a }}`;
-> - an output with brackets directly behind `request` or `user`: `{{ request['params'].q }}`, `{{ user['fullname'] }}`.
+> - an output with brackets directly behind `request` or `user`: `{{ request['params'].q }}`, `{{ user['fullname'] }}`;
+> - an object whose name is not in lower case: `{{ Params.q }}`, `{{ User.fullname }}`;
+> - a tag that holds `| escape` in the name of another filter or in a text: `{{ params.q | escape_once }}`,
+>   `{{ params.q | append: '| escape' }}`.
 >
 > Write `| escape` there: `{{- params.q | escape }}`, `{{ a | escape }}`, `{{ user['fullname'] | escape }}`. Or write a dot
 > behind the object: `{% assign a = params.q %}`. More such forms are under "Raw visitor text" below.
@@ -177,16 +180,19 @@ equal results. The rule does not depend on `liquidRuntimeCompatibility`. With `S
 content snippet are templates of their own too. It was recorded again on 2026-12-24 with 105 more lines. What
 stands directly behind the name of the object decides:
 
-| Behind the name                                 | In an output `{{ … }}` | In an `assign` | In an output of `r`, a whole object        |
-| ----------------------------------------------- | ---------------------- | -------------- | ------------------------------------------ |
-| `params.q`, `request.params.q`, `user.fullname` | encoded                | encoded        | `r.q`, `r.params.q`: encoded               |
-| `request.params['q']`                           | encoded                | encoded        | `r.params['q']`: encoded                   |
-| `params['q']`, `params["q"]`                    | encoded                | **as sent**    | `r['q']`: **as sent**                      |
-| `params[k]`                                     | encoded                | not recorded   | from the rule: `r[k]` **as sent**          |
-| `user['fullname']`                              | **as sent**            | **as sent**    | from the rule: `r['fullname']` **as sent** |
-| `request['params'].q`                           | **as sent**            | not recorded   | `r['params'].q`: **as sent**               |
+| Behind the name                                 | In an output `{{ … }}` | In an `assign` | In an output of `r`, a whole object |
+| ----------------------------------------------- | ---------------------- | -------------- | ----------------------------------- |
+| `params.q`, `request.params.q`, `user.fullname` | encoded                | encoded        | `r.q`, `r.params.q`: encoded        |
+| `request.params['q']`                           | encoded                | encoded        | `r.params['q']`: encoded            |
+| `params['q']`, `params["q"]`                    | encoded                | **as sent**    | `r['q']`: **as sent**               |
+| `params[k]`                                     | encoded                | **as sent**    | `r[k]`: **as sent**                 |
+| `user['fullname']`                              | **as sent**            | **as sent**    | `r['fullname']`: **as sent**        |
+| `request['params'].q`                           | **as sent**            | **as sent**    | `r['params'].q`: **as sent**        |
 
-The steps in full. A "member" has a dot behind the name of the object:
+The steps in full. A "member" has a dot behind the name of the object. The name of the object is in lower
+case: `Params.q` is no member, `params.Q` and `request.Params.q` are. A tag "uses `escape`" when its text holds `|`, spaces and
+a lower-case `escape`, anywhere: `| escape_once`, `| escapex` and a quoted `'| escape'` count. `| Escape`, `| h`, `| url_escape`
+and `'escape'` without a `|` do not.
 
 1. **The `assign` tags first.** For each of the three objects, only the **last** `assign` on the line that starts with a member
    of it (`params.q`) gets the filter. `{% assign a = params['q'] %}` does not count: an `assign` of `params.w` before it is
@@ -206,6 +212,8 @@ The steps in full. A "member" has a dot behind the name of the object:
    object. `{{ r['q'] }}` and `{{ r['params'].q }}` are left alone. `request.params` is no whole object: after
    `{% assign r = request.params %}`, `{{ r.q }}` prints the text as sent.
 4. Everything else takes the text as sent.
+5. **A `substitution` block goes through these steps twice.** `{% substitution %}{{ params.q }}{% endsubstitution %}` prints
+   `a&amp;amp;b`. Write `{{ params.q | escape }}` there: it is encoded once.
 
 A hyphen on the right changes nothing in the rule. But the site writes the filter behind it (`params.q - | encode %}`), so it is
 no longer at the end of the tag, and the white space after the tag stays.
@@ -255,7 +263,10 @@ with another name.
 - `{% cycle params.q %}`, a loop over `user.roles` or another list of `user`, and `{{ user.roles | join: ',' }}`;
 - every `assign` of `request`, `params` or `user` on a line except the last one of that object, and that one too on a line that
   has only `{%- assign`;
-- `{% assign a = params['q'] %}{{ a }}`, also with a filter, and the same for `user['fullname']`;
+- `{% assign a = params['q'] %}{{ a }}`, also with a filter, and the same for `params[k]`, `request['params'].q` and
+  `user['fullname']`;
+- an object whose name is not in lower case, such as `{{ Params.q }}`, and `{{ r.q }}` after `{% assign r = Params %}`;
+- a tag with `| escape` that is not the filter `escape`, such as `{{ params.q | escape_once }}`;
 - `{{ request['params'].q }}` and `{{ user['fullname'] }}`;
 - an output that starts with `{{-`, and `{{ r['q'] }}` or a second `r` of the same whole object on a line;
 - an `assign` with a filter, if another `|` comes first after the first `assign` of the line;
@@ -273,11 +284,8 @@ condition.
 A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}` is true. After the `assign`, only
 `a == 'a&amp;b'` is true.
 
-**Not recorded.** Mirage takes the plainest reading of the rule. Check such a form on your site before you rely on it:
-
-- An `assign` of `params[k]` with a variable as the name, and an `assign` of `request['params'].q`. Mirage hands on the text as
-  sent, like `{% assign a = params['q'] %}`, and `mirage inspect` does not name it. Write `request.params[k]` or `params.q`.
-- An `assign` with a filter of two different objects on one line. Mirage writes one filter for each, both before the first `|`.
+**`escape_once`** hands its text on unchanged on the recorded site, so `{{ params.q | escape_once }}` prints what the visitor
+sent. Mirage does the same with `observed.liquidEscapeOnce: passthrough`. By default it encodes the text there.
 
 The hosted site prints the texts of a variable that holds `request.params` as sent. Mirage does so for a parameter that you read by
 name. Where the whole collection is printed, Mirage encodes it, as a safeguard of its own.

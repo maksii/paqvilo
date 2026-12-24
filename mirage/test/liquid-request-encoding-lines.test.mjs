@@ -10,8 +10,8 @@ const PAGE = { id: '00000000-0000-4000-8000-000000000001', url: '/', metadata: {
 const USER = { fullname: 'Ana Lind', roles: ['Authenticated Users'], liquidHasRole: () => true };
 
 /** Prints a template for ?q=a%26b&w=c%26d, where params.q is `a&b` and params.w is `c&d`. */
-function render(source) {
-  const renderer = createPortalRenderer(EMPTY_PORTAL, { observed: {} });
+function render(source, observed = {}) {
+  const renderer = createPortalRenderer(EMPTY_PORTAL, { observed });
   return renderer.renderString(source, { ...renderer.contextForPage(PAGE, '/?q=a%26b&w=c%26d'), user: USER });
 }
 
@@ -562,6 +562,106 @@ const GROUPS = {
       'I[a&b] D[a&b]',
     ],
   ],
+  'the name of an object in another case': [
+    ['Params', 'P[{{ Params.q }}]', 'P[{{ Params.q }}]', 'P[a&b]'],
+    ['REQUEST.PARAMS', 'P[{{ REQUEST.PARAMS.q }}]', 'P[{{ REQUEST.PARAMS.q }}]', 'P[a&b]'],
+    [
+      'User',
+      'U[{{ User.fullname }}{{ USER.fullname }}]',
+      'U[{{ User.fullname }}{{ USER.fullname }}]',
+      'U[Ana LindAna Lind]',
+    ],
+    ['assign of Params', '{% assign a = Params.q %}A[{{ a }}]', '{% assign a = Params.q %}A[{{ a }}]', 'A[a&b]'],
+    [
+      'a variable that holds Params',
+      '{% assign r = Params %}R[{{ r.q }}]',
+      '{% assign r = Params %}R[{{ r.q }}]',
+      'R[a&b]',
+    ],
+    [
+      'the member in another case',
+      'P[{{ params.Q }}] R[{{ request.Params.q }}]',
+      'P[{{ params.Q  | encode }}] R[{{ request.Params.q  | encode }}]',
+      'P[a&amp;b] R[a&amp;b]',
+    ],
+  ],
+  'escape in a tag': [
+    ['without a space', 'P[{{ params.q |escape }}]', 'P[{{ params.q |escape }}]', 'P[a&amp;b]'],
+    [
+      'more spaces, a second filter',
+      'P[{{ params.q | strip |   escape   }}]',
+      'P[{{ params.q | strip |   escape   }}]',
+      'P[a&amp;b]',
+    ],
+    ['a longer filter name', 'P[{{ params.q | escapex }}]', 'P[{{ params.q | escapex }}]', 'P[a&b]'],
+    [
+      'in a quoted text',
+      "P[{{ params.q | append: '| escape' }}]",
+      "P[{{ params.q | append: '| escape' }}]",
+      'P[a&b| escape]',
+    ],
+    [
+      'in a quoted text of an assign',
+      "{% assign a = params.q | append: '| escape' %}A[{{ a }}]",
+      "{% assign a = params.q | append: '| escape' %}A[{{ a }}]",
+      'A[a&b| escape]',
+    ],
+    [
+      'a pipe behind it',
+      "P[{{ params.q | append: 'escape |' }}]",
+      "P[{{ params.q  | encode | append: 'escape |' }}]",
+      'P[a&amp;bescape |]',
+    ],
+    [
+      'a quoted text without a pipe',
+      "P[{{ params.q | default: 'escape' }}]",
+      "P[{{ params.q  | encode | default: 'escape' }}]",
+      'P[a&amp;b]',
+    ],
+    [
+      'another case',
+      'P[{{ params.q | Escape }}] Q[{{ params.q | ESCAPE }}]',
+      'P[{{ params.q  | encode | Escape }}] Q[{{ params.q  | encode | ESCAPE }}]',
+      'P[a&amp;b] Q[a&amp;b]',
+    ],
+    ['h', 'P[{{ params.q | h }}]', 'P[{{ params.q  | encode | h }}]', 'P[a&amp;amp;b]'],
+    ['url_escape', 'P[{{ params.q | url_escape }}]', 'P[{{ params.q  | encode | url_escape }}]', 'P[a%26amp%3Bb]'],
+    ['behind the output', 'P[{{ params.q }} | escape]', 'P[{{ params.q  | encode }} | escape]', 'P[a&amp;b | escape]'],
+  ],
+  'brackets in an assign': [
+    [
+      'a variable as the name',
+      "{% assign k = 'q' %}{% assign a = params[k] %}A[{{ a }}]",
+      "{% assign k = 'q' %}{% assign a = params[k] %}A[{{ a }}]",
+      'A[a&b]',
+    ],
+    [
+      'params in brackets',
+      "{% assign a = request['params'].q %}A[{{ a }}]",
+      "{% assign a = request['params'].q %}A[{{ a }}]",
+      'A[a&b]',
+    ],
+    [
+      'both in brackets',
+      "{% assign a = request['params']['q'] %}A[{{ a }}]",
+      "{% assign a = request['params']['q'] %}A[{{ a }}]",
+      'A[a&b]',
+    ],
+  ],
+  'assigns of two objects with a filter on one line': [
+    [
+      'params, then request',
+      '{% assign a = params.q | upcase %}{% assign b = request.params.w | upcase %}A[{{ a }}] B[{{ b }}]',
+      '{% assign a = params.q  | encode  | encode | upcase %}{% assign b = request.params.w | upcase %}A[{{ a }}] B[{{ b }}]',
+      'A[A&AMP;AMP;B] B[C&D]',
+    ],
+    [
+      'one plain, one with a filter',
+      '{% assign a = params.q %}{% assign b = request.params.w | upcase %}A[{{ a }}] B[{{ b }}]',
+      '{% assign a = params.q  | encode %}{% assign b = request.params.w  | encode | upcase %}A[{{ a }}] B[{{ b }}]',
+      'A[a&amp;b] B[C&AMP;D]',
+    ],
+  ],
 };
 
 /** A raw block around each line, as the lines were recorded. */
@@ -573,6 +673,25 @@ for (const [group, lines] of Object.entries(GROUPS))
       assert.equal(await render(source), printed, `${name}: ${source}`);
     }
   });
+
+test('escape_once turns the encoding off and hands the text on', async () => {
+  const source = 'P[{{ params.q | escape_once }}]';
+  assert.equal(await render(shown(source)), source);
+  assert.equal(await render(source, { liquidEscapeOnce: 'passthrough' }), 'P[a&b]');
+});
+
+test('the site writes its filters into a substitution block twice', async () => {
+  const block = (body) => `{% substitution %}${body}{% endsubstitution %}`;
+  for (const [source, printed] of [
+    [block('{% raw %}{{ params.q }}{% endraw %}'), '{{ params.q   | encode | encode }}'],
+    [block('P[{{ params.q }}]'), 'P[a&amp;amp;b]'],
+    [block('{% assign a = params.q | upcase %}A[{{ a }}]'), 'A[A&AMP;AMP;B]'],
+    [block('P[{{ params.q | escape }}]'), 'P[a&amp;b]'],
+    [block("{% assign k = 'q' %}{% assign a = params[k] %}A[{{ a }}]"), 'A[a&b]'],
+    [`{% assign a = params.q %}${block('A[{{ a }}]')}`, 'A[]'],
+  ])
+    assert.equal(await render(source), printed, source);
+});
 
 const OWN = '{% assign b = params.q %}{% assign c = params.q %}B[{{ b }}] C[{{ c }}] D[{{ params.q }}]';
 const OWN_TEXT = 'B[a&b] C[a&amp;b] D[a&amp;b]';

@@ -18,6 +18,18 @@ const FOUND = [
   ["{% assign r = params %}{{ r.q }}{{ r['q'] }}", 'output'],
   ['{% assign r = request.params %}{{ r.q }}', 'output'],
   ['{% x {{- params.q }}', 'output'],
+  // The name of the object in another case.
+  ['{{ Params.q }}{{ REQUEST.PARAMS.q | strip }}{{ params.Q }}', 'name', 'name'],
+  ['{% assign a = User.fullname %}{{ a }}', 'name'],
+  ['{% assign r = Params %}{{ r.q }}', 'name'],
+  // A tag with "| escape" that is not the filter escape.
+  [
+    "{{ params.q | escape_once }}{{ params.q | escapex }}{{ params.q | append: '| escape' }}",
+    'escape',
+    'escape',
+    'escape',
+  ],
+  ["{% assign a = params.q | default: '| escape' %}{{ a }}", 'escape'],
   // Brackets directly behind the name of the object.
   ["{% assign a = params['q'] %}\n<p>{{ a }}</p>", 'output'],
   ['{% assign a = params["q"] | strip %}{{ a }}', 'output'],
@@ -28,6 +40,11 @@ const FOUND = [
   ["{% assign r = request %}{{ r['params'].q }}{{ r.params['q'] }}{{ r.params.q }}", 'output'],
   ["{% assign r = request.params %}{{ r['q'] }}{{ r.q }}", 'output', 'output'],
   ["{% assign u = user %}{{ u['fullname'] }}{{ u.fullname }}", 'output'],
+  [
+    "{% assign k = 'q' %}{% assign a = params[k] %}{{ a }}{% assign b = request['params'].q %}{{ b }}",
+    'output',
+    'output',
+  ],
   ["{% assign part = params['q'] %}{% include part %}", 'include'],
   ['{% include params.q %}', 'include'],
   ['{%- assign part = params.q -%}{% include part %}', 'include'],
@@ -46,6 +63,7 @@ const NOT_FOUND = [
   "{% assign a = params['q'] %}{% assign b = params.w %}{{ b }}",
   // Encoded by the template, or no markup is left.
   '{{- params.q | escape }}',
+  "{{ Params.q | escape }}{{ params.q | escape | append: '| escape' }}",
   "{{ request['params'].q | escape }}{{ user['fullname'] | escape }}{% assign a = params['q'] %}{{ a | escape }}",
   '{%- assign a = params.q -%}{{ a | escape }}',
   '{%- assign a = params.q | escape -%}{{ a }}',
@@ -54,8 +72,8 @@ const NOT_FOUND = [
   '{{- request.path }}{{- user.id }}{{- user.roles | size }}{{- params.q.size }}',
   // Nothing ends the output, however often it begins.
   '{% x {{- params.q '.repeat(50_000),
-  // It was not recorded whether the site encodes these.
-  "{% assign k = 'q' %}{% assign a = params[k] %}{{ a }}{% assign b = request['params'].q %}{{ b }}",
+  "{{ params.q | Escape }}{{ params.q | h }}{{ params.q | default: 'escape' }}",
+  "{% assign n = 'fullname' %}{{ user[n] }}{{ User.id }}",
   // Not certainly the text of the visitor.
   "{{ request['path'] }}{{ user['id'] }}{{ request['params'].q.size }}{{ x['params'].q }}",
   "{%- assign a = params.q -%}{%- assign a = 'x' -%}{{ a }}",
@@ -70,7 +88,13 @@ const NOT_FOUND = [
   '{{ x_params.q }}{{- my.params.q }}{{- parameters.q }}',
 ];
 
-const FORMS = { output: /Add \| escape\.$/, include: /Never include by it\.$/, culture: /Use a fixed culture\.$/ };
+const FORMS = {
+  name: /in lower case\. Correct the name, or add \| escape\.$/,
+  escape: /turns the encoding off\. Add \| escape\.$/,
+  output: /Add \| escape\.$/,
+  include: /Never include by it\.$/,
+  culture: /Use a fixed culture\.$/,
+};
 
 test('the check names a text of the visitor only where a hosted site prints it without encoding', (t) => {
   const { file, write } = smallPortal(t);

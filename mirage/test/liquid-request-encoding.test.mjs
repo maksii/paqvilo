@@ -598,7 +598,7 @@ test('brackets behind the name of an object decide what is encoded', async () =>
     assert.equal(await render(source), expected, source);
 });
 
-// @test-kind unproven: an assign of params[k] and of request['params'].w, assigns of two objects before one pipe, a substitution block and `escape` in a text were not recorded; these are the plainest readings of the recorded rule. The other forms are recorded in liquid-request-encoding-lines.test.mjs
+// @test-kind unproven: the plainest readings of the recorded rule. Recorded since, 2026-12-24, two agreeing runs, in liquid-request-encoding-lines.test.mjs: the assigns of params[k] and of request['params'].w, the name of an object in another case, a quoted escape and a substitution block
 test('forms that were not recorded follow the plain reading of the rule', async () => {
   const render = site();
   const strip = '{% assign b = request.params.w | strip %}{{ b }}';
@@ -607,15 +607,18 @@ test('forms that were not recorded follow the plain reading of the rule', async 
     [`{% assign a = params.w | strip %}{{ a }}#${strip}`, 'a&amp;amp;b#a&b'],
     ['{% assign a = params.w | escape %}{{ a }}', 'a&amp;b'],
     ['{%- assign a = params.w -%} {{- params.w -}}|{{ a }}', 'a&b|a&b'],
-    ["{% assign k = 'w' %}{% assign a = params[k] %}{{ a }}{{ Params.w }}", 'a&ba&amp;b'],
+    ["{% assign k = 'w' %}{% assign a = params[k] %}{{ a }}{{ Params.w }}", 'a&ba&b'],
     ["{% assign a = request['params'].w %}{{ a }}", 'a&b'],
-    ["{{ params.w | append: '| escape' }}", 'a&amp;b| escape'],
+    ["{{ params.w | append: '| escape' }}", 'a&b| escape'],
     ['{% literal %}{{ params.w }}{% endliteral %}', '{{ params.w  | encode }}'],
     ['{% assign a = params.w %}{{ a }}{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&b'],
     ['{% assign a = params.w %}{{ a }}\n{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&amp;b\n'],
-    ['{% substitution %}{{ params.w }}{% assign a = params.w | strip %}{{ a }}{% endsubstitution %}', 'a&amp;ba&amp;b'],
+    [
+      '{% substitution %}{{ params.w }}{% assign a = params.w | strip %}{{ a }}{% endsubstitution %}',
+      'a&amp;amp;ba&amp;amp;b',
+    ],
     [`{% assign t = 'x' %}{{ params.w }}#${strip}`, 'a&amp;b#a&amp;b'],
-    [`{% assign t = 'x' %}[m | n] {% assign a = user.none | strip %}${strip}`, '[m   | encode | encode | n] a&b'],
+    [`{% assign t = 'x' %}[m | n] {% assign a = user.none | strip %}${strip}`, '[m  | encode  | encode | n] a&b'],
     ["{% assign a = params.w %}{% assign r = user | has_role: 'x' %}{{ a }}{{ r }}", 'a&amp;bfalse'],
   ])
     assert.equal(await render(source), expected, source);
@@ -772,8 +775,8 @@ test('further forms of request and user text follow the rule', async () => {
   assert.deepEqual(xml, [`<fetch a="${NAME}" b="${NAME}"/>`]);
 });
 
-// @test-kind unproven: runs every filter over request and user text in an output; markup reaches the page only through url_decode of a percent-encoded parameter or user column, which is recorded.
-test('no filter of an output prints the markup a visitor sent, except url_decode of percent-encoded text', async () => {
+// @test-kind unproven: runs every filter over request and user text in an output; markup reaches the page only through url_decode of a percent-encoded parameter or user column and through escape_once, which turns the encoding off; both are recorded (escape_once 2026-12-24, two agreeing runs).
+test('no filter of an output prints the markup a visitor sent, except url_decode of percent-encoded text and escape_once', async () => {
   const query = encoded({ q: '<img>', p: '%3Cimg%3E' });
   const renderer = createPortalRenderer({ ...EMPTY_PORTAL }, { observed: { liquidEscapeOnce: 'passthrough' } });
   // A list of the visitor, such as the web roles, goes on as it is and is not part of this.
@@ -785,7 +788,15 @@ test('no filter of an output prints the markup a visitor sent, except url_decode
     for (const name of Object.keys(createFilters()))
       for (const call of [`${head} | ${name}`, `${head} | ${name}: ''`])
         if (/<img/i.test(await renderer.renderString(`{{ ${call} }}`, context))) leaks.push(call);
-  assert.deepEqual(leaks, ['params.p | url_decode', 'params.p | escape | url_decode', 'user.p | url_decode']);
+  assert.deepEqual(leaks, [
+    'params.q | escape_once',
+    'params.p | url_decode',
+    'params.q | url_decode | escape_once',
+    'params.p | escape | url_decode',
+    'user.q | escape_once',
+    'user.p | url_decode',
+    'request.url | escape_once',
+  ]);
 });
 
 // @test-kind security: a page that prints every request value never shows a cookie, of the runtime or of any application on this machine, nor the server variables a hosted site adds; the hosted output is recorded and deliberately not followed.

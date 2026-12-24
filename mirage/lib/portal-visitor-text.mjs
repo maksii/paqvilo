@@ -4,30 +4,35 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { collectAnalysisInputs } from '../../lense/analysis/inventory.mjs';
-import { encodeInserts } from './liquid-request-text.mjs';
+import { encodeInserts, usesEscape } from './liquid-request-text.mjs';
 import { lineCounter } from './portal-fetch-top.mjs';
 import { liquidCodeEnd } from './text-scanning.mjs';
 
 const QUOTED = `'[^']*'|"[^"]*"`;
-const PATH = new RegExp(String.raw`^[a-z_][\w-]*(?:\.[\w-]+|\[(?:${QUOTED})\])*$`, 'i');
+const PATH = new RegExp(String.raw`^[a-z_][\w-]*(?:\.[\w-]+|\[(?:${QUOTED}|[\w-]+)\])*$`, 'i');
 const USER_TEXT = /^(?:adx_|mspp_)?(?:fullname|firstname|middlename|lastname|nickname|jobtitle|description)$/;
-// What an assign of this form gives was not recorded.
-const NOT_RECORDED = 'request[';
 
-/** Whether a path reads a text of the visitor; `.q` and `['q']` name the same member. */
+/**
+ * Whether a path reads a text of the visitor; `.q` and `['q']` name the same member, and `[k]` one that is not known. An
+ * object answers to its name in any case, also where the site encodes only the lower-case one.
+ */
 function isVisitorText(path) {
-  const [object, ...members] = Array.from(
-    path.matchAll(/'([^']*)'|"([^"]*)"|[\w-]+/g),
+  const [first = '', ...members] = Array.from(
+    path.matchAll(/'([^']*)'|"([^"]*)"|\[[\w-]+\]|[\w-]+/g),
     ([name, a, b]) => a ?? b ?? name,
   );
-  if (object === 'request' && members[0] === 'params') members.shift();
+  const object = first.toLowerCase();
+  if (object === 'request' && members[0]?.toLowerCase() === 'params') members.shift();
   else if (object === 'request') return members.length === 1 && members[0] === 'url';
   else if (object === 'user') return members.length === 1 && USER_TEXT.test(members[0]);
   else if (object !== 'params') return false;
   return members.length === 1;
 }
-// Filters that hand markup on as it is, with a literal argument only.
-const PASSES = new RegExp(String.raw`^(?:strip|lstrip|rstrip|upcase|downcase|default)(?:\s*:\s*(?:${QUOTED}|\d+))?$`);
+// Filters that hand markup on as it is, with a literal argument only. A hosted site does so for `escape_once` too, and for a
+// filter that does not exist, such as `escapex`.
+const PASSES = new RegExp(
+  String.raw`^(?:strip|lstrip|rstrip|upcase|downcase|default|append|prepend|escape\w+)(?:\s*:\s*(?:${QUOTED}|\d+))?$`,
+);
 // A tag that can give a variable another value.
 const WRITES = /^(?!if\b|unless\b|elsif\b|case\b|when\b|include\b|cycle\b|end)\w+\s+([\w-]+)/;
 const NOT_RUN = /\{%-?\s*(comment|raw|literal)\s*-?%\}[\s\S]*?\{%-?\s*end\1\s*-?%\}/g;
@@ -36,8 +41,11 @@ const NOT_RUN = /\{%-?\s*(comment|raw|literal)\s*-?%\}[\s\S]*?\{%-?\s*end\1\s*-?
 const pieces = (text, mark) =>
   (text.match(new RegExp(`(?:${QUOTED}|[^${mark}'"])+`, 'g')) ?? []).map((piece) => piece.trim());
 
+const PRINTED = 'a hosted site prints this text of the visitor without encoding it';
 const ADVICE = {
-  output: 'a hosted site prints this text of the visitor without encoding it. Add | escape.',
+  output: `${PRINTED}. Add | escape.`,
+  name: `${PRINTED}: it knows only params, request and user in lower case. Correct the name, or add | escape.`,
+  escape: `${PRINTED}: a "| escape" in another filter name or in a text turns the encoding off. Add | escape.`,
   include: 'a hosted site quotes this text of the visitor as HTML when no such template exists. Never include by it.',
   culture: 'a hosted site quotes this text of the visitor as HTML when it is no culture. Use a fixed culture.',
 };
@@ -63,7 +71,7 @@ function* codeOf(text) {
 function statement({ 0: code, index: at }) {
   const body = code.slice(2, -2).replace(/^-/, '').replace(/-$/, '').trim();
   const [first = '', ...filters] = pieces(body, '|');
-  const part = { at, end: at + code.length, writes: code[1] === '%' ? WRITES.exec(body)?.[1] : undefined };
+  const part = { at, code, end: at + code.length, writes: code[1] === '%' ? WRITES.exec(body)?.[1] : undefined };
   const culture = filters.find((filter) => /^format\s*:/.test(filter));
   if (culture) return { ...part, form: 'culture', reads: pieces(culture, ',')[1] };
   const passes = filters.every((filter) => PASSES.test(filter));
@@ -71,8 +79,7 @@ function statement({ 0: code, index: at }) {
   const [name, ...rest] = first.split(/\s+/);
   if (name === 'include') return { ...part, form: 'include', reads: rest[0]?.replace(/,$/, '') };
   const value = name === 'assign' && passes ? first.slice(first.indexOf('=') + 1).trim() : '';
-  const known = PATH.test(value) && !value.startsWith(NOT_RECORDED);
-  return { ...part, value: known ? value : undefined, filtered: filters.length > 0 };
+  return { ...part, value: PATH.test(value) ? value : undefined, filtered: filters.length > 0 };
 }
 
 /** What a path reads, with the variable's only assign in place of the variable: { name, assign }. */
@@ -87,6 +94,12 @@ function resolved({ reads, at }, writers) {
   return { name: assign.value, assign };
 }
 
+/** Why the site does not encode an output: a key of ADVICE. `name` is what it reads, `from` where it was read. */
+function outputForm(name, from) {
+  if (usesEscape(from.code)) return 'escape';
+  return /^[^.[]*[A-Z]/.test(name) ? 'name' : 'output';
+}
+
 /** The visitor's texts that a template prints as HTML: { offset, form }, in order; `form` is a key of ADVICE. */
 function* unencodedVisitorTexts(source) {
   const text = source.replaceAll(NOT_RUN, (block) => block.replaceAll(/[^\r\n]/g, ' '));
@@ -98,7 +111,7 @@ function* unencodedVisitorTexts(source) {
     if (!part.form || !PATH.test(part.reads ?? '')) continue;
     const { name = '', assign } = resolved(part, writers);
     if (!isVisitorText(name) || encoded(assign) || (part.form === 'output' && encoded(part))) continue;
-    yield { offset: part.at, form: part.form };
+    yield { offset: part.at, form: part.form === 'output' ? outputForm(name, assign ?? part) : part.form };
   }
 }
 

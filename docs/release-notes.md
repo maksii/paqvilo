@@ -280,6 +280,11 @@ Then check the lists below for what your project uses.
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
 - `mirage inspect` warns `PORTAL_VISITOR_TEXT_UNENCODED`, with file and line, where a template prints a visitor's text that a
   hosted site does not encode. Add `| escape` there.
+- `{{ Params.q }}`, `{{ User.fullname }}` and a tag with `| escape_once` or a quoted `'| escape'` print the visitor's text as
+  it was sent, as on a hosted site. Mirage encoded it before. Write the name of the object in lower case and use `| escape`;
+  `mirage inspect` names these places.
+- A request value in a `{% substitution %}` block is encoded twice, as on a hosted site. Write `| escape` there: the value is
+  then encoded once.
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,

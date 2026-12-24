@@ -2,7 +2,9 @@
 // of a template before the template is parsed. While Site/EnableDefaultHtmlEncoding is on, it writes ` | encode ` into the
 // text of the page, and of every included template, apart. What stands directly behind the name of an object decides. A
 // member is `params.q`, `request.params['q']` or `user.fullname`, with a dot there; `params['q']` is one for step 2 only,
-// and `request['params'].q` and `user['fullname']` are none:
+// and `request['params'].q` and `user['fullname']` are none. The name of the object is in lower case: `Params.q` and
+// `REQUEST.params.q` are none, `params.Q` and `request.Params.q` are. A tag that uses `escape` holds a `|`, spaces and
+// `escape` in lower case, anywhere: `escape_once` and a quoted text such as '| escape' count, `Escape` and `h` do not.
 //
 //   1. The assigns, on each line as it is written. For each of `request`, `params` and `user`, the last assign on the line
 //      whose value starts with a member of that object. Without a filter in that assign, after its value. With one, before
@@ -21,16 +23,16 @@
 // is ordinary Liquid, so no value needs to remember where it is from. A hyphen before the end of a tag no longer stands there
 // when a filter is written behind it, so the white space after that tag stays.
 //
-// Not recorded, and read here in the plainest way: `assign a = params[k]` and `assign a = request['params'].q` are left
-// alone like `assign a = params['q']`; the text that step 1 writes for one object is no `|` for another.
+// The text that step 1 writes for one object is no `|` for another. The body of a `substitution` block goes through all of
+// this twice: with its template, and again as a template of its own.
 const NAME = String.raw`[\p{L}\p{Mn}\p{Nd}\p{Pc}-]`;
 const OBJECT = '(request|params|user)';
-const OUTPUT = new RegExp(String.raw`^\{\{\s*(?:${OBJECT}\.|params\[)`, 'iu');
+const OUTPUT = new RegExp(String.raw`^\{\{\s*(?:${OBJECT}\.|params\[)`, 'u');
 const VARIABLE_OUTPUT = new RegExp(String.raw`^\{\{\s*(${NAME}+)\.`, 'u');
-const ESCAPE = /\|\s*escape(?![\p{L}\p{Mn}\p{Nd}\p{Pc}])/u;
+const ESCAPE = /\|\s*escape/;
 const ASSIGN = /^\{%-?\s*assign(?![\p{L}\p{Mn}\p{Nd}\p{Pc}])/u;
-const ASSIGNED_MEMBER = new RegExp(String.raw`^\{%-?\s*assign[^=]*=\s*${OBJECT}\.`, 'iu');
-const ASSIGNED_WHOLE = new RegExp(String.raw`^\{%-?\s*assign\s+(${NAME}+)\s*=\s*${OBJECT}\s*-?%\}$`, 'iu');
+const ASSIGNED_MEMBER = new RegExp(String.raw`^\{%-?\s*assign[^=]*=\s*${OBJECT}\.`, 'u');
+const ASSIGNED_WHOLE = new RegExp(String.raw`^\{%-?\s*assign\s+(${NAME}+)\s*=\s*${OBJECT}\s*-?%\}$`, 'u');
 
 /** The outputs and tags that start and end on a line, as { code, at }. */
 function codeOn(line) {
@@ -51,7 +53,8 @@ function filtersAt(code) {
   for (const { 0: found, index } of code.matchAll(/"[^"]*"|'[^']*'|\|/g)) if (found === '|') return index;
   return code.length - 2;
 }
-const usesEscape = (code) => ESCAPE.test(code.replaceAll(/"[^"]*"|'[^']*'/g, ''));
+/** Whether a tag or an output turns the encoding off (recorded 2026-12-24, two runs: the site reads its text only). */
+export const usesEscape = (code) => ESCAPE.test(code);
 
 /** The assigns of a line that the site reads: from the first one without a hyphen after `{%`. */
 function assignsOf(codes) {
@@ -64,7 +67,7 @@ function assignsOf(codes) {
 function assignPlaces(line, assigns) {
   const last = new Map();
   for (const assign of assigns) {
-    const object = ASSIGNED_MEMBER.exec(assign.code)?.[1].toLowerCase();
+    const object = ASSIGNED_MEMBER.exec(assign.code)?.[1];
     if (object) last.set(object, assign);
   }
   return [...last.values()]
@@ -79,7 +82,7 @@ function assignPlaces(line, assigns) {
 function wholeObjects(assigns) {
   const found = assigns.map(({ code }) => ASSIGNED_WHOLE.exec(code));
   const [, name, object] = found[0] ?? [];
-  const same = found.filter((match) => match?.[2].toLowerCase() === object?.toLowerCase());
+  const same = found.filter((match) => match?.[2] === object);
   return name && same.length === 1 ? [name] : [];
 }
 
@@ -99,13 +102,10 @@ export function encodeInserts(source) {
   const variables = new Set(lines.flatMap(({ assigns }) => wholeObjects(assigns)));
   const inserts = new Map();
   for (const { line, start: from, codes, assigns } of lines) {
-    // A second filter at the same `|` goes before the `|` of the first; that of an output goes before the space too.
-    for (const [at, { length }] of Map.groupBy(assignPlaces(line, assigns), (place) => place))
-      inserts.set(from + at, ' '.repeat(length) + '| encode '.repeat(length));
+    const write = (at) => inserts.set(at, ` | encode ${inserts.get(at) ?? ''}`);
+    for (const at of assignPlaces(line, assigns)) write(from + at);
     for (const { code, at } of codes) {
-      if (!encodesOutput(code, variables)) continue;
-      const place = from + at + filtersAt(code);
-      inserts.set(place, ` | encode ${inserts.get(place) ?? ''}`);
+      if (encodesOutput(code, variables)) write(from + at + filtersAt(code));
     }
   }
   return [...inserts].map(([at, text]) => ({ at, text })).toSorted((a, b) => a.at - b.at);
