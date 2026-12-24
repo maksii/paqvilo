@@ -201,7 +201,7 @@
       return undefined;
     }
   };
-  // The red line. The second text was recorded for a refused block (AU00036); other failures show it too, not recorded.
+  // The red line. The second text was recorded for a refused block (AU00036) and a failed note (AU00016); other failures show it too, not recorded.
   const lineOf = ({ name, refusal }) =>
     refusal === 'empty'
       ? `${name} could not be uploaded because it has null size.`

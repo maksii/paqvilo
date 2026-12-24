@@ -141,12 +141,20 @@ takes its marks from the locale data (uncaptured).
     disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
     page sends no `DELETE`. Remove such notes yourself. A file that is refused before it is opened does neither.
   - Without a configured `BlockedAttachments` the upload blocks the default extensions of a Dataverse organization, such as
-    `.bat`, `.js` and `.svg`. With `exe` blocked, Mirage also refuses `.exe` and `x.exe.` here. Not recorded for the
-    portal; [Dataverse refuses such notes](dataverse-api.md#files-and-images).
-  - The page sends the file name percent-encoded in `x-ms-file-name`. The name `x.exe::$DATA` answers 400 `AU0009`
-    ("… x-ms-file-name contains an invalid file name"), and the page shows the text of an empty file (recorded 2026-12-24,
-    two runs). Mirage refuses every name that ends with `::$DATA`; which other names the portal calls invalid is not
-    recorded.
+    `.bat`, `.js` and `.svg`.
+  - The page sends the file name percent-encoded in `x-ms-file-name`. With `exe` blocked, these names were recorded
+    2026-12-24, two runs. None of them stores the content, no block is sent, and Submit stays enabled:
+
+    | File name                               | `InitializeFileUpload`                                                       | Message                     | Note on the record                         |
+    | --------------------------------------- | ---------------------------------------------------------------------------- | --------------------------- | ------------------------------------------ |
+    | `x.exe`, `.exe`                         | 400 `AU00029`, message null                                                  | type dialog                 | none                                       |
+    | `x.exe::$DATA`, `x.exe..`               | 400 `AU0009` "… x-ms-file-name contains an invalid file name"                | the line of an empty file   | none                                       |
+    | `x.exe.`, `x.exe` with one blank behind | 500 `{"ErrorCode":"AU00016","ErrorMessage":"Failed to create note record."}` | the line of a refused block | **an empty note stays**, also after Submit |
+
+    Remove such empty notes yourself. Not recorded: other names that end with
+    `::$DATA` or with several dots and blanks, which answer like `x.exe..`; and `x.txt.`, whose type is allowed and which is
+    stored. A note that is written through Dataverse [has other rules](dataverse-api.md#files-and-images).
+
   - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
   - Not recorded, and local choices: other failures of an upload show the text of the refused block; two refused files of
     one kind share one dialog text; a file over the size and of another type shows the size dialog; a type outside the

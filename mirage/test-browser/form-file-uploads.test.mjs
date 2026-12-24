@@ -349,6 +349,33 @@ const CASES = {
     refused:
       'POST x.exe%3A%3A%24DATA 400 {"ErrorCode":"AU0009","ErrorMessage":"Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name"}',
   },
+  'a name that is only a blocked extension': {
+    form: ANY,
+    files: [GOOD, text('.exe')],
+    dialogs: { [TYPE]: '.exe are not supported. You can upload * files.' },
+    refused: 'POST .exe 400 {"ErrorCode":"AU00029","ErrorMessage":null}',
+  },
+  'a blocked extension with two dots behind it': {
+    form: ANY,
+    files: [GOOD, text('x.exe..')],
+    line: 'x.exe.. could not be uploaded because it has null size.',
+    refused:
+      'POST x.exe.. 400 {"ErrorCode":"AU0009","ErrorMessage":"Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name"}',
+  },
+  'a blocked extension with a dot behind it': {
+    form: ANY,
+    files: [GOOD, text('x.exe.')],
+    line: 'x.exe. could not be uploaded because it doesn’t match the file storage configuration.',
+    refused: 'POST x.exe. 500 {"ErrorCode":"AU00016","ErrorMessage":"Failed to create note record."}',
+    emptyNotes: 1,
+  },
+  'a blocked extension with a blank behind it': {
+    form: ANY,
+    files: [GOOD, text('x.exe ')],
+    line: 'x.exe  could not be uploaded because it doesn’t match the file storage configuration.',
+    refused: 'POST x.exe%20 500 {"ErrorCode":"AU00016","ErrorMessage":"Failed to create note record."}',
+    emptyNotes: 1,
+  },
   'a file with a blocked extension': {
     form: ANY,
     files: [GOOD, text('words.bat')],
@@ -371,7 +398,7 @@ async function chooseFiles(t, { form, files, before }) {
   const described = async (response) => {
     const request = response.request();
     const entry = `${request.method()} ${request.headers()['x-ms-file-name']} ${response.status()}`;
-    return response.status() === 400 ? `${entry} ${await response.text()}` : entry;
+    return response.status() >= 400 ? `${entry} ${await response.text()}` : entry;
   };
   page.on('response', (response) => {
     if (response.url().includes('/_api/file/')) sent.push(described(response));
@@ -399,9 +426,10 @@ async function chooseFiles(t, { form, files, before }) {
 }
 const button = (page) => page.locator('#UpdateButton');
 
-for (const [name, { dialogs = {}, line, refused, sent = OPENED, notes = ['good.png'], ...chosen }] of Object.entries(
-  CASES,
-))
+for (const [
+  name,
+  { dialogs = {}, line, refused, sent = OPENED, notes = ['good.png'], emptyNotes = 0, ...chosen },
+] of Object.entries(CASES))
   // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the requests, texts, Submit and notes of a selection on an edit form that allows several files; the blocked extension is one of the organization's default list, and the size that the server refuses is the page's own request with one changed header
   test(`Attach File on an edit form: ${name}`, async (t) => {
     const { site, page, errors, shown, sent: requests } = await chooseFiles(t, chosen);
@@ -415,7 +443,10 @@ for (const [name, { dialogs = {}, line, refused, sent = OPENED, notes = ['good.p
     });
     await save(page, '#UpdateButton');
     assert.match(await page.locator('#MessagePanel').innerText(), /Saved/);
-    assert.deepEqual(savedNames(site), notes);
+    // A note without a file stays on the row, also after the save.
+    const saved = site.rows('annotation').map((note) => note.filename ?? null);
+    assert.deepEqual(saved.filter(Boolean).sort(), [...notes].sort());
+    assert.equal(saved.length - notes.length, emptyNotes);
     assert.deepEqual(errors, []);
   });
 

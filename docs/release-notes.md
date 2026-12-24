@@ -345,6 +345,7 @@ mismatch.`. Update tests that compare these.
   that the organization blocks `AU00029`. Another continuation token on an own upload answers 400 `AU00036`, before 404.
   The page sends each file name percent-encoded, and the server decodes `x-ms-file-name` without a marker header: encode
   the name in your own script, too. A note loses the colons of its file name, as in Dataverse.
+  With `exe` blocked, `x.exe.` answers 500 `AU00016` and leaves an empty note on the record. Remove such notes yourself.
   Correct tests that expect the old codes or texts. Without a configured `BlockedAttachments`, the default list of a
   Dataverse organization applies; set the list your organization has. See
   [Attachments](../mirage/docs/forms-lists-parity.md#submission).

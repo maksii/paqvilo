@@ -827,16 +827,18 @@ function applyContactRoleChange(portal, state, edit) {
 const personaNeedsAdministration = (persona, contexts = []) =>
   Boolean(persona.context) && contexts.some((context) => context.id === persona.context);
 // The attach-file page sends the name percent-encoded (recorded 2026-12-24, two runs). A header that is no valid
-// percent-encoding is the name as sent, unless the uri-component marker says that it is encoded. The stored name is the base name: a control character, a dot name or a name over 255
-// UTF-16 code units is refused, and a directory part before the last slash or backslash is removed.
+// percent-encoding is the name as sent, unless the uri-component marker says that it is encoded. The stored name is the
+// base name: a control character, a dot name or a name over 255 UTF-16 code units is refused, and a directory part before
+// the last slash or backslash is removed. `sent` keeps the blanks at its end.
 function uploadedFileName(headers) {
   const raw = String(headers['x-ms-file-name'] ?? '');
-  const name = decodeFileName(raw, headers['x-ms-file-name-encoding'] === 'uri-component').trim();
+  const name = decodeFileName(raw, headers['x-ms-file-name-encoding'] === 'uri-component').trimStart();
   if ([...name].some(isControlCharacter)) throw error('The file name contains a control character.', 400);
-  const base = name.split(/[\\/]/).at(-1).trim();
+  const sent = name.split(/[\\/]/).at(-1);
+  const base = sent.trim();
   if (!base || base === '.' || base === '..' || base.length > 255)
     throw error('The file name is not a valid base name.', 400);
-  return base;
+  return { name: base, sent };
 }
 function decodeFileName(raw, encoded) {
   try {
@@ -2590,21 +2592,25 @@ async function startSimulator(options) {
       .map((item) => item.toLowerCase().replace(/^\./, ''))
       .filter(Boolean);
   };
+  // The number of dots and blanks behind a blocked extension at the end of a name; 0 for every other name.
+  const endsBlockedName = (name) =>
+    blockedExtensions().includes(attachmentExtension(name)) ? /[. ]*$/.exec(name)[0].length : 0;
+  const INVALID_UPLOAD_NAME = {
+    ErrorCode: 'AU0009',
+    ErrorMessage:
+      'Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name',
+  };
   /**
    * The body of the refusal of a declared attach-file upload, null for a file the form and the organization take. Recorded
-   * 2026-12-24, two runs: the name `x.exe::$DATA`, an empty file, a blocked extension and a file over the form's size.
-   * Assumed: their order, the same answer for another name that ends with `::$DATA`, and the answer for a type outside the
+   * 2026-12-24, two runs: the names `x.exe::$DATA` and `x.exe..`, an empty file, a blocked extension and a file over the form's size.
+   * Assumed: their order, the same answer for another name of that kind, and the answer for a type outside the
    * form's, which the hosted page refuses itself.
    */
-  const attachmentRefusal = ({ name, type, size }, scope) => {
-    if (namesDefaultStream(name))
-      return {
-        ErrorCode: 'AU0009',
-        ErrorMessage:
-          'Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name',
-      };
+  const attachmentRefusal = ({ name, sent, type, size }, scope) => {
+    if (config().mode !== 'live' && endsBlockedName(sent) > 1) return INVALID_UPLOAD_NAME;
+    if (namesDefaultStream(name)) return INVALID_UPLOAD_NAME;
     if (!size) return { ErrorCode: 'AU00010', ErrorMessage: 'File is missing in the request.' };
-    if (config().mode !== 'live' && blockedExtensions().includes(attachmentExtension(name)))
+    if (config().mode !== 'live' && !endsBlockedName(sent) && blockedExtensions().includes(attachmentExtension(name)))
       return { ErrorCode: 'AU00029', ErrorMessage: null };
     const problem = scope && formAttachmentFileProblem(scope.component, { name, type, size });
     if (!problem) return null;
@@ -9875,7 +9881,7 @@ async function startSimulator(options) {
       if (/^InitializeFileUpload$/i.test(fileApi[1])) {
         if (req.method !== 'POST') throw error('File upload initialisation requires POST.', 405);
         await rawBody(req);
-        const name = uploadedFileName(req.headers);
+        const { name, sent } = uploadedFileName(req.headers);
         const size = Number(req.headers['x-ms-file-size']);
         if (!name || !Number.isSafeInteger(size) || size < 0 || size > 8 * 1024 * 1024)
           throw error('The file name and size are required (at most 8 MiB).', 400);
@@ -9901,7 +9907,7 @@ async function startSimulator(options) {
             : null;
         // The declared file is checked before anything is staged or written, so no refused file is ever stored.
         const type = String(req.headers['x-ms-file-type'] ?? req.headers['content-type'] ?? '');
-        const refusal = attachmentRefusal({ name, type, size }, scope);
+        const refusal = attachmentRefusal({ name, sent, type, size }, scope);
         if (refusal) return answer(400, refusal, { varies: false });
         // Only a record the visitor can read binds the upload; any other upload stays staged until the form saves it.
         const regarding =
@@ -9943,6 +9949,14 @@ async function startSimulator(options) {
             note = true;
           }
         }
+        // One dot or blank behind a blocked extension fails after the note is made, and the note stays without a file
+        // (recorded 2026-12-24, two runs, for `x.exe.` and `x.exe `).
+        if (config().mode !== 'live' && endsBlockedName(sent))
+          return answer(
+            500,
+            { ErrorCode: 'AU00016', ErrorMessage: 'Failed to create note record.' },
+            { varies: false },
+          );
         const token = randomBytes(24).toString('base64');
         if (!trace.getStore().visitor) {
           const visitor = newVisitor(visitorName());

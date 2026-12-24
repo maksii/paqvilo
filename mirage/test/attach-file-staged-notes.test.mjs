@@ -522,33 +522,57 @@ test('InitializeFileUpload refuses a file over the form size, an empty one and a
   assert.equal((await initialize('small.txt', 3)).status, 200, 'a file within the limit is staged');
 });
 
-// @test-kind security: a safeguard that was not recorded on a live site: a name that Windows opens as a blocked file is refused like the blocked extension itself, before any note is created
-test('InitializeFileUpload refuses names that Windows opens as a blocked file', async (t) => {
-  const { initialize, notes } = await fixture(t);
-  for (const name of ['.exe', 'x.exe.', 'x.exe..']) {
-    const refused = await initialize(name);
-    assert.equal(refused.status, 400, name);
-    assert.equal(await refused.text(), '{"ErrorCode":"AU00029","ErrorMessage":null}', name);
-  }
-  assert.equal(notes().length, 0);
-  assert.equal((await initialize('x.exe.txt')).status, 200);
-});
+const BLOCKED = '{"ErrorCode":"AU00029","ErrorMessage":null}';
+const INVALID_NAME =
+  '{"ErrorCode":"AU0009","ErrorMessage":"Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name"}';
+const NO_NOTE = '{"ErrorCode":"AU00016","ErrorMessage":"Failed to create note record."}';
 
-// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the percent-encoded name x.exe::$DATA is refused with this answer and stores no note; the other forms of the name are safeguards of Mirage
-test('InitializeFileUpload never stores the default stream of a blocked file', async (t) => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, for the names .exe, x.exe, x.exe::$DATA and x.exe..: the answer, and no note; the other names are safeguards of Mirage
+test('InitializeFileUpload stores no note for a blocked file under another name', async (t) => {
   const { initialize, notes } = await fixture(t);
-  const refusal =
-    '{"ErrorCode":"AU0009","ErrorMessage":"Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name"}';
-  for (const name of ['x.exe%3A%3A%24DATA', 'x.exe::$DATA', 'x.exe%3A%3A%24data', 'x.exe.%3A%3A%24DATA']) {
+  for (const [name, body] of [
+    ['.exe', BLOCKED],
+    ['x.exe', BLOCKED],
+    ['x%2Eexe', BLOCKED],
+    ['x.exe%3A%3A%24DATA', INVALID_NAME],
+    ['x.exe::$DATA', INVALID_NAME],
+    ['x.exe%3A%3A%24data', INVALID_NAME],
+    ['x.exe.%3A%3A%24DATA', INVALID_NAME],
+    ['x.exe..', INVALID_NAME],
+    ['x.EXE.%20', INVALID_NAME],
+    ['x.exe%20%20', INVALID_NAME],
+  ]) {
     const refused = await initialize(name);
     assert.equal(refused.status, 400, name);
     assert.match(refused.headers.get('content-type'), /^application\/json/);
-    assert.equal(await refused.text(), refusal, name);
+    assert.equal(await refused.text(), body, name);
     assert.equal(notes().length, 0, name);
   }
-  const blocked = await initialize('x%2Eexe');
-  assert.deepEqual([blocked.status, await blocked.text()], [400, '{"ErrorCode":"AU00029","ErrorMessage":null}']);
-  assert.equal(notes().length, 0);
+  assert.equal((await initialize('x.exe.txt')).status, 200);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the names x.exe. and "x.exe " answer 500 and leave an empty note on the row, without the name or the content
+test('InitializeFileUpload leaves an empty note for a blocked extension with one dot or blank behind it', async (t) => {
+  for (const name of ['x.exe.', 'x.exe%20']) {
+    const { initialize, block, notes } = await fixture(t);
+    const refused = await initialize(name);
+    assert.deepEqual([refused.status, await refused.text()], [500, NO_NOTE], name);
+    const [note, ...others] = notes();
+    assert.equal(others.length, 0);
+    const empty = ({ filename = null, mimetype = null, documentbody = null, notetext, isdocument }) => ({
+      filename,
+      mimetype,
+      documentbody,
+      notetext,
+      isdocument,
+    });
+    const expected = { filename: null, mimetype: null, documentbody: null, notetext: '*WEB*', isdocument: false };
+    assert.deepEqual(empty(note), expected, name);
+    // The note takes no block either: the upload was never opened.
+    const sent = await block({ AnnotationId: note.annotationid, FileContinuationToken: 'invented' });
+    assert.equal(sent.status, 404, name);
+    assert.deepEqual(empty(notes()[0]), expected, name);
+  }
 });
 
 // @test-kind security: with Restrict Files To Accept, the form's accepted types are enforced on the declared file at InitializeFileUpload, before any note is created or any byte is staged; hosted refuses such files in the browser and its server answer was not captured, so the 400 takes the hosted AU shape with the form service's own code and message (inferred)
