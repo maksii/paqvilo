@@ -249,13 +249,14 @@ test(
       );
     const [older, newer] = [await helper('1.0.0.0'), await helper('2.0.0.0')];
     const embedded = (await fs.readFile(newer)).toString('base64');
+    // Not inlined: .NET Framework would look for the helper while it compiles Execute, before the handler is added.
     const assembly = await build(
       root,
       'Contoso.Plugins',
       plugin(`
   AppDomain.CurrentDomain.AssemblyResolve += (sender, request) => new System.Reflection.AssemblyName(request.Name).Name == "Ctso.Helper" ? System.Reflection.Assembly.Load(Convert.FromBase64String("${embedded}")) : null;
   trace.Trace(Use.Helper());`) +
-        ' namespace Contoso { static class Use { public static string Helper() { return Ctso.Helper.Version(); } } }',
+        ' namespace Contoso { static class Use { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] public static string Helper() { return Ctso.Helper.Version(); } } }',
       { references: [clrSdk(), newer] },
     );
     assert.deepEqual((await runUploaded(root, assembly, { packaged: [older] })).traces, ['2.0.0.0']);
