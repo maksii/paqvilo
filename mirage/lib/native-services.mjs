@@ -2297,9 +2297,9 @@ const downloadText = (attribute) =>
 
 // Numeric download columns by the metadata AttributeType the grid's layout sends: whole number, decimal,
 // floating point and currency.
-const NUMERIC_ATTRIBUTE_TYPES = new Set(
-  ['int', 'bigint', 'decimal', 'float', 'money'].map((dataverseType) => attributeTypeNumber(dataverseType)),
-);
+const NUMERIC_TYPES = ['int', 'bigint', 'decimal', 'float', 'money'];
+const NUMERIC_ATTRIBUTE_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => attributeTypeNumber(dataverseType)));
+const NUMERIC_NET_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => NET_TYPES[dataverseType]));
 const isNumericColumn = (column) => NUMERIC_ATTRIBUTE_TYPES.has(Number(column?.Metadata?.AttributeType));
 
 // A numeric cell value: a finite number, or the decimal text of an exact numeric or numeric text; null when
@@ -2310,28 +2310,31 @@ function numericValue(value) {
   return typeof value === 'string' ? decimalCell(value.trim()) : null;
 }
 
-// The Excel cell of a numeric column: the stored value when the stored record was read, else the view's value
-// (currency keeps its number in Value.Value).
-function numericCell(attribute, stored) {
-  const value = stored === undefined ? (attribute?.Value?.Value ?? attribute?.Value) : stored;
-  if (value === null || value === undefined || value === '') return null;
-  return numericValue(value) ?? downloadText(attribute);
-}
-
 const attributeOf = (record, column) => record.Attributes.find((attribute) => attribute.Name === column.LogicalName);
+const numberOf = (cell) => Number(cell.decimal ?? cell);
 
-/** The Excel cell of a download column: numeric columns as numbers, every other column as its display text. */
+/**
+ * The Excel cell of a download column: a number for a numeric column, else the display text of the list. The request names
+ * the columns and their types, so a cell comes from the attributes of the list only. The stored value replaces the number
+ * of the list only when it is the same number with more digits.
+ */
 function excelCell(record, column, stored) {
-  if (!isNumericColumn(column)) return downloadText(attributeOf(record, column));
-  const value = stored && column.LogicalName in stored ? stored[column.LogicalName] : undefined;
-  return numericCell(attributeOf(record, column), value);
+  const attribute = attributeOf(record, column);
+  if (!isNumericColumn(column)) return downloadText(attribute);
+  if (!attribute) return null;
+  const exact = stored?.[column.LogicalName];
+  if (!NUMERIC_NET_TYPES.has(attribute.Type) && !isExactNumeric(exact)) return downloadText(attribute);
+  const shown = numericValue(attribute.Value?.Value ?? attribute.Value);
+  if (shown === null) return downloadText(attribute);
+  const digits = numericValue(exact);
+  return digits !== null && numberOf(digits) === numberOf(shown) ? digits : shown;
 }
 
-// The stored record of a download row, read for its numeric columns: it keeps an exact numeric's digits, which
-// the view's float does not.
+// The stored record of a download row, as the visitor reads it: it keeps an exact numeric's digits, which the view's float
+// does not.
 function storedRecordOf(context, model, record) {
   if (context.config?.mode === 'live' || typeof context.store?.get !== 'function') return null;
-  return context.store.get(model.entity, record.Id, context.identity) ?? null;
+  return context.store.get(model.entity, record.Id, context.identity, { portalRequest: true }) ?? null;
 }
 
 /** A download's table: the header of column names, then one row per record; CSV cells are display text. */

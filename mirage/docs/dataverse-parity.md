@@ -275,6 +275,9 @@ with 403 `90040120`.
   later one stays empty.
 - An Excel download holds all rows of the view, up to 5000 or `Grid/Download/MaximumResults`, and not only those of
   the page.
+- An Excel download shows only values that the rows of its grid hold. A column that the request adds stays empty. A masked
+  column shows what the grid shows. This is a safeguard of Mirage; what a hosted site answers to such a request is not
+  recorded.
 - A calendar over an outer join shows each row of the listed table. Over an inner join it shows the rows with a joined row, also
   one that the visitor may not read, and one event for each pair.
 - A record names the columns of the listed table first, its ID and state included, then those of the joined tables.
