@@ -128,7 +128,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
   const pageContent = (html) => {
     const content = template(purifier.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: PAGE_ELEMENTS }));
     for (const element of content.querySelectorAll('*'))
-      for (const { name, value } of [...element.attributes]) {
+      for (const name of element.getAttributeNames()) {
+        const value = element.getAttribute(name);
         if (!/^(?:id|name|for|data-(?!list-item-id$|wrapper$).*)$/.test(name)) continue;
         element.removeAttribute(name);
         // The held name itself never comes from outside: a value could bring a handler back under it.
@@ -138,7 +139,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
   };
   const release = (root) => {
     for (const element of root.querySelectorAll('*'))
-      for (const { name, value } of [...element.attributes]) {
+      for (const name of element.getAttributeNames()) {
+        const value = element.getAttribute(name);
         if (!name.startsWith(HELD)) continue;
         element.removeAttribute(name);
         element.setAttribute(name.slice(HELD.length), value);
