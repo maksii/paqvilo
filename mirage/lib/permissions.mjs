@@ -363,8 +363,8 @@ function reopen(rule) {
 }
 /**
  * Takes over the decision of an administration edit (`body`, a PATCH with `$remove`) about whether the permission is on.
- * `previous`: the stored permission. The editor sends a permission that Mirage had closed back with its reason: that is no
- * decision.
+ * `previous`: the stored permission. The editor sends a permission that Mirage had closed back with the reason of Mirage:
+ * that is no decision. Any other reason is one of the person.
  */
 export function applyPermissionEdit(value, previous, body) {
   const names = (name) => Object.hasOwn(body, name);
@@ -373,7 +373,8 @@ export function applyPermissionEdit(value, previous, body) {
     for (const name of ['unresolvedRoleIds', 'ownRoleIds', 'inheritedRoles']) if (!names(name)) delete value[name];
   if (!names('enabled') && !body.$remove?.includes('enabled')) return;
   const own = value.enabled === false && names('disabledReason') ? body.disabledReason : undefined;
-  if (own && previous?.enabled === false && !isSwitchedOff(previous)) return;
+  const reasons = [previous?.disabledReason, ...(previous?.disabledReasons ?? [])];
+  if (own && previous?.enabled === false && !isSwitchedOff(previous) && reasons.includes(own)) return;
   forgetClosing(value);
   if (value.enabled === false) Object.assign(value, { switchedOff: true }, own && { disabledReason: own });
 }

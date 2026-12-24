@@ -234,6 +234,32 @@ test('a permission that a person switches off while Mirage keeps it closed stays
   assert.deepEqual(await runtime.open(), ['Global', 'Account', 'Parent', 'Self']);
 });
 
+test('a closed permission that a person switches off with an own reason stays off', async (t) => {
+  const reason = 'Not needed before the launch';
+  // The API with the reason alone, and the editor that sends the whole definition with another reason.
+  for (const definition of [() => ({}), (runtime) => importedCopy(runtime.app, 'Contact')]) {
+    const { start, relationships } = await fixture(t);
+    let runtime = await start();
+    await relationships('');
+    await runtime.admin('POST', '/reload');
+    await runtime.admin('PATCH', route('Contact'), {
+      ...definition(runtime),
+      enabled: false,
+      disabledReason: reason,
+    });
+    await relationships(RELATIONSHIPS);
+    await runtime.admin('POST', '/reload');
+    const rest = ['Global', 'Account', 'Parent', 'Self'];
+    assert.deepEqual(await runtime.open(), rest);
+    await runtime.app.close();
+    runtime = await start();
+    assert.deepEqual(await runtime.open(), rest, 'a restart');
+    assert.equal(importedCopy(runtime.app, 'Contact').disabledReason, reason);
+    await runtime.admin('PATCH', route('Contact'), { enabled: true });
+    assert.deepEqual(await runtime.open(), ALL);
+  }
+});
+
 // @test-kind contract: the editor of /_sim/ sends the whole definition of a permission, with the reason of Mirage
 test('an edit of a closed permission is no decision to switch it off', async (t) => {
   const { start, relationships } = await fixture(t);

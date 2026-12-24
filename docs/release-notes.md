@@ -318,6 +318,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A table permission of the Contact, Account or Parent scope that you switch off in `/_sim/` now stays off. Before, Mirage
   switched it on again while it saved the change. A permission that Mirage closed because its web roles were missing
   opens again when they are back, and gets all of them back. Check the permissions that you had switched off, and switch them off once more.
+- A table permission that Mirage has closed stays off when you switch it off with a `disabledReason` of your own. Before,
+  it opened again when the reason of Mirage was gone.
 - Another grant source on the Access page (`permissionSource`) no longer discards your local table permissions. Copies that
   you switched off, edited or deleted, and your own rules, are back when you choose `configured` again. Changing the source
   therefore no longer copies the export anew: reset the state for that. Decisions that an earlier release discarded are not
