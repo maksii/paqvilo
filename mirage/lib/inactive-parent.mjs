@@ -77,12 +77,12 @@ function effectOf(facts, gap) {
 
 const gives = (rule, operation) => (rule.operations ?? ['read']).includes(operation);
 /** What a visitor can do with the rows of `rule`, without the rights that the permission `other` gives too. */
-const changeVerbs = (rule, other = { operations: [] }) =>
+const changeVerbs = (rule, other) =>
   [
     ['update', 'change'],
     ['delete', 'delete'],
   ]
-    .flatMap(([operation, verb]) => (gives(rule, operation) && !gives(other, operation) ? [verb] : []))
+    .flatMap(([operation, verb]) => (gives(rule, operation) && !(other && gives(other, operation)) ? [verb] : []))
     .join(' and ');
 /** What the same rows are also open to. The portal checks a write and a delete as it checks a read. */
 function changes({ rule }) {

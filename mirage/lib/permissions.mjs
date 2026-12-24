@@ -378,6 +378,25 @@ export function applyPermissionEdit(value, previous, body) {
 }
 const union = (...lists) => [...new Set(lists.flatMap((list) => list ?? []).map(id))];
 
+// The column permission profiles of `portal` that leave the setting for all columns empty.
+const inheritedColumnDefaults = (portal) =>
+  (portal.records ?? [])
+    .filter(
+      (record) =>
+        Number(portalField(record, 'statecode', 0)) !== 1 &&
+        portalField(record, 'tablename') &&
+        portalField(record, 'columnpermissionprofile_webrole') &&
+        portalField(record, 'allcolumnpermissions') == null,
+    )
+    .map((record) => ({
+      code: 'COLUMN_PERMISSION_DEFAULT_INHERITED',
+      id: record.id,
+      entity: portalField(record, 'tablename'),
+      file: record.file ?? record._file ?? record.source?.path ?? null,
+      message:
+        'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
+    }));
+
 export function buildPermissionModel(
   portal = requiredArgument('buildPermissionModel(portal, state)', 'a portal (the importPortal result)'),
   state = requiredArgument('buildPermissionModel(portal, state)', 'a runtime state'),
@@ -435,26 +454,11 @@ export function buildPermissionModel(
     inactiveSourceParents = new Map(
       [...sourceDefinitions.values()].filter((rule) => rule.enabled === false).map((rule) => [rule.id, rule]),
     ),
-    diagnostics = [...identityModel.diagnostics],
+    diagnostics = [...identityModel.diagnostics, ...inheritedColumnDefaults(portal)],
     switchedOff = new Set(permissions.filter(isSwitchedOff)),
     closed = new Set(),
     visiting = new Set(),
     visited = new Set();
-  for (const record of portal.records ?? [])
-    if (
-      Number(portalField(record, 'statecode', 0)) !== 1 &&
-      portalField(record, 'tablename') &&
-      portalField(record, 'columnpermissionprofile_webrole') &&
-      portalField(record, 'allcolumnpermissions') == null
-    )
-      diagnostics.push({
-        code: 'COLUMN_PERMISSION_DEFAULT_INHERITED',
-        id: record.id,
-        entity: portalField(record, 'tablename'),
-        file: record.file ?? record._file ?? record.source?.path ?? null,
-        message:
-          'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
-      });
   permissions.filter((rule) => !switchedOff.has(rule) && !staysUnresolved(rule)).forEach(reopen);
   // The first reason is the root cause; later checks add context without hiding it.
   const disable = (rule, code, message, details = {}) => {
