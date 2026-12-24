@@ -660,7 +660,8 @@ test('anonymous flow requests replace a supplied userId with the zero GUID on bo
   assert.deepEqual(JSON.parse(bridged.Body).body, expected);
   const refused = await trigger(FLOWS.echo.id, payload);
   assert.equal(refused.StatusCode, 403);
-  assert.deepEqual(JSON.parse(refused.Body), { ErrorCode: '00000003', Message: 'MissingPermissions' });
+  // The hosted envelope of a refusal has no body: the reason is its phrase.
+  assert.deepEqual([refused.Body, refused.ReasonPhrase, refused.ServerError], [null, 'MissingPermissions', true]);
   assert.equal(runs(FLOWS.echo).length, 0);
 });
 

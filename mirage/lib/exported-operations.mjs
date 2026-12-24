@@ -21,7 +21,12 @@ import { baseHeaders } from './dataverse-odata.mjs';
 import { siteSetting } from './redirects.mjs';
 import { portalRecordWrites } from './form-service.mjs';
 import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
-import { hostedMissingRow, hostedCustomApiFailure, serverLogicWriteHeaders } from './server-logic.mjs';
+import {
+  hostedMissingRow,
+  hostedCustomApiFailure,
+  hostedServerLogicResponse,
+  serverLogicWriteHeaders,
+} from './server-logic.mjs';
 import { hostedServerLogicRead, prepareConnectorQuery } from './server-logic-read.mjs';
 import { deleteOperatorLine } from './server-logic-source.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
@@ -359,7 +364,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   portalId = null,
   timeout,
   environmentVariables,
-  hosted = (store?.observed ?? portal?.observed)?.serverLogicResponse === 'hosted',
+  hosted = hostedServerLogicResponse(store?.observed ?? portal?.observed),
   services = {},
 }) {
   assertServerLogicTimeout(timeout);
@@ -388,14 +393,16 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   // The hosted source check also rejects this spelling inside a string literal. It accepts
   // named functions and arrows (sl-dec21). This is a compatibility check, not a sandbox.
   if (hosted && /\bfunction\s*\(/i.test(code)) throw failed('Use a named function or an arrow in hosted Server Logic.');
-  const timedOut = () =>
-    failure(
-      hosted
-        ? `Script execution timed out after ${seconds} seconds`
-        : `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`,
+  const localLimit = `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`;
+  const timedOut = (reason = localLimit) => {
+    // The hosted text names the limit of the site, not the one that ended this run.
+    if (hosted) note({ code: 'SERVER_LOGIC_TIME_LIMIT', severity: 'warning', message: reason });
+    return failure(
+      hosted ? `Script execution timed out after ${seconds} seconds` : localLimit,
       500,
       'ServerLogicTimeout',
     );
+  };
   const settings = Object.fromEntries(
     Object.entries(portal.settings ?? {}).map(([name, value]) => [name, value?.value ?? value]),
   );
@@ -412,7 +419,12 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     Url: requestUrl ?? `/_api/serverlogics/${encodeURIComponent(record.name)}`,
   };
   const note = (entry) =>
-    (services.diagnostic ?? (() => {}))({ serverLogic: record.name, operationId: context.ActivityId, ...entry });
+    (services.diagnostic ?? (() => {}))({
+      name: record.name,
+      serverLogic: record.name,
+      operationId: context.ActivityId,
+      ...entry,
+    });
   if (settingOf(portal, 'ServerLogic/TimeoutInSeconds') != null && seconds * 1000 > bound)
     note({
       code: 'SERVER_LOGIC_TIMEOUT_LOCAL',
@@ -426,7 +438,6 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     note({
       code: 'SERVER_LOGIC_DELETE_REFUSED',
       severity: 'error',
-      name: record.name,
       file: record.file,
       line: refusedLine,
       message,
@@ -474,6 +485,13 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         identity,
         hosted,
       });
+      // The hosted text names no cause, so the cause is a finding.
+      if (answer.connectorError)
+        note({
+          code: 'SERVER_LOGIC_CUSTOM_API_REFUSED',
+          severity: 'warning',
+          message: `InvokeCustomApi ${message.method} ${message.url}: ${answer.reason}`,
+        });
       return answer.connectorError ?? envelope(answer.status, answer.body ?? '', answer.headers);
     },
     async flow(message) {
@@ -647,7 +665,8 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         let answer;
         try {
           const value = await bridges[message.kind](message);
-          if (value === flowTimedOut) return stop(timedOut());
+          if (value === flowTimedOut)
+            return stop(timedOut('The payload of TriggerAsync reached observed.serverLogicTimeout.flowPayloadBytes.'));
           answer = { value };
         } catch (error) {
           answer = { value: envelope(error.status ?? 500, '', {}, error.message) };
@@ -728,7 +747,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           answer = { value: envelope(hosted ? 204 : status, hosted ? '' : data, headers) };
         }
       } catch (error) {
-        // A failed hosted read has neither a body nor headers (recorded, two runs).
+        // A failed hosted read has neither a body nor headers (recorded, two runs). For a failed write that is not recorded.
         const recorded = hosted ? error.details?.connectorError : null;
         answer = {
           value: recorded ?? {
@@ -823,6 +842,9 @@ function hostedActionHeaders(organization, principal, requestId) {
   const match =
     /^(?:([A-Za-z_]\w*)(?:\(([^)]*)\))?\/)?(?:Microsoft\.Dynamics\.CRM\.)?([A-Za-z_]\w*)(?:\((.*)\))?$/.exec(path);
   const error = (status, message) => ({ status, body: { error: { code: '0x80060888', message } }, headers: {} });
+  // The hosted envelope of a refusal, with the local reason beside it.
+  const refused = (status, reason, table) =>
+    hosted ? { connectorError: hostedCustomApiFailure(status, verb, url, table), reason } : error(status, reason);
   if (!match || !['GET', 'POST'].includes(verb))
     return error(404, `No HTTP resource was found that matches the request URI '${url}'.`);
   const [, set, key, name, inline] = match;
@@ -859,10 +881,7 @@ function hostedActionHeaders(organization, principal, requestId) {
           null)
         : null,
     };
-    if (id && !target.row)
-      return hosted
-        ? { connectorError: hostedCustomApiFailure(404, verb, url) }
-        : error(404, `${mapping.logicalName} With Id = ${id} Does Not Exist`);
+    if (id && !target.row) return refused(404, `${mapping.logicalName} With Id = ${id} Does Not Exist`);
     // On the demo a bound POST with no create grant is refused before dispatch. Keep the row read gate too.
     if (
       hosted &&
@@ -872,7 +891,11 @@ function hostedActionHeaders(organization, principal, requestId) {
       store.state.settings.permissionMode !== 'permissive' &&
       !store.rules(mapping.logicalName, 'create', identity).length
     ) {
-      return { connectorError: hostedCustomApiFailure(403, verb, url, mapping.logicalName) };
+      return refused(
+        403,
+        `The current portal user has no create permission for ${mapping.logicalName}.`,
+        mapping.logicalName,
+      );
     }
     if (target.row && !store.allowed(mapping.logicalName, 'read', target.row, identity ?? {}))
       return {
@@ -890,10 +913,10 @@ function hostedActionHeaders(organization, principal, requestId) {
     binding,
     entity: mapping?.logicalName,
   });
-  if (!operation)
-    return hosted && !set
-      ? { connectorError: hostedCustomApiFailure(400, verb, url) }
-      : error(404, `Resource not found for the segment '${name}'.`);
+  if (!operation) {
+    const reason = `Resource not found for the segment '${name}'.`;
+    return hosted && !set ? refused(400, reason) : error(404, reason);
+  }
   // The observed portal fails a collection-bound action before it can return outputs.
   if (
     hosted &&
@@ -901,7 +924,7 @@ function hostedActionHeaders(organization, principal, requestId) {
     verb === 'POST' &&
     store.observed?.serverLogicCollectionActionErrors?.includes(name.toLowerCase())
   )
-    return { connectorError: hostedCustomApiFailure(500, verb, url) };
+    return refused(500, `observed.serverLogicCollectionActionErrors lists ${name}.`);
   try {
     // The Web API operation call (dataverse-api.mjs runOperation) for the principal's systemuser row.
     const user = store.tableRows('systemuser').find((row) => canonical(row.systemuserid) === canonical(principal));

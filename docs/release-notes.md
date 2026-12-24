@@ -862,9 +862,22 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `SERVER_LOGIC_DELETE_REFUSED`, which names the file and the line, and set the property to `undefined` instead.
 - `RetrieveMultipleRecords` of server logic no longer applies `top` of FetchXML and returns all matching rows, as a hosted
   site does. Use `count`, or OData `$top`. `top` beside `page`, `count` or `returntotalrecordcount` answers 500, not 400,
-  and a query that starts with `?$` answers 400: leave the `?` out. With `serverLogicResponse: hosted`, `Body` and
-  `Headers` of a failure are null, so check `IsSuccessStatusCode` before you
-  [read them](../mirage/docs/operations.md#reproduce-a-hosted-server-logic-call).
+  and a query that starts with `?$` answers 400: leave the `?` out. `Body` and `Headers` of a failure are null, so check
+  `IsSuccessStatusCode` before you [read them](../mirage/docs/operations.md#reproduce-a-hosted-server-logic-call).
+- Server logic now answers in the envelope of a hosted site by default. Change page scripts and tests that read the old
+  one, because they would also fail online:
+  - `error` is a text, not an object with `code` and `message`. A success has no `error`, and a failure has no `data`.
+  - A failure of the code answers 400, not 500, and a missing or wrong anti-forgery token on a write answers 401, not 403.
+  - The connector's `CreateRecord` answers 204 with an empty `Body`: read the ID from `Headers.entityId`. Rows also carry
+    their key and `@odata.etag`.
+  - `InvokeCustomApi` with an unknown unbound name answers 400, not 404, and a bound POST needs a table permission with
+    create.
+  - A file that contains `function (` does not run. Use an arrow or a named function.
+
+  The reason of a failure is now a [finding](../mirage/docs/operations.md#reproduce-a-hosted-server-logic-call) with the
+  name of the server logic. To keep the earlier envelope, set `observed.serverLogicResponse: local` with an `evidence`
+  text.
+
 - `HEAD` and `OPTIONS` to `/_api/serverlogics/<name>` answer 406 with no body, as hosted sites do. A caller without the
   web role gets the hosted text `User does not have permissions to invoke Server Logic`. A deactivated server logic stays
   off when a Solution has an active copy. Correct tests that expect the

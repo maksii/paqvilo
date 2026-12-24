@@ -20,7 +20,12 @@ const POST = "function post(){Server.Logger.Log('ran');return JSON.stringify({ra
 const WORD = "function get(){\n  var bag={a:1};\n  delete bag.a;\n  return JSON.stringify({ran:'get'});\n}";
 
 /** Server logics as { name, code, roles, inactive, solution }; `solution` adds an active copy in a Solution folder. */
-async function site(t, logics, { serverLogicResponse = 'hosted', page = '' } = {}) {
+async function site(t, logics, { serverLogicResponse = 'hosted', page = '', serverLogicTimeoutMs } = {}) {
+  // null leaves the setting out, so the default applies.
+  const observed = serverLogicResponse && {
+    serverLogicResponse,
+    evidence: 'Invented loopback fixture (list-zt-other).',
+  };
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'server-logic-refusals-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const files = {
@@ -61,7 +66,8 @@ async function site(t, logics, { serverLogicResponse = 'hosted', page = '' } = {
       solutionRoots: [path.join(dir, 'solution')],
       port: 0,
       watch: false,
-      observed: { serverLogicResponse, evidence: 'Invented loopback fixture (list-zt-other).' },
+      ...(observed ? { observed } : {}),
+      ...(serverLogicTimeoutMs ? { serverLogicTimeoutMs } : {}),
       initial: {
         version: 1,
         tables: {},
@@ -219,6 +225,106 @@ test('data of a serverlogic tag is an object: it prints nothing and a text filte
     await (await fetch(app.url)).text(),
     "[]\n[Liquid error: Object of type 'Adxstudio.Xrm.Web.Mvc.Liquid.ServerLogicDataDrop' cannot be converted to type 'System.String'.]\n[true200]",
   );
+});
+
+// @test-kind contract: hosted is the default of observed.serverLogicResponse, and what its answer leaves out is a finding with the name of the server logic
+test('without a setting the hosted envelope answers, and each reason it leaves out is a finding', async (t) => {
+  const { app, call, findings } = await site(
+    t,
+    [
+      { name: 'x_logic' },
+      { name: 'x_off', inactive: true },
+      { name: 'x_fail', code: "function get(){throw new Error('invented reason');}" },
+      { name: 'x_unset' },
+    ],
+    { serverLogicResponse: null },
+  );
+  const configure = async (route, method, body) => {
+    const response = await fetch(`${app.url}/__sim/api/${route}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200, await response.text());
+  };
+  const reasons = async (code) => (await findings(code)).map(({ name, message }) => [name, message]);
+  const { requestId, ...ran } = (await call('GET', 'x_logic')).body;
+  assert.match(requestId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(ran, { success: true, data: '{"ran":"get"}', serverLogicName: 'x_logic' });
+
+  assertEnvelope(await call('GET', 'x_fail'), 'GET', 400, 'x_fail', EXCEPTION);
+  assertEnvelope(await call('DELETE', 'x_logic'), 'DELETE', 400, 'x_logic', EXCEPTION);
+  assert.deepEqual(
+    (await reasons('ServerLogicFailed')).toSorted(([a], [b]) => a.localeCompare(b)),
+    [
+      ['x_fail', 'invented reason'],
+      ['x_logic', 'The exported operation is not defined'],
+    ],
+  );
+
+  for (const name of ['x_absent', 'x_off'])
+    assertEnvelope(await call('GET', name), 'GET', 404, name, 'Server Logic not found in Dataverse');
+  assert.deepEqual(
+    (await reasons('SERVER_LOGIC_NOT_FOUND')).toSorted(([a], [b]) => a.localeCompare(b)),
+    ['x_absent', 'x_off'].map((name) => [name, `The export has no active server logic named "${name}".`]),
+  );
+  assert.equal((await call('GET', '')).status, 400);
+  assert.equal((await findings('SERVER_LOGIC_NAME_MISSING')).length, 1);
+
+  // The status of a mock is configured.
+  const operation = `operations/${encodeURIComponent(`server-logic:${logicId(3)}`)}`;
+  await configure(operation, 'PATCH', { mode: 'mock', status: 422 });
+  assertEnvelope(await call('GET', 'x_unset'), 'GET', 422, 'x_unset', 'Configured local operation failure.');
+
+  // A server logic without a local handler keeps its own status and text, which no hosted site sends.
+  await configure(operation, 'PATCH', { mode: 'placeholder' });
+  const unset = await call('GET', 'x_unset');
+  assert.equal(unset.status, 501);
+  assert.equal(typeof unset.body.error, 'string');
+  const { diagnostics } = await (await fetch(`${app.url}/__sim/api/diagnostics`)).json();
+  assert.ok(diagnostics.some((entry) => entry.name === 'x_unset' && entry.message === unset.body.error));
+});
+
+// @test-kind contract: the hosted text names the limit of the site, and the finding the local limit that ended the run
+test('a server logic that reaches the local time limit names that limit in a finding', async (t) => {
+  const { call, findings } = await site(t, [{ name: 'x_slow', code: 'function get(){for(;;){}}' }], {
+    serverLogicResponse: null,
+    serverLogicTimeoutMs: 100,
+  });
+  const text = 'Script execution timed out after 120 seconds';
+  assertEnvelope(await call('GET', 'x_slow'), 'GET', 400, 'x_slow', text);
+  const [finding, ...others] = await findings('SERVER_LOGIC_TIME_LIMIT');
+  assert.deepEqual([finding.name, others], ['x_slow', []]);
+  assert.match(finding.message, /time limit of 100 ms \(serverLogicTimeoutMs/);
+});
+
+// @test-kind contract: a local limit is no hosted answer: live mode neither runs nor forwards a call and says so
+test('in live mode a server logic answers 501 with the reason in the hosted envelope and does not run', async (t) => {
+  const { app, call, findings } = await site(t, [{ name: 'x_logic' }], { serverLogicResponse: null });
+  const patched = await fetch(`${app.url}/__sim/api/config`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+    body: JSON.stringify({ mode: 'live', live: { origin: 'https://portal.example.invalid' } }),
+  });
+  assert.equal(patched.status, 200, await patched.text());
+  const answer = await call('GET', 'x_logic');
+  assert.equal(answer.status, 501);
+  assert.match(answer.body.error, /Calls are not forwarded to a live site/);
+  assert.deepEqual(
+    (await findings('SERVER_LOGIC_UNSUPPORTED')).map((entry) => entry.name),
+    ['x_logic'],
+  );
+  assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
+});
+
+// @test-kind security: a method that names no server logic function never runs one, in both response modes
+test('a method outside GET, POST, PUT, PATCH and DELETE is refused and runs nothing', async (t) => {
+  const code = `${GET}\nfunction purge(){Server.Logger.Log('ran');return 'purged';}`;
+  for (const serverLogicResponse of ['hosted', 'local']) {
+    const { call, findings } = await site(t, [{ name: 'x_logic', code }], { serverLogicResponse });
+    assert.equal((await call('PURGE', 'x_logic')).status, 405, serverLogicResponse);
+    assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
+  }
 });
 
 // @test-kind contract: the local response mode keeps its own envelope and says why; who may call and what runs is the same

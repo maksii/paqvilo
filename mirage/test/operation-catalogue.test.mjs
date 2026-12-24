@@ -2,9 +2,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
-import { operationCatalogue, validateOperationOverrides } from '../lib/operation-catalogue.mjs';
+import {
+  importSolutionOperationSources,
+  operationCatalogue,
+  validateOperationOverrides,
+} from '../lib/operation-catalogue.mjs';
+import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { operationFixture } from './operation-fixture.mjs';
 
 const flow = 'f0000000-0000-4000-8000-000000000002';
@@ -57,6 +63,30 @@ test('enhanced solution-only server logic is discovered for the selected website
   await app.reload();
   assert.notEqual(app.state().status.sourceFingerprint, before);
   assert.deepEqual(JSON.parse((await (await fetch(app.url + selected[0].path)).json()).data), { reloaded: true });
+});
+
+// @test-kind contract: the later Solution layer decides whether a server logic is active
+test('a later Solution layer deactivates a server logic of an earlier one, and a later active copy brings it back', async (t) => {
+  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'solution-layers-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const layer = async (name, logics) => {
+    for (const [number, statecode] of Object.entries(logics)) {
+      const folder = path.join(dir, name, 'powerpagecomponents', `x_logic${number}`);
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(
+        path.join(folder, 'powerpagecomponent.xml'),
+        `<powerpagecomponent powerpagecomponentid="77777777-7777-4777-8777-00000000000${number}"><content>{}</content><name>x_logic${number}</name><powerpagecomponenttype>35</powerpagecomponenttype><powerpagesiteid><powerpagesiteid>site</powerpagesiteid></powerpagesiteid><statecode>${statecode}</statecode></powerpagecomponent>`,
+      );
+    }
+    return { dir: path.join(dir, name) };
+  };
+  const on = await layer('on', { 1: 0, 2: 0 });
+  const off = await layer('off', { 1: 1 });
+  const names = async (...layers) =>
+    (await importSolutionOperationSources(layers, { id: 'site' })).serverLogics.map((logic) => logic.name).toSorted();
+  assert.deepEqual(await names(on), ['x_logic1', 'x_logic2']);
+  assert.deepEqual(await names(on, off), ['x_logic2']);
+  assert.deepEqual(await names(off, on), ['x_logic1', 'x_logic2']);
 });
 
 // @test-kind contract+observation+security: catalogue modes and mocks are Paqvilo design and a caller without the role is refused; the flow API answers (eventData input, the declared schema enforced by default, IncorrectFlowId for a workflow without a consumer) follow hosted session F8 envelope and roles groups (paqvilo-developer hosted-f8 summary-F8.md)

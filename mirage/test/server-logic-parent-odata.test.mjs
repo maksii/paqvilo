@@ -120,6 +120,8 @@ test('observed child OData fails on lists, single records and parent expansions 
   );
 });
 
+// A hosted row also carries its key and its ETag.
+const subjects = (rows) => rows.map((row) => row.subject);
 test('Server Logic preserves ordinary OData without this table observation and scoped FetchXML with it', async (t) => {
   const read = await connector(t);
   for (const settings of [null, { serverLogicParentODataError: ['unrelated'], evidence }]) {
@@ -128,8 +130,8 @@ test('Server Logic preserves ordinary OData without this table observation and s
       results.map((result) => result.StatusCode),
       [200, 200, 200, 200, 200],
     );
-    assert.deepEqual(JSON.parse(results[1].Body).value, [{ subject: 'own-1' }]);
-    assert.deepEqual(JSON.parse(results[3].Body).value[0].project_items, [{ subject: 'own-1' }, { subject: 'own-2' }]);
+    assert.deepEqual(subjects(JSON.parse(results[1].Body).value), ['own-1']);
+    assert.deepEqual(subjects(JSON.parse(results[3].Body).value[0].project_items), ['own-1', 'own-2']);
   }
   const fetchItems = (project) => {
     const condition = project ? `<condition attribute="projectid" operator="eq" value="${project}"/>` : '';
@@ -139,7 +141,7 @@ test('Server Logic preserves ordinary OData without this table observation and s
   };
   const results = await read([['projects', '$select=name'], fetchItems(id(3)), fetchItems(id(4)), fetchItems()]);
   assert.deepEqual(
-    results.map((result) => JSON.parse(result.Body).value),
-    [[{ name: 'own' }], [{ subject: 'own-1' }], [], [{ subject: 'own-1' }]],
+    results.map((result) => JSON.parse(result.Body).value.map((row) => row.name ?? row.subject)),
+    [['own'], ['own-1'], [], ['own-1']],
   );
 });

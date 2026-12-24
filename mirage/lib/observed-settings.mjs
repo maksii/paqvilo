@@ -63,7 +63,7 @@ const DEFAULTS = {
   rollupCreateState: 'calculated',
   scriptNonceScope: 'proven',
   searchUnpublishedPages: 'excluded',
-  serverLogicResponse: 'local',
+  serverLogicResponse: 'hosted',
   servicesAbout: 'status-page',
   sharePointIntegration: 'storage',
   siteMarkerRedirect: 'resolve',

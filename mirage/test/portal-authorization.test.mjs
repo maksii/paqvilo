@@ -422,6 +422,8 @@ test('server logic create responses mask protected plugin defaults and observe n
         identity: { id: 'alex', contactId: 'alex', roles: ['Member'], roleIds: [MEMBER] },
         method: 'POST',
         body: JSON.stringify({ x_name: 'Created' }),
+        // Only the local response mode answers a create with the row.
+        hosted: false,
       }),
     );
     assert.equal(reply.StatusCode, 201, JSON.stringify(reply));

@@ -143,7 +143,11 @@ test('Dataverse.InvokeCustomApi runs the custom API through the organization', a
   const system =
     store.tableRows('systemuser').find((row) => /SYSTEM/i.test(String(row.fullname ?? row.domainname ?? ''))) ??
     store.tableRows('systemuser')[0];
-  const services = { invokeCustomApi: organizationCustomApi(organization, { principal: system.systemuserid }) };
+  const notes = [];
+  const services = {
+    invokeCustomApi: organizationCustomApi(organization, { principal: system.systemuserid }),
+    diagnostic: (entry) => notes.push(entry),
+  };
   const [ok, missing] = await run(
     t,
     "function post(){ return [JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'fx_Echo', JSON.stringify({ Text: 'hi' }))), JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'fx_Missing', '{}'))]; }",
@@ -153,7 +157,19 @@ test('Dataverse.InvokeCustomApi runs the custom API through the organization', a
   assert.equal(ok.IsSuccessStatusCode, true);
   assert.equal(JSON.parse(ok.Body).Result, 'echo:hi');
   assert.equal(callers.length, 1);
-  assert.deepEqual([missing.StatusCode, missing.IsSuccessStatusCode], [404, false]);
+  assert.deepEqual([missing.StatusCode, missing.IsSuccessStatusCode], [400, false]);
+  // The hosted text names no cause: the finding does, with the name of the server logic.
+  assert.doesNotMatch(missing.ServerErrorMessage, /segment/);
+  assert.deepEqual(
+    notes.map(({ code, name, message }) => [code, name, message]),
+    [
+      [
+        'SERVER_LOGIC_CUSTOM_API_REFUSED',
+        'invented',
+        "InvokeCustomApi post fx_Missing: Resource not found for the segment 'fx_Missing'.",
+      ],
+    ],
+  );
   // sl-dec21 demo unbound action, two runs. The connector's API version is independent of the standalone API.
   const hosted = await run(
     t,

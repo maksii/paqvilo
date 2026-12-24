@@ -253,6 +253,7 @@ import { AssetCache } from './lib/asset-cache.mjs';
 import { capturePortalShell } from './lib/shell-capture.mjs';
 import {
   hostedLogicName,
+  hostedServerLogicResponse,
   hostedLogicQuery,
   hostedLogicText,
   serverLogicName,
@@ -872,6 +873,7 @@ const portalTokenRefusal = (given, code) =>
 const assertPortalToken = (value, expected, code) => {
   if (!sameToken(value, expected)) throw portalTokenRefusal(Boolean(value), code);
 };
+const SERVER_LOGIC_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const isWrite = (method) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 // Every request reads every configured endpoint, so a list with another kind of entry never becomes state.
 function validateEndpointList(value) {
@@ -7670,12 +7672,12 @@ async function startSimulator(options) {
       siteTables.cache = { portal, state, stored, value: buildSiteTables(portal, store.state) };
     return siteTables.cache.value;
   }
-  // observed.serverLogicResponse "hosted" (dec17-portal serverlogic-*, demo runs a and b): the hosted envelope is
+  // observed.serverLogicResponse "hosted", the default (dec17-portal serverlogic-*, demo runs a and b): the hosted envelope is
   // { requestId, success: true, data, serverLogicName } on success; a failure carries error as a string: 404 "Server Logic
   // not found in Dataverse" for an unknown name, 400 "Exception occurred while processing this request" when the code
   // has no function for the method or throws, and a refused token sends the Web API's own 401 envelope as that string
   // without a requestId.
-  const hostedServerLogic = () => (config().observed ?? portal.observed)?.serverLogicResponse === 'hosted';
+  const hostedServerLogic = () => hostedServerLogicResponse(config().observed ?? portal.observed);
   // A hosted envelope also carries the site's X-Frame-Options and the gateway's request id, the envelope's requestId, and
   // Server-Timing, the response code alone for a write and with the correlation id for a GET (dec17-portal serverlogic-*,
   // demo runs a and b).
@@ -7693,6 +7695,22 @@ async function startSimulator(options) {
         wireText: hostedLogicText(body),
       },
     );
+  // The hosted envelope does not say why a call failed, so the reason is a finding with the name of the server logic.
+  const reportServerLogicFailure = (cause, name, url) =>
+    recordDiagnostic({
+      code: cause.code ?? 'SERVER_LOGIC_FAILED',
+      name,
+      path: url.pathname,
+      message: cause.message,
+    });
+  // A call without a name, for a server logic that the export does not have or has deactivated, or in live mode.
+  const reportServerLogicMissing = (name, req, url) =>
+    recordDiagnostic({
+      ...(name
+        ? serverLogicUnsupported(operationPortal(), name, req.method).diagnostic
+        : { code: 'SERVER_LOGIC_NAME_MISSING', message: 'The request names no server logic.' }),
+      path: url.pathname,
+    });
   const hostedServerLogicCall = async (req, res, url, name) => {
     // Every hosted envelope was sent with these cache headers (dec17-portal serverlogic-*, demo runs a and b).
     const headers = {
@@ -7709,12 +7727,29 @@ async function startSimulator(options) {
         { requestId: randomUUID(), success: false, serverLogicName: name || undefined, error: text, ...extra },
         headers,
       );
-    if (!name) return failure(400, 'Exception occurred while processing this request');
-    if (!record || config().mode === 'live') return failure(404, 'Server Logic not found in Dataverse');
+    if (!name || !record) {
+      reportServerLogicMissing(name, req, url);
+      return name
+        ? failure(404, 'Server Logic not found in Dataverse')
+        : failure(400, 'Exception occurred while processing this request');
+    }
+    // A local limit, no answer of a hosted site: in live mode the call is neither run nor forwarded.
+    if (config().mode === 'live') {
+      const { status, body } = serverLogicUnsupported(operationPortal(), name, req.method);
+      reportServerLogicMissing(name, req, url);
+      return failure(status, body.error.message);
+    }
+    // Not recorded for another method: Mirage refuses it, as in the local mode.
+    if (!SERVER_LOGIC_METHODS.has(req.method)) {
+      const cause = error('This method cannot execute server logic.', 405);
+      reportServerLogicFailure(cause, record.name, url);
+      return failure(cause.status, cause.message);
+    }
     if (isWrite(req.method)) {
       try {
         assertAntiForgeryToken(req.headers.__requestverificationtoken, headerToken(req), () => headerTokenRefusal(req));
       } catch (cause) {
+        reportServerLogicFailure(cause, record.name, url);
         const deps = { ...webApiReadDeps(currentIdentity()), webApiErrorTemplates: registeredWebApiErrorTemplates };
         const answer = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
         return hostedEnvelope(
@@ -7736,16 +7771,13 @@ async function startSimulator(options) {
         requestHeaders: redactPayload(req.headers).value,
       });
     } catch (cause) {
-      recordDiagnostic({
-        code: cause.code ?? 'SERVER_LOGIC_FAILED',
-        name: record.name,
-        path: url.pathname,
-        message: cause.message,
-      });
+      reportServerLogicFailure(cause, record.name, url);
       // A web role refusal has the recorded text (assertServerLogicRole). A local placeholder, a disabled operation and a
       // site with server logic turned off keep their own answer: they are no exception of the code.
       if (cause.code === 'ServerLogicTimeout') return failure(400, cause.message);
-      if ([403, 501, 503].includes(cause.status)) return failure(cause.status, cause.message);
+      // So does the failure of a mock, whose status is configured.
+      if ([403, 501, 503].includes(cause.status) || cause.code === 'LocalOperationMockFailure')
+        return failure(cause.status, cause.message);
       return failure(400, 'Exception occurred while processing this request');
     }
     return hostedEnvelope(
@@ -9279,8 +9311,7 @@ async function startSimulator(options) {
         config().mode !== 'live'
       ) {
         try {
-          if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method))
-            throw error('This method cannot execute server logic.', 405);
+          if (!SERVER_LOGIC_METHODS.has(req.method)) throw error('This method cannot execute server logic.', 405);
           if (isWrite(req.method))
             assertPortalToken(req.headers.__requestverificationtoken, headerToken(req), 'Forbidden');
           const raw = await executeServerLogic({
@@ -9299,12 +9330,7 @@ async function startSimulator(options) {
               { 'x-sim-route': 'server-logic-local', 'cache-control': 'no-store' },
             );
         } catch (cause) {
-          recordDiagnostic({
-            code: cause.code ?? 'SERVER_LOGIC_FAILED',
-            name: serverLogic,
-            path: url.pathname,
-            message: cause.message,
-          });
+          reportServerLogicFailure(cause, serverLogic, url);
           return json(
             res,
             cause.status ?? 500,

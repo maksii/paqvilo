@@ -169,9 +169,35 @@ request headers with credential values redacted.
 
 ### Reproduce a hosted Server Logic call
 
-Set [`observed.serverLogicResponse`](../../docs/configuration.md#observed-platform-behaviour) to `hosted` with
-evidence from your site. The default `local` mode keeps its diagnostic envelope. Both modes run only the operations
-you enable locally.
+Server logic answers as a hosted site does: `requestId`, `success`, `serverLogicName`, and `data` or, on a failure,
+`error`. `error` is a text that does not say why the call failed. Find the reason in the diagnostics of
+[`/_sim/`](sim-administration.md), as a finding with the name of the server logic:
+
+| Finding                                                             | Reason                                                                                 |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `ServerLogicFailed`, `ServerLogicTimeout`                           | The exception of the code, a missing function or the time limit                        |
+| `SERVER_LOGIC_TIME_LIMIT`                                           | The local limit that ended the run. The text of the answer names the limit of the site |
+| `SERVER_LOGIC_NOT_FOUND`                                            | The export has no active server logic with the name                                    |
+| `SERVER_LOGIC_NAME_MISSING`                                         | The address ends after `/_api/serverlogics/`                                           |
+| `SERVER_LOGIC_UNSUPPORTED`                                          | The site is in live mode. The call is neither run nor forwarded                        |
+| `MissingPortalRequestVerificationToken`, `HttpAntiForgeryException` | A write without a valid token                                                          |
+| `SERVER_LOGIC_CUSTOM_API_REFUSED`                                   | Why `InvokeCustomApi` was refused. The connector's own text is a general one           |
+
+A server logic without a local handler (501), a disabled one (503) and a mock with a failure status keep their own status
+and say why in `error`. No hosted site sends those answers.
+
+For Mirage's own envelope, where `error` is an object with `code` and `message`, set
+[`observed.serverLogicResponse`](../../docs/configuration.md#observed-platform-behaviour) to `local`:
+
+```yaml
+observed:
+  serverLogicResponse: local
+  evidence:
+    serverLogicResponse: Our tests read the local envelope
+```
+
+A page script written against `local` fails on a hosted site when it reads `error.message`. Both modes run only the
+operations you enable locally.
 
 - Parse the HTTP response first. On success, `data` is the string returned by the handler. Parse it again if it
   contains JSON and check the application's result. A returned `{ "ok": false }` can arrive with HTTP 200 and
@@ -187,7 +213,8 @@ you enable locally.
   `returntotalrecordcount` answers 500. Use `count`, or OData `$top`.
 - Write the query without a leading `?`. `?$select=x_name` answers 400 `The ?$select query parameter is not supported`.
   A `?` before `fetchXml` or in `RetrieveRecord` was not recorded. Mirage ignores it.
-- On a hosted failure `Body` and `Headers` are null. Read `ReasonPhrase` or `ServerErrorMessage`.
+- On a hosted failure `Body` and `Headers` are null. Read `ReasonPhrase` or `ServerErrorMessage`. This was recorded for
+  reads. For writes and custom APIs the null `Headers` were not recorded: Mirage assumes the same shape.
 - The connector needs table permissions, but no `Webapi/<table>` site setting (recorded, two runs).
 - For a Custom API, start with an unbound action. The demo returned 400 for an unknown API, 403 for a bound POST
   without a create grant and 404 for an absent target. One collection-bound action returned 500. To reproduce
@@ -200,7 +227,8 @@ you enable locally.
 
 #### Calls that a hosted site refuses
 
-These answers of `/_api/serverlogics/<name>` were recorded, two runs each. The `error` text is that of `hosted` mode.
+These answers of `/_api/serverlogics/<name>` were recorded, two runs each. The `error` text is that of the default
+`hosted` mode.
 `local` mode refuses the same calls, but it keeps its own envelope, and it answers 500 with the reason where the table
 says 400.
 
@@ -252,10 +280,10 @@ Our demo returned successful reads, so this model is opt-in. See Olashyn's
 - Time limit: a local run defaults to 5 seconds. The simulator option `serverLogicTimeoutMs` (milliseconds, a finite
   number above 0, else a `TypeError`) replaces the default. The applied limit is capped at
   `ServerLogic/TimeoutInSeconds` (default 120, at most 240) and never below 100 ms; a site value above the local limit
-  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). In local mode a run stopped at the limit answers 500 `ServerLogicTimeout`
+  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). In `local` response mode a run stopped at the limit answers 500 `ServerLogicTimeout`
   (`Server logic exceeded its time limit of 5000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`),
   and an exception the exported code does not catch answers 500 `ServerLogicFailed` with the exception's message.
-- In hosted response mode the timeout answer is HTTP 400 with `Script execution timed out after N seconds`.
+- In the default `hosted` response mode the timeout answer is HTTP 400 with `Script execution timed out after N seconds`.
   The message uses the site's limit. The worker still stops at its shorter local limit. If a recording shows
   a shorter platform deadline, set `observed.serverLogicTimeout: { seconds: 120 }` to cap the site setting.
   Optionally include `flowPayloadBytes` in that object to reproduce a `TriggerAsync` flow with an HTTP 200 response whose

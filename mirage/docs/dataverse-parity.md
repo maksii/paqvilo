@@ -144,8 +144,8 @@ persona resolution reports the last row:
 | `PERSONA_ACCOUNT_ROLES_NOT_APPLIED`  | Web roles of a persona's parent account are reported, not applied: a hosted site did not apply an account-linked role.                                                                                                                                                                                                            |
 
 See [capabilities and preflight](capabilities-and-preflight.md#report-shape). An exported server-logic endpoint that
-Mirage does not support answers 501 with the camelCase fields `requestId`, `success` (false), `serverLogicName`, `data`
-and `error`.
+Mirage does not support answers 501 with the camelCase fields `requestId`, `success` (false), `serverLogicName` and
+`error`, a text with the reason. With `observed.serverLogicResponse: local`, `error` is an object and `data` is null.
 
 ## SQL LIKE
 

@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto';
  * code file (lib/importer.mjs serverLogics). Execution requires an explicit trusted pack
  * registration (lib/exported-operations.mjs). Calls are never forwarded to a live site.
  *
- * Unregistered calls to /_api/serverlogics/<name> receive this fallback:
+ * With observed.serverLogicResponse `local`, unregistered calls to /_api/serverlogics/<name> receive this fallback. The
+ * default `hosted` mode answers in the envelope of a hosted site (server.mjs hostedServerLogicCall) and records the
+ * same diagnostic for a missing name:
  *
  * - 501 when the export has an active server logic record with that name (case-insensitive), 404 when
  *   it has none or a deactivated one;
@@ -18,6 +20,9 @@ import { randomUUID } from 'node:crypto';
  * exercised with a mocked server logic response.
  */
 const SERVER_LOGIC_PATH = /^\/_api\/serverlogics\/([^/]+)\/?$/i;
+
+/** Whether server logic answers as a hosted site does: observed.serverLogicResponse is `hosted` unless it says `local`. */
+export const hostedServerLogicResponse = (observed) => observed?.serverLogicResponse !== 'local';
 
 /** The server logic name a request path calls, or null. */
 export function serverLogicName(pathname) {
@@ -93,6 +98,10 @@ export function hostedLogicText(body) {
   });
 }
 
+/**
+ * A failure of the hosted connector. `Headers: null` is recorded for failed reads (list-zt-other section 3, two runs). It is
+ * not recorded for a failed write or custom API: they use the same shape by assumption.
+ */
 export function hostedDataverseFailure(status, method, target, error) {
   const reason = JSON.stringify({ error });
   return {

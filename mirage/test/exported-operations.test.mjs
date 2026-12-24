@@ -149,7 +149,13 @@ test('exported server connector writes exact raw literals and returns raw-number
       plugins: [],
     },
   });
-  const context = { record, portal: {}, store: data, identity: { id: 'local', roles: ['Editor'] } };
+  // Only the local response mode answers a create with the row.
+  const context = {
+    record,
+    portal: { observed: { serverLogicResponse: 'local' } },
+    store: data,
+    identity: { id: 'local', roles: ['Editor'] },
+  };
   const created = JSON.parse(
     await runExportedServerLogic({
       ...context,
@@ -239,7 +245,7 @@ function terminateLeftRunning(t, call) {
 test('server-logic exported code uses invocation context, local role-scoped reads and connector envelope', async (t) => {
   const { record } = await source(
     t,
-    `function post(){ const response=JSON.parse(Server.Connector.Dataverse.RetrieveMultipleRecords('widgets','$select=widgetid,title')); return JSON.stringify({input:JSON.parse(Server.Context.Body),ok:response.IsSuccessStatusCode,rows:JSON.parse(response.Body).value,site:Server.SiteSetting.Get('Sample')}); }`,
+    `function post(){ const response=JSON.parse(Server.Connector.Dataverse.RetrieveMultipleRecords('widgets','$select=widgetid,title')); return JSON.stringify({input:JSON.parse(Server.Context.Body),ok:response.IsSuccessStatusCode,rows:JSON.parse(response.Body??'{}').value,site:Server.SiteSetting.Get('Sample')}); }`,
   );
   const context = {
     record,
@@ -249,14 +255,16 @@ test('server-logic exported code uses invocation context, local role-scoped read
     method: 'POST',
     body: '{"count":2}',
   };
-  const data = JSON.parse(await runExportedServerLogic(context));
-  assert.equal(data.rows[0].title, 'Synthetic');
-  assert.equal(data.site, 'setting');
-  assert.equal(data.input.count, 2);
-  assert.equal(data.ok, true);
-  const denied = JSON.parse(await runExportedServerLogic({ ...context, identity: { roles: [] } }));
-  assert.equal(denied.ok, false);
-  assert.equal(denied.rows, undefined);
+  for (const hosted of [true, false]) {
+    const data = JSON.parse(await runExportedServerLogic({ ...context, hosted }));
+    assert.equal(data.rows[0].title, 'Synthetic');
+    assert.equal(data.site, 'setting');
+    assert.equal(data.input.count, 2);
+    assert.equal(data.ok, true);
+    const denied = JSON.parse(await runExportedServerLogic({ ...context, hosted, identity: { roles: [] } }));
+    assert.equal(denied.ok, false);
+    assert.equal(denied.rows, undefined);
+  }
   assert.throws(() => assertOperationRole(record, { roleIds: [] }), /web roles/);
   assert.doesNotThrow(() => assertOperationRole(record, { roleIds: [role.toUpperCase()] }));
   assert.throws(() => assertOperationRole({ roleIds: [] }, { roleIds: [role] }), /web roles/);
@@ -424,6 +432,7 @@ test('an explicit timeout above the site limit is capped at ServerLogic/TimeoutI
     portal: { settings: { 'ServerLogic/TimeoutInSeconds': '1' } },
     store: store(),
     timeout: 600_000,
+    hosted: false,
   }).then(
     () => 'answered',
     (error) => error,
@@ -614,7 +623,7 @@ test('a worker that never answers is stopped and terminated at its limit', async
   const ready = workerReady(t, call);
   // The continuation after the await runs outside the script's own time limit, so the worker never answers.
   const { record } = await source(t, 'async function get(){ await null; for(;;){} }');
-  const run = runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100 });
+  const run = runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100, hosted: false });
   await ready;
   t.mock.timers.tick(400); // the execution limit: the 100 ms bound and its 300 ms grace
   await assert.rejects(run, {
@@ -632,7 +641,7 @@ test('a server logic that runs past its limit is stopped by its own worker and n
   const { exited } = recordWorkerExit(t);
   const terminate = t.mock.method(Worker.prototype, 'terminate');
   const { record } = await source(t, 'function get(){ for(;;){} }');
-  await assert.rejects(runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100 }), {
+  await assert.rejects(runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100, hosted: false }), {
     code: 'ServerLogicTimeout',
     status: 500,
     message:
@@ -648,41 +657,51 @@ test('exported server CRUD uses local permissions, projection and the DELETE del
     t,
     `function post(){return Server.Connector.Dataverse.CreateRecord('widgets',Server.Context.Body);}function put(){return Server.Connector.Dataverse.UpdateRecord('widgets',Server.Context.QueryParameters.id,Server.Context.Body);}function del(){return Server.Connector.Dataverse.DeleteRecord('widgets',Server.Context.QueryParameters.id);}function get(){return Server.Connector.Dataverse.RetrieveRecord('widgets','one','$select=title');}`,
   );
-  const data = store();
-  const state = data.snapshot();
-  state.permissions.push({
-    entity: 'widget',
-    scope: 'global',
-    operations: ['create', 'update', 'delete', 'read'],
-    roles: ['Editor'],
-  });
-  await data.replaceState(state);
-  const context = { record: fixture.record, portal: {}, store: data, identity: { id: 'local', roles: ['Editor'] } };
-  const created = JSON.parse(await runExportedServerLogic({ ...context, method: 'POST', body: '{"title":"Created"}' }));
-  assert.equal(created.StatusCode, 201);
-  const id = JSON.parse(created.Body).widgetid;
-  assert.ok(id);
-  const updated = JSON.parse(
-    await runExportedServerLogic({ ...context, method: 'PUT', query: { id }, body: '{"title":"Updated"}' }),
-  );
-  assert.equal(updated.StatusCode, 204);
-  assert.equal(data.get('widgets', id, context.identity).title, 'Updated');
-  const selected = JSON.parse(await runExportedServerLogic(context));
-  assert.equal(selected.StatusCode, 200);
-  assert.equal(JSON.parse(selected.Body).title, 'Synthetic');
-  const removed = JSON.parse(await runExportedServerLogic({ ...context, method: 'DELETE', query: { id } }));
-  assert.equal(removed.StatusCode, 204);
-  assert.equal(data.get('widgets', id, context.identity), null);
-  const denied = JSON.parse(
-    await runExportedServerLogic({
-      ...context,
-      identity: { roles: ['Reader'] },
-      method: 'POST',
-      body: '{"title":"Forbidden"}',
-    }),
-  );
-  assert.equal(denied.StatusCode, 403);
-  assert.equal(data.rows('widget', context.identity).length, 1);
+  for (const hosted of [true, false]) {
+    const data = store();
+    const state = data.snapshot();
+    state.permissions.push({
+      entity: 'widget',
+      scope: 'global',
+      operations: ['create', 'update', 'delete', 'read'],
+      roles: ['Editor'],
+    });
+    await data.replaceState(state);
+    const context = {
+      record: fixture.record,
+      portal: {},
+      store: data,
+      identity: { id: 'local', roles: ['Editor'] },
+      hosted,
+    };
+    const created = JSON.parse(
+      await runExportedServerLogic({ ...context, method: 'POST', body: '{"title":"Created"}' }),
+    );
+    assert.equal(created.StatusCode, hosted ? 204 : 201);
+    const id = hosted ? created.Headers.entityId : JSON.parse(created.Body).widgetid;
+    assert.ok(id);
+    const updated = JSON.parse(
+      await runExportedServerLogic({ ...context, method: 'PUT', query: { id }, body: '{"title":"Updated"}' }),
+    );
+    assert.equal(updated.StatusCode, 204);
+    assert.equal(data.get('widgets', id, context.identity).title, 'Updated');
+    const selected = JSON.parse(await runExportedServerLogic(context));
+    assert.equal(selected.StatusCode, 200);
+    assert.equal(JSON.parse(selected.Body).title, 'Synthetic');
+    const removed = JSON.parse(await runExportedServerLogic({ ...context, method: 'DELETE', query: { id } }));
+    assert.equal(removed.StatusCode, 204);
+    assert.equal(data.get('widgets', id, context.identity), null);
+    const denied = JSON.parse(
+      await runExportedServerLogic({
+        ...context,
+        identity: { roles: ['Reader'] },
+        method: 'POST',
+        body: '{"title":"Forbidden"}',
+      }),
+    );
+    assert.equal(denied.StatusCode, 403);
+    assert.equal(data.rows('widget', context.identity).length, 1);
+  }
 });
 
 test('operation registrations are explicit, validated and ambiguous names fail closed', () => {
@@ -810,6 +829,14 @@ test('flow definition is selected by exported process id and unknown connectors 
 // @test-kind security: HTTP operations refuse callers without the exported role or CSRF token
 // and never reach the live bridge
 test('registered HTTP operations enforce exported roles and CSRF and server logic never uses a live bridge', async (t) => {
+  for (const [serverLogicResponse, refusedToken] of [
+    ['hosted', 401],
+    ['local', 403],
+  ])
+    await assertOperationRefusals(t, serverLogicResponse, refusedToken);
+});
+
+async function assertOperationRefusals(t, serverLogicResponse, refusedToken) {
   const { dir } = await source(t, '');
   const flow = 'd0000000-0000-4000-8000-000000000002';
   const files = {
@@ -822,7 +849,7 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
     'sample.serverlogic.yml': `adx_serverlogicid: logic\nadx_name: sample\nadx_serverlogic_adx_webrole:\n- ${role}`,
     'sample.js': `function post(){const c=Server.Context;return JSON.stringify({seen:JSON.parse(c.Body).value,url:c.Url,mode:c.QueryParameters.mode,fixture:c.Headers['x-fixture'],auth:c.Headers.authorization,cookie:c.Headers.cookie,token:c.Headers.__requestverificationtoken});}function get(){return 'ok';}`,
     'Request.cloudflowconsumer.yml': `adx_cloudflowconsumerid: consumer\nadx_name: Sample request\nadx_processid: ${flow}\nadx_flowapiurl: /_api/cloudflow/v1.0/trigger/${flow}\nadx_cloudflowconsumer_adx_webrole:\n- ${role}`,
-    'pack.mjs': `export default{id:'synthetic-operations',name:'Synthetic',description:'Invented fixture',matches:()=>true,presets:()=>({}),serverLogics:{sample:({runExportedServerLogic})=>runExportedServerLogic()},cloudFlows:{'Sample request':({input})=>{globalThis.__inventedSampleRequestRuns=(globalThis.__inventedSampleRequestRuns??0)+1;return{status:200,body:input};}}};`,
+    'pack.mjs': `export default{id:'synthetic-operations',name:'Synthetic',description:'Invented fixture',matches:()=>true,presets:()=>({}),serverLogics:{sample:({runExportedServerLogic})=>{globalThis.__inventedSampleLogicRuns=(globalThis.__inventedSampleLogicRuns??0)+1;return runExportedServerLogic();}},cloudFlows:{'Sample request':({input})=>{globalThis.__inventedSampleRequestRuns=(globalThis.__inventedSampleRequestRuns??0)+1;return{status:200,body:input};}}};`,
   };
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(dir, name), body);
   const calls = [],
@@ -842,6 +869,7 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
     watch: false,
     dataPacks: [{ module: path.join(dir, 'pack.mjs') }],
     liveBridge,
+    observed: { serverLogicResponse, evidence: 'Invented loopback fixture.' },
     initial: {
       version: 1,
       tables: {},
@@ -869,7 +897,9 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
     });
   const logic = '/_api/serverlogics/sample?mode=fixture',
     cloud = '/_api/cloudflow/v1.0/trigger/' + flow;
-  assert.equal((await post(logic)).status, 403);
+  delete globalThis.__inventedSampleLogicRuns;
+  assert.equal((await post(logic)).status, refusedToken);
+  assert.equal(globalThis.__inventedSampleLogicRuns, undefined, 'the refused request did not run the server logic');
   // Without the token the flow API answers the platform's 500 error page (hosted session F8, envelope group): refused, and
   // the flow's handler never ran.
   delete globalThis.__inventedSampleRequestRuns;
@@ -908,11 +938,12 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
   const switchIdentity = await configure({ identity: { id: 'person', roles: [], roleSource: 'override' } });
   assert.equal(switchIdentity.status, 200, await switchIdentity.text());
   assert.equal((await post(logic, authorized)).status, 403);
+  assert.equal(globalThis.__inventedSampleLogicRuns, 1, 'only the authorized request ran the server logic');
   assert.equal((await post(cloud, authorized)).status, 403);
   assert.equal((await configure({ mode: 'live', live: { origin: 'https://invalid.example' } })).status, 200);
   assert.equal((await fetch(app.url + logic)).status, 501);
   assert.deepEqual(calls, []);
-});
+}
 
 // @test-kind observation: hosted session F8 outcomes group (paqvilo-developer hosted-f8 summary-F8.md, two runs): a Power Pages flow without a Response completes its actions (run Succeeded) and the caller gets 202 {"ErrorCode":"0000000B","Message":"Default"}
 test('an imported Power Pages flow with no Response completes and returns 202 Default', async (t) => {
