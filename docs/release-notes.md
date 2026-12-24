@@ -455,9 +455,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
   which names the view and the table, and remove the join and its column where the values must stay hidden.
   The dialog that associates rows of a many-to-many subgrid and the Excel download of a list show these values too, and the calendar of a list,
-  its iCalendar address included, shows the rows that such a join selects. A CSV download and that dialog of a one-to-many
+  its iCalendar address included, shows the rows that such a join selects. The CSV download of a list and the Excel download of a subgrid show them as well. The CSV download of a subgrid and that dialog of a one-to-many
   subgrid keep the permission, because they were not recorded.
-  In a list, a subgrid and an `entityview` this includes a join inside a join, also to a table without any permission. A sort
+  In a list, a subgrid, an `entityview`, that dialog, an Excel download and the calendar this includes a join inside a join, also to a table without any permission. A sort
   by a column of such a join now orders the listed table by its column of the same name.
 - With `tablePermissionQueryPipeline: native-classic`, Mirage checks no joined table of a view, also in nested joins, links
   in a filter, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
@@ -470,6 +470,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   answers an error and its iCalendar address the error page with status 500. Mirage left the field empty. Look for the finding `CALENDAR_JOINED_COLUMN` and
   choose a column of the listed table. The iCalendar address without a range now has the events from ten years before to
   ten years after now, not all of them.
+- A CSV download now has the form of a hosted site: every field is quoted and followed by a comma, and an empty value is left
+  out with its place, so later values of the row move to an earlier column. The finding `CSV_DOWNLOAD_COLUMNS_MOVED` names
+  the view. The file is served as `text/csv` with a plain file name, and its address without a key answers the error page
+  with status 500. Correct tests that read the file by column, or use the Excel download.
 - A list or a subgrid that is asked for the page after its last one answers the rows of the last page under the requested
   page number, as on a hosted site; Mirage answered no rows. Any later page has no rows. In a grid record, the columns of joined tables follow all columns of the
   listed table. Read the columns by name, not by position.

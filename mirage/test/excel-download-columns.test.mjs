@@ -164,9 +164,10 @@ for (const kind of Object.keys(GRIDS)) {
   test(`the Excel download of a ${kind} shows a column that is claimed to be a number as the ${kind} does`, async (t) => {
     const grid = await gridOf(await downloadSite(t), kind);
     const names = ['x_code', 'x_kind'];
+    // A workbook has no cell for an empty value (recorded 2026-12-24, two runs).
     assert.deepEqual(
       await grid.cells(names.map((name) => claimed(name))),
-      names.map((name) => grid.text(name)),
+      names.map((name) => grid.text(name) || undefined),
     );
     assert.deepEqual(
       names.map((name) => grid.text(name)),
@@ -197,6 +198,6 @@ test('a list and its downloads show the text of the masking rule for a masked wh
     const grid = await gridOf(site, 'list');
     assert.equal(grid.text('x_salary'), '****50');
     assert.deepEqual(await grid.cells([claimed('x_salary')]), ['****50']);
-    assert.match(await site.download('refs'), /^F1,0040,"1,500",Open,\*{4}50,/m);
+    assert.match(await site.download('refs'), /^"F1","0040","1,500","Open","\*{4}50",/m);
   }
 });

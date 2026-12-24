@@ -14,6 +14,11 @@ const elements = (node, name) => [
 const sentOf = (xml, name) => elements(parseXmlDocument(xml, { root: 'fetch' }), name);
 const all = ['F1/X1', 'F2/X3', 'F3'];
 const linksOf = (xml) => sentOf(xml, 'link-entity');
+/** The cells of a sheet with a text, as "A1=text". */
+const cellsOf = (sheet) =>
+  [...sheet.matchAll(/<c r="([A-Z]+\d+)"[^>]*>.*?<\/c>/g)].map(
+    ([cell, at]) => `${at}=${/>([^<>]*)<\/t>/.exec(cell)?.[1]}`,
+  );
 /** The table and the last part of the path of each finding, and how often it occurred. */
 const reported = async ({ findings }) =>
   (await findings('PERMISSION_VIEW_JOIN_UNCHECKED')).map(({ table, path, count = 1 }) => [
@@ -68,7 +73,7 @@ test('an Excel download holds every row of the view and asks for 5000', async (t
 
 /** A site whose lists LIST (outer join) and INNER show a calendar; `fields` names its columns by the part of the calendar, `starts` the start of each row. */
 async function calendarSite(t, { fields = {}, edit, pairs, starts = [] } = {}) {
-  const views = { cases, inner: view(pairs ?? join('x_case', 'inner')) };
+  const views = { cases, inner: pairs?.fetchXml ? pairs : view(pairs ?? join('x_case', 'inner')) };
   const shown = { startdate: 'x_start', enddate: 'x_end', summary: 'x_name', ...fields };
   const calendar = [
     'adx_entityname: x_ref',
@@ -167,12 +172,124 @@ test('the iCalendar address asks for ten years before to ten years after now', a
   assert.equal(dates.children.length, 3);
 });
 
-// @test-kind security+unproven: the rows of a CSV download are not recorded, so it keeps the permission of the joined table
-test('a CSV download keeps the permission of the joined table', async (t) => {
-  const csv = await joinedViewSite(t, { views: { cases } });
-  const text = await csv.download('cases');
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the CSV download of a list sends no filter for a joined table and shows a foreign value
+test('the CSV download of a list holds foreign joined values and leaves out an empty value with its place', async (t) => {
+  // F1 leads to X1, F2 to the foreign X3, F3 to no row.
+  const site = await joinedViewSite(t, { views: { cases } });
+  const text = await site.download('cases');
+  // The byte order mark and the line ends are not recorded.
+  assert.deepEqual(text.replace(/^\uFEFF/, '').split(/\r?\n/), [
+    '"x_name","j.x_name",',
+    '"F1","X1",',
+    '"F2","X3",',
+    '"F3",',
+  ]);
+  const query = site.sent.at(-1);
+  assert.equal(parseXmlDocument(query, { root: 'fetch' }).attrs.count, '5000');
+  assert.deepEqual(
+    linksOf(query)[0].children.map(({ name }) => name),
+    ['attribute'],
+  );
+  assert.deepEqual(await reported(site), [['x_case', 'download-as-csv', 1]]);
+  // No later value of F3 moves.
+  assert.deepEqual(await site.findings('CSV_DOWNLOAD_COLUMNS_MOVED'), []);
+});
+
+test('the CSV address without a key answers the error page', async (t) => {
+  const site = await joinedViewSite(t, { views: { cases } });
+  const { status, type, body } = await site.open(`/_services/download-as-csv/${WEBSITE}`);
+  assert.deepEqual([status, type], [500, 'text/html; charset=utf-8']);
+  assert.match(body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
+});
+
+// @test-kind contract: Mirage tells the developer about values under the header of another column
+test('a CSV download whose values move reports it once', async (t) => {
+  const site = await joinedViewSite(t, { views: { moved: { ...cases, columns: ['j.x_name', 'x_name'] } } });
+  assert.match(await site.download('moved'), /\n"F3",$/);
+  const [finding, ...others] = await site.findings('CSV_DOWNLOAD_COLUMNS_MOVED');
+  assert.deepEqual([finding.count ?? 1, others], [1, []]);
+  assert.match(finding.message, /the view "moved" .* In 1 of its rows/);
+});
+
+// @test-kind security+unproven: the CSV download of a subgrid is not recorded, so it keeps the permission of the joined table
+test('a CSV download of a subgrid keeps the permission of the joined table', async (t) => {
+  const site = await joinedViewSite(t, { subgrids: { Owned: { view: cases, relationship: 'x_item_refs' } } });
+  const text = await site.download('Owned', { subgrid: true });
   assert.ok(text.includes('X1') && text.includes('F2') && !text.includes('X3'), text);
-  assert.deepEqual(await reported(csv), []);
+  assert.deepEqual(await reported(site), []);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the query of the subgrid with its join to the parent record and no filter on the join of the view
+test('the Excel download of a subgrid holds the rows of the parent record with foreign joined values', async (t) => {
+  const site = await joinedViewSite(t, {
+    subgrids: { Linked: { view: cases, relationship: 'x_item_linked' } },
+    // F3 does not belong to the record of the page.
+    edit: (state) => state.tables.x_item_ref.pop(),
+  });
+  const { body, sent, sheet } = await site.excel('Linked', { subgrid: true });
+  assert.equal(body.success, true);
+  assert.deepEqual(cellsOf(sheet).slice(2), ['A2=F1', 'B2=X1', 'A3=F2', 'B3=X3']);
+  assert.equal(parseXmlDocument(sent, { root: 'fetch' }).attrs.count, '5000');
+  const links = linksOf(sent);
+  assert.ok(links.some(({ attrs }) => attrs.name === 'x_item_ref'));
+  assert.deepEqual(
+    links.find(({ attrs }) => attrs.name === 'x_case').children.map(({ name }) => name),
+    ['attribute'],
+  );
+  assert.deepEqual(await reported(site), [['x_case', 'download-as-excel', 1]]);
+});
+
+/** A view whose rows lead to x_case and on to the row of x_none with the same name. */
+const chain = (type = 'outer') =>
+  view(join('x_case', type, `<attribute name="x_name"/>${join('x_none', type)}`, 'p'), {
+    columns: ['x_name', 'p.x_name', 'j.x_name'],
+  });
+const linkOn = (state) => {
+  state.mappings.x_case.fields.x_none = { dataverseType: 'lookup', targets: ['x_none'] };
+  state.tables.x_case.forEach((row, index) => {
+    row.x_none = { id: state.tables.x_none[index].x_noneid, logical_name: 'x_none' };
+  });
+};
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a join inside a join, both outer, gets no filter in the dialog of a many-to-many subgrid, the Excel download of a list and a subgrid, and the calendar
+test('a join inside a join shows its foreign rows in the dialog, the workbook and the calendar', async (t) => {
+  const listed = chain();
+  const site = await joinedViewSite(t, {
+    views: { chain: listed },
+    subgrids: { Linked: { view: listed, relationship: 'x_item_linked', associate: true } },
+    edit: linkOn,
+  });
+  const { body } = await site.associateDialog('Linked');
+  const valueOf = (record, name) => record.Attributes.find((entry) => entry.Name === name)?.DisplayValue;
+  assert.deepEqual(
+    body.Records.map((record) => listed.columns.map((name) => valueOf(record, name) ?? null)),
+    [
+      ['F1', 'X1', 'X1'],
+      ['F2', 'X3', 'X3'],
+      ['F3', null, null],
+    ],
+  );
+  for (const [key, options] of [['chain'], ['Linked', { subgrid: true }]]) {
+    const { sent, sheet } = await site.excel(key, options);
+    // The empty cells of F3 are left out.
+    assert.deepEqual(cellsOf(sheet).slice(3), ['A2=F1', 'B2=X1', 'C2=X1', 'A3=F2', 'B3=X3', 'C3=X3', 'A4=F3']);
+    for (const link of linksOf(sent).filter(({ attrs }) => ['x_case', 'x_none'].includes(attrs.name)))
+      assert.ok(!link.children.some(({ name }) => name === 'filter'));
+  }
+  const calendar = await calendarSite(t, { pairs: chain(), edit: linkOn });
+  assert.deepEqual(await titles(calendar, INNER), ['F1', 'F2', 'F3']);
+  assert.equal(sentOf(calendar.sent.at(-1), 'link-entity').length, 2);
+  assert.ok(linksOf(calendar.sent.at(-1)).every(({ children }) => !children.some(({ name }) => name === 'filter')));
+});
+
+// @test-kind security+unproven: these reads of a join inside a join are not recorded, so the inner join keeps its permission
+test('a join inside a join stays checked in a lookup dialog, a CSV download and the iCalendar address', async (t) => {
+  // x_none has no permission, so an inner join to it leaves no row.
+  const site = await joinedViewSite(t, { views: { chain: chain() }, lookupView: chain(), edit: linkOn });
+  assert.deepEqual((await site.lookupDialog()).rows, ['F1', 'F2', 'F3']);
+  assert.match(await site.download('chain'), /\n"F2","X3",\r?\n/);
+  const calendar = await calendarSite(t, { pairs: chain('inner'), edit: linkOn });
+  assert.doesNotMatch((await calendar.download(INNER)).body, /SUMMARY/);
 });
 
 // @test-kind security+unproven: only the dialog of a many-to-many subgrid is recorded, so that of a one-to-many one keeps the permission of the joined table
@@ -207,25 +324,18 @@ test('the permission of the listed table holds in the dialog, the workbook and t
   assert.deepEqual((await calendar.download(INNER)).body.match(/(?<=SUMMARY:)\S+/g), ['F1']);
 });
 
-// @test-kind security+unproven: a join inside a join of these grids and enhanced authorization are not recorded, so both keep the permissions
-test('nested joins and enhanced authorization stay checked in the dialog and the workbook', async (t) => {
-  const nested = view(
-    `<link-entity name="x_item" from="x_itemid" to="x_item" alias="p" link-type="outer"><link-entity name="x_none" from="x_item" to="x_itemid" alias="j" link-type="outer"><attribute name="x_name"/></link-entity></link-entity>`,
-  );
-  for (const [listed, enhanced] of [
-    [nested, false],
-    [cases, true],
-  ]) {
-    const site = await joinedViewSite(t, {
-      views: { cases: listed },
-      subgrids: { Linked: { view: listed, relationship: 'x_item_linked', associate: true } },
-      enhanced,
-    });
-    const { rows } = await site.associateDialog('Linked');
-    assert.deepEqual(rows, enhanced ? ['F1/X1', 'F2', 'F3'] : ['F1', 'F2', 'F3']);
-    assert.doesNotMatch((await site.excel('cases')).sheet, />X3</);
-    assert.ok(!(await reported(site)).some(([table]) => table !== 'x_item'));
-  }
+// @test-kind security+unproven: enhanced authorization is not recorded, so every grid keeps the permissions
+test('enhanced authorization stays checked in the dialog and the downloads', async (t) => {
+  const site = await joinedViewSite(t, {
+    views: { cases },
+    subgrids: { Linked: { view: cases, relationship: 'x_item_linked', associate: true } },
+    enhanced: true,
+  });
+  assert.deepEqual((await site.associateDialog('Linked')).rows, ['F1/X1', 'F2', 'F3']);
+  assert.doesNotMatch((await site.excel('cases')).sheet, />X3</);
+  assert.doesNotMatch((await site.excel('Linked', { subgrid: true })).sheet, />X3</);
+  assert.doesNotMatch(await site.download('cases'), /X3/);
+  assert.deepEqual(await reported(site), []);
 });
 
 for (const field of ['summary', 'startdate'])

@@ -332,6 +332,10 @@ export async function joinedViewSite(
       sent: sent.at(-1),
     };
   };
+  const gridLayouts = async (key, subgrid) =>
+    subgrid
+      ? layoutsOf((await get(`/item/?id=${id('11')}`)).body, `id="${key}"`)
+      : layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
   return {
     app,
     get,
@@ -343,10 +347,11 @@ export async function joinedViewSite(
       const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
       return data('entity-grid-data.json', layoutOfView.Base64SecureConfiguration, request);
     },
-    /** The text of the CSV download of a list, or the answer that refuses it. */
-    async download(key) {
-      const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
-      const columns = views[key].columns.map((LogicalName) => ({ LogicalName, Name: LogicalName, Type: 0 }));
+    /** The text of the CSV download of a list, or of a subgrid, or the answer that refuses it. */
+    async download(key, { subgrid = false } = {}) {
+      const [layoutOfView] = await gridLayouts(key, subgrid);
+      const { columns: names } = subgrid ? subgrids[key].view : views[key];
+      const columns = names.map((LogicalName) => ({ LogicalName, Name: LogicalName, Type: 0 }));
       const { status, body } = await data('download-as-csv', layoutOfView.Base64SecureConfiguration, {
         columns,
         viewName: key,
@@ -354,9 +359,9 @@ export async function joinedViewSite(
       if (!body.sessionKey) return { status, body };
       return (await get(`/_services/download-as-csv/${WEBSITE}?key=${body.sessionKey}`)).body;
     },
-    /** The Excel download of a list with the columns of its grid: the answer that starts it and the first sheet as XML. */
-    async excel(key) {
-      const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
+    /** The Excel download of a list, or of a subgrid, with the columns of its grid: the answer that starts it and the first sheet as XML. */
+    async excel(key, { subgrid = false } = {}) {
+      const [layoutOfView] = await gridLayouts(key, subgrid);
       const started = await data('download-as-excel', layoutOfView.Base64SecureConfiguration, {
         columns: layoutOfView.Columns,
         viewName: key,

@@ -369,7 +369,7 @@ async function askedOpen(kind, request = {}, extra = {}, model = {}) {
 const FEED = { calendarWindow: { from: 0, to: 1, feed: true } };
 const PCF = { secure: { pcf: true } };
 
-// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download, a download or a calendar of another grid, the associate dialog of a one-to-many subgrid, the portal search and a dataset code component
+// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download of another grid than a list, an Excel download of another one than a list or a subgrid, a calendar of another grid, the associate dialog of a one-to-many subgrid, the portal search and a dataset code component
 test('only the recorded grids ask to read joined tables unchecked', async () => {
   for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
     assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
@@ -377,15 +377,23 @@ test('only the recorded grids ask to read joined tables unchecked', async () => 
   assert.deepEqual(await askedOpen('view'), [null]);
   // The associate dialog of a one-to-many subgrid.
   assert.deepEqual(await askedOpen('associate'), [null]);
-  for (const download of [true, 'csv']) assert.deepEqual(await askedOpen('list', { download }), [null], `${download}`);
+  assert.deepEqual(await askedOpen('list', { download: true }), [null]);
+  assert.deepEqual(await askedOpen('subgrid', { download: 'csv' }), [null]);
+  assert.deepEqual(await askedOpen('list', { download: 'csv' }, PCF), [null]);
   // A dataset code component sends conditions of its own, which could test every column of the joined rows.
   assert.deepEqual(await askedOpen('list', {}, PCF), [null]);
   assert.deepEqual(await askedOpen('list', { download: 'excel' }, PCF), [null]);
   assert.deepEqual(await askedOpen('list', {}, { ...PCF, ...FEED }), [null]);
-  for (const kind of ['subgrid', 'entityview', 'lookup', 'associate', 'view']) {
+  for (const kind of ['entityview', 'lookup', 'associate', 'view'])
     assert.deepEqual(await askedOpen(kind, { download: 'excel' }), [null], `Excel download of ${kind}`);
+  for (const kind of ['subgrid', 'entityview', 'lookup', 'associate', 'view'])
     assert.deepEqual(await askedOpen(kind, {}, FEED), [null], `calendar feed of ${kind}`);
-  }
+});
+
+// @test-kind security+observation: recorded 2026-12-24, two runs; list-joined-columns.test.mjs shows the rows
+test('the CSV download of a list and the Excel download of a subgrid ask to read joined tables unchecked', async () => {
+  assert.deepEqual(await askedOpen('list', { download: 'csv' }), [{ name: 'View' }]);
+  assert.deepEqual(await askedOpen('subgrid', { download: 'excel' }), [{ name: 'View' }]);
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two agreeing runs, for a visitor whose Liquid and Web API reads leave the foreign value empty; list-joined-columns.test.mjs shows the rows

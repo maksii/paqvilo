@@ -151,7 +151,7 @@ test('a lookup dialog reports the joined table that every visitor can read', asy
 
 test('a download and a list feed show rows that the visitor may not read only with a finding', async (t) => {
   const list = 'adx_odata_enabled: true\nadx_odata_entitysetname: Cases\nadx_entitypermissionsenabled: true\n';
-  for (const [pipeline, foreign] of [
+  for (const [pipeline, unchecked] of [
     [{}, false],
     [NATIVE, true],
   ]) {
@@ -165,6 +165,8 @@ test('a download and a list feed show rows that the visitor may not read only wi
       _odata: async () => (await site.get('/_odata/Cases')).body,
     };
     for (const [service, read] of Object.entries(reads)) {
+      // The CSV download is recorded (2026-12-24, two runs) and shows the rows under both pipelines.
+      const foreign = unchecked || service === 'download-as-csv';
       const seen = (await site.findings(CODE)).length;
       const text = await read();
       assert.match(text, /X1/, service);

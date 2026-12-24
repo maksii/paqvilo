@@ -57,7 +57,8 @@ export function decimalCell(text) {
 }
 
 function cellXml(value, reference) {
-  if (value === null || value === undefined) return '';
+  // An empty value has no cell, and the cells after it keep their letters (recorded 2026-12-24, two runs).
+  if (value === null || value === undefined || value === '') return '';
   if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${reference}"><v>${value}</v></c>`;
   if (typeof value === 'object' && 'decimal' in value) return `<c r="${reference}"><v>${value.decimal}</v></c>`;
   return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${xmlText(cellText(value))}</t></is></c>`;

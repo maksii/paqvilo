@@ -234,9 +234,9 @@ test("a list download ignores the request's paging and returns up to 5000 record
   // 120 added rows and the fixture's two children of the parent).
   const lines = await download({ page: 3, pageSize: 10 });
   assert.equal(lines.length, 122);
-  assert.ok(lines.includes('Download child 00119'));
-  assert.ok(lines.includes('Pending child') && lines.includes('Accepted child'));
-  assert.ok(!lines.includes('Foreign child'));
+  assert.ok(lines.includes('"Download child 00119",'));
+  assert.ok(lines.includes('"Pending child",') && lines.includes('"Accepted child",'));
+  assert.ok(!lines.some((line) => line.includes('Foreign child')));
 });
 
 test('Grid/Download/MaximumResults bounds a download, including beyond one 5000-record fetch page', async (t) => {
@@ -255,8 +255,8 @@ test('two exports of one view in the same second get distinct keys, and each ser
   const first = await post({ columns: [{ LogicalName: 'name', Name: 'First label', Type: 0 }] });
   const second = await post({ columns: [{ LogicalName: 'name', Name: 'Second label', Type: 0 }] });
   assert.notEqual(first, second);
-  assert.equal((await csvLines(await fetchExport(first)))[0], 'First label');
-  assert.equal((await csvLines(await fetchExport(second)))[0], 'Second label');
+  assert.equal((await csvLines(await fetchExport(first)))[0], '"First label",');
+  assert.equal((await csvLines(await fetchExport(second)))[0], '"Second label",');
 });
 
 // @test-kind security: an export is served only to the identity that started it; other identities get 204 and it stays unused.
@@ -266,7 +266,7 @@ test('an export answers 204 to another persona or to no session, and stays avail
   const stranger = signInHeaders(app, 'stranger-contact', { roles: ['Editor'] });
   assert.equal((await fetchExport(key, stranger)).status, 204);
   assert.equal((await fetchExport(key, {})).status, 204);
-  assert.ok((await csvLines(await fetchExport(key))).includes('Pending child'));
+  assert.ok((await csvLines(await fetchExport(key))).includes('"Pending child",'));
 });
 
 // @test-kind security: a key in the UTC-second form is not an export key.
@@ -344,7 +344,7 @@ test('an export an anonymous visitor starts is fetched once by its own visitor c
 });
 
 // The CSV bytes of a download of the typed columns: the byte order mark, CRLF lines, and text for every column.
-// @test-kind contract: the CSV export keeps its exact bytes; the column types of an Excel export never reach it.
+// @test-kind contract: the CSV export keeps its exact bytes, whose quotes, commas and missing empty values follow the download of a list recorded 2026-12-24 (two runs, list-joined-columns.test.mjs); the byte order mark, the line ends and the mark before a formula are Mirage's own; the column types of an Excel export never reach it.
 test('a CSV download keeps its exact bytes whatever the column metadata types are', async (t) => {
   const { post, fetchExport, columns } = await downloadFixture(t, { typed: true });
   const key = await post({ columns: typedColumns(columns) });
@@ -352,12 +352,12 @@ test('a CSV download keeps its exact bytes whatever the column metadata types ar
   assert.equal(
     text,
     [
-      '\uFEFFChild name,amount,count,rate,cost,when,flag,status,reference,memo',
-      'Typed child 1,,-3,0.25,,,No,,,+1',
-      'Typed child 2,,0,,,,,,1e3,-1',
-      `Typed child 3,,,,,,,1,,'@x`,
-      `Pending child,12345678901234567.891,7,1.50,99.50,2026-01-02T15:04:05Z,Yes,2,0042,"'=SUM(1,2)"`,
-      'Accepted child,,,,,,,1,,',
+      '\uFEFF"Child name","amount","count","rate","cost","when","flag","status","reference","memo",',
+      '"Typed child 1","-3","0.25","No","+1",',
+      '"Typed child 2","0","1e3","-1",',
+      `"Typed child 3","1","'@x",`,
+      `"Pending child","12345678901234567.891","7","1.50","99.50","2026-01-02T15:04:05Z","Yes","2","0042","'=SUM(1,2)",`,
+      '"Accepted child","1",',
     ].join('\r\n'),
   );
 });

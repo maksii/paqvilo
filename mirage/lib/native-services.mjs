@@ -1204,18 +1204,22 @@ const JOINED_TABLE_READS = {
   entityview: 'unchecked',
   lookup: 'unchecked', // the dialog of a basic form (recorded 2026-12-24, two runs)
   associate: 'unchecked', // the dialog of a many-to-many subgrid (recorded 2026-12-24, two runs), as the next two
-  excelDownload: 'unchecked', // of a list
+  excelDownload: 'unchecked', // of a list, and of a subgrid (recorded 2026-12-24, two runs)
+  csvDownload: 'unchecked', // of a list (recorded 2026-12-24, two runs)
   calendarFeed: 'unchecked', // of a list
   iCalendar: 'unchecked', // the iCalendar address of a list (recorded 2026-12-24, two runs)
   associateOneToMany: null, // the dialog of a one-to-many subgrid
   view: null, // the portal search
   codeComponent: null, // a dataset code component, which can send conditions of its own
   calendar: null, // a calendar of another grid
-  download: null, // a CSV download, and every download of another grid
+  download: null, // the CSV download of a subgrid, and every download of another grid
 };
 
-/** The grids that read a table joined inside a join as they read one joined to the listed table (recorded 2026-12-24, two runs). */
-const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview']);
+/**
+ * The grids that read a table joined inside a join as they read one joined to the listed table (recorded 2026-12-24, two
+ * runs; two runs for the associate dialog, the Excel download and the calendar feed).
+ */
+const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview', 'associate', 'excelDownload', 'calendarFeed']);
 
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
@@ -1223,9 +1227,14 @@ function gridReadKind(model, request, context) {
   const isList = model.kind === 'list';
   if (context.calendarWindow && isList) return context.calendarWindow.feed ? 'calendarFeed' : 'iCalendar';
   if (context.calendarWindow) return 'calendar';
-  if (request.download) return isList && request.download === 'excel' ? 'excelDownload' : 'download';
+  if (request.download) return downloadKind(model.kind, request.download);
   if (model.kind === 'associate' && !model.relationship?.intersect) return 'associateOneToMany';
   return model.kind;
+}
+
+function downloadKind(grid, format) {
+  if (format === 'excel' && ['list', 'subgrid'].includes(grid)) return 'excelDownload';
+  return format === 'csv' && grid === 'list' ? 'csvDownload' : 'download';
 }
 
 /** What the store must know about the view of a grid. `addedLinks` are the positions of the links that the grid added. */
@@ -4192,6 +4201,17 @@ function exportOwner(_req, context) {
   return visitor ? `visitor:${visitor}` : null;
 }
 
+/**
+ * A row as a hosted site writes it in the CSV download of a list (recorded 2026-12-24, two runs): every field is quoted and
+ * followed by a comma, the last one too, and an empty value is left out with its place.
+ */
+const csvRow = (cells) =>
+  cells
+    .map((cell) => csvCell(cell))
+    .filter(Boolean)
+    .map((text) => (text.startsWith('"') ? `${text},` : `"${text}",`))
+    .join('');
+
 /** A grid export: the table's rows (the first is the header) as a CSV file, or as an Excel workbook. */
 function exportFile(table, { format, viewName, owner }) {
   const name = String(viewName ?? 'export').replaceAll(/[\\/:*?"<>|]/g, '_');
@@ -4202,13 +4222,42 @@ function exportFile(table, { format, viewName, owner }) {
       name: `${name}.xlsx`,
       body: xlsxWorkbook(table, { sheetName: name }),
     };
-  const csv = table.map((cells) => cells.map((cell) => csvCell(cell)).join(',')).join('\r\n');
-  return { owner, type: 'text/csv; charset=utf-8', name: `${name}.csv`, body: Buffer.from(`\uFEFF${csv}`) };
+  // The byte order mark and the line ends are not recorded.
+  const csv = table.map((cells) => csvRow(cells)).join('\r\n');
+  return { owner, type: 'text/csv', name: `${name}.csv`, body: Buffer.from(`\uFEFF${csv}`) };
 }
 
-/** Serves an export once, to the identity that started it. Any other request gets 204, as for an unknown key. */
+/** Whether the CSV text shows a value of the row under the header of an earlier column: an empty one stands before it. */
+const movesColumns = (cells) => {
+  const empty = cells.findIndex((cell) => !csvRow([cell]));
+  return empty >= 0 && csvRow(cells.slice(empty)) !== '';
+};
+
+/** Tells the developer that the CSV download of a view has values under the header of another column. */
+function reportMovedColumns(table, viewName, context, url) {
+  const rows = table.slice(1).filter(movesColumns).length;
+  if (!rows) return;
+  context.recordDiagnostic?.({
+    code: 'CSV_DOWNLOAD_COLUMNS_MOVED',
+    severity: 'warning',
+    message: `The CSV download of the view "${viewName ?? 'export'}" leaves out empty values with their place, as a hosted site does. In ${rows} of its rows, later values stand under the header of an earlier column. Use the Excel download, or a view whose columns always have a value.`,
+    path: url.pathname,
+  });
+}
+
+// A CSV file with a plain name has no extended file name (recorded 2026-12-24, two runs).
+const exportDisposition = ({ type, name }) =>
+  type === 'text/csv' && /^[\x20-\x7e]+$/.test(name)
+    ? `attachment; filename="${name}"`
+    : contentDisposition('attachment', name);
+
+/**
+ * Serves an export once, to the identity that started it. Any other request gets 204, as for an unknown key. The CSV
+ * address without a key answers the error page (recorded 2026-12-24, two runs).
+ */
 function serveExport(req, res, url, context) {
   const key = url.searchParams.get('key');
+  if (!key && /\/download-as-csv\//i.test(url.pathname)) return sendPlatformError(req, res, context.portal);
   const owner = exportOwner(req, context);
   const downloads = downloadsOf(context);
   const stored = key && owner ? downloads.get(key) : null;
@@ -4221,7 +4270,7 @@ function serveExport(req, res, url, context) {
   downloads.delete(key);
   res.writeHead(200, {
     'content-type': file.type,
-    'content-disposition': contentDisposition('attachment', file.name),
+    'content-disposition': exportDisposition(file),
     'content-length': file.body.length,
     'cache-control': 'no-store',
   });
@@ -4754,6 +4803,7 @@ export function antiForgeryCookie(csrf) {
         (column) => column?.LogicalName && column.Type !== 1 && column.Type !== 2,
       );
       const table = downloadTable(records.slice(0, maximum), columns, { format, context, model });
+      if (format === 'csv') reportMovedColumns(table, body.viewName, context, url);
       const key = randomUUID();
       const downloads = downloadsOf(context);
       downloads.set(key, exportFile(table, { format, viewName: body.viewName, owner: exportOwner(req, context) }));
