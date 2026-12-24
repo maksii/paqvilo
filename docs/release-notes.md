@@ -915,7 +915,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.
 - The `@odata.nextLink` of an expanded collection carries the filter of the table permissions, and a many-to-many
-  expansion has that link too.
+  expansion has that link too. The hosted site refuses this link with 403, and so does Mirage. The new finding
+  `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.
 - An outer join through a many-to-many relationship keeps the row of a pair whose target the visitor may not read, with
   empty columns. A Liquid aggregate over a table that the visitor may not read is empty.
 

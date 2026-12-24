@@ -846,6 +846,59 @@ test('a lookup in $expand adds one join and the filters of its table to a list',
   assert.equal((await api('x_children?$select=x_name&$expand=x_lines($select=x_name)')).status, 200);
 });
 
+// @test-kind observation: recorded live 2026-12-24, two runs: a lookup in the $expand of a list with 26 and 27 paths of one step on the expanded table, and with 6 and 7 paths of two steps on the listed one beside as many of one step
+test('the filter links of a lookup in $expand and of the listed table count together with the join', async (t) => {
+  for (const [count, scope, works] of [
+    [26, 'global', true],
+    [27, 'global', false],
+    [6, 'parent', true],
+    [7, 'parent', false],
+  ]) {
+    const answer = await (await openLineSite(t, count, null, scope)).api(EXPANDED);
+    if (works) assert.deepEqual([answer.status, answer.body.value[0].x_child.x_name], [200, 'Both'], String(count));
+    else assert.deepEqual(answer, budgetError, String(count));
+  }
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: the next link of a one-to-many $expand with 2 and with 26 paths, called as given and without its $filter
+test('the next link of an expanded list is refused, and one finding for the relationship names the list to use', async (t) => {
+  const refused = {
+    status: 403,
+    body: {
+      error: { code: '90040101', message: 'Attribute All Columns in table x_parent is not enabled for Web Api.' },
+    },
+  };
+  for (const count of [2, 26]) {
+    const { app, api } = await openParentSite(t, count);
+    const { body } = await api('x_parents?$select=x_name&$expand=x_children($select=x_name)');
+    for (const row of body.value) {
+      const link = new URL(row['x_children@odata.nextLink']);
+      assert.equal(link.pathname, `/_api/x_parents(${row.x_parentid})/x_children`);
+      const paths = Array.from(
+        { length: count },
+        (_, index) => `(_x_parent_value  ne null and x_parent/_x_c${index + 1}_value  eq ${contact.id})`,
+      );
+      assert.deepEqual(
+        [...link.searchParams],
+        [
+          ['$select', 'x_name'],
+          ['$filter', paths.join(' or ')],
+        ],
+      );
+      const address = link.pathname.slice('/_api/'.length);
+      for (const query of [link.search, '?$select=x_name', ''])
+        assert.deepEqual(await api(address + query), refused, query);
+    }
+    const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+    const found = diagnostics.filter(({ code }) => code === 'WEBAPI_COLLECTION_ADDRESS_REFUSED');
+    assert.deepEqual(
+      found.map((entry) => [entry.table, entry.path, entry.count]),
+      [['x_child', '/_api/x_parents(<id>)/x_children', 3 * body.value.length]],
+    );
+    assert.match(found[0].message, /list x_child with a filter on its lookup, .*\$filter=_x_parent_value eq <id>/);
+  }
+});
+
 /**
  * Parents with children, one-to-many and many-to-many, that need one of `count` Parent permissions of one step. Every visitor
  * reads the parents, or a visitor with one of `own` Parent permissions of one step.
@@ -858,6 +911,9 @@ function openParentSite(t, count, own = 0) {
   state.mappings.x_parent.relationships = {
     x_children: { entity: 'x_child', from: 'x_parentid', to: 'x_parent', many: true },
     x_linked: { entity: 'x_child', from: 'x_parentid', to: 'x_childid', many: true, intersect },
+  };
+  state.mappings.x_child.relationships = {
+    x_parent: { entity: 'x_parent', from: 'x_parent', to: 'x_parentid', many: false },
   };
   for (const row of state.tables.x_parent) row.x_name = 'Parent';
   const read = { roles: ['Member'], operations: ['read'] };

@@ -1167,8 +1167,10 @@ The Power Pages host also serves the reads that join other facts to an activity.
   `byCode`) counts these entries. A reload of the sources removes the entries, and their counts start again.
   - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_ANY_LINK_UNCHECKED`, `PERMISSION_LAMBDA_UNCHECKED`,
     `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`,
-    `PERMISSION_QUERY_DISTINCT_FORCED`, `MASKING_STORED_VALUE_TESTED` and `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for each code, `table`, `readTable`,
-    `view` and `path`. Two pages or two tables give two entries. Details that depend on the visitor, such as `grantPaths`, are those of the latest occurrence.
+    `PERMISSION_QUERY_DISTINCT_FORCED`, `MASKING_STORED_VALUE_TESTED` and `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for
+    each code, `table`, `readTable`, `view` and `path`. So has `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has
+    `<id>` for the ID of the row, so it is listed once for each relationship. Two pages or two tables give two entries.
+    Details that depend on the visitor, such as `grantPaths`, are those of the latest occurrence.
   - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
     `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same.
   - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.

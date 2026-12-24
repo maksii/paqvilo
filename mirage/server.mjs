@@ -7676,7 +7676,7 @@ async function startSimulator(options) {
       jsonBody,
       // A visitor's write commits beside a write whose CLR step waits for a service, as an organization request does.
       change: (fn) => store.runPluginCallback(changeFromSources(fn)) ?? change(changeFromSources(fn)),
-      reportUncheckedRead: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+      reportUncheckedRead: (entry) => recordDiagnostic({ path: url.pathname, ...entry }),
       onError: (cause, response) => {
         if (context) context.error = cause;
         recordDiagnostic({

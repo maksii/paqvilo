@@ -1435,6 +1435,24 @@ const allColumnsDenied = (table) =>
     table,
   });
 
+/** Tells the developer, once for each relationship, how to read the rows of a refused collection address. */
+function reportCollectionAddress(t, rel, table) {
+  const { mapping, target } = t;
+  const address = `/_api/${mapping.entitySet}(<id>)/${target.segment}`;
+  const related = t.store.resolveMapping(table);
+  const instead = rel.intersect
+    ? `read the row by ID with $expand=${target.segment}, /_api/${mapping.entitySet}(<id>)?$expand=${target.segment}($select=...)`
+    : `list ${table} with a filter on its lookup, /_api/${related.entitySet}?$filter=_${rel.to}_value eq <id>, and add _${rel.to}_value to Webapi/${table}/fields`;
+  t.deps.reportUncheckedRead?.({
+    code: 'WEBAPI_COLLECTION_ADDRESS_REFUSED',
+    severity: 'warning',
+    table,
+    readTable: mapping.logicalName,
+    path: address,
+    message: `The portal Web API refuses ${address} with 403, also as the @odata.nextLink that a list gives for $expand=${target.segment}. To read these rows, ${instead}.`,
+  });
+}
+
 /**
  * The member routes a GET may read (hosted session F1, API-02c, two runs, each with the segment's column listed): a
  * single-valued navigation to a row of the same table is served; a column (/<column>; its /$value is served), a
@@ -1442,6 +1460,8 @@ const allColumnsDenied = (table) =>
  * "Attribute All Columns in table <table> is not enabled for Web Api."; a collection-valued navigation to the same table
  * names itself ("Attribute <navigation> in table <table> ..."). Each refusal came before any backend query in both runs,
  * so it does not depend on the permission scope. `observed.webApiMemberReads: served` keeps the former local model.
+ * The next link of an expanded collection is such an address, so it cannot be followed, with its $filter or without it
+ * (recorded 2026-12-24, two runs).
  */
 function assertMemberRead(t) {
   if (t.deps.portal?.observed?.webApiMemberReads === 'served') return t.policy.assertWildcard();
@@ -1463,6 +1483,7 @@ function assertMemberRead(t) {
   if (!rel) assertTableReadable(t, mapping);
   t.policy.assertWildcard();
   if (rel?.many === false && sameTable) return;
+  if (rel && rel.many !== false) reportCollectionAddress(t, rel, related.logicalName);
   // Following a nested child page still checks read access first. The denial names the navigation.
   const childPage =
     t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' &&
@@ -2748,8 +2769,9 @@ async function parentReference(t, mapping, target, rel, parentId) {
 
 /**
  * The permission filter that the portal adds to the $filter of an expanded collection, as its next link shows it (recorded
- * 2026-12-23, two runs: Contact, Account and both, and Parent over Account through one lookup; a contact is compared after
- * two spaces). Null under a Global permission and for a scope whose text is not recorded.
+ * 2026-12-23, two runs: Contact, Account and both, and Parent over Account through one lookup; 2026-12-24, two runs: Parent
+ * over Contact through one lookup; a contact is compared after two spaces). Null under a Global permission and for a scope
+ * whose text is not recorded.
  */
 function permissionFilterText({ store, deps }, target) {
   const permissions = store.portalPermissions ?? store.state.permissions;
@@ -2764,7 +2786,7 @@ function permissionFilterText({ store, deps }, target) {
     if (grant.scope !== 'parent') return owned(grant, target);
     const lookup = grant.relationship;
     const parent = permissions.find((item) => same(item.id, grant.parentPermissionId ?? grant.parentId));
-    if (parent?.scope !== 'account' || !lookup || lookup.many || lookup.intersect) return null;
+    if (!parent || !lookup || lookup.many || lookup.intersect) return null;
     const navigation = Object.entries(target.relationships ?? {}).find(
       ([, rel]) => rel.many === false && rel.entity === lookup.entity && rel.from === lookup.from,
     )?.[0];

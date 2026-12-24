@@ -359,9 +359,10 @@ adds two: beside two of them 23 permissions of one step fit and 24 do not (recor
 joins: 7 fit and 8 do not (recorded 2026-12-23, two runs).
 
 A lookup in `$expand` is one join more, with the filter links of the permissions of its table inside, and all count against
-the 27. With 7 permissions of two steps, each over a permission of the expanded table, the list with `$expand` fails (1 + 21 +
-7 = 29; recorded 2026-12-23, three runs), while the list without it answers (two runs). With 6 it answers, also
-with `$count` (1 + 18 + 6 = 25; recorded 2026-12-24, two runs).
+the 27. So 26 permissions of one step on the expanded table work and 27 fail (recorded 2026-12-24, two runs). With 7
+permissions of two steps, each over a permission of the expanded table, the list with `$expand` fails (1 + 21 + 7 = 29;
+recorded 2026-12-23, three runs), while the list without it answers (two runs). With 6 it answers, also with `$count`
+(1 + 18 + 6 = 25; recorded 2026-12-24, two runs).
 
 The rows of a one-to-many `$expand` of a list are read with a query of their own. It has one join to the parent rows and the
 filter links of the child table's permissions, so 26 Parent permissions of one step work and 27 fail. A many-to-many
@@ -484,6 +485,8 @@ joined row.
 | The query of an OData list with `$filter` under four Parent permissions                | Recorded 2026-12-24, two runs |
 | 23 and 24 Parent permissions of one step beside two many-to-many ones, in each read    | Recorded 2026-12-24, two runs |
 | 6 Parent permissions of two steps and a lookup in `$expand`                            | Recorded 2026-12-24, two runs |
+| A lookup in `$expand` of a list, 26 and 27 paths of one step on the expanded table     | Recorded 2026-12-24, two runs |
+| The `@odata.nextLink` of an expanded list, as given and without its `$filter`          | Recorded 2026-12-24, two runs |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
@@ -1422,14 +1425,18 @@ single-valued navigation to a row of the same table: `/<column>`, a single-value
 collection-valued navigation to another table answer 403 `90040101` "Attribute All Columns in table `<table>` is not
 enabled for Web Api.", and a collection-valued navigation to the same table answers 403 naming the navigation. A
 navigation to a table the caller cannot read answers 403 `90040120` naming that table first. These refusals come before
-any read, a provider's included: a hosted site makes no backend query. A navigation's `/$count`, collection or
+any read, a provider's included. One hosted site made no backend query, another read the parent row by its ID first
+(recorded 2026-12-24, two runs); Mirage makes none. A navigation's `/$count`, collection or
 single-valued, to an ordinary or a provider-backed table, answers 400 `9004010A` whatever the caller can read. `observed.webApiMemberReads: "served"` (with `evidence`) keeps
 the former local model, which serves them. Read a column with `$select` or `/$value`, and related rows with `$expand`.
 Keyed reads accept and
 ignore `$filter`, `$orderby` and `$top`. A missing row answers 404 `9004010D` "Common Data Service error occurred."
 without `cdscode` or inner error. An `any` or `all` lambda needs no listing of its collection; `all` over an empty
 collection is false. A collection read's collection-valued `$expand` carries, in each child row, the parent lookup with
-its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`. In a keyed read, the row of a
+its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`. That link cannot be followed, as
+given or without its `$filter`: it is a collection-valued navigation, so it answers the 403 above (recorded 2026-12-24, two
+runs). The finding `WEBAPI_COLLECTION_ADDRESS_REFUSED` names what to use instead, once for each relationship: a list of the
+child table with a `$filter` on its lookup. In a keyed read, the row of a
 single-valued `$expand` carries its `@odata.etag`; in a collection read, and below the first level, it does not.
 
 ### `top` and order in portal FetchXML
