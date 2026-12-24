@@ -35,3 +35,12 @@ export function derivedColumnsOf(api, logical, sourceType) {
   }
   return result;
 }
+
+/** Takes the derived columns out of the data of a write, which the platform ignores; `ignored` receives each name. */
+export function dropDerivedColumns(data, columns, ignored) {
+  for (const column of Object.keys(data)) {
+    if (!Object.hasOwn(columns, column.toLowerCase())) continue;
+    delete data[column];
+    ignored(column);
+  }
+}

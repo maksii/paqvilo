@@ -2682,6 +2682,11 @@ export function createRecordHandlers({
     if ((!update && readOnlyCompanion(mapping, key)) || rollupCompanion(mapping, key)) delete body[key];
     else if (!isMember(mapping, key)) throw unknownProperty(key, mapping);
   }
+  // 0 simple, 1 calculated, 2 rollup, 3 formula.
+  const sourceTypeOf = (definition) => {
+    const sourceType = definition?.sourceType ?? definition?.columnMetadata?.sourceType;
+    return Number(sourceType?.Value ?? sourceType);
+  };
   // A column a read derives, the exchange rate of a table with money and the parts of a file or an image, is dropped from a
   // create (live cov-writes writes.post-readonly-money-base, post-readonly-file-image-parts).
   // The date and state a rollup column keeps beside its value are the recalculation's: a write of them is dropped (live
@@ -2689,9 +2694,7 @@ export function createRecordHandlers({
   const rollupCompanion = (mapping, key) => {
     const [, column] = /^(.+)_(?:date|state)$/.exec(key) ?? [];
     if (!column || isMember(mapping, key)) return false;
-    const definition = store.fieldDefinition(mapping.logicalName, column, fieldsOf);
-    const sourceType = definition?.sourceType ?? definition?.columnMetadata?.sourceType;
-    return Number(sourceType?.Value ?? sourceType) === 2;
+    return sourceTypeOf(store.fieldDefinition(mapping.logicalName, column, fieldsOf)) === 2;
   };
   const readOnlyCompanion = (mapping, key) =>
     !isMember(mapping, key) &&
@@ -7680,6 +7683,9 @@ export function createRecordHandlers({
     // The platform derives the rate itself.
     // The write itself still happens.
     if (segment === 'exchangerate') return {};
+    // The value of a formula column is not judged: a whole number for a decimal one answers 204 and is ignored (recorded
+    // 2026-12-24, two runs), where an ordinary decimal column refuses it. The write reports it (dataverse-formula.mjs).
+    if (sourceTypeOf(definition) === 3) return { [segment]: null };
     if (!LOOKUP_VALUE.test(segment)) return undefined;
     if (value !== null)
       throw invalid(

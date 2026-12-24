@@ -519,8 +519,17 @@ every formula column, else `contract`; requires `provider:power-fx`.
 store's computed-column seam, so `$filter`, `$orderby`, `$apply` and FetchXML use the computed value too: a pack
 `formulaColumns['<table>.<column>']` function wins; otherwise the evaluator's `evaluateSync(formula, ctx)` evaluates the
 stored formula text against a copy of the stored row, with `symbols: { table, columns }` and `principal: null`, and its
-`{ value }` is used. Writes that set a formula column are refused with a 400 (`0x80048d19`, read-only) and store
-nothing. The column is evaluated as the system user, so the caller's identity is not passed.
+`{ value }` is used. The column is evaluated as the system user, so the caller's identity is not passed.
+
+**Writes.** No write of a formula column is refused, and its value is ignored: a create, an update, an upsert, a `PUT` or
+`DELETE` of the property, the bulk messages and SOAP succeed, the other columns are written, and the formula keeps its
+value (recorded 2026-12-24, two runs). `FORMULA_WRITE_IGNORED` (warning) names each table and column once, so that the
+lost value is visible locally. Not recorded: a write through the portal, and whether a plug-in step finds the value in its
+`Target`. Here it does not, as for a calculated column.
+
+**Blanks.** A blank input counts as 0 in arithmetic and as empty text, so `x_num * 2` is never null and a filter
+`x_num * 2 eq null` finds no row. A division by zero or blank, `If` without a value and `Error()` read `null`; an aggregate leaves these
+rows out (recorded 2026-12-24, two runs).
 
 **Evaluator.** The evaluator is the install option, else the host's `api.providers.powerFx` (the core Power Fx engine,
 or a pack `powerFx` adapter), else `createPowerFxEvaluator()` from `canvas-power-fx.mjs`, the core engine. The formula

@@ -1,6 +1,6 @@
 import { cloneStateData } from './state-clone.mjs';
-import { validateDerivedColumns, derivedColumnsOf } from './derived-columns.mjs';
-// Formula columns (Power Fx) in the Dataverse API: computed on read by a Power Fx evaluator, refused on write.
+import { validateDerivedColumns, derivedColumnsOf, dropDerivedColumns } from './derived-columns.mjs';
+// Formula columns (Power Fx) in the Dataverse API: computed on read by a Power Fx evaluator, ignored on write.
 //
 // A column is a formula column when its metadata says SourceType 3 (0 simple, 1 calculated, 2 rollup, 3 formula,
 // 4 prompt). Formula columns are read-only and are computed as the system user, not as the caller. A formula over a secured
@@ -31,7 +31,6 @@ import { validateDerivedColumns, derivedColumnsOf } from './derived-columns.mjs'
 // metadata containing an inline FormulaDefinition supplies the expression directly.
 // ponytail: a formula is evaluated once per row per query (the read copy keeps it) with no cross-query cache. Upgrade path:
 // a per-row cache keyed by the row's values when formula-heavy tables get slow.
-import { DataError } from './data-error.mjs';
 import { createPowerFxEvaluator } from './canvas-power-fx.mjs';
 import { dataverseHost } from './power-fx-dataverse.mjs';
 import { isExactNumeric, roundNumeric } from './exact-numeric.mjs';
@@ -43,7 +42,7 @@ import { checkFormulaColumn } from './power-fx-formula-columns.mjs';
 import { FORMULA_COLUMN_DECIMAL_LIMIT } from './power-fx-functions.mjs';
 
 const FORMULA = 3;
-const OPERATIONS = ['FormulaColumn', 'FormulaWriteRefused'];
+const OPERATIONS = ['FormulaColumn', 'FormulaWriteIgnored'];
 
 const facts = (definition) => ({ ...definition, ...definition?.columnMetadata });
 const isThenable = (value) => value !== null && typeof value === 'object' && typeof value.then === 'function';
@@ -74,15 +73,6 @@ function allFormulaColumns(api) {
     Object.keys(formulaColumnsOf(api, table)).map((column) => [table, column]),
   );
 }
-
-// Native error for writing a formula column not known; the calculated-column invalid-property shape (0x80048d19) is a guess.
-const writeRefused = (mapping, column) =>
-  new DataError(
-    `The attribute '${column}' of entity '${mapping.logicalName}' is a formula field and cannot be set.`,
-    400,
-    'InvalidRequest',
-    { innerCode: '0x80048d19' },
-  );
 
 function unevaluated(state, table, column, reason) {
   report(state, {
@@ -354,9 +344,18 @@ function install(api, options = {}) {
   withUnchangedMetadata(api, () => reportSecuredInputs(api, state));
   api.recordHooks.add('beforeWrite', (c, mapping, { operation, data }) => {
     if (operation === 'delete' || !data) return;
-    const formulas = formulaColumnsOf(api, mapping.logicalName);
-    const column = Object.keys(data).find((key) => Object.hasOwn(formulas, key.toLowerCase()));
-    if (column) throw writeRefused(mapping, column);
+    // No write of a formula column is refused, and none changes it (recorded 2026-12-24, two runs: create, update, upsert, PUT
+    // and DELETE of the property, the bulk messages and SOAP). Not recorded: a write through the portal, and whether a plug-in
+    // step sees the value in its Target; here it does not, as for a calculated column.
+    dropDerivedColumns(data, formulaColumnsOf(api, mapping.logicalName), (column) =>
+      report(state, {
+        code: 'FORMULA_WRITE_IGNORED',
+        severity: 'warning',
+        table: mapping.logicalName,
+        column: column.toLowerCase(),
+        message: `A write included the formula column ${mapping.logicalName}.${column}; its value was ignored, as the platform ignores it.`,
+      }),
+    );
   });
 }
 

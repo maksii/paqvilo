@@ -682,6 +682,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   organization. Read the formatted value where a page shows the amount.
 - Creating a calculated column with `Now` in a time-zone-independent or date-only column, or with the minutes from `Now` to
   a time-zone-independent column, is refused as in a hosted organization. Use columns with the behavior User Local.
+- A write that includes a formula column is no longer refused with 400: it succeeds and the value is ignored, as in a hosted
+  organization. The warning `FORMULA_WRITE_IGNORED` names the column. Remove the column from the write, and update a test
+  that expects the error.
 - Expect masked values in the columns that a masking rule of your Solution covers. Rows you added as data for the same
   rules can go. Move a link that `SOLUTION_MASKING_RULE_FOLDER` names to the folder of its rule: until then its column
   reads null.

@@ -1,5 +1,5 @@
 import { cloneStateData } from './state-clone.mjs';
-import { validateDerivedColumns, derivedColumnsOf } from './derived-columns.mjs';
+import { validateDerivedColumns, derivedColumnsOf, dropDerivedColumns } from './derived-columns.mjs';
 // Calculated columns (SourceType 1) in the Dataverse API: computed on read; a written value is ignored.
 //
 // A column is calculated when its metadata says SourceType 1 (exported column facts sit under columnMetadata). On every read
@@ -594,16 +594,14 @@ function install(api, options = {}) {
     // Native (captured 2026-11-23, Dataverse Web API and the portal /_api): a create or update that includes a
     // calculated column answers 204 and ignores its value; an update with only calculated columns changes no stored
     // column, though modifiedon and versionnumber advance as for an empty update. The value is computed on read.
-    for (const column of Object.keys(data)) {
-      if (!Object.hasOwn(calculated, column.toLowerCase())) continue;
-      delete data[column];
+    dropDerivedColumns(data, calculated, (column) =>
       report(state, {
         code: 'CALCULATED_WRITE_IGNORED',
         table: mapping.logicalName,
         column,
         message: 'A write included this calculated column; its value was ignored, as the platform ignores it.',
-      });
-    }
+      }),
+    );
   });
 }
 
