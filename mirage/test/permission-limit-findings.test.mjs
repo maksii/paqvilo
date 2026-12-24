@@ -217,13 +217,12 @@ const PATHS = {
     grant(`up-${index}`, 'x_line', 'contact', { field: `x_v${index}`, operations: ['append'] }),
     grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
   ],
-  // The line is below a line that is itself a child of the note.
+  // The line is below a line that is itself a child of the note. That one needs Read too, so it is a path of its own.
   twoSameTable: (index) => [
     grant(`top-${index}`, 'x_note', 'contact', { field: `x_v${index}` }),
     grant(`up-${index}`, 'x_line', 'parent', {
       parentPermissionId: `top-${index}`,
       relationship: { entity: 'x_note', from: 'x_note', to: 'x_noteid' },
-      operations: ['append'],
     }),
     grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
   ],
@@ -323,9 +322,12 @@ test('a list counts the permissions whose filter is recorded beside those whose 
     assert.deepEqual(listed(openStore(t, { lookup: 26, [other]: 1 })), []);
     assert.deepEqual(listed(openStore(t, { lookup: 27, [other]: 1 })), ['FetchLinkAndFilterLimit', 28], other);
   }
-  for (const other of ['twoReversed', 'twoSameTable']) {
-    assert.deepEqual(listed(openStore(t, { lookup: 28, [other]: 1 })), ['FetchLinkAndFilterLimit', 28], other);
-    const [finding, ...rest] = listed(openStore(t, { lookup: 27, [other]: 1 }));
+  for (const [other, lookup] of [
+    ['twoReversed', 27],
+    ['twoSameTable', 26],
+  ]) {
+    assert.deepEqual(listed(openStore(t, { lookup: lookup + 1, [other]: 1 })), ['FetchLinkAndFilterLimit', 28], other);
+    const [finding, ...rest] = listed(openStore(t, { lookup, [other]: 1 }));
     assert.deepEqual(rest, []);
     const { code, severity, table, paths, countedPaths, countedLinks, limit } = finding;
     assert.deepEqual([code, severity, table], [UNCHECKED, 'info', 'x_line']);
@@ -337,9 +339,9 @@ test('a list with more than 15 paths names the permissions that it could not cou
   assert.deepEqual(listed(openStore(t, { lookup: 27 })), []);
   assert.deepEqual(listed(openStore(t, { reversed: 16 })), []);
   assert.deepEqual(listed(openStore(t, { twoReversed: 9 })), []);
-  for (const [path, reason] of [
+  for (const [path, reason, paths = 16] of [
     ['twoReversed', 'a parent table that points at its children'],
-    ['twoSameTable', 'a parent permission on the same table'],
+    ['twoSameTable', 'a parent permission on the same table', 32],
     ['lookupThenMany', 'a many-to-many relationship after a lookup'],
     ['cyclic', 'Cyclic or excessive OData permission parent path.'],
   ]) {
@@ -347,7 +349,7 @@ test('a list with more than 15 paths names the permissions that it could not cou
     assert.deepEqual(rest, []);
     assert.equal(finding.uncounted.length, 16);
     assert.deepEqual(finding.uncounted[0], { permission: 'line-1', reason });
-    assert.ok(finding.message.includes(`16 of the 16 permission paths of x_line`), finding.message);
+    assert.ok(finding.message.includes(`16 of the ${paths} permission paths of x_line`), finding.message);
     assert.ok(finding.message.includes(`(${reason})`), finding.message);
   }
   // A Global permission reads the table without a filter.
@@ -383,7 +385,7 @@ test('the permissions of a table in $expand are counted and reported as those of
   assert.deepEqual(expanded({ lookup: 26 }), []);
   assert.deepEqual(expanded({ lookup: 27, twoReversed: 1 }), ['FetchLinkAndFilterLimit', 27]);
   assert.deepEqual(
-    expanded({ lookup: 10, twoSameTable: 6 }).map(({ table, paths, countedPaths }) => [table, paths, countedPaths]),
+    expanded({ lookup: 4, twoSameTable: 6 }).map(({ table, paths, countedPaths }) => [table, paths, countedPaths]),
     [['x_line', 16, 10]],
   );
   const store = openStore(t, { twoReversed: 16 });
