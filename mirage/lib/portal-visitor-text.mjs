@@ -12,7 +12,7 @@ const QUOTED = `'[^']*'|"[^"]*"`;
 const PATH = new RegExp(String.raw`^[a-z_][\w-]*(?:\.[\w-]+|\[(?:${QUOTED})\])*$`, 'i');
 const USER_TEXT = /^(?:adx_|mspp_)?(?:fullname|firstname|middlename|lastname|nickname|jobtitle|description)$/;
 // What an assign of this form gives was not recorded.
-const NOT_RECORDED = /^request\[/;
+const NOT_RECORDED = 'request[';
 
 /** Whether a path reads a text of the visitor; `.q` and `['q']` name the same member. */
 function isVisitorText(path) {
@@ -71,7 +71,7 @@ function statement({ 0: code, index: at }) {
   const [name, ...rest] = first.split(/\s+/);
   if (name === 'include') return { ...part, form: 'include', reads: rest[0]?.replace(/,$/, '') };
   const value = name === 'assign' && passes ? first.slice(first.indexOf('=') + 1).trim() : '';
-  const known = PATH.test(value) && !NOT_RECORDED.test(value);
+  const known = PATH.test(value) && !value.startsWith(NOT_RECORDED);
   return { ...part, value: known ? value : undefined, filtered: filters.length > 0 };
 }
 
