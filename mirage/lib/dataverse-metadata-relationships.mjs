@@ -25,6 +25,13 @@ import { pickLabel } from './solution-xml.mjs';
 import { SCHEMA_NAME, attributeExists, dropColumn, schemaNameError } from './dataverse-metadata-tables.mjs';
 import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
+import {
+  APP_SETTING_TYPE,
+  RECORD_COMPONENT_TYPE,
+  SOLUTION_COMPONENT_TYPE,
+  VIEW_TYPE,
+} from './solution-component-types.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -232,50 +239,61 @@ export function addSolutionComponents(api, solution, entries, options) {
   addSolutionComponentRows(api, solution, entries, options);
 }
 
-// The tables whose rows are solution components, with their component type (Learn "Solution Component", componenttype). The
-// types without a number differ between organizations or are not recorded. A plug-in type and a step image are no components of
-// their own: they come with their assembly and their step (Learn "Register a plug-in").
-export const RECORD_COMPONENT_TYPE = {
-  role: 20,
-  savedquery: 26,
-  workflow: 29,
-  systemform: 60,
-  webresource: 61,
-  sitemap: 62,
-  fieldsecurityprofile: 70,
-  appmodule: 80,
-  pluginassembly: 91,
-  sdkmessageprocessingstep: 92,
-  environmentvariabledefinition: 380,
-  environmentvariablevalue: 381,
-  maskingrule: undefined,
-  attributemaskingrule: undefined,
-  customapi: undefined,
-  customapirequestparameter: undefined,
-  customapiresponseproperty: undefined,
-  connectionreference: undefined,
-};
 /**
  * Adds a component row that a request wrote to the unmanaged solution the request names; a managed one is ignored (Learn
- * "Use optional parameters", which also says that a name of no solution is an error; the answer is the one recorded for metadata
- * writes). A row without a known type gets no solutioncomponent row: it is noted under the id of the solution.
+ * "Use optional parameters"). A row of another table joins no solution (recorded 2026-12-24, two runs).
  */
 export function joinSolution(api, c, table, id) {
   if (!Object.hasOwn(RECORD_COMPONENT_TYPE, table)) return;
-  const name = namedSolution(api, c?.headers);
+  const name = namedSolution(api, solutionHeadersOf(c));
   const solution = name && solutionRowOf(api.store, name);
   if (!solution || solution.ismanaged === true) return;
-  const type = RECORD_COMPONENT_TYPE[table];
-  addSolutionComponents(api, type ? name : solution.solutionid, [{ kind: table, logical: table, name: id, id, type }], {
-    defaultSolution: Boolean(type),
-  });
+  const entries = [{ kind: table, logical: table, name: id, id, type: RECORD_COMPONENT_TYPE[table] }];
+  // A view of a table that is in the solution with all its parts is there already.
+  if (table === 'savedquery' && wholeTables(api, solution).has(viewTable(api.store, id))) return;
+  if (table === 'appmodule') entries.push(appSettingOf(id));
+  addSolutionComponents(api, name, withViewTables(api, entries));
+}
+
+// Dataverse makes a component of type AppSetting beside each app (recorded 2026-12-24, two runs). Mirage has no such row: the
+// member has an id made from the app's.
+const APP_SETTING_NAMESPACE = 'c6a0f1c2-52d5-4f0e-8a3f-0f1f1f0b8f52';
+function appSettingOf(app) {
+  const id = uuidV5(APP_SETTING_NAMESPACE, lower(app));
+  return { kind: 'appsetting', logical: 'appsetting', name: id, id, type: APP_SETTING_TYPE };
+}
+
+const viewTable = (store, id) =>
+  lower(store.state.tables.savedquery?.find((row) => lower(row.savedqueryid) === lower(id))?.returnedtypecode);
+/** The tables that `solution` holds with all their parts, by logical name. */
+function wholeTables(api, solution) {
+  const held = new Set(
+    (api.store.state.tables.solutioncomponent ?? [])
+      .filter(
+        (row) =>
+          lower(row.solutionid) === lower(solution.solutionid) &&
+          row.componenttype === SOLUTION_COMPONENT_TYPE.entity &&
+          !row.rootcomponentbehavior,
+      )
+      .map((row) => lower(row.objectid)),
+  );
+  if (!held.size) return new Set();
+  const idOf = (logical) => componentObjectId({ kind: 'entity', logical, name: null }, orgId(api), mappings(api));
+  return new Set(Object.keys(mappings(api) ?? {}).filter((logical) => held.has(idOf(logical))));
+}
+/** The entries with the table of each view, without its other parts (recorded 2026-12-24, two runs). */
+export function withViewTables(api, entries) {
+  const tables = entries
+    .filter((entry) => entry.type === VIEW_TYPE)
+    .map((entry) => viewTable(api.store, entry.id))
+    .filter((logical) => mappings(api)?.[logical]);
+  return [...entries, ...tables.map((logical) => ({ kind: 'entity', logical, name: null, behavior: 1 }))];
 }
 
 // solutioncomponent rows. A component joins the named solution and the Default solution (the solution header adds it to the
 // default solution too). objectid is the component's MetadataId (for MetadataBase components the component id is the
 // MetadataId), the id the metadata reader returns, so it is stable across export and import into the same organization.
 // ponytail: the Default solution row is created on first use with no publisher; the bag above stays the export source.
-export const SOLUTION_COMPONENT_TYPE = { entity: 1, attribute: 2, optionset: 9, relationship: 10, key: 14 };
 export const DEFAULT_SOLUTION = 'Default';
 const DEFAULT_SOLUTION_ID = 'fd140aaf-4df4-11dd-bd17-0019b9312238'; // the Default solution's fixed id
 /** The solution component id (MetadataId) of a metadata component entry { kind, logical, name } in an organization. */
@@ -326,23 +344,33 @@ function addSolutionComponentRow(api, rows, solution, entry) {
   const componenttype = metadata ? SOLUTION_COMPONENT_TYPE[entry.kind] : entry.type;
   if (componenttype === undefined) return;
   const objectid = metadata ? componentObjectId(entry, orgId(api), mappings(api)) : lower(entry.id);
-  if (
-    rows.some(
-      (r) =>
-        lower(r.solutionid) === lower(solution.solutionid) &&
-        lower(r.objectid) === objectid &&
-        r.componenttype === componenttype,
-    )
-  )
-    return;
-  rows.push({
-    solutioncomponentid: randomUUID(),
-    solutionid: solution.solutionid,
-    objectid,
-    componenttype,
-    rootcomponentbehavior: 0,
-    ismetadata: metadata,
-  });
+  const behavior = entry.behavior ?? 0;
+  const known = rows.find(
+    (r) =>
+      lower(r.solutionid) === lower(solution.solutionid) &&
+      lower(r.objectid) === objectid &&
+      r.componenttype === componenttype,
+  );
+  if (known && (behavior !== 0 || !known.rootcomponentbehavior)) return;
+  if (known) known.rootcomponentbehavior = 0;
+  else
+    rows.push({
+      solutioncomponentid: randomUUID(),
+      solutionid: solution.solutionid,
+      objectid,
+      componenttype,
+      rootcomponentbehavior: behavior,
+      ismetadata: metadata,
+    });
+  if (entry.kind === 'entity' && behavior === 0) dropViewMembers(api, rows, solution, entry.logical);
+}
+// The views of a table that joins with all its parts are no members of their own any more (recorded 2026-12-24, two runs).
+function dropViewMembers(api, rows, solution, logical) {
+  for (let at = rows.length - 1; at >= 0; at -= 1) {
+    const row = rows[at];
+    if (row.componenttype !== VIEW_TYPE || lower(row.solutionid) !== lower(solution.solutionid)) continue;
+    if (viewTable(api.store, row.objectid) === lower(logical)) rows.splice(at, 1);
+  }
 }
 // Patch lock: a base solution that has patches is locked, so it cannot be changed or exported.
 // Throws 0x80048538 when the row has patches. The caller passes the base solution row.

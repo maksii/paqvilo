@@ -2,7 +2,7 @@
 // QueueUpdateRibbonClientMetadata, RetrieveFilteredForms, CopySystemForm, RetrieveUnpublished, RetrieveUnpublishedMultiple and
 // PublishTheme. Registered as extension operations (dataverse-operations.mjs).
 //
-// Publishing: Mirage keeps no unpublished layer. Every write applies at once (PublishXml does nothing, dataverse-metadata-tables.mjs),
+// Publishing: Mirage keeps no unpublished layer. Every write applies at once (PublishXml marks apps only, dataverse-metadata-tables.mjs),
 // so RetrieveUnpublished and RetrieveUnpublishedMultiple return the current rows, as the platform does for components with no
 // pending changes.
 //

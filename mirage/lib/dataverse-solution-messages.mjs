@@ -21,14 +21,14 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { readMessageRecords } from './dataverse-message-context.mjs';
 import { whenJobSettled } from './dataverse-async.mjs';
 import { SECURITY_LAYERS, uuidV5 } from './dataverse-security.mjs';
+import { RECORD_COMPONENT_TYPE, SOLUTION_COMPONENT_TYPE } from './solution-component-types.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import {
   requireMetadataPrivilege,
   addSolutionComponents,
-  RECORD_COMPONENT_TYPE,
   componentObjectId,
   solutionRowOf,
-  SOLUTION_COMPONENT_TYPE,
+  withViewTables,
   DEFAULT_SOLUTION,
   declaredSets,
   assertUnpatched,
@@ -61,7 +61,13 @@ import {
 const lower = (value) => String(value ?? '').toLowerCase();
 const DEPENDENCY_TYPE_INTERNAL = 1; // dependency table: "Solution Internal"
 const DEP_NAMESPACE = '8a4e2d10-5c3b-4f7a-b9e1-0d6c2a7f4e95';
-const SOLUTION_TABLES = new Set(['solution', 'publisher', 'importjob', 'solutioncomponent']);
+const SOLUTION_TABLES = new Set([
+  'solution',
+  'publisher',
+  'importjob',
+  'solutioncomponent',
+  'solutioncomponentdefinition',
+]);
 const notFound = (message, code) => new DataError(message, 404, code);
 const invalid = (message) => new DataError(message, 400, 'InvalidRequest');
 
@@ -308,7 +314,13 @@ export function entriesOfSolution(state, solutionid) {
   for (const row of state.tables.solutioncomponent ?? []) {
     if (lower(row.solutionid) !== lower(solutionid)) continue;
     const component = byId.get(lower(row.objectid));
-    if (component) out.push({ kind: component.kind, logical: component.logical, name: component.name ?? null });
+    if (component)
+      out.push({
+        kind: component.kind,
+        logical: component.logical,
+        name: component.name ?? null,
+        behavior: row.rootcomponentbehavior,
+      });
   }
   return out;
 }
@@ -1006,11 +1018,6 @@ function lifecycleOperations(api, tools) {
           removeWhere(members, (r) => patchIds.has(lower(r.solutionid)));
           reassignSolutionAssetLayers(store.state, [...patchIds], parent.solutionid);
           reassignSolutionPayloads(store.state, patchIds, parent.solutionid);
-          const noted = store.state.dataverse?.solutionComponents ?? {};
-          for (const id of patchIds) {
-            if (noted[id]) addSolutionComponents(api, parent.solutionid, noted[id], { defaultSolution: false });
-            delete noted[id];
-          }
           removeWhere(tableOf(store, 'solution'), (s) => patchIds.has(lower(s.solutionid)));
           // The transaction works on its own copy: update the row as it is inside it, not the one read before it.
           const row = rowsOf(store, 'solution').find((s) => s.solutionid === parent.solutionid);
@@ -1179,7 +1186,9 @@ function lifecycleOperations(api, tools) {
         const asyncId = await api.systemJob(
           { name: `Add component to ${target.uniquename}`, operationtype: null, callerId: ctx.caller.systemuserid },
           async () => {
-            await write(() => addMemberRows(store, target.solutionid, chosen));
+            await write(() =>
+              addSolutionComponents(api, target.uniquename, withViewTables(api, chosen), { defaultSolution: false }),
+            );
           },
         );
         return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.AddComponentToSolutionAsyncResponse', {
@@ -1219,7 +1228,9 @@ function lifecycleOperations(api, tools) {
         const asyncId = await api.systemJob(
           { name: `Add components to ${target.uniquename}`, operationtype: null, callerId: ctx.caller.systemuserid },
           async () => {
-            await write(() => addMemberRows(store, target.solutionid, picked));
+            await write(() =>
+              addSolutionComponents(api, target.uniquename, withViewTables(api, picked), { defaultSolution: false }),
+            );
           },
         );
         return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.AddComponentsToSolutionAsyncResponse', {
@@ -1750,10 +1761,12 @@ export function installSolutionMessages(api, tools = {}) {
         const component = componentOf([...all(), ...recordComponents(store, componentId, type)], componentId, type);
         solutionOrThrow(store, solution);
         assertUnpatched(store, baseOrThrow(store, solution));
-        const chosen = body.AddRequiredComponents === true ? requiredClosure(edges(), [component]) : [component];
+        // Behavior 1: the table without its other parts (Learn "Solution Component", rootcomponentbehavior).
+        const named = body.DoNotIncludeSubcomponents === true ? { ...component, behavior: 1 } : component;
+        const chosen = body.AddRequiredComponents === true ? requiredClosure(edges(), [named]) : [named];
         let id = null;
         await write(() => {
-          addSolutionComponents(api, solution, chosen, { defaultSolution: false });
+          addSolutionComponents(api, solution, withViewTables(api, chosen), { defaultSolution: false });
           const row = solutionRowOf(store, solution);
           id =
             store.state.tables.solutioncomponent.find(

@@ -1,11 +1,11 @@
 // The component rows of an exported Solution that a request added to it (joinSolution): web resources, forms, views, processes,
 // apps, site maps, plug-in assemblies and steps, connection references, environment variables and custom APIs. A component that
-// the archive or the source has keeps its text except for what the row says otherwise; any other is written new. The layouts of
-// forms, views, flows, plug-in assemblies and steps are recorded from exports, the one of a custom API is documented (Learn
-// "Create a custom API with solution files"); the others are the ones that Mirage reads (solution-inventory.mjs,
-// solution-schema.mjs, dataverse-solution-components.mjs), without a recording.
+// the archive or the source has keeps its text except for what the row says otherwise; any other is written new. Where each
+// one stands is recorded (2026-12-24, two runs; forms, flows, plug-in assemblies and steps from exports). What stands inside
+// is recorded for those from exports and documented for a custom API (Learn "Create a custom API with solution files"); for
+// the others it is what Mirage reads (solution-inventory.mjs, solution-schema.mjs, dataverse-solution-components.mjs).
 import { child, parseSolutionXml, serializeXml } from './solution-xml.mjs';
-import { RECORD_COMPONENT_TYPE } from './dataverse-metadata-relationships.mjs';
+import { RECORD_COMPONENT_TYPE } from './solution-component-types.mjs';
 import { reflectAppMembers, siteMapElement } from './dataverse-solution-components.mjs';
 import {
   childNamed,
@@ -325,7 +325,7 @@ function findNode(node, matches) {
   return null;
 }
 
-function writeInDocument(context, table, row) {
+function writeInDocument(context, table, row, whole) {
   const kind = IN_DOCUMENT[table];
   const name = typeof kind.node === 'function' ? kind.node(row) : kind.node;
   const key = kind.key?.(row) ?? braced(row[idColumnOf(table)]);
@@ -333,6 +333,8 @@ function writeInDocument(context, table, row) {
     context.root,
     (item) => lower(item.name) === lower(name) && guid(read(item, kind.id)) === guid(key),
   );
+  // A view that comes with its table keeps the text of the archive.
+  if (node && whole) return;
   if (!node) {
     node = kind.attributes
       ? element(name, { ...kind.attributes(row), [kind.id]: key })
@@ -463,34 +465,41 @@ function dropDeletedVariables({ state, solution, files, rowById }) {
   }
 }
 
-// The rows that joined the solution, by table: the ones with a type have a solutioncomponent row and a note under the name of
-// the solution or of a patch rolled up into it, the others a note under its id.
-function joinedRows({ state, solution, rowById }) {
+// The rows that joined the solution, by table: each has a solutioncomponent row, and a note that a request added it. A table
+// with all its parts brings its views, which are no members: `whole` says that the row is there for its table.
+function joinedRows({ state, solution, wholeTables, rowsOf, rowById }) {
   const notes = state.dataverse?.solutionComponents ?? {};
   const noted = new Set(
     Object.values(notes)
       .flat()
       .map((entry) => `${entry.kind}|${guid(entry.name)}`),
   );
-  const typed = (state.tables.solutioncomponent ?? [])
+  const members = (state.tables.solutioncomponent ?? [])
     .filter((row) => guid(row.solutionid) === guid(solution.solutionid))
     .map((row) => ({
       table: TABLES.find((table) => RECORD_COMPONENT_TYPE[table] === row.componenttype),
       id: row.objectid,
     }))
-    .filter(({ table, id }) => VARIABLES.has(table) || noted.has(`${table}|${guid(id)}`));
-  const untyped = (notes[lower(solution.solutionid)] ?? []).map(({ kind, name }) => ({ table: kind, id: name }));
-  return [...typed, ...untyped]
-    .filter(({ table }) => TABLES.includes(table))
+    .filter(({ table, id }) => table && (VARIABLES.has(table) || noted.has(`${table}|${guid(id)}`)))
     .map(({ table, id }) => ({ table, row: rowById(table, id) }))
-    .filter(({ row }) => row);
+    .filter(({ table, row }) => row && (table !== 'appmodule' || isPublishedApp(state, row.appmoduleid)));
+  const views = rowsOf('savedquery')
+    .filter((row) => wholeTables.has(lower(row.returnedtypecode)) && managedValue(row.ismanaged) !== true)
+    .map((row) => ({ table: 'savedquery', row, whole: true }));
+  return [...members, ...views];
+}
+
+/** Whether an app can be in an export: one that a request created is, once it is published (recorded 2026-12-24, two runs). */
+export function isPublishedApp(state, id) {
+  const row = (state.tables.appmodule ?? []).find((app) => guid(app.appmoduleid) === guid(id));
+  return Boolean(row?.publishedon) || Object.hasOwn(state.dataverse?.solutionPayloads ?? {}, guid(id));
 }
 
 /**
  * Writes the component rows that joined `solution` into `root` (the customizations) and answers `files` with their files.
- * rowsOf(table): the present rows of a table; contentOf(row): the stored content of a web resource whose row has none.
+ * wholeTables: the tables it holds with all their parts; rowsOf(table): the present rows of a table; contentOf(row): the stored content of a web resource whose row has none.
  */
-export function writeJoinedRecords(root, files, { state, solution, rowsOf, contentOf }) {
+export function writeJoinedRecords(root, files, { state, solution, wholeTables, rowsOf, contentOf }) {
   const present = new Map(files.map((file) => [lower(file.name), file]));
   const rowById = (table, id) => {
     const wanted = guid(refId(id));
@@ -501,13 +510,24 @@ export function writeJoinedRecords(root, files, { state, solution, rowsOf, conte
     const name = String(path).replace(/^\/+/, '');
     present.set(lower(name), { ...present.get(lower(name)), name: present.get(lower(name))?.name ?? name, data });
   };
-  const context = { root, files: present, state, solution, mappings: state.mappings, rowsOf, rowById, put, contentOf };
-  for (const { table, row } of joinedRows(context)) {
+  const context = {
+    root,
+    files: present,
+    state,
+    solution,
+    wholeTables,
+    mappings: state.mappings,
+    rowsOf,
+    rowById,
+    put,
+    contentOf,
+  };
+  for (const { table, row, whole } of joinedRows(context)) {
     // An assembly of a plug-in package comes with its package.
     if (table === 'pluginassembly' && refId(row.packageid)) continue;
     if (table === 'environmentvariablevalue') writeVariableValue(context, row);
     else if (IN_FILE[table]) writeInFile(context, table, row);
-    else writeInDocument(context, table, row);
+    else writeInDocument(context, table, row, whole);
   }
   dropDeletedVariables(context);
   return [...present.values()];

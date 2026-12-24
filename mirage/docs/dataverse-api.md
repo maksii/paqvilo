@@ -898,26 +898,35 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   modules, site maps, plug-in assemblies and steps, environment variable definitions and values, connection references,
   custom APIs with their parameters and response properties, roles, column security profiles, masking rules and their
   links. A plug-in type is written with its assembly, and a step image with its step.
-- A managed solution is ignored. A name that no solution has answers 404. That answer is recorded for a table and used
-  for the other components; Microsoft documents only that it is an error.
-- A column of a table that is not in the solution is written as that table with only this column (root component
-  behaviour 1).
-- `solution.xml` names a web resource by its schema name, a plug-in assembly by its id and full name, and forms, flows,
-  column security profiles and steps by their id, as in Dataverse exports. An app and an environment variable definition
-  are named by their schema name too, but no export of them is recorded. Any other row is named by its id. An import
-  reads both forms. The file of a variable holds no id: a root component of a source that names a variable by id is kept
-  as it is stated, and one of an import gets the schema name at the next export.
+- A managed solution is ignored. A name that no solution has refuses every create and update, also of an ordinary row:
+  404 `0x80040217` "The given solution unique name (NoSuch) is not valid". Nothing is stored. An ordinary row with the name
+  of an existing solution is stored and adds no component.
+- Each part has a `solutioncomponent` row of its own, with `rootcomponentbehavior` 0. An app module also adds one of type
+  `AppSetting`; Mirage has no setting row behind it.
+- A column of a table that is not in the solution brings that table with only this column (behavior 1). A view brings its
+  table too, with behavior 1. When the table is then added with all its parts, it has behavior 0, the row of the view goes,
+  and the export has all views of the table. Rows of its forms and columns stay; what Dataverse does with them is not
+  recorded.
+- `<RootComponents>` in `solution.xml` names a web resource (61), a site map (62) and an app (80) by `schemaName`, a
+  plug-in assembly by its id and full name, and roles (20), column security profiles (70), forms, flows and steps by `id`.
+  A view, an environment variable definition or value, a custom API and its parts, a connection reference, a masking rule
+  and its link have no line there. An import still reads such lines.
+- An app has its line and its `<AppModule>` only when it is published, with `PublishXml` or `PublishAllXml`. Dataverse also
+  hides an app that is not published from a plain GET; Mirage shows it at once.
 - A description, label or other text that you empty is written empty, so an import does not bring the former text back.
   A text that was never set adds no element. Where an app, form, view or workflow has its description in an export is
   not recorded: Mirage writes `<Descriptions>`.
 - Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are exported,
   but not read from a Solution yet. The rows show none, and the export keeps the one of the file until you change it.
 - A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
-- Custom APIs with their parts, connection references and masking rules get no `solutioncomponent` row, because their
-  component type is not recorded.
-- The layout of forms, views, cloud flows, plug-in assemblies and steps follows recorded exports, and that of a custom
-  API follows the Microsoft documentation. No export of the other rows is recorded: they have the layout that Mirage
-  reads. The secure configuration of a step and the connection of a connection reference are not exported.
+- Component types above 10000 differ between organizations: custom APIs with their parts, connection references and app
+  settings. `solutioncomponentdefinitions` gives the `solutioncomponenttype` for each `name`. The numbers in Mirage are its
+  own, so a client must read them from there. Only the name `AppSetting` is recorded; Mirage names the others after the
+  schema name of their table.
+- The places of these files follow recorded exports: `customapis/<name>/`,
+  `environmentvariabledefinitions/<name>/` with `environmentvariablevalues.json`, and `maskingrules/<name>/`. Web resources,
+  apps, site maps, connection references, forms, views, flows, plug-in assemblies and steps are recorded too. The secure
+  configuration of a step and the connection of a connection reference are not exported.
 
 ### Custom APIs
 
@@ -1482,7 +1491,7 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
     rule a link belongs to. A rule changed after its import, also in its name or labels only, stays as it is, as a
     changed role does. An export writes the present rules and links into the same folders, and an emptied label empty. A rule or link that you create through the Web API is in the export when the request names the Solution in
-    `MSCRM.SolutionUniqueName`; it gets no `solutioncomponent` row, because its component type is not recorded. The next
+    `MSCRM.SolutionUniqueName`; it then has a `solutioncomponent` row (type 74, a link 9820). The next
     start reads a deleted rule or link from the source again, as it does a deleted role. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
     `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.

@@ -1,5 +1,5 @@
 // The environment variables of an imported Solution archive as component rows.
-import { RECORD_COMPONENT_TYPE } from './dataverse-metadata-relationships.mjs';
+import { RECORD_COMPONENT_TYPE } from './solution-component-types.mjs';
 import { solutionSeedRows } from './solution-data.mjs';
 import { environmentVariableFacts } from './solution-schema.mjs';
 

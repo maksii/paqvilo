@@ -491,6 +491,7 @@ const INTERSECT_PARENT = {
   workflowlog: 'workflow',
   activitymimeattachment: 'activitypointer',
   solutioncomponent: 'solution',
+  solutioncomponentdefinition: 'solution',
   dependency: 'solution',
   // None-owned tables and queue membership (intersect rows), each under its parent's privileges.
   queuemembership: 'queue',

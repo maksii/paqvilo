@@ -238,17 +238,35 @@ const TYPED = [
   ...[`61 ${ID.script}`, `60 ${ID.form}`, `26 ${ID.view}`, `29 ${ID.flow}`, `91 ${ID.assembly}`, `92 ${ID.step}`],
   ...[`380 ${ID.variable}`, `381 ${ID.value}`, `80 ${ID.app}`],
 ];
+// The components with a number of the organization, by the name that solutioncomponentdefinitions has for it.
+const OWN_TYPES = {
+  ...{ [ID.api]: 'CustomAPI', [ID.parameter]: 'CustomAPIRequestParameter', [ID.property]: 'CustomAPIResponseProperty' },
+  [ID.reference]: 'connectionreference',
+};
+/** The number of each component type in the organization, by its name. */
+const typesOf = async (org) =>
+  Object.fromEntries(
+    (
+      await org.call('GET', 'solutioncomponentdefinitions?$select=name,solutioncomponenttype', undefined, 200)
+    ).value.map((row) => [row.name, row.solutioncomponenttype]),
+  );
+const tableId = async (org, table = 'xx_box') =>
+  (await org.call('GET', `EntityDefinitions(LogicalName='${table}')?$select=MetadataId`, undefined, 200)).MetadataId;
+const publishApp = (org, app = ID.app) =>
+  org.call('POST', 'PublishXml', {
+    ParameterXml: `<importexportxml><appmodules><appmodule>${app}</appmodule></appmodules></importexportxml>`,
+  });
 
 /** The root components of an export: the type with the id, the name or both, as they are written. */
 const rootsOf = (xml) =>
   descendants(xml('solution.xml'), 'RootComponent')
     .map(({ attrs }) => [attrs.type, attrs.id, attrs.schemaName].filter(Boolean).join(' '))
     .sort();
-// A web resource by its name, an assembly by its id and full name, other rows by their id: as Dataverse exports have them. No
-// export with an app or an environment variable is on record.
+// A web resource and an app by their name, an assembly by its id and full name, other rows by their id: as Dataverse exports
+// have them. A view has its table there, and the other components have no root component (recorded 2026-12-24, two runs).
 const ROOTS = [
-  ...['61 xx_/run.js', '80 xx_boxes', '380 xx_Limit', `381 {${ID.value}}`],
-  ...[`26 {${ID.view}}`, `29 {${ID.flow}}`, `60 {${ID.form}}`, `92 {${ID.step}}`],
+  ...['1 xx_box', '61 xx_/run.js', '80 xx_boxes'],
+  ...[`29 {${ID.flow}}`, `60 {${ID.form}}`, `92 {${ID.step}}`],
   `91 {${ID.assembly}} Contoso.Rules, Version=1.0.0.0, Culture=neutral, PublicKeyToken=TOKEN`,
 ].sort();
 
@@ -257,7 +275,17 @@ test('each component row created with the header joins the Solution, and another
   await org.call('POST', 'EntityDefinitions', TABLE);
   assert.deepEqual(await org.members(), []);
   for (const [set, body] of rows(messageOf(org))) await org.call('POST', set, body, 204, IN_CONTOSO);
-  assert.deepEqual((await org.members()).sort(), [...TYPED].sort());
+  const types = await typesOf(org);
+  const setting = (await org.members()).filter((row) => row.startsWith(`${types.AppSetting} `));
+  assert.equal(setting.length, 1);
+  assert.deepEqual(
+    (await org.members()).sort(),
+    [
+      ...[...TYPED, ...setting, `1 ${await tableId(org)}`],
+      ...Object.entries(OWN_TYPES).map(([row, name]) => `${types[name]} ${row}`),
+    ].sort(),
+  );
+  await publishApp(org);
 
   const { zip, files, xml } = await org.exported();
   assert.deepEqual(
@@ -295,6 +323,147 @@ test('each component row created with the header joins the Solution, and another
   assert.equal((await first("environmentvariabledefinitions?$filter=schemaname eq 'xx_Limit'")).defaultvalue, '5');
   assert.equal((await first('environmentvariablevalues')).value, '9');
   assert.equal((await read(`appmodules(${ID.app})`)).uniquename, 'xx_boxes');
+});
+
+const root = (type, name, behavior = '0') => ({ type, schemaName: name, behavior });
+const rootAttrs = (xml) => descendants(xml('solution.xml'), 'RootComponent').map(({ attrs }) => ({ ...attrs }));
+const MASKING = [
+  ['maskingrules', { maskingruleid: id('50'), name: 'xx_Digits', regularexpression: '[0-9]', maskedcharacter: '*' }],
+  [
+    'attributemaskingrules',
+    {
+      ...{ attributemaskingruleid: id('51'), uniquename: 'xx_box_name', entityname: 'xx_box' },
+      ...{ attributelogicalname: 'xx_secret', 'MaskingRuleId@odata.bind': `/maskingrules(${id('50')})` },
+    },
+  ],
+];
+
+// @test-kind observation: recorded 2026-12-24, two runs: each part that the header adds is a component with behavior 0, solutioncomponentdefinitions names the numbers of the organization, and only a web resource, a site map and an app have a root component, by name
+test('the parts with files of their own are members without a root component, each in its place of the export', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE);
+  const secret = text('xx_secret', { IsSecured: true });
+  await org.call('POST', "EntityDefinitions(LogicalName='xx_box')/Attributes", secret);
+  const SETS = ['webresourceset', 'connectionreferences', 'appmodules'];
+  const parts = rows(messageOf(org))
+    .filter(([set]) => /^(?:customapi|environmentvariable)/.test(set) || SETS.includes(set))
+    .map(([set, { 'PluginTypeId@odata.bind': _type, ...body }]) => [set, body]);
+  const map = { sitemapid: id('40'), sitemapname: 'Boxes', sitemapnameunique: 'xx_boxes', sitemapxml: '<SiteMap />' };
+  for (const [set, body] of [...parts, ...MASKING, ['sitemaps', map]])
+    await org.call('POST', set, body, 204, IN_CONTOSO);
+
+  const types = await typesOf(org);
+  const members = (
+    await org.call('GET', `solutioncomponents?$filter=_solutionid_value eq ${ID.solution}`, undefined, 200)
+  ).value;
+  assert.ok(members.every((row) => row.rootcomponentbehavior === 0));
+  const typeOf = (row) => members.find((member) => member.objectid === row)?.componenttype;
+  assert.deepEqual(
+    [ID.variable, ID.value, id('50'), id('51'), ID.script, id('40'), ID.app].map(typeOf),
+    [380, 381, 74, 9820, 61, 62, 80],
+  );
+  for (const [row, name] of Object.entries(OWN_TYPES)) assert.equal(typeOf(row), types[name], name);
+  assert.equal(members.filter((row) => row.componenttype === types.AppSetting).length, 1);
+  assert.equal(members.length, 12);
+  assert.ok([...Object.values(OWN_TYPES), 'AppSetting'].every((name) => types[name] > 10000));
+
+  const unpublished = await org.exported();
+  const [script, siteMap] = [root('61', 'xx_/run.js'), root('62', 'xx_boxes')];
+  assert.deepEqual(rootAttrs(unpublished.xml), [script, siteMap]);
+  assert.deepEqual(descendants(unpublished.xml('customizations.xml'), 'AppModule'), []);
+  await publishApp(org);
+  const { files, xml } = await org.exported();
+  const byType = (a, b) => a.type - b.type;
+  assert.deepEqual(rootAttrs(xml).sort(byType), [script, siteMap, root('80', 'xx_boxes')]);
+  const names = Object.keys(files).map((name) => name.toLowerCase());
+  for (const place of [
+    'customapis/xx_do/customapi.xml',
+    'customapis/xx_do/customapirequestparameters/note/customapirequestparameter.xml',
+    'customapis/xx_do/customapiresponseproperties/answer/customapiresponseproperty.xml',
+    'environmentvariabledefinitions/xx_limit/environmentvariabledefinition.xml',
+    'environmentvariabledefinitions/xx_limit/environmentvariablevalues.json',
+    'maskingrules/xx_digits/maskingrule.xml',
+    'maskingrules/xx_digits/attributemaskingrules/xx_box_name/attributemaskingrule.xml',
+  ])
+    assert.ok(names.includes(place), `${place} in ${names.join(', ')}`);
+  for (const [list, node] of [
+    ['connectionreferences', 'connectionreference'],
+    ['WebResources', 'WebResource'],
+    ['AppModuleSiteMaps', 'AppModuleSiteMap'],
+    ['AppModules', 'AppModule'],
+  ])
+    assert.equal(descendants(descendants(xml('customizations.xml'), list)[0], node).length, 1, list);
+
+  // The unmanaged Solution takes none of its parts along.
+  await org.call('DELETE', `solutions(${ID.solution})`);
+  await org.call('GET', `customapis(${ID.api})`, undefined, 200);
+  await org.call('GET', `maskingrules(${id('50')})`, undefined, 200);
+});
+
+// @test-kind observation: recorded 2026-12-24, two runs: a view brings its table with behavior 1 and has no root component; the table added with all its parts has behavior 0, and the view is no member any more and stands with the other views of the table
+test('a view brings its table without the other parts, and the whole table takes the place of the view', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE);
+  const [, view] = rows(messageOf(org)).find(([set]) => set === 'savedqueries');
+  await org.call('POST', 'savedqueries', view, 204, IN_CONTOSO);
+  await org.call('POST', 'savedqueries', { ...view, savedqueryid: id('52'), name: 'Other boxes' });
+  const table = await tableId(org);
+  const behaviors = async () =>
+    (await org.call('GET', `solutioncomponents?$filter=_solutionid_value eq ${ID.solution}`, undefined, 200)).value
+      .map((row) => [row.componenttype, row.objectid, row.rootcomponentbehavior])
+      .toSorted(([left], [right]) => left - right);
+  assert.deepEqual(await behaviors(), [
+    [1, table, 1],
+    [26, ID.view, 0],
+  ]);
+  const viewsOf = (xml) => {
+    const [entity, ...others] = descendants(xml('customizations.xml'), 'Entity');
+    assert.deepEqual(others, []);
+    return descendants(entity, 'savedqueryid').map((node) => node.text.trim());
+  };
+  const partial = await org.exported();
+  assert.deepEqual(rootAttrs(partial.xml), [root('1', 'xx_box', '1')]);
+  assert.deepEqual(viewsOf(partial.xml), [`{${ID.view}}`]);
+  assert.deepEqual(descendants(partial.xml('customizations.xml'), 'EntityInfo'), []);
+
+  await org.call(
+    'POST',
+    'AddSolutionComponent',
+    {
+      ...{ ComponentId: table, ComponentType: 1, SolutionUniqueName: 'Contoso', AddRequiredComponents: false },
+      DoNotIncludeSubcomponents: false,
+    },
+    200,
+  );
+  assert.deepEqual(await behaviors(), [[1, table, 0]]);
+  const whole = await org.exported();
+  assert.deepEqual(rootAttrs(whole.xml), [root('1', 'xx_box')]);
+  assert.deepEqual(viewsOf(whole.xml).sort(), [`{${ID.view}}`, `{${id('52')}}`].sort());
+  assert.ok(descendants(whole.xml('customizations.xml'), 'EntityInfo').length === 1);
+});
+
+// @test-kind observation: recorded 2026-12-24, two runs: POST of a web resource, POST and PATCH of an ordinary row with the name of no solution answer 404 0x80040217 and store nothing; an ordinary row with the name of a solution is stored and is no component
+test('a name of no Solution refuses the write of a component and of an ordinary row', async (t) => {
+  const org = await withSolution(t);
+  const missing = { 'MSCRM.SolutionUniqueName': 'NoSuch' };
+  const refused = async (method, route, body) => {
+    const { error } = await org.call(method, route, body, 404, missing);
+    assert.deepEqual(
+      [error.code, error.message],
+      ['0x80040217', 'The given solution unique name (NoSuch) is not valid'],
+      `${method} ${route}`,
+    );
+  };
+  await refused('POST', 'webresourceset', { webresourceid: ID.script, name: 'xx_/lost.js', webresourcetype: 3 });
+  await refused('POST', 'accounts', { accountid: id('60'), name: 'Lost' });
+  await org.call('GET', `webresourceset(${ID.script})`, undefined, 404);
+  await org.call('GET', `accounts(${id('60')})`, undefined, 404);
+  await org.call('POST', 'accounts', { accountid: id('61'), name: 'Known' }, 204, IN_CONTOSO);
+  assert.deepEqual(await org.members(), []);
+  await refused('PATCH', `accounts(${id('61')})`, { name: 'Changed' });
+  assert.equal((await org.call('GET', `accounts(${id('61')})`, undefined, 200)).name, 'Known');
+  // A DELETE does not read the header (recorded before).
+  await org.call('DELETE', `accounts(${id('61')})`, undefined, 204, missing);
 });
 
 test('an update joins the Solution, a managed one does not take the row, and a key does not bring its table', async (t) => {
@@ -379,7 +548,7 @@ test('a site map is created without a source that has one, and another organizat
   assert.deepEqual([row.sitemapname, row.showhome, row.isappaware], ['Boxes', true, false]);
   assert.deepEqual(await org.members(), [`62 ${map.sitemapid}`]);
   const { zip, xml } = await org.exported();
-  assert.deepEqual(rootsOf(xml), [`62 {${map.sitemapid}}`]);
+  assert.deepEqual(rootsOf(xml), ['62 xx_boxes']);
   const [copy] = (await read(await organization(t, [zip]))).value;
   assert.deepEqual([copy.sitemapid, copy.sitemapname], [map.sitemapid, 'Boxes']);
   assert.match(copy.sitemapxml, /<Area Id="first"/);
@@ -390,15 +559,16 @@ test('an import reads a root component by its id and by its name, and the next e
   for (const [set, body] of rows(messageOf(org)))
     if (['webresourceset', 'appmodules', 'environmentvariabledefinitions'].includes(set))
       await org.call('POST', set, body, 204, IN_CONTOSO);
+  await publishApp(org);
   const { files } = await org.exported();
-  const named = ['380 xx_Limit', '61 xx_/run.js', '80 xx_boxes'];
-  const byId = { 380: ID.variable, 61: ID.script, 80: ID.app };
+  const named = ['61 xx_/run.js', '80 xx_boxes'];
+  const byId = { 61: ID.script, 80: ID.app };
   const manifest = files['solution.xml'].toString('utf8');
   const withIds = manifest.replace(
     /(<RootComponent type="(\d+)") schemaName="[^"]*"/g,
     (_all, start, type) => `${start} id="{${byId[type]}}"`,
   );
-  assert.equal(withIds.match(/<RootComponent type="\d+" id=/g).length, 3);
+  assert.equal(withIds.match(/<RootComponent type="\d+" id=/g).length, 2);
   for (const text of [manifest, withIds]) {
     const zip = zipOf(
       Object.entries(files).map(([name, data]) => ({ name, data: name === 'solution.xml' ? Buffer.from(text) : data })),
@@ -484,7 +654,7 @@ test('an import adds the environment variables of its zip to the organization, o
   // A value deleted since leaves the export; the definition stays.
   await again.call('DELETE', `environmentvariablevalues(${first.valueIds[0]})`);
   const rest = await again.exported();
-  assert.deepEqual(rootsOf(rest.xml), ['380 xx_Limit']);
+  assert.deepEqual(rootsOf(rest.xml), []);
   assert.equal(Object.keys(rest.files).filter((name) => /^environmentvariabledefinitions\//i.test(name)).length, 1);
 });
 

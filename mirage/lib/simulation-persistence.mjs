@@ -83,6 +83,7 @@ const runtimeTables = new Set([
   'importmap',
   'solution',
   'solutioncomponent',
+  'solutioncomponentdefinition',
   'publisher',
   'dependency',
   'dependencynode',

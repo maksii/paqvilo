@@ -1019,10 +1019,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection
-  references and custom APIs. Before, only metadata, roles and masking rules did. A Solution name that does not exist is
-  refused. The service of a .NET plug-in follows the parameter on `Create`, `Update` and `Upsert`; before, it ignored it.
-- An exported `solution.xml` names web resources, apps and environment variable definitions by their schema name, and
-  plug-in assemblies by their id and full name. An import still reads the ids that an earlier export wrote.
+  references and custom APIs. Before, only metadata, roles and masking rules did. A name that no Solution has refuses every
+  create and update with 404 `0x80040217`, also of an ordinary row: correct the header. The service of a .NET plug-in follows the parameter on `Create`, `Update` and `Upsert`; before, it ignored it.
+- The `<RootComponents>` of an exported `solution.xml` are as recorded online: web resources, site maps and apps by schema
+  name, plug-in assemblies by id and full name, roles and column security profiles by id. Environment variables, views,
+  custom APIs, connection references and masking rules have no line. A view brings its table. An app is exported only when
+  it is published: call `PublishXml` or `PublishAllXml` before the export. An import still reads the lines that an earlier
+  export wrote.
+- `solutioncomponentdefinitions` lists the component types. Numbers above 10000 differ between organizations, so read them
+  from there.
 - `ImportSolution` adds the environment variable definitions and values of the zip as rows, and they stay after a restart.
   Before, they were only kept for the next export.
 - An export has the names, collection name and description that a request gave a Solution or standard table, and the

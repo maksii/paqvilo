@@ -6,6 +6,7 @@ import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { readYaml, yamlNode } from './solution-yaml.mjs';
 import { classifyInventoryPath, maskingRuleOf, SECURITY_YAML_ROOTS } from './solution-inventory.mjs';
 import { DEPTH } from './dataverse-security.mjs';
+import { RECORD_COMPONENT_TYPE } from './solution-component-types.mjs';
 
 const LANGUAGE = '1033';
 export const lower = (value) => String(value ?? '').toLowerCase();
@@ -382,8 +383,10 @@ export function presentMaskingFiles(files, state, solutionId = null) {
     written.add(id);
     return [presentMaskingFile(state, masking.table, row, file)];
   });
-  for (const { kind, name: id } of state.dataverse?.solutionComponents?.[lower(solutionId)] ?? []) {
-    const row = Object.hasOwn(MASKING_NAME, kind) && !written.has(guid(id)) && rowById(state, kind, id);
+  for (const { solutionid, componenttype, objectid } of rows(state, 'solutioncomponent')) {
+    const kind = Object.keys(MASKING_NAME).find((table) => RECORD_COMPONENT_TYPE[table] === componenttype);
+    if (!kind || guid(solutionid) !== guid(solutionId) || written.has(guid(objectid))) continue;
+    const row = rowById(state, kind, objectid);
     if (row) present.push(presentMaskingFile(state, kind, row));
   }
   return present;

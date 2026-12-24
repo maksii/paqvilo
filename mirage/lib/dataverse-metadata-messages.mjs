@@ -534,7 +534,7 @@ function operations(api) {
       },
       handle: reactivateKey,
     },
-    // Publishing: Mirage applies every write at once, so these only check the declared shape (dataverse-metadata-tables.mjs).
+    // Publishing: Mirage applies every write at once, so these mark the published apps only (dataverse-metadata-tables.mjs).
     {
       name: 'PublishAllXml',
       kind: 'action',

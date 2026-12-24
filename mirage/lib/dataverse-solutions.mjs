@@ -47,7 +47,7 @@ import {
   mergeSolutionCustomizationEntries,
 } from './dataverse-solution-components.mjs';
 import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
-import { assemblyFullName, isDeletedRecord, writeJoinedRecords } from './solution-record-export.mjs';
+import { assemblyFullName, isDeletedRecord, isPublishedApp, writeJoinedRecords } from './solution-record-export.mjs';
 import { archiveVariables, variableComponents } from './solution-variable-import.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
@@ -78,6 +78,7 @@ import {
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
+import { RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
 import { readSolutionSource } from './solution-source-archive.mjs';
 import { zipOf } from './zip-writer.mjs';
@@ -96,7 +97,7 @@ import {
   addSolutionComponents,
   joinSolution,
   namedSolution,
-  RECORD_COMPONENT_TYPE,
+  solutionHeadersOf,
   assertUnpatched,
   componentObjectId,
   lastMetadataSeq,
@@ -177,6 +178,14 @@ const SEEDS = {
       ismetadata: BIT,
     },
   },
+  // The name and number of each component type (solution-component-types.mjs). Only these columns are recorded: the table has
+  // no reference page.
+  solutioncomponentdefinition: {
+    set: 'solutioncomponentdefinitions',
+    id: 'solutioncomponentdefinitionid',
+    name: 'name',
+    fields: { solutioncomponentdefinitionid: UUID, name: TEXT, solutioncomponenttype: INT },
+  },
   importjob: {
     set: 'importjobs',
     id: 'importjobid',
@@ -212,6 +221,7 @@ export function seedMappings(store) {
     for (const [name, type] of Object.entries(def.fields)) mapping.fields[name] ??= type;
     store.state.tables[logical] ??= [];
   }
+  store.state.tables.solutioncomponentdefinition = componentDefinitionRows();
 }
 
 // ---- XML writing
@@ -819,13 +829,18 @@ function sourceTableChangesXml(state, mapping, logical, entity, members, formula
     .join('')}</attributes></entity></EntityInfo></Entity>`;
 }
 
-// The component types whose root component is named by its schema name alone, with the table and column that hold the name. A
-// Dataverse export writes a web resource so; for an app and an environment variable definition no export is on record. A
-// plug-in assembly has its full name beside its id, and every other row its id only, as exports of 29, 60, 70 and 92 show.
+// The member rows that have a root component in an export (recorded 2026-12-24, two runs; 29, 60, 91 and 92 from exports). A
+// view stands under its table, and an environment variable, a masking rule, a custom API and a connection reference in files
+// or nodes of their own: none of these has a line.
+const ROW_ROOT_TYPES = new Set([20, 29, 60, 61, 62, 70, 80, 91, 92]);
+const ROW_TYPES = new Set(Object.values(RECORD_COMPONENT_TYPE));
+const isRootType = (type) => ROW_ROOT_TYPES.has(type) || !ROW_TYPES.has(type);
+// The ones named by their schema name alone, with their table and its name. A plug-in assembly has its full name beside its
+// id, and every other row its id only.
 const NAMED_ROOTS = new Map([
-  [61, ['webresource', 'name']],
-  [80, ['appmodule', 'uniquename']],
-  [380, ['environmentvariabledefinition', 'schemaname']],
+  [61, ['webresource', (row) => row.name]],
+  [62, ['sitemap', (row) => row.sitemapnameunique ?? row.appmoduleuniquename]],
+  [80, ['appmodule', (row) => row.uniquename]],
 ]);
 const FORM_TYPE = 60;
 const ASSEMBLY_TYPE = 91;
@@ -853,7 +868,8 @@ function withStatedRoots(stated, roots) {
     const member = sameRoot(members, item);
     if (!member) return item;
     const renamed = member.schemaName && lower(member.schemaName) !== lower(item.schemaName);
-    return { ...item, id: item.id ?? member.id, schemaName: renamed ? member.schemaName : item.schemaName };
+    const behavior = item.type === 1 ? member.behavior : item.behavior;
+    return { ...item, id: item.id ?? member.id, schemaName: renamed ? member.schemaName : item.schemaName, behavior };
   });
   const seen = new Set();
   const first = (item) => {
@@ -867,16 +883,14 @@ function withStatedRoots(stated, roots) {
 
 // The root components of the imports a solution came with. The types a solution's membership has are listed from it; what an
 // import stated of them is used for the ones that are still members.
-function importedRoots(entries, roots, memberTypes) {
+function importedRoots(entries, roots) {
   const members = rootsByKey(roots);
-  // An import of an earlier version added no rows for environment variables: their roots stay as they are stated.
-  const byMembership = (type) => MEMBER_ROOT_TYPES.has(type) || (VARIABLE_TYPES.has(type) && memberTypes.has(type));
   return entries
     .filter(({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name))
     .flatMap(
       ({ data }) => parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents,
     )
-    .filter((item) => item && (!byMembership(item.type) || sameRoot(members, item)));
+    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || sameRoot(members, item)));
 }
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
@@ -908,7 +922,8 @@ function addColumnsOfOtherTables(state, attributes, tables, { roots, entities, s
   }
 }
 
-function addArchiveTable(state, logical, intersect, attributes, { roots, entities, source, formulas, imageConfigs }) {
+function addArchiveTable(state, { logical, behavior }, intersect, attributes, parts) {
+  const { roots, entities, source, formulas, imageConfigs } = parts;
   const mapping = state.mappings?.[logical];
   if (!mapping || intersect.tables.has(logical)) return;
   const members = attributes.get(lower(logical)) ?? [];
@@ -921,7 +936,7 @@ function addArchiveTable(state, logical, intersect, attributes, { roots, entitie
       : entityXml(state, mapping, logical, columns, formulas),
   );
   imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
-  roots.push({ type: 1, schemaName: logical });
+  roots.push({ type: 1, schemaName: logical, behavior });
 }
 
 function addSolutionArchiveComponent(state, entry, intersect, attributes, parts) {
@@ -929,8 +944,11 @@ function addSolutionArchiveComponent(state, entry, intersect, attributes, parts)
   const key = `${entry.kind}|${lower(entry.logical)}|${lower(entry.name ?? '')}`;
   if (intersect.seen.has(key)) return;
   intersect.seen.add(key);
-  if (entry.kind === 'entity') addArchiveTable(state, entry.logical, intersect, attributes, parts);
-  else if (entry.kind === 'relationship') {
+  if (entry.kind === 'entity') {
+    // Without its other parts the table has only its own members: its columns and views (addColumnsOfOtherTables, viewList).
+    if (entry.behavior === 1) roots.push({ type: 1, schemaName: entry.logical, behavior: 1 });
+    else addArchiveTable(state, entry, intersect, attributes, parts);
+  } else if (entry.kind === 'relationship') {
     const sides = relationshipSides(state, entry.name);
     if (!sides.length || source?.relationships.has(lower(entry.name))) return;
     relationships.push(relationshipXml(state, entry.name, sides));
@@ -943,7 +961,6 @@ function addSolutionArchiveComponent(state, entry, intersect, attributes, parts)
   }
 }
 
-const ROW_ROOT_TYPES = new Set([20, 26, 29, 60, 61, 62, 70, 80, 91, 92, 380, 381]);
 // The names in the root components of member rows, for the types that have one: (type, id) -> name.
 function rootNames(rowsOf) {
   const names = new Map();
@@ -951,14 +968,12 @@ function rootNames(rowsOf) {
   return (type, id) => {
     if (type !== ASSEMBLY_TYPE && !NAMED_ROOTS.has(type)) return undefined;
     if (!names.has(type)) {
-      const [table, column] = NAMED_ROOTS.get(type) ?? ['pluginassembly'];
-      names.set(type, namesOf(table, column ? (row) => row[column] : assemblyFullName));
+      names.set(type, namesOf(...(NAMED_ROOTS.get(type) ?? ['pluginassembly', assemblyFullName])));
     }
     return names.get(type).get(lower(id));
   };
 }
-const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 26, 29, 60, 61, 62, 80]);
-const VARIABLE_TYPES = new Set([380, 381]);
+const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 29, 60, 61, 62, 80]);
 function addSolutionMemberRoots(store, solutionId, roots) {
   const { state } = store,
     rowsOf = (table) => store.tableRows(table, { readOnly: true }),
@@ -968,6 +983,7 @@ function addSolutionMemberRoots(store, solutionId, roots) {
     if (isDeletedSecurity(state, member.componenttype, member.objectid)) continue;
     if (isSourceSecurity(state, solutionId, member.componenttype, member.objectid)) continue;
     if (isDeletedRecord({ state, rowsOf }, member.componenttype, member.objectid)) continue;
+    if (member.componenttype === RECORD_COMPONENT_TYPE.appmodule && !isPublishedApp(state, member.objectid)) continue;
     roots.push({
       type: member.componenttype,
       id: `{${member.objectid}}`,
@@ -1013,7 +1029,9 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const uniqueEntries = { seen, tables: intersect };
   const parts = { roots, entities, relationships, optionSets, source, declared, imageConfigs, formulas };
   for (const entry of entries) addSolutionArchiveComponent(state, entry, uniqueEntries, attributes, parts);
-  const tables = new Set(entries.filter(({ kind }) => kind === 'entity').map(({ logical }) => lower(logical)));
+  const tables = new Set(
+    entries.filter(({ kind, behavior }) => kind === 'entity' && behavior !== 1).map(({ logical }) => lower(logical)),
+  );
   addColumnsOfOtherTables(state, attributes, tables, parts);
   addSolutionMemberRoots(api.store, row.solutionid, roots);
   latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
@@ -1023,16 +1041,13 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const payload = retained.filter(
     (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
   );
-  const memberTypes = new Set(
-    (state.tables.solutioncomponent ?? [])
-      .filter((member) => sameGuid(member.solutionid, row.solutionid))
-      .map((member) => member.componenttype),
-  );
-  const imported = importedRoots(retained, roots, memberTypes).filter(
+  const imported = importedRoots(retained, roots).filter(
     ({ type, id }) => !isDeletedSecurity(state, type, id, row.solutionid),
   );
   const isDeletedSource = deletedSecurityOf(source?.root, state, row.solutionid);
-  const stated = [...(source?.roots ?? []).filter((item) => !isDeletedSource(item)), ...imported];
+  const stated = [...(source?.roots ?? []).filter((item) => !isDeletedSource(item)), ...imported].filter(({ type }) =>
+    isRootType(type),
+  );
   // The root attributes, the SolutionManifest members (Publisher members too) and MissingDependencies are as a Dataverse export
   // writes them. MissingDependencies stays empty: no dependency is computed at export (RetrieveMissingDependencies does that).
   const manifest = `${XML_HEAD}<ImportExportXml version="9.2.0.0" SolutionPackageVersion="9.2" languagecode="${DEFAULT_LCID}" generatedBy="Mirage" xmlns:xsi="${XSI}" OrganizationVersion="${ORG_VERSION}" OrganizationSchemaType="Standard" CRMServerServiceabilityVersion="${ORG_VERSION}"><SolutionManifest>${[
@@ -1084,6 +1099,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
       writeJoinedRecords(root, present, {
         state,
         solution: row,
+        wholeTables: tables,
         rowsOf: (table) => api.store.tableRows(table, { readOnly: true }),
         contentOf: (item) => contentOf(api, item),
       }),
@@ -1842,6 +1858,14 @@ function recordHoldingBase(dv, solutions, holdingFor, solutionId) {
   dv.holdingSolutions[solutionId] = base.solutionid;
 }
 
+// The behavior of each root table: 0 with all its parts, 1 without them, 2 the shell only (Learn "Solution Component").
+const tableBehaviors = (rootComponents = []) =>
+  new Map(
+    rootComponents
+      .filter(({ type, schemaName }) => type === 1 && schemaName)
+      .map(({ schemaName, behavior = 0 }) => [lower(schemaName), behavior]),
+  );
+
 // The solution and publisher rows, created or updated, and the membership of the imported components.
 function recordSolution(api, archive, members) {
   const { store } = api;
@@ -1863,7 +1887,14 @@ function recordSolution(api, archive, members) {
     modifiedon: stamp(api),
     createdon: row.createdon ?? stamp(api),
   });
-  addSolutionComponents(api, info.uniqueName, members);
+  const behaviors = tableBehaviors(archive.manifest.solution.rootComponents);
+  addSolutionComponents(
+    api,
+    info.uniqueName,
+    members.map((member) =>
+      member.kind === 'entity' ? { ...member, behavior: behaviors.get(lower(member.logical)) } : member,
+    ),
+  );
   const keyIds = new Set(
     members
       .filter((member) => member.kind === 'key')
@@ -2089,6 +2120,21 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
   listed[key] = tables;
 }
 
+// The members have the behavior that the source states, unless a request changed it since.
+function followBehaviors(store, org, solutionid, behaviors) {
+  const listed = store.state.dataverse.sourceSolutions;
+  const key = `behaviors/${solutionid}`;
+  for (const [logical, behavior] of behaviors) {
+    if (listed[key]?.[logical] === behavior) continue;
+    const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org, store.state.mappings);
+    const row = rowsOf(store, 'solutioncomponent').find(
+      (item) => lower(item.solutionid) === solutionid && lower(item.objectid) === objectid,
+    );
+    if (row) row.rootcomponentbehavior = behavior;
+  }
+  listed[key] = Object.fromEntries(behaviors);
+}
+
 // Each Solution source with a manifest is listed as its solution row, with its publisher and its root tables as
 // solutioncomponent rows, as an import of the same archive records them. The rows follow the source at each start; a solution
 // or publisher that an import or the API created is kept as it is. Solution and publisher ids derive from the organization and
@@ -2150,9 +2196,8 @@ function seedSourceSolutions(api) {
       .filter((item) => lower(item.solution) === lower(layer.solution))
       .flatMap((item) => item.rootComponents ?? [])
       .filter((component) => component.type === 1 && component.schemaName);
-    const tables = [...new Set(roots.map((component) => lower(component.schemaName)))].filter(
-      (logical) => store.state.mappings[logical],
-    );
+    const behaviors = tableBehaviors(roots);
+    const tables = [...behaviors.keys()].filter((logical) => store.state.mappings[logical]);
     // A root table listed before is in the solution, unless it was removed from it since.
     const members = known[`tables/${solutionid}`] ?? (existing ? tables : []);
     const added = tables.filter((logical) => !members.includes(logical));
@@ -2160,8 +2205,9 @@ function seedSourceSolutions(api) {
       addSolutionComponents(
         componentApi,
         layer.solution,
-        added.map((logical) => ({ kind: 'entity', logical, name: null })),
+        added.map((logical) => ({ kind: 'entity', logical, name: null, behavior: behaviors.get(logical) })),
       );
+    followBehaviors(store, org, solutionid, behaviors);
     dropSourceTables(store, org, solutionid, layer.solution, tables);
     listSourceSecurity(componentApi, source, { solutionid, uniquename: layer.solution });
   }
@@ -2186,9 +2232,9 @@ export function install(api) {
     if (store.inTransaction()) store.onCommit(() => dropHoldingMarkers(store, removed));
     else dropHoldingMarkers(store, removed);
   });
-  // A plug-in can catch the refusal of an unknown Solution and go on: it comes before the component row is written.
-  api.recordHooks.add('beforeWrite', (c, mapping) => {
-    if (c?.method === 'SDK' && Object.hasOwn(RECORD_COMPONENT_TYPE, mapping.logicalName)) namedSolution(api, c.headers);
+  // A name of no Solution refuses the write of any row, before it is stored (recorded 2026-12-24, two runs).
+  api.recordHooks.add('beforeWrite', (c, _mapping, { operation }) => {
+    if (c && (operation === 'create' || operation === 'update')) namedSolution(api, solutionHeadersOf(c));
   });
   api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
     if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
