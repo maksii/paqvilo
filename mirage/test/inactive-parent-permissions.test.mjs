@@ -1281,6 +1281,28 @@ for (const second of [false, true])
     });
   }
 
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  for (const [rights, given, answers] of [
+    ['Write', { adx_write: true }, { PATCH: 403, DELETE: 204, POST: 204 }],
+    ['Write and Delete', { adx_write: true, adx_delete: true }, { PATCH: 403, DELETE: 403, POST: 204 }],
+  ])
+    // @test-kind security+unproven: recorded for a visitor who is signed in, and without a sign-in for a second permission with Read only (2026-12-24, two runs each): a permission closes the rights that it gives beside one directly below an inactive one; without a sign-in it matches no row, so nothing can be changed with them
+    test(`a second permission with ${rights} closes these rights to a visitor who is not signed in (${pipeline})`, async (t) => {
+      const records = anonymousRecords(middleInactive, [...CHAIN, 'own'], true);
+      Object.assign(records.own, given);
+      const directory = await writeExport(t, records, RELATIONSHIPS, anonymousRole);
+      const { app, api, write } = await start(t, directory, { initial: anonymousState(), observed, anonymous: true });
+      const stored = (row) => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));
+      assert.deepEqual(names(await api('x_parts?$select=x_name')), []);
+      for (const row of PAIR_ROWS) {
+        const patch = await write('PATCH', `x_parts(${pairId(row)})`, { x_name: 'changed' });
+        assert.deepEqual([patch.status, stored(row).x_name], [answers.PATCH, row]);
+        assert.equal((await write('DELETE', `x_parts(${pairId(row)})`)).status, answers.DELETE, row);
+        assert.equal(Boolean(stored(row)), answers.DELETE === 403, row);
+      }
+      assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, answers.POST);
+    });
+
 // @test-kind unproven: only the writes directly below an inactive permission are recorded for a visitor who is not signed in; a Contact, Account or Parent permission of an active chain gives none
 test('a scoped permission gives a visitor who is not signed in no write', async (t) => {
   const records = anonymousRecords(allActive, [...CHAIN, 'own'], true);

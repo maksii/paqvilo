@@ -5610,14 +5610,17 @@ export class DataStore {
         grantsRight(p, operation) &&
         (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
           ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
-          : !p.roles?.length || p.roles.some((r) => roles.has(r))) &&
-        (unusable || !anonymous || this.grantsWithoutContact(p, operation)),
+          : !p.roles?.length || p.roles.some((r) => roles.has(r))),
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
     const usable = this.portalAuthorization
       ? this.portalAuthorization.filterRules(granted, entity, operation, identity)
       : granted;
-    return unusable ? usable : decidingGrants(usable, operation);
+    if (unusable) return usable;
+    // First which permissions decide, then what they give a visitor without a contact: one that gives nothing still closes
+    // the rights that it shares with a permission directly below an inactive one.
+    const deciding = decidingGrants(usable, operation);
+    return anonymous ? deciding.filter((p) => this.grantsWithoutContact(p, operation)) : deciding;
   }
   /**
    * Whether a table permission counts for a visitor without a contact. For a read, the

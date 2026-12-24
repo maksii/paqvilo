@@ -451,7 +451,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents).
 - A visitor who is not signed in now gets an empty list instead of 403 `90040120` when the only permissions for them have the
   Contact, Account or Self scope, or the Parent scope below one of these, as on a hosted site. Beside such a permission, one
-  directly below an inactive permission no longer shows its rows to them.
+  directly below an inactive permission no longer shows its rows to them. Nor can they change or delete rows with a right that
+  the other permission gives too.
 - A permission directly below an inactive one gives its rights on every row to visitors who are not signed in too, when it has
   the web role for anonymous users, as on a hosted site. They can then change and delete every row and create new ones, also
   when another permission hides the rows from them. The finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` now names these

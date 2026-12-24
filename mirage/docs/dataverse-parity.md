@@ -987,6 +987,9 @@ A permission directly below an inactive one also gives such a visitor its Create
 | The one below the inactive permission            | 204 for **every row**                       | 204, row created        |
 | That one and a Contact permission with only Read | 204 for **every row**, also the hidden ones | 204, row created        |
 
+A second permission that also gives Write or Delete closes these rights too: for this visitor it matches no row, so the request
+answers 403. This is the rule recorded for visitors who are signed in; without a sign-in it is not recorded.
+
 As for every visitor, a write without the anti-forgery token answers 401 `90040107` and changes nothing. In Mirage the same
 rights apply to the Delete and Deactivate services and to a create form.
 
