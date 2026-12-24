@@ -453,39 +453,65 @@ export function applySolutionPayloads(
   }
 }
 
+// The row of a component whose solution goes: the one that is there when an unmanaged change is on top, else the definition of
+// the layer below. Null deletes it.
+function remainingRow(record, row, { customized, managed }) {
+  const below = record.layers.findLast((layer) => layer.active)?.row ?? record.baseRow ?? record.layers.at(-1)?.row;
+  if (!below) return null;
+  if (!row || !customized) return structuredClone(below);
+  const hasManaged = record.layers.some((layer) => managed.has(lower(layer.solutionId)));
+  return Object.hasOwn(row, 'ismanaged')
+    ? { ...row, ismanaged: hasManaged || record.baseRow?.ismanaged === true }
+    : row;
+}
+
+function forgetDeletedRow(state, table, id) {
+  dropUnpublished(state, table, id);
+  // The value of a variable goes with its definition, also one that the organization gave it.
+  if (table === 'environmentvariabledefinition')
+    state.tables.environmentvariablevalue = (state.tables.environmentvariablevalue ?? []).filter(
+      (value) => guid(value.environmentvariabledefinitionid?.id ?? value.environmentvariabledefinitionid) !== id,
+    );
+}
+
+function passOnOrigin(origin, id, layer) {
+  if (layer) origin[id] = layer.solutionId;
+  else delete origin[id];
+}
+
+// Answers the row that keeps an unmanaged change, if there is one.
 function removePayloadRecord(state, id, record, removed, bag, managed) {
-  if (!record.layers.some((layer) => removed.has(lower(layer.solutionId)))) return;
+  if (!record.layers.some((layer) => removed.has(lower(layer.solutionId)))) return undefined;
+  const table = record.component.logical,
+    idColumn = table === 'systemform' ? 'formid' : `${table}id`;
+  const rows = (state.tables[table] ??= []),
+    index = rows.findIndex((entry) => guid(entry[idColumn]) === id),
+    row = rows[index];
+  const customized =
+    Boolean(row) && isCustomized(state, record, { id, row, managed: new Set([...managed, ...removed]) });
   record.layers = record.layers.filter((layer) => !removed.has(lower(layer.solutionId)));
   // What a managed solution introduced or took over goes with the last managed one, whatever unmanaged solution has it too.
   const own = removed.has(lower(state.dataverse.componentOrigin?.[id]));
   if (own) record.layers = record.layers.filter((layer) => managed.has(lower(layer.solutionId)));
-  const table = record.component.logical,
-    idColumn = table === 'systemform' ? 'formid' : `${table}id`;
-  const rows = (state.tables[table] ??= []),
-    index = rows.findIndex((row) => guid(row[idColumn]) === id);
-  const restored = record.layers.findLast((layer) => layer.active)?.row ?? record.baseRow;
-  if (index >= 0) rows.splice(index, 1, ...(restored ? [structuredClone(restored)] : []));
-  else if (restored) rows.push(structuredClone(restored));
-  if (!restored) dropUnpublished(state, table, id);
-  // The value of a variable goes with its definition, also one that the organization gave it.
-  if (index >= 0 && !restored && table === 'environmentvariabledefinition')
-    state.tables.environmentvariablevalue = (state.tables.environmentvariablevalue ?? []).filter(
-      (value) => guid(value.environmentvariabledefinitionid?.id ?? value.environmentvariabledefinitionid) !== id,
-    );
+  const restored = remainingRow(record, row, { customized, managed });
+  if (index >= 0) rows.splice(index, 1, ...(restored ? [restored] : []));
+  else if (restored) rows.push(restored);
+  if (index >= 0 && !restored) forgetDeletedRow(state, table, id);
   if (!record.layers.length) delete bag[id];
-  if (own) {
-    if (record.layers.length) state.dataverse.componentOrigin[id] = record.layers[0].solutionId;
-    else delete state.dataverse.componentOrigin[id];
-  }
+  if (own) passOnOrigin(state.dataverse.componentOrigin, id, record.layers[0]);
+  return customized && restored ? { table, row: restored } : undefined;
 }
 
+/** Answers the rows, as { table, row }, that stay with an unmanaged change. */
 export function removeSolutionPayloads(state, solutionIds) {
   const removed = new Set([...solutionIds].map(lower));
-  if (!state.dataverse?.solutionPayloads) return;
+  if (!state.dataverse?.solutionPayloads) return [];
   const bag = { ...state.dataverse.solutionPayloads };
   state.dataverse.solutionPayloads = bag;
   const managed = managedSolutionIds(state);
-  for (const [id, record] of Object.entries(bag)) removePayloadRecord(state, id, record, removed, bag, managed);
+  return Object.entries(bag)
+    .map(([id, record]) => removePayloadRecord(state, id, record, removed, bag, managed))
+    .filter(Boolean);
 }
 
 export function reassignSolutionPayloads(state, sourceIds, targetId) {

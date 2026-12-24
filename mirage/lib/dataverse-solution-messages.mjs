@@ -637,7 +637,8 @@ function applyRemoval(api, plan) {
   const apiNames = rowsOf(store, 'customapi')
     .filter((row) => plan.removedIds.has(lower(row.customapiid)))
     .map((row) => row.uniquename);
-  removeSolutionPayloads(state, plan.removing);
+  // No layer has these rows any more: what was changed in them counts as a change of the source again.
+  for (const { table, row } of removeSolutionPayloads(state, plan.removing)) store.noteRowChange(table, row, []);
   releaseCustomApiMessages(api, apiNames);
   removeSolutionAssetLayers(state, [...plan.removing]);
   removeComponentDefinitions(api, removed, dropping);

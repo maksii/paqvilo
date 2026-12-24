@@ -1399,6 +1399,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   connection reference, environment variable or its value, and updates the components that you did not change. Before, it
   replaced your change. Import with `OverwriteUnmanagedCustomizations` true to get the new version of a changed component
   as well.
+- The uninstall of a managed solution no longer undoes what you changed after its import in a component that stays,
+  because another managed solution or a Solution source has it too.
 - **Uninstalling a managed solution now deletes more, with the data.** As recorded in Dataverse, a managed import takes over the
   unmanaged components of the same name or id, also with `OverwriteUnmanagedCustomizations` false, and its uninstall deletes
   them, although an unmanaged solution has them too: columns and tables go with their data. Before, they stayed. A table of

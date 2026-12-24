@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
+import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
 import { IN_CONTOSO, SOLUTION, id, organization, withSolution } from './support/solution-organization.mjs';
 
 const [VIEW, SCRIPT, FLOW, VARIABLE, VALUE] = ['30', '31', '32', '33', '34'].map(id);
@@ -81,6 +83,11 @@ const importing = (CustomizationFile, OverwriteUnmanagedCustomizations = false) 
   ...{ CustomizationFile, OverwriteUnmanagedCustomizations, PublishWorkflows: false, ImportJobId: randomUUID() },
 });
 const importZip = ({ call }, ...options) => call('POST', 'ImportSolution', importing(...options));
+async function uninstall({ call, sim }, SolutionUniqueName = 'Contoso') {
+  const { AsyncOperationId } = await call(...['POST', 'UninstallSolutionAsync', { SolutionUniqueName }, 200]);
+  const job = await solutionImportJob({ store: sim.store }, AsyncOperationId);
+  assert.equal(job.statuscode, 30, job.message);
+}
 
 test('an update of a managed Solution leaves what was changed since, unless it overwrites', async (t) => {
   const [first, second] = await zips(t);
@@ -109,4 +116,79 @@ test('an update replaces what nobody changed, and keeps a change that waits for 
   assert.deepEqual(await textsOf(org), { ...all('second'), view: 'first', value: 'mine' });
   await publish(org);
   assert.equal((await textsOf(org)).view, 'mine');
+});
+
+// @test-kind contract: the documented upgrade ("Upgrade or update a solution"): the unmanaged layer stays on top of the new version
+test('an upgrade leaves what was changed since, and an uninstall takes it along', async (t) => {
+  const [first, second] = await zips(t);
+  const org = await organization(t);
+  await importZip(org, first);
+  await change(org, 'mine', ['script', 'value']);
+  await org.call('POST', 'StageAndUpgrade', importing(second), 200);
+  assert.deepEqual(await textsOf(org), { ...all('second'), script: 'mine', value: 'mine' });
+  await uninstall(org);
+  assert.deepEqual(await textsOf(org), all(null));
+});
+
+const named = (file, name) =>
+  zipOf(
+    readSolutionAssetEntries(Buffer.from(file, 'base64')).map((entry) => ({
+      name: entry.name,
+      data:
+        entry.name === 'solution.xml'
+          ? Buffer.from(entry.data.toString('utf8').replace('<UniqueName>Contoso<', `<UniqueName>${name}<`))
+          : entry.data,
+    })),
+  ).toString('base64');
+
+// @test-kind contract: Learn "Solution layers": the unmanaged layer is on top of every managed one, and an uninstall removes only the layer of its Solution
+test('the uninstall of one of two managed Solutions leaves what was changed since', async (t) => {
+  const [first, second] = await zips(t);
+  const org = await organization(t);
+  await importZip(org, first);
+  await importZip(org, named(second, 'Product'));
+  assert.deepEqual(await textsOf(org), all('second'));
+  await change(org, 'mine', ['view', 'script', 'value']);
+  await publish(org);
+  await uninstall(org, 'Product');
+  const expected = { ...all('first'), view: 'mine', script: 'mine', value: 'mine' };
+  assert.deepEqual(await textsOf(org), expected, 'what nobody changed gets the text of the other Solution');
+  const view = org.sim.store.tableRows('savedquery').find((row) => row.savedqueryid === VIEW);
+  assert.equal(view.ismanaged, true, 'the other Solution still has it');
+  await uninstall(org);
+  assert.deepEqual(await textsOf(org), all(null));
+});
+
+// @test-kind contract: the guide's rule for a component of a Solution source, which stays without the managed Solution (Dataverse has no sources)
+test('the uninstall of a managed Solution over a Solution source leaves what was changed since', async (t) => {
+  const [first, second] = await zips(t, [false, true]);
+  const sources = [Buffer.from(first, 'base64')];
+  const org = await organization(t, sources);
+  const product = named(second, 'Product');
+  // Without the variables: a source writes its own again whenever it is read.
+  const parts = ['view', 'script', 'flow'];
+  const partsOf = async (from) => {
+    const texts = await textsOf(from);
+    return parts.map((name) => texts[name]);
+  };
+  await change(org, 'early', parts);
+  await publish(org);
+  await importZip(org, product);
+  assert.deepEqual(await partsOf(org), ['second', 'second', 'second']);
+  await uninstall(org, 'Product');
+  assert.deepEqual(
+    await partsOf(org),
+    ['early', 'early', 'early'],
+    'without a later change the former text comes back',
+  );
+  await importZip(org, product);
+  await change(org, 'mine', parts);
+  await publish(org);
+  await uninstall(org, 'Product');
+  assert.deepEqual(await partsOf(org), ['mine', 'mine', 'mine']);
+  const view = org.sim.store.tableRows('savedquery').find((row) => row.savedqueryid === VIEW);
+  assert.notEqual(view.ismanaged, true);
+  await org.sim.close();
+  const restarted = await organization(t, sources, { dir: org.dir });
+  assert.deepEqual(await partsOf(restarted), ['mine', 'mine', 'mine']);
 });
