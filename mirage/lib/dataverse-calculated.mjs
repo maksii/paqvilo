@@ -357,7 +357,8 @@ function storedRow(store, logical, id) {
 }
 
 // The parent row behind a lookup column of the row: the lookup's own logical_name first, else the N:1 relationship.
-// The platform computes calculated columns itself, so the parent is read without the caller's read privilege (assumed).
+// The platform computes calculated columns itself, so the parent is read without the caller's read privilege (recorded
+// 2026-12-23, two runs).
 function relatedRow(store, mapping, row, lookup, table = null) {
   const value = row[lookup];
   if (value === null || value === undefined) return null;

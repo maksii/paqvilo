@@ -350,9 +350,10 @@ function matchesInsideTag(text, pattern) {
 /**
  * Request validation of a basic or multistep form post (Microsoft Learn, basic forms, "Request validation"): the default
  * rule refuses script blocks only; with Site/DisableFormDataSafeHtmlValidation false the safe-HTML rule applies.
- * DisableValidationWebTemplate true turns request validation off. A field the rich text editor renders follows the same
- * rule as any other field (inferred: no editor post was determinable). Every posted text is checked, array values
- * included; a post whose form is not in the sources is checked as a whole.
+ * DisableValidationWebTemplate true turns request validation off. The rich text editor posts its HTML as one JSON string
+ * (recorded 2026-12-24, two runs); that text follows the same rule as any other field (inferred: no refused markup was
+ * posted through the hosted editor). Every posted text is checked, array values included; a post whose form is not in the
+ * sources is checked as a whole.
  */
 function validateNativeRequest(submission, portal) {
   const setting = (name) =>

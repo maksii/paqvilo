@@ -822,9 +822,10 @@ assembly .NET Framework has itself, such as `System.Net.Http`, comes from there 
 
 A plug-in can embed an assembly and load it in its own `AppDomain.AssemblyResolve` handler. The handler is asked only for
 an assembly the package does not have: a file `<assembly name>.dll` in the package wins, also when it is older than the
-embedded copy. Dataverse does the same, recorded on 2026-12-24 in two runs with an older file in the package. Remove that
-file from the package when the plug-in needs its embedded copy. Not tried: a plug-in that calls `Assembly.Load` itself
-before the first use.
+embedded copy, or newer. A plug-in that calls `Assembly.Load` on its embedded copy itself before the first use has that
+copy as an object, but its references still get the file of the package, also when its handler returns the copy. Dataverse
+does the same, recorded on 2026-12-24 in two runs. Remove that file from the package when the plug-in needs its embedded
+copy.
 
 An assembly that Mirage supplies and the package does not have, such as this `Newtonsoft.Json`, is different on Windows:
 the handler is asked before an older reference with a strong name gets the supplied version. On macOS and Linux .NET binds

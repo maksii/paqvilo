@@ -66,7 +66,8 @@ the code; _assumed_ means not qualified.
 - _Observed._ Nested operations can run in internal ObjectModel contexts that drop the caller's `UserId` and
   SharedVariables, so ChainB seals its step ID into the server-owned `pqvd_configstatus` for `ChainNodeGuard`.
 - _Observed._ A different `tag` on a descendant request fails with a duplicate-key fault; only the root sets it.
-- _Assumed._ Power Pages forwards no `tag` from browser headers; root correlation uses markers or probe fields.
+- _Observed._ Power Pages forwards no `tag` from browser headers, and `?tag=` on a portal write is refused with 400
+  `9004010B` (2026-12-24, two runs); root correlation uses markers or probe fields.
 - _Observed._ Create, Update and Delete of system Currency run steps in stages 10, 20 and 40 and asynchronous ones at
   Depth 1, also for an update with the same rate (2026-12-23, two runs). R21 stays on `pqvd_currencyreference`, which the
   demo owns.

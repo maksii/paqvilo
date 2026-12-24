@@ -2940,8 +2940,8 @@ export function executeFlowDefinition({
     const turns = [];
     // One failure rule for every provider-backed action (connector, Http, child flow, pack action): an answer of 400 or above
     // fails the action with ActionFailed and keeps { statusCode, headers, body } as its outputs. Thrown provider errors and an
-    // exhausted retry fail it too (catch below). A child flow Response of 4xx/5xx failing the parent action is inferred from
-    // the documented ActionFailed causes (https://learn.microsoft.com/power-automate/error-reference).
+    // exhausted retry fail it too (catch below). A child flow that answered 400, 429 or 500 fails the parent action on the
+    // service too (recorded 2026-12-23, two runs).
     const failedAnswer = () => {
       if (Number.isInteger(outputs?.statusCode) && outputs.statusCode >= 400) {
         status = 'Failed';

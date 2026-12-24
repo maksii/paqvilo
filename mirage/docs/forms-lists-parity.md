@@ -283,8 +283,9 @@ takes its marks from the locale data (uncaptured).
   setting false the safe-HTML rule refuses script blocks and event-handler attributes (an `onerror` handler is refused
   and `<p><strong>` saved, as observed on a hosted site); its refusal of `javascript:`, `vbscript:` and
   `data:text/html` URLs, entity-encoded text inside a tag and `iframe`, `object`, `embed` and `frame` elements is
-  inferred from Learn and not observed. A field the rich text editor renders follows the same rule as any other field;
-  the hosted editor post could not be captured, so this is inferred. With `DisableValidationWebTemplate` true nothing is
+  inferred from Learn and not observed. The rich text editor posts its HTML as one JSON string, and a hosted site stores
+  the decoded HTML exactly (recorded 2026-12-24, two runs). Mirage checks that string like any other field. This is
+  inferred: no markup that the rules refuse was posted through the hosted editor, whose toolbar has no source view. With `DisableValidationWebTemplate` true nothing is
   refused. The JSON endpoint does not apply request validation.
 - **Rich text columns.** A rich text column renders the rich text editor only when its attribute metadata sets
   Control Style to Code Component; with the editor bound in FormXml alone it renders and posts the plain textarea of
