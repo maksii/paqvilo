@@ -49,7 +49,7 @@ import {
 import { isExactNumeric, decimalParts, compareNumeric, parseNumericLiteral } from './exact-numeric.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { writeWebFormSessionRow } from './web-form-session-row.mjs';
-import { recordExistsFetch } from './form-read-messages.mjs';
+import { postedLookupFetch, recordExistsFetch } from './form-read-messages.mjs';
 import {
   isPcfHiddenValue,
   nativeFieldAdmission,
@@ -1223,9 +1223,13 @@ async function writeUnit(provider, work) {
     return await work(provider);
   } catch (cause) {
     // Only failures inside the atomic write become error postbacks.
-    if (cause && typeof cause === 'object') cause.nativeFormWriteFailure = true;
-    throw cause;
+    throw failedSave(cause);
   }
+}
+
+function failedSave(cause) {
+  if (cause && typeof cause === 'object') cause.nativeFormWriteFailure = true;
+  return cause;
 }
 
 /**
@@ -1586,9 +1590,9 @@ async function offersLookupOption(field, posted, { metadata, store, identity, we
  * not consulted (recorded 2026-12-22 on insert and edit): a readable record outside it is saved. One unreadable record
  * brings the form back with a single summary entry, and an id without a row fails the request.
  */
-async function requirePostedLookups(posted, { store, identity, readProvider }) {
+async function requirePostedLookups(posted, access) {
   let missing = null;
-  for (const lookup of posted) if (await isMissing(lookup, { store, identity, readProvider })) missing ??= lookup;
+  for (const lookup of posted) if (await isMissing(lookup, access)) missing ??= lookup;
   if (missing)
     fail(
       `Entity '${missing.entity}' With Id = ${canonical(missing.id)} Does Not Exist`,
@@ -1597,21 +1601,44 @@ async function requirePostedLookups(posted, { store, identity, readProvider }) {
     );
 }
 
-async function isMissing({ entity, id }, { store, identity, readProvider }) {
-  try {
-    if (await readProvider.get(entity, id, identity, { skipPluginRead: true })) return false;
-  } catch (error) {
-    if (refusedRead(error))
-      throw new DataError(APPROPRIATE_PERMISSIONS, 403, 'PermissionDenied', {
-        ...error.details,
-        validationErrors: [{ code: 'PermissionDenied', message: APPROPRIATE_PERMISSIONS }],
-      });
-    if (Number(error?.status) !== 404) throw error;
-    // A connected portal's Web API also answers 404 for a table it does not expose: its own save decides.
-    if (error.code === 'LIVE_BRIDGE') return false;
-  }
+async function isMissing({ entity, id }, { store, identity, readProvider, sendsReads }) {
+  const mapping = store.resolveMapping(entity);
   // An elastic row is found only with its partition, which the lookup does not post.
-  return !isElastic(store.resolveMapping(entity));
+  const elastic = isElastic(mapping);
+  const xml = sendsReads && !elastic ? postedLookupFetch(entity, mapping.idColumn, canonical(id)) : null;
+  if (xml) await sendLookupRead(readProvider, xml, { ...identity, admin: true });
+  let refusal = null;
+  try {
+    if (!(await readProvider.get(entity, id, identity, { skipPluginRead: true }))) return !elastic;
+  } catch (error) {
+    if (refusedRead(error)) refusal = error;
+    else if (Number(error?.status) !== 404) throw error;
+    // A connected portal's Web API also answers 404 for a table it does not expose: its own save decides.
+    else return error.code !== 'LIVE_BRIDGE' && !elastic;
+  }
+  if (xml && readsWithinScope(store, entity, identity)) await sendLookupRead(readProvider, xml, identity);
+  if (refusal)
+    throw new DataError(APPROPRIATE_PERMISSIONS, 403, 'PermissionDenied', {
+      ...refusal.details,
+      validationErrors: [{ code: 'PermissionDenied', message: APPROPRIATE_PERMISSIONS }],
+    });
+  return false;
+}
+
+/** A plug-in step that fails this read fails the save, as one of the Create does. */
+async function sendLookupRead(readProvider, xml, identity) {
+  try {
+    await readProvider.fetchXml(xml, identity);
+  } catch (error) {
+    throw failedSave(error);
+  }
+}
+
+/** The visitor's read permissions on the table all have a scope that the portal writes into its query. */
+function readsWithinScope(store, entity, identity) {
+  if (store.state.settings.permissionMode === 'permissive') return false;
+  const grants = store.rules(entity, 'read', identity);
+  return grants.length > 0 && grants.every((grant) => (grant.scope ?? 'global') !== 'global');
 }
 
 /** The Basic or Advanced Form metadata row of one attribute. */
@@ -1746,10 +1773,27 @@ async function submitBasicFormWorkflow({
 }
 
 // Removes every value a write has for one column: its plain name in any case and the bind of each of its navigations.
-function deleteColumnValues(values, mapping, column) {
-  for (const key of Object.keys(values)) {
+function valueKeysOf(values, mapping, column) {
+  return Object.keys(values).filter((key) => {
     const relation = key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)] : null;
-    if (canonical(relation?.from ?? key) === column) delete values[key];
+    return canonical(relation?.from ?? key) === column;
+  });
+}
+
+function deleteColumnValues(values, mapping, column) {
+  for (const key of valueKeysOf(values, mapping, column)) delete values[key];
+}
+
+/**
+ * The Create of an insert form names a shown lookup that the visitor left empty, with null (recorded 2026-12-24, two runs,
+ * on a lookup with one target table). An owner and a currency stay out: Dataverse fills them when the create leaves them out.
+ */
+function nameEmptyLookups(values, { fields, assigned, mapping }) {
+  for (const field of fields) {
+    const column = canonical(field.name);
+    if (field.type !== 'lookup' || field.dataverseType === 'owner' || field.hidden || field.readOnly) continue;
+    if (['ownerid', 'transactioncurrencyid'].includes(column) || assigned.has(column)) continue;
+    if (!valueKeysOf(values, mapping, column).length) values[column] = null;
   }
 }
 
@@ -2929,7 +2973,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         delete values[key];
     }
   }
-  await requirePostedLookups(postedLookups.values(), { store, identity, readProvider });
+  // The messages of an insert save are recorded for the basic form; the live site sends its own.
+  const recordedInsert = create && kind === 'entityform' && readProvider.sendsFormReadMessages === true;
+  await requirePostedLookups(postedLookups.values(), { store, identity, readProvider, sendsReads: recordedInsert });
+  if (recordedInsert) nameEmptyLookups(values, { fields: effectiveFields, assigned, mapping });
   // The record, its reference associations and its notes are written as one unit: a failure
   // in any of them (a table permission, a plugin, the provider) leaves none of them saved.
   // A directly unresolved source edge can be rejected before any write. Branches

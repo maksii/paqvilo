@@ -303,6 +303,9 @@ Then check the lists below for what your project uses.
   message.
 - A test that posts user-local times without `Z` for a visitor in another zone must send `timeZoneCode`:
   `settings.timeZoneOffsetMinutes` and `observed.portalQueryTimeZone` do not apply to posted dates.
+- An insert form now reads the record that a lookup names with `RetrieveMultiple` before the `Create`, and the `Create` names an
+  empty lookup with null, as on a hosted site. Check plug-in steps on `RetrieveMultiple` of the looked-up table, and steps that
+  test whether the Target contains the lookup.
 
 #### Queries and Web API
 

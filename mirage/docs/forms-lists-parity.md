@@ -200,7 +200,14 @@ takes its marks from the locale data (uncaptured).
   another date column a date without a zone is read as UTC, and a written zone or offset counts. An empty
   column of the current contact clears the target; a column the contact table does not have still fails with 501.
 - **Parent record.** The parent of `refentity`, `refid` and `refrel`, or of Set Entity Reference, is the only value of
-  its lookup column on an insert: a posted value for the same column is ignored.
+  its lookup column on an insert: a posted value for the same column is ignored. The create dialog of a subgrid shows the
+  lookup without a name, and the create carries the parent (recorded 2026-12-24, two runs). The hosted site then also sends
+  an Update of the new row; its columns are not recorded, so Mirage sends no such Update.
+- **Lookups of an insert.** The hosted form reads the record that a lookup names by its id, and once more with the filter of
+  the table permission unless a Global one applies; then it sends the Create. An empty lookup sends no query, and the
+  Create names it with null. A basic form in insert mode does the same here (recorded 2026-12-24, two runs). A lookup of an
+  edit form or a multistep form sends no such query: that is not recorded. A plug-in step that fails one of these reads
+  fails the save; how the hosted form shows that is not recorded.
 - **Metadata validators.** The constant sum, multiple choice and rank order groups of basic form metadata are checked
   on the server as in the browser: `FormConstantSumInvalid`, `FormMultipleChoiceInvalid` and `FormRankOrderTie`
   re-render the form with the group's message and the posted values, together with the messages of other fields. A
@@ -219,7 +226,10 @@ takes its marks from the locale data (uncaptured).
   status 200. The posted values win over the column defaults and prepopulated values, and a lookup keeps its posted name
   and table. The summary renders as the hosted site renders it: focusable (`tabindex="0"`), its header
   `role="none"` and its list `role="presentation"`, each item of a field linking to it (`referencecontrolid`). A failed atomic basic-form write also re-renders with escaped posted values and
-  `#MessagePanel.alert-danger`; the original error stays in diagnostics. CSRF failures, malformed or forged controls,
+  `#MessagePanel.alert-danger`; the original error stays in diagnostics. A lookup that names a record the visitor may not
+  read is refused in the summary instead, without `#MessagePanel`: "You don't have the appropriate permissions." (recorded
+  2026-12-22 and 2026-12-24, two runs each). The message panel for another missing right, such as Append, is not
+  recorded. `observed.formSubmissionErrorMarkup` shapes only that panel, never the summary. CSRF failures, malformed or forged controls,
   inaccessible pages and errors before the write keep their error status. The JSON endpoint keeps its status and the
   browser reloads the document with the posted values and error panel. Advanced forms keep their inline save-error
   contract.
