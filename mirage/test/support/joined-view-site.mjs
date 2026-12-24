@@ -52,7 +52,7 @@ function initial() {
     version: 1,
     settings: { permissionMode: 'enforce' },
     permissions: [
-      grant('item', 'x_item', 'global', { operations: ['read', 'update'] }),
+      grant('item', 'x_item', 'global', { operations: ['read', 'update', 'create'] }),
       grant('ref', 'x_ref', 'global'),
       contactGrant('case', 'x_case'),
       grant('acct', 'x_acct', 'account', { field: 'x_account' }),
@@ -156,8 +156,9 @@ const layout = (cells) => [
 ];
 
 /**
- * A running site with a list page and an entityview page for each view of `views`, and a page with a form of x_item that
- * has a subgrid for each entry of `subgrids` ({ view, relationship }) and a lookup dialog with the view `lookupView`. A
+ * A running site with a list page and an entityview page for each view of `views`, a page with an edit form of x_item that
+ * has a subgrid for each entry of `subgrids` ({ view, relationship }), and a page with an insert form of x_item. Both forms
+ * have a lookup dialog with the view `lookupView`. A
  * subgrid with `associate: true` has the dialog that associates rows, with the same view.
  * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files. With
  * `codeComponent` the lists show an invented dataset code component in place of the grid. With `anonymous` the visitor is
@@ -205,6 +206,8 @@ export async function joinedViewSite(
     'portal/Ref.basicform.yml': `adx_entityformid: ref\nadx_name: Ref\nadx_entityname: x_ref\nadx_mode: 100000001`,
     ...page('item', '{% entityform name: "Item" %}'),
     ...page('ref', '{% entityform name: "Ref" %}'),
+    'portal/New.basicform.yml': `adx_entityformid: new\nadx_name: New\nadx_entityname: x_item\nadx_mode: 100000000`,
+    ...page('new', '{% entityform name: "New" %}'),
     'solution/Other/Solution.xml':
       '<ImportExportXml><SolutionManifest><UniqueName>Synthetic</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
     'solution/Entities/x_ref/Entity.xml': entity('x_ref', JOINED.map((table) => attribute(table, 'lookup')).join('')),
@@ -236,6 +239,22 @@ export async function joinedViewSite(
   });
   await writeFixtureFiles(directory, { ...files, ...more });
   const state = initial();
+  const picker = lookupView
+    ? [
+        {
+          name: 'x_pick',
+          label: 'Pick',
+          type: 'lookup',
+          lookupTargets: [lookupView.root],
+          lookupView: {
+            id: viewId(80),
+            entity: lookupView.root,
+            fetchXml: lookupView.fetchXml,
+            fields: lookupView.columns.map((name) => ({ name })),
+          },
+        },
+      ]
+    : [];
   state.simulator = {
     permissionSource: 'configured',
     contactRoles: [{ contactId: VISITOR, roleId: ROLE }],
@@ -243,25 +262,7 @@ export async function joinedViewSite(
       item: {
         entity: 'x_item',
         mode: 100000001,
-        fields: [
-          { name: 'x_name', label: 'Name' },
-          ...(lookupView
-            ? [
-                {
-                  name: 'x_pick',
-                  label: 'Pick',
-                  type: 'lookup',
-                  lookupTargets: [lookupView.root],
-                  lookupView: {
-                    id: viewId(80),
-                    entity: lookupView.root,
-                    fetchXml: lookupView.fetchXml,
-                    fields: lookupView.columns.map((name) => ({ name })),
-                  },
-                },
-              ]
-            : []),
-        ],
+        fields: [{ name: 'x_name', label: 'Name' }, ...picker],
         layout: layout([
           { name: 'x_name' },
           ...(lookupView ? [{ name: 'x_pick' }] : []),
@@ -275,6 +276,12 @@ export async function joinedViewSite(
             fetchXml: listed.fetchXml,
           })),
         ]),
+      },
+      new: {
+        entity: 'x_item',
+        mode: 100000000,
+        fields: [{ name: 'x_name', label: 'Name' }, ...picker],
+        layout: layout([{ name: 'x_name' }, ...picker.map(({ name }) => ({ name }))]),
       },
       ref: {
         entity: 'x_ref',
@@ -417,8 +424,9 @@ export async function joinedViewSite(
       const [layoutOfView] = layoutsOf(body.slice(body.indexOf(`id="${key}"`)), 'entity-grid associate-lookup');
       return data('entity-subgrid-data.json', layoutOfView.Base64SecureConfiguration, request);
     },
-    async lookupDialog(request = {}) {
-      const [layoutOfView] = layoutsOf((await get(`/item/?id=${id('11')}`)).body, 'id="x_pick_lookupmodal"');
+    /** The data request of the lookup dialog of the form at `address`, else of the basic form that inserts. */
+    async lookupDialog(request = {}, { address = '/new/' } = {}) {
+      const [layoutOfView] = layoutsOf((await get(address)).body, 'id="x_pick_lookupmodal"');
       return data('entity-lookup-grid-data.json', layoutOfView.Base64SecureConfiguration, request);
     },
     /** The rows and the count of the page with an entityview. */

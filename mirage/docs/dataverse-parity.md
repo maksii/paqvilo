@@ -264,7 +264,7 @@ join:
 | Grid                                              | Outer join of the listed table | Inner join of the listed table | A join inside outer joins                 |
 | ------------------------------------------------- | ------------------------------ | ------------------------------ | ----------------------------------------- |
 | List, subgrid, `entityview`                       | `Contact`, `Account`, none     | `Contact`                      | `Contact`, `Contact` with `Account`, none |
-| Lookup dialog of a basic form                     | `Contact`, none                | none                           | Checked                                   |
+| Lookup dialog of a basic form, insert mode        | `Contact`, none                | none                           | Checked                                   |
 | Calendar of a list, its iCalendar address         | `Contact`                      | `Contact`                      | `Contact`, none                           |
 | Excel download of a list or a subgrid             | `Contact`                      | Checked                        | `Contact`, none                           |
 | Dialog that associates rows, many-to-many subgrid | `Contact`                      | Checked                        | none                                      |
@@ -278,7 +278,11 @@ that the visitor's web roles have no table permission for it at all: a permissio
 permission that does not apply, and one below an inactive or missing permission are not none. A Global permission reads
 every row in any case. The lookup dialog was recorded without any permission with a join on a text column. Its inner
 join to a `Contact` table is not recorded yet and keeps the permission. A missing `link-type` is an inner join. For a
-visitor who is not signed in every join is checked: nothing is recorded for them.
+visitor who is not signed in every join is checked: nothing is recorded for them. The lookup dialog of an edit form, of
+an advanced (multi-step) form and of a create dialog is not recorded and keeps the permission.
+
+A row that the lookup dialog offers through an open inner join, or through a filter on the joined column, is refused
+when the form is saved. What a live site does there is not recorded.
 
 A permission on the joined table does not help where a join is open, unlike in Liquid `fetchxml` and the portal Web API:
 the joined column shows the values of rows that the visitor may not read, also when the visitor has no permission on that

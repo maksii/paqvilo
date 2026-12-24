@@ -374,8 +374,11 @@ const PCF = { secure: { pcf: true } };
 
 // @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download of another grid than a list, an Excel download of another one than a list or a subgrid, a calendar of another grid, the portal search and the dataset code component of another grid than a list
 test('only the recorded grids ask to read joined tables unchecked', async () => {
-  for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
+  for (const kind of ['list', 'subgrid', 'entityview'])
     assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
+  // The lookup dialog is recorded on a basic form that inserts only.
+  assert.deepEqual(await askedOpen('lookup', {}, {}, { insertPage: true }), [{ name: 'View' }]);
+  assert.deepEqual(await askedOpen('lookup'), [null]);
   // The portal search reads views of the kind "view".
   assert.deepEqual(await askedOpen('view'), [null]);
   assert.deepEqual(await askedOpen('list', { download: true }), [null]);

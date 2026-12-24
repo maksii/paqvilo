@@ -503,10 +503,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Only the [joins that were recorded](../mirage/docs/dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview)
   are open. Every other join keeps the permission of its table, so show a value by an outer join to a table under a
   `Contact` permission, or give the visitor the permission to read it. This covers a list, a subgrid and an `entityview`
-  too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and a
-  join inside a join unless it and every join around it are outer joins. The lookup dialog opens an outer join of the
-  listed table to a `Contact` table or to a table without any permission, and an inner join only to a table without any
-  permission.
+  too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and
+  a join inside a join unless it and every join around it are outer joins. Of the lookup dialogs, only that of a basic
+  form in insert mode is open: an outer join of the listed table to a `Contact` table or to a table without any
+  permission, and an inner join to a table without any permission. A row that it offers through such an inner join, or
+  through a filter on the joined column, is refused when the form is saved (not recorded on a live site).
 - For a visitor who is not signed in, Mirage asks the permission wherever an open read was recorded for a signed-in
   contact only: joined tables of every grid and of the lookup dialog, a Liquid join to a table without a permission, a
   `link-type="any"` link and the name that a lookup control of a form shows. Give the anonymous web role the permission

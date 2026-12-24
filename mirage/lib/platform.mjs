@@ -1150,6 +1150,7 @@ function buildNativeLookupLayouts(field, lookupBase, context) {
     bs,
     disableSorting,
     createForm,
+    modal,
   } = context;
   const createSchema = createForm && (schemas[createForm.id] ?? schemas[createForm.name]);
   const createEntity = canonicalId(createSchema?.entity ?? createForm?.entityName);
@@ -1201,6 +1202,8 @@ function buildNativeLookupLayouts(field, lookupBase, context) {
           step: schema.stepId ?? null,
           field: field.name,
           view: view.id,
+          // The form stands in a create or edit dialog, not on a page (gridReadKind in native-services.mjs).
+          ...(modal ? { dialog: true } : {}),
         },
         selectColumn: true,
       });
@@ -4062,6 +4065,7 @@ function prepopulateValue(row, identity, now) {
           bs,
           disableSorting: observedSite?.gridDisableSorting,
           createForm,
+          modal,
         });
         const insertEnabled = (layout) => layout?.Configuration?.InsertActionLink?.Enabled === true;
         const showCreate = layouts.some(insertEnabled);

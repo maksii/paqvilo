@@ -1219,7 +1219,7 @@ const JOINED_TABLE_READS = {
   list: LIST_VIEW,
   subgrid: LIST_VIEW,
   entityview: LIST_VIEW,
-  lookup: { outer: OR_NONE, inner: ['none'] }, // the dialog of a basic form, recorded on insert forms
+  lookup: { outer: OR_NONE, inner: ['none'] }, // the dialog of a basic form that inserts
   associate: { outer: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
   associateOneToMany: { outer: CONTACT },
   excelDownload: { outer: CONTACT, chain: OR_NONE }, // of a list, and of a subgrid
@@ -1238,6 +1238,8 @@ function gridReadKind(model, request, context) {
   if (context.calendarWindow) return 'calendar';
   if (request.download) return downloadKind(model.kind, request.download);
   if (model.kind === 'associate' && !model.relationship?.intersect) return 'associateOneToMany';
+  // An edit form, an advanced form and a create dialog are not recorded.
+  if (model.kind === 'lookup' && !model.insertPage) return 'otherLookup';
   return model.kind;
 }
 
@@ -3043,6 +3045,11 @@ function modelFor(secure, context) {
       idColumn: mappingFor(context.store, view.entity).idColumn,
       primaryName: primaryNameColumn(context.store, context.metadata, view.entity),
       views: [view],
+      // From the exported form and the signed configuration, never from the request.
+      insertPage:
+        secure.kind === 'entityform' &&
+        secure.dialog !== true &&
+        Number(model.schema.mode ?? model.definition.mode ?? 100000000) === 100000000,
     };
   }
   fail('Invalid_Request', 403, 'Invalid_Request');
