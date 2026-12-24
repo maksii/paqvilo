@@ -56,6 +56,7 @@ import {
   nativeActionStateValues,
   nativeCloseActivity,
 } from './native-form-actions.mjs';
+import { disabledItemActionLinks } from './grid-action-criteria.mjs';
 import { handleImplicitGrant } from './auth-token.mjs';
 import { standardFields } from './dataverse-standard.mjs';
 import { sameToken } from './admin-origin.mjs';
@@ -564,9 +565,10 @@ function makeActionLink(position, action, type, target, url, website, lcid = 103
     ActionIndex: Number(action.ActionIndex) || 0,
     ButtonCssClass: action.ButtonCssClass ?? null,
     FilterCriteria: action.FilterCriteria || null,
+    // Two actions with the same criterion keep ids of their own: the grid turns each off by its id.
     FilterCriteriaId: action.FilterCriteria
       ? createHmac('sha256', CONFIGURATION_KEY)
-          .update(String(action.FilterCriteria))
+          .update(`${action.Type}\n${action.FilterCriteria}`)
           .digest('hex')
           .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
       : '00000000-0000-0000-0000-000000000000',
@@ -2303,7 +2305,6 @@ export async function gridData(model, request, context) {
   const result = { more_records: query.moreRecords };
   const rowContext = { ...context, choiceFields: new Map() };
   const records = rows.map((row) => gridRecord(row, model, layout, rowContext));
-  const disabled = [];
   // A download writes record values only; item actions are not evaluated per record.
   const itemActions = request.download
     ? []
@@ -2313,20 +2314,16 @@ export async function gridData(model, request, context) {
         website: context.portal.website?.id,
         lcid: context.secure?.choiceLabelLcid ?? 1033,
       });
-  for (const action of itemActions)
-    if (action.position === 'item' && action.FilterCriteria)
-      for (const record of records)
-        if (
-          !(await subgridActionApplies(action.source, {
-            entity: model.entity,
-            idColumn: model.idColumn,
-            recordId: record.Id,
-            readProvider,
-            identity,
-            context: { website: context.portal.website },
-          }))
-        )
-          disabled.push({ EntityId: record.Id, LinkUniqueId: action.FilterCriteriaId });
+  const disabled = await disabledItemActionLinks(itemActions, records, {
+    kind: model.kind,
+    entity: model.entity,
+    idColumn: model.idColumn,
+    readProvider,
+    identity,
+    context: { website: context.portal.website },
+    report: (message) =>
+      context.recordDiagnostic?.({ code: 'GRID_ACTION_FILTER_UNRESOLVED', severity: 'warning', message }),
+  });
   return {
     MoreRecords: Boolean(result.more_records) || itemCount > page * effectiveSize,
     Records: records,

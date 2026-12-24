@@ -409,8 +409,8 @@ takes its marks from the locale data (uncaptured).
   status in one atomic write. Status values need exported state/status metadata; unsupported actions and unresolved
   metadata keep diagnostics. Confirmation, labels and redirects come from the source.
 - The `FilterCriteria` of a Delete or Deactivate action hides the button only when the portal asks the criterion and gets
-  no row (recorded 2026-12-24, two runs). A full fetch on the form table is asked with the visitor's table permissions,
-  without its columns and with the row as its last filter; `aggregate="true"` stays, so an aggregate works as a plain
+  no row (recorded 2026-12-24, two runs). A full fetch on the form table is asked without a permission filter (recorded
+  2026-12-24, two runs), without its columns and with the row as its last filter; `aggregate="true"` stays, so an aggregate works as a plain
   filter. Two actions with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on
   another table are not asked, and a query that fails hides nothing: the button is shown for every row, with the finding
   `FORM_ACTION_FILTER_UNRESOLVED`. A hidden button is in the page with the class `hidden` and `style="display: none;"`.
@@ -419,6 +419,15 @@ takes its marks from the locale data (uncaptured).
   2026-12-24, two runs). So every visitor of the form can read the criterion: put no secret in it.
   Activate follows the same rule (recorded 2026-12-24, two runs); on an active row its button is hidden whatever the
   criterion answers. The table-specific actions below use the rule too, which is not recorded for them.
+- **A row action of a list or subgrid with a `FilterCriteria` is on a row only when the criterion finds that row**
+  (recorded 2026-12-24, one run, for Delete and Deactivate; other row actions are taken to follow them). The criterion is
+  asked once for all rows of the page, with their ids as the last filter and without a permission filter; two actions
+  with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on another table are
+  not asked, and a query that fails changes nothing: every row has the action, with the finding
+  `GRID_ACTION_FILTER_UNRESOLVED`. Unlike on a form, a criterion with `aggregate="true"` takes the action from every
+  row. The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
+  the id of the signed-in contact for the Deactivate action. On a subgrid, Mirage's own row delete still requires a
+  criterion that matches the row.
 - **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete,
   Deactivate or Activate request for any row in its reach, whether the button is shown or hidden. The request names no
   form, asks no criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports

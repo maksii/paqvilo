@@ -183,7 +183,8 @@ test('a many-to-many subgrid uses the declared parent navigation without a rever
     store,
     readProvider: {
       fetchXml: (xml, identity, options) => {
-        gridFetch = xml;
+        // The first read is the grid's; the criterion queries of its row actions follow.
+        gridFetch ??= xml;
         return store.fetchXml(xml, identity, options);
       },
     },

@@ -140,7 +140,7 @@ const withoutColumns = (node) => ({
  * The query the portal sends for a criterion (recorded 2026-12-24, two runs): the authored fetch with its attributes,
  * without columns, and with the row as its last filter. A criterion the portal does not ask gives the `reason` instead.
  */
-function shownCriterion(filter, { entity, idColumn, recordId, identity, context }) {
+function shownCriterion(filter, { entity, identity, context }, rows) {
   if (typeof filter !== 'string') return { reason: 'it is not a FetchXML string' };
   if (/^\s*<filter[\s/>]/i.test(filter)) return { reason: 'it is a filter without a fetch' };
   let fetch;
@@ -152,11 +152,24 @@ function shownCriterion(filter, { entity, idColumn, recordId, identity, context 
   const root = fetch.children.find((node) => node.name === 'entity');
   const table = root?.attrs.name ?? '';
   if (table.toLowerCase() !== entity.toLowerCase())
-    return { reason: `it queries ${table || 'no table'}, not the form table ${entity}` };
+    return { reason: `it queries ${table || 'no table'}, not the table ${entity}` };
   const asked = withoutColumns(root);
   asked.children.unshift({ name: 'no-attrs', attrs: {}, children: [] });
-  asked.children.push(recordFilter(idColumn, recordId));
-  return { query: serializePermissionFetchXml({ ...fetch, children: [asked] }, 0, false) };
+  asked.children.push(rows);
+  return {
+    query: serializePermissionFetchXml({ ...fetch, children: [asked] }, 0, false),
+    aggregate: fetch.attrs.aggregate === 'true',
+  };
+}
+
+/**
+ * The query the portal sends for the criterion of a list's or subgrid's row action: as that of a form button, but for all
+ * rows of a page, with their ids as its last filter (recorded 2026-12-24, one run).
+ */
+export function rowActionCriterion(filter, scope, recordIds) {
+  const values = recordIds.map((id) => ({ name: 'value', attrs: {}, children: [], text: id }));
+  const condition = { name: 'condition', attrs: { attribute: scope.idColumn, operator: 'in' }, children: values };
+  return shownCriterion(filter, scope, { name: 'filter', attrs: { type: 'and' }, children: [condition] });
 }
 
 /**
@@ -171,10 +184,16 @@ export function connectedCriterionFetchXml(xml, idColumn) {
   return serializePermissionFetchXml(fetch, 0, false);
 }
 
-async function matchesRow(query, { readProvider, identity }) {
-  const result = await readProvider.fetchXml(query, identity, { actionCriterion: true });
-  return (result.entities ?? result.value ?? []).length > 0;
+/**
+ * The rows that a criterion query answers. It carries no permission filter (recorded 2026-12-24, two runs); the identity
+ * still names the visitor for the operators on the current user.
+ */
+export async function criterionRows(query, { readProvider, identity }) {
+  const result = await readProvider.fetchXml(query, { ...identity, admin: true }, { actionCriterion: true });
+  return result.entities ?? result.value ?? [];
 }
+
+const matchesRow = async (query, scope) => (await criterionRows(query, scope)).length > 0;
 
 /** Asks a criterion once per render: actions with the same criterion share the answer (`scope.asked`). */
 function askCriterion(query, scope) {
@@ -202,7 +221,7 @@ export async function nativeFormActionShown(action, scope) {
   if (!isRecordAction(action) && !isServiceAction(action)) throw filterUnsupported();
   const filter = action.FilterCriteria;
   if (!filter) return true;
-  const { query, reason } = shownCriterion(filter, scope);
+  const { query, reason } = shownCriterion(filter, scope, recordFilter(scope.idColumn, scope.recordId));
   const bound = !isServiceAction(action);
   const without = (cause) => {
     const note = bound ? REQUEST_NOTE : '';

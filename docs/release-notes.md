@@ -340,6 +340,10 @@ Then check the lists below for what your project uses.
 - An insert form now reads the record that a lookup names with `RetrieveMultiple` before the `Create`, and the `Create` names an
   empty lookup with null, as on a hosted site. Check plug-in steps on `RetrieveMultiple` of the looked-up table, and steps that
   test whether the Target contains the lookup.
+- A row action of a list or subgrid with a `FilterCriteria` follows the live site in the cases where Mirage differed. A
+  bare `<filter>`, invalid XML or a fetch on another table no longer fails the whole grid: every row has the action, with
+  the finding `GRID_ACTION_FILTER_UNRESOLVED`. A criterion with `aggregate="true"` takes the action from every row. Write
+  the criterion as a full fetch on the table of the grid.
 - The `FilterCriteria` of a Delete, Deactivate or Activate action of a basic form only hides the button, as on a live
   site. Whoever holds the table right can send the request for any row in its reach, where Deactivate and the button of
   Activate answered 403 before. Protect the
