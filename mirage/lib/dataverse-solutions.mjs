@@ -76,6 +76,7 @@ import {
 } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
+import { isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
 import { readSolutionSource } from './solution-source-archive.mjs';
 import { zipOf } from './zip-writer.mjs';
@@ -923,6 +924,7 @@ function addSolutionMemberRoots(store, solutionId, roots) {
   for (const member of state.tables.solutioncomponent ?? []) {
     if (!sameGuid(member.solutionid, solutionId) || !ROW_ROOT_TYPES.has(member.componenttype)) continue;
     if (isDeletedSecurity(state, member.componenttype, member.objectid)) continue;
+    if (isSourceSecurity(state, solutionId, member.componenttype, member.objectid)) continue;
     if (isDeletedRecord({ state, rowsOf }, member.componenttype, member.objectid)) continue;
     roots.push({
       type: member.componenttype,
@@ -2039,7 +2041,8 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
 // or publisher that an import or the API created is kept as it is. Solution and publisher ids derive from the organization and
 // the unique names, so a restart lists the same solutions; a component row gets a new solutioncomponentid each time it is
 // written (each dry-run start).
-// ponytail: only root tables (component type 1) become component rows; other root component types are not listed yet.
+// ponytail: only root tables (component type 1), roles and column security profiles (solution-security-members.mjs) become
+// component rows; other root component types are not listed yet.
 const sourceSolutionId = (org, name) => lower(uuidV5(org, `solution:${lower(name)}`));
 const rowNamed = (store, table, name) => rowsOf(store, table).find((row) => lower(row.uniquename) === lower(name));
 
@@ -2107,6 +2110,7 @@ function seedSourceSolutions(api) {
         added.map((logical) => ({ kind: 'entity', logical, name: null })),
       );
     dropSourceTables(store, org, solutionid, layer.solution, tables);
+    listSourceSecurity(componentApi, source, { solutionid, uniquename: layer.solution });
   }
 }
 

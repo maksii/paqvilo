@@ -781,3 +781,43 @@ test('an imported role and profile are components of their Solution, and leave i
   const again = (await exported('Tools')).files;
   assert.deepEqual([rootsOf(again).sort(), Object.keys(securityOf(again).roles)], [['20', '70'], ['x Clerk']]);
 });
+
+// @test-kind contract: Learn "Solution Component" (componenttype 20 and 70) and "RemoveSolutionComponent": a role or profile of a Solution source is a component of its Solution, as an imported one is, until it is removed from it or from the source
+test('a role and profile of a Solution folder are components of each Solution that has them, and stay out once removed', async (t) => {
+  const org = await organization(t, { Contoso: { ...FOLDER, ...SECURITY }, Tools: { ...FOLDER, ...SECURITY } });
+  const { call, exported, restart, solutionRoots } = org;
+  const members = async (name) => {
+    const [solution] = (await call('GET', `solutions?$filter=uniquename eq '${name}'`)).value;
+    return (await call('GET', `solutioncomponents?$filter=_solutionid_value eq ${solution.solutionid}`)).value
+      .filter((row) => row.componenttype !== 1)
+      .map((row) => `${row.componenttype} ${row.objectid}`)
+      .sort();
+  };
+  const both = [`20 ${ROLE}`, `70 ${PROFILE}`];
+  assert.deepEqual([await members('Contoso'), await members('Tools')], [both, both]);
+  // The manifest names neither, and the export of an unchanged source does not either.
+  const manifestOf = async (name) => (await exported(name)).files['solution.xml'];
+  assert.doesNotMatch(await manifestOf('Contoso'), /<RootComponent type="(?:20|70)"/);
+
+  await call('POST', 'RemoveSolutionComponent', {
+    SolutionComponent: { '@odata.type': 'Microsoft.Dynamics.CRM.solutioncomponent', solutioncomponentid: ROLE },
+    ...{ ComponentType: 20, SolutionUniqueName: 'Contoso' },
+  });
+  const namesOf = async (name) => {
+    const { roles, profiles } = securityOf((await exported(name)).files);
+    return [...Object.keys(roles), ...Object.keys(profiles)];
+  };
+  const removed = async () => {
+    assert.deepEqual([await members('Contoso'), await members('Tools')], [[`70 ${PROFILE}`], both]);
+    assert.deepEqual([await namesOf('Contoso'), await namesOf('Tools')], [['x Readers'], ['x Clerk', 'x Readers']]);
+  };
+  await removed();
+  await restart();
+  await removed();
+  assert.equal((await call('GET', `roles(${ROLE})?$select=name`)).name, 'x Clerk');
+
+  // What a source no longer has leaves its Solution at the next start.
+  await fs.rm(path.join(solutionRoots[1], 'Other/FieldSecurityProfiles.xml'));
+  await restart();
+  assert.deepEqual([await members('Contoso'), await members('Tools')], [[`70 ${PROFILE}`], [`20 ${ROLE}`]]);
+});

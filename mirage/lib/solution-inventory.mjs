@@ -710,8 +710,15 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
     maskingRuleLinks = new Map();
   const ordered = [...records].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
   const define = (definitions, definition) => {
-    for (const [name, earlier] of definitions)
-      if (definition.id && earlier.id === definition.id) definitions.delete(name);
+    const solutions = new Set();
+    for (const [name, earlier] of definitions) {
+      if (!(definition.id && earlier.id === definition.id) && name !== definition.name.toLowerCase()) continue;
+      for (const solution of earlier.solutions ?? [earlier.solution]) solutions.add(solution);
+      definitions.delete(name);
+    }
+    solutions.add(definition.solution);
+    // Each Solution that defines the component has it as a member.
+    if (solutions.size > 1) definition.solutions = [...solutions];
     definitions.set(definition.name.toLowerCase(), definition);
   };
   for (const record of ordered) {

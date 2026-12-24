@@ -260,8 +260,10 @@ restores the layer below; uninstalling the last solution that carries a role or 
 or field permissions and its user and team associations. Masking rules and their links share this layer table
 ([masking rules of a Solution](#security-messages-and-field-security)).
 
-`ImportSolution` adds the roles and profiles to the `solutioncomponents` of the Solution. `RemoveSolutionComponent` takes one
-out of the Solution and its export; the role or profile itself stays.
+The roles and profiles of a Solution are in its `solutioncomponents`, from a source at each start and from
+`ImportSolution`. `RemoveSolutionComponent` takes one out of the Solution and its export, also after a restart; the role
+or profile itself stays. One that the source no longer has leaves the Solution at the next start. Masking rules get no
+row, because their component type is not recorded.
 
 `ExportSolution` writes the present names, descriptions, `isinherited`, privileges and permissions and leaves out deleted
 roles and profiles. All of them are in `customizations.xml`, also the ones that the source has in files of their own
@@ -786,11 +788,11 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 ### Solutions
 
 - Each Solution source with a manifest is listed at start as a `solution` row (unique and display name, version,
-  managed flag, `isvisible`) with its `publisher` row and a `solutioncomponent` row per root table. Solution and
-  publisher ids derive from the organization and the unique names, so a restart lists the same solutions; a component
-  row gets a new id each time it is written (each dry-run start). As in Dataverse, each table is also a component of
-  the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
-  values changed through the API, root tables removed from the solution and solutions an import created.
+  managed flag, `isvisible`) with its `publisher` row and a `solutioncomponent` row per root table, role and column
+  security profile. Solution and publisher ids derive from the organization and the unique names, so a restart lists
+  the same solutions; a component row gets a new id each time it is written (each dry-run start). As in Dataverse, each
+  table is also a component of the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
+  values changed through the API, components removed from the solution and solutions an import created.
   Other root component types are not listed.
 - Deleting an unmanaged source solution leaves its tables; uninstalling a managed one (`UninstallSolutionAsync`, or a
   `DELETE` of its row) removes its tables and global choices that no other source holds, and is refused while another
@@ -876,6 +878,11 @@ privilege requests. The service of a .NET plug-in takes it on `Create` and `Upda
   are named by their schema name too, but no export of them is recorded. Any other row is named by its id. An import
   reads both forms. A root component that names an environment variable definition by id is kept as it is stated,
   because the file of the variable holds no id.
+- A description, label or other text that you empty is written empty, so an import does not bring the former text back.
+  A text that was never set adds no element. Where an app, form, view or workflow has its description in an export is
+  not recorded: Mirage writes `<Descriptions>`.
+- Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are exported,
+  but not read from a Solution yet. The rows show none, and the export keeps the one of the file until you change it.
 - A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
 - Custom APIs with their parts, connection references and masking rules get no `solutioncomponent` row, because their
   component type is not recorded.
