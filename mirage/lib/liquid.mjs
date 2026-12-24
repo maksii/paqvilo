@@ -1008,11 +1008,10 @@ class SettingsDrop extends LiquidDrop {
 
 /** Snippets render the Liquid they contain in the current context. */
 class SnippetsDrop extends LiquidDrop {
-  constructor({ portal, languageId, engine, profiles, origin, diagnostics, sourceIndex, editable = false }) {
+  constructor({ portal, languageId, engine, profiles, origin, diagnostics, sourceIndex }) {
     super();
     this.snippets = localizedSnippets(portal, languageId);
     this.resolveName = snippetNames(portal, languageId);
-    this.editable = Boolean(editable);
     this.engine = engine;
     this.profiles = profiles ?? [];
     this.origin = origin;
@@ -1059,9 +1058,6 @@ class SnippetsDrop extends LiquidDrop {
     };
   }
   async liquidGet(key, context) {
-    // SnippetsDrop.Editable (hosted session F3: false for an anonymous visitor, true for an administrator). F3 has no
-    // snippet named editable, so an exported snippet of that name keeps its value.
-    if (key === 'editable' && this.resolveName(key) === undefined) return this.editable;
     const { name, source, sourceRef, fragment } = this.rawValue(key);
     // Dataverse stores empty text as null: a snippet record without a value is nil.
     if (source == null || source === '') return null;
@@ -2090,9 +2086,9 @@ export function createPortalRenderer(
   /**
    * The content-editing rights of a signed-in visitor, from the export and never from a role name, failing closed:
    * content snippets need Manage Content Snippets website access (adx_websiteaccess), a web page needs a Grant Change
-   * page access rule on the page or an ancestor. Hosted session F3 observed the editor markup and the editable flags for
-   * an administrator, who holds both; which right each object reads is inferred from the classic portal's permissions.
-   * Preview Unpublished Entities alone is not an editing right. Web link sets use Manage Web Link Sets (buildWeblinks).
+   * page access rule on the page or an ancestor. Preview Unpublished Entities is not an editing right (each right alone and
+   * all together recorded 2026-12-24, two runs). `snippets` has no `editable`: it printed nothing for every right. Web link
+   * sets use Manage Web Link Sets (buildWeblinks).
    */
   const editingRights = (identity, user, access) => {
     if (!user) return { snippets: false, page: () => false };
@@ -2438,10 +2434,10 @@ export function createPortalRenderer(
     const inner = escape ? htmlEncode(value) : value;
     // TagBuilder sorts attributes and AntiXSS attribute encoding renders spaces as &#32;.
     const attr = (text) => text.replace(/[^A-Za-z0-9,.\-_]/g, (c) => `&#${c.codePointAt(0)};`);
-    // Hosted session F3 (PAGE-05b): the language context attribute is lowercase; a content editor's wrapper adds only
+    // Hosted session F3 (PAGE-05b) and 2026-12-24: a content editor's wrapper adds only
     // data-encoded and data-liquid (data-default for a missing snippet with a default), sorted with it.
     const data = {};
-    if (languageName) data['data-languagecontext'] = languageName;
+    if (languageName) data['data-languageContext'] = languageName;
     if (editor) {
       data['data-encoded'] = String(editor.encoded);
       data['data-liquid'] = String(editor.liquid);
@@ -2875,7 +2871,6 @@ export function createPortalRenderer(
     const access = visitorAccess(portal, identity, accessOptions);
     const rights = editingRights(identity, context.user, access);
     context.__editRights = rights;
-    context.snippets.editable = rights.snippets;
     // The way up from a page ends below the nearest ancestor that the visitor may not read: the pages above it are missing
     // too, Home included (recorded 2026-12-24 for page.breadcrumbs and page.parent, with a draft and with a restricted
     // page, two runs each). The nodes of the site map were not recorded and end there as well.

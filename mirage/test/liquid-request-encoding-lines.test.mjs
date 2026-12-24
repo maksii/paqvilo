@@ -490,7 +490,6 @@ for (const [group, lines] of Object.entries(GROUPS))
 const OWN = '{% assign b = params.q %}{% assign c = params.q %}B[{{ b }}] C[{{ c }}] D[{{ params.q }}]';
 const OWN_TEXT = 'B[a&b] C[a&amp;b] D[a&amp;b]';
 const HERE = '{% assign a = params.q %}A[{{ a }}] ';
-// The attribute was recorded as data-languageContext here and in lower case on another site: HTML reads both alike.
 const editable = (language) =>
   `<div class="xrm-editable-html&#32;xrm-attribute"${language}><div class="xrm-attribute-value">${OWN_TEXT}</div></div>`;
 const PARTS = [
@@ -504,7 +503,7 @@ const PARTS = [
   [`${HERE}Z[{{ snippets['x snip'] | liquid }}]`, `A[a&amp;b] Z[${OWN_TEXT}]`],
   [
     `${HERE}Z[{% editable snippets 'x snip' type: 'html', liquid: true %}]`,
-    `A[a&amp;b] Z[${editable(' data-languagecontext="English"')}]`,
+    `A[a&amp;b] Z[${editable(' data-languageContext="English"')}]`,
   ],
   [`Z[{{ snippets['x snip'] | liquid }}] ${HERE}`, `Z[${OWN_TEXT}] A[a&amp;b] `],
   [`${HERE}Z[{% include 'x_own' %}]`, `A[a&amp;b] Z[${OWN_TEXT}]`],

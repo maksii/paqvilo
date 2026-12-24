@@ -525,14 +525,15 @@ renders its editing branch for an eligible persona. The no-key `{% editable set 
 administrator, as on a hosted site.
 
 `{% editable %}` wrappers follow a hosted site. The wrapper's class value is attribute-encoded
-(`xrm-editable-html&#32;xrm-attribute`), `tag:` names both nested elements, and a content snippet carries the lowercase
-`data-languagecontext` with the request language's name. A visitor with the editing right adds only `data-encoded` and
+(`xrm-editable-html&#32;xrm-attribute`), `tag:` names both nested elements, and a content snippet carries
+`data-languageContext` with the request language's name. A visitor with the editing right adds only `data-encoded` and
 `data-liquid` (from `escape:` and `liquid:`), and a missing snippet with a default also gets `data-default` and the
-language context, the attributes in ordinal order; `page.editable` and `snippets.editable` follow the same rights. The
-rights come from the export and fail closed: a content snippet needs **Manage Content Snippets** website access, a web
+language context, the attributes in ordinal order. `page.editable` follows the right on pages, and `{{ snippets.editable }}` prints
+nothing for every right; an exported snippet named `editable` keeps its value there. The rights come from the export and fail closed: a content snippet needs **Manage Content Snippets** website access, a web
 page a Grant Change page access rule on the page or an ancestor; **Preview Unpublished Entities** alone edits nothing.
-The hosted site observed had an administrator holding both, so which right each object reads is inferred from the
-classic portal's permissions. An exported snippet named `editable` keeps its value in `snippets.editable`. No CMS
+This was recorded on 2026-12-24 for each right alone and for all of them together. A visitor with the site's own
+Administrators role was not recorded there. After a role change the hosted site keeps its answer to "may this visitor edit
+the snippet" for some minutes, while `user.roles` follows within a minute. Mirage changes both at once. No CMS
 service URLs, file browser links or editor scripts are written; `observed.liquidEditableMetadata: observed` still adds a
 site's captured current-page metadata. The legacy CMS services answer as hosted: `/_services/cms` and
 `/_services/portal/<website>/__templates/...` are Page Not Found, and `/_services/portal/<website>/elFinder/connector`

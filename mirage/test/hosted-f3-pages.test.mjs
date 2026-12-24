@@ -115,15 +115,15 @@ async function wrappers(user) {
   return rendered.html.slice(start, rendered.html.indexOf('</x-wrappers>', start)).split('|');
 }
 
-test('PAGE-05b: anonymous editable wrappers carry the lowercase language context and no editor metadata', async () => {
+test('PAGE-05b: anonymous editable wrappers carry the language context and no editor metadata', async () => {
   assert.deepEqual(await wrappers(null), [
     '<div class="xrm-editable-html&#32;xrm-attribute"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     '<h2 class="xrm-editable-html&#32;xrm-attribute"><h2 class="xrm-attribute-value">Home</h2></h2>',
-    '<div class="xrm-editable-html&#32;xrm-attribute" data-languagecontext="English"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
+    '<div class="xrm-editable-html&#32;xrm-attribute" data-languageContext="English"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
     '<div class="xrm-editable-html&#32;xrm-attribute"><div class="xrm-attribute-value">invented fallback</div></div>',
     '<div class="xrm-editable-html&#32;xrm-attribute&#32;invented-class"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     'false',
-    'false',
+    '',
   ]);
 });
 
@@ -133,11 +133,11 @@ test('PAGE-05b: a content editor adds only data-encoded, data-liquid and the mis
   assert.deepEqual(html, [
     '<div class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-liquid="true"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     '<h2 class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-liquid="true"><h2 class="xrm-attribute-value">Home</h2></h2>',
-    '<div class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-languagecontext="English" data-liquid="true"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
-    '<div class="xrm-editable-html&#32;xrm-attribute" data-default="invented&#32;fallback" data-encoded="false" data-languagecontext="English" data-liquid="true"><div class="xrm-attribute-value">invented fallback</div></div>',
+    '<div class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-languageContext="English" data-liquid="true"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
+    '<div class="xrm-editable-html&#32;xrm-attribute" data-default="invented&#32;fallback" data-encoded="false" data-languageContext="English" data-liquid="true"><div class="xrm-attribute-value">invented fallback</div></div>',
     '<div class="xrm-editable-html&#32;xrm-attribute&#32;invented-class" data-encoded="false" data-liquid="true"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     'true',
-    'true',
+    '',
   ]);
   assert.doesNotMatch(html.join(''), /data-cms|data-editable-url|data-filebrowser|_services\/portal/);
   // A signed-in visitor without an editing right, or with only Preview Unpublished Entities, edits nothing: the
@@ -152,11 +152,11 @@ test('PAGE-05b: page and snippet editing rights are separate', async () => {
   const pageOnly = site();
   pageOnly.websiteAccess[0].manageContentSnippets = false;
   pageOnly.templates.body.source = '[{{ page.editable }}|{{ snippets.editable }}]';
-  assert.match((await createPortalRenderer(pageOnly).renderPage('/', { user: editor })).html, /\[true\|false\]/);
+  assert.match((await createPortalRenderer(pageOnly).renderPage('/', { user: editor })).html, /\[true\|\]/);
   const snippetsOnly = site();
   snippetsOnly.records = snippetsOnly.records.filter((record) => record.kind !== 'webpageaccesscontrolrule');
   snippetsOnly.templates.body.source = '[{{ page.editable }}|{{ snippets.editable }}]';
-  assert.match((await createPortalRenderer(snippetsOnly).renderPage('/', { user: editor })).html, /\[false\|true\]/);
+  assert.match((await createPortalRenderer(snippetsOnly).renderPage('/', { user: editor })).html, /\[false\|\]/);
   // A snippet named editable keeps its value (F3 has no such snippet).
   const named = site();
   named.snippets.editable = 'authored value';
