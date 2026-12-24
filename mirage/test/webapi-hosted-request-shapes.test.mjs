@@ -269,11 +269,12 @@ test('HEAD and OPTIONS of a published table answer 406 without a site observatio
     }
 });
 
-// @test-kind unproven: neither method was recorded for a table the Web API does not publish
-test('HEAD and OPTIONS of a table that is not published keep their refusals without a site observation', async (t) => {
+// @test-kind unproven: HEAD and OPTIONS of an address that names no table were not recorded
+test('the service documents keep their answers without a site observation', async (t) => {
   const { call } = await portal(t, { observed: null });
-  assert.equal((await call('HEAD', '/_api/contacts')).status, 404);
-  assert.equal((await call('OPTIONS', '/_api/contacts')).status, 405);
+  for (const route of ['/_api/$metadata', "/_api/EntityDefinitions(LogicalName='x_item')"])
+    for (const method of ['HEAD', 'OPTIONS'])
+      assert.notEqual((await call(method, route)).status, 406, `${method} ${route}`);
 });
 
 // dec17-portal method-put-entity, method-delete-collection and method-post-entity-key (demo runs a and b of two sessions).

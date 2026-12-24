@@ -1028,11 +1028,12 @@ function diagnosticEntitySet(pathname) {
     if (url.pathname === '/_api') throw unknownSet('_api');
     throw new DataError('The /_api prefix is case-sensitive.', 500, 'WebApiRoutePrefixCase', { hideInner: true });
   }
-  if (answersNotAcceptable(req, url, deps, jsonNet)) {
+  if (answersNotAcceptable(req, url, jsonNet)) {
     // With the gateway's request id and the response code alone, as a write's answer (method-head-entity and spare-more
-    // method-options, runs a and b).
+    // method-options, runs a and b); no content type and no Allow.
     res.writeHead(406, {
       ...apiHeaders(deps.portal),
+      'cache-control': 'no-cache, no-store, must-revalidate',
       'x-ms-request-id': randomUUID(),
       'server-timing': 'response-code; desc=406',
       'content-length': '0',
@@ -1847,26 +1848,16 @@ function assertPreferWellFormed(header) {
     });
 }
 
-// HEAD and OPTIONS answer 406 with no body on every recorded hosted site: a HEAD of a row (dec17-portal method-head-entity,
-// two runs; a later recording on another site, two runs) and an OPTIONS of a table (dec17-portal spare-more method-options,
-// runs a and b). A rich text image read reaches this handler from another path (server.mjs) and keeps its HEAD. Neither
-// method was recorded for a table the Web API does not publish: only a JSON.NET portal refuses it before the table.
-function answersNotAcceptable(req, url, deps, jsonNet) {
+// HEAD and OPTIONS of a table address answer 406 with no body, whatever the table, also when there is none, and whoever
+// asks (paqvilo-developer online-behaviour-parity list-p-liquid, two runs; dec17-portal method-head-entity and spare-more
+// method-options). The service documents, cloud flow, server logic, file and AI addresses were not in that recording: only a
+// JSON.NET portal refuses them this way. A rich text image read reaches this handler from another path (server.mjs) and
+// keeps its HEAD.
+const NON_TABLE_ADDRESS =
+  /^\/_api\/(?:\$|(?:agents|cloudflow|file|search|serverlogics|summarization)(?:\/|$)|EntityDefinitions(?=[(/]|$))/i;
+function answersNotAcceptable(req, url, jsonNet) {
   if (!['HEAD', 'OPTIONS'].includes(req.method) || !String(req.url).startsWith('/_api/')) return false;
-  return jsonNet || namesPublishedTable(req, url, deps);
-}
-
-function namesPublishedTable(req, url, deps) {
-  try {
-    const target = parseWebApiRoute(url.pathname);
-    if (configurationTable(deps.store, target.set)) return false;
-    const mapping = resolveSet(deps.store, target.set, req.headers['pcf-entity-logical-name']);
-    requestPolicy(deps.store, deps, mapping, target, 'GET');
-    return true;
-  } catch {
-    // The request goes on and answers its own refusal.
-    return false;
-  }
+  return jsonNet || !NON_TABLE_ADDRESS.test(url.pathname);
 }
 
 function requestContext(req, res, url, deps, target, method) {

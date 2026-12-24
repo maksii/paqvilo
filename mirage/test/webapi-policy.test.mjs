@@ -896,7 +896,15 @@ test('native lookup bindings do not publish target endpoints and enforce source 
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   assert.equal((await call('/_api/accounts')).status, 404);
-  assert.equal((await call('/_api/accounts', 'HEAD')).status, 404);
+  // Recorded on a hosted site, two runs (paqvilo-developer online-behaviour-parity list-p-liquid): HEAD answers 406 with no
+  // body for a table that is not enabled, and the same for a name that is no table, so it reveals nothing.
+  for (const route of ['/_api/accounts', '/_api/x_nosuchthings']) {
+    const head = await call(route, 'HEAD');
+    assert.equal(head.status, 406, route);
+    assert.equal(head.headers.get('content-length'), '0', route);
+    assert.equal(head.headers.get('content-type'), null, route);
+    assert.equal(await head.text(), '', route);
+  }
   let response = await call('/_api/contacts', 'POST', {
     fullname: 'Native bound row',
     'company@odata.bind': '/accounts(company)',

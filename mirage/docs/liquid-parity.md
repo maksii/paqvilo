@@ -273,7 +273,7 @@ sends the headers of the page, with its length, and no body.
   written or percent-encoded, on a table, a row or a column. The writes were signed in and had a valid token.
 
 Not recorded, so handled as before: a write without a token, an entity in the query string, and an entity before the table
-name in a `HEAD` or a write. A write with `<`, `>` or `&` that is not part of an entity was not recorded either; Mirage applies the same
+name in a write (a `HEAD` there answers 406, as for any name). A write with `<`, `>` or `&` that is not part of an entity was not recorded either; Mirage applies the same
 rule to it. The query and the body are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. The local
 routes under `/_sim/` do not apply the rule.
 
@@ -282,12 +282,24 @@ platform's telemetry script, with identifiers of the hosted site and request. Mi
 identifiers, and does not copy the platform's script. So the page is shorter than the hosted one (about 1.1 kB, not 3282
 bytes) and sends nothing.
 
-#### HEAD and OPTIONS of the Web API
+#### HEAD, OPTIONS and refused reads of the Web API
 
-`HEAD` and `OPTIONS` answer 406 with no body and no content type, on every site. No recorded hosted site answered 200:
-`HEAD` of a row (two sites) and `OPTIONS` of a table (one site) answered 406, two runs each. A table the Web API does not
-publish was not recorded: it keeps its own refusal (`HEAD` 404, `OPTIONS` 405), and answers 406 on a site with
-[`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md).
+`HEAD` and `OPTIONS` of a table address answer 406 on every site, with no body, content type or `Allow`, and with
+`Cache-Control: no-cache, no-store, must-revalidate` (recorded, two runs). It is the same for a set, a row and a selected
+column, for a signed-in and an anonymous visitor, for a table that is enabled or not, and for a name that is no table.
+`$metadata`, `EntityDefinitions`, cloud flow, server logic, file and AI addresses under `/_api` were not recorded: they
+answer 406 only on a site with [`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md).
+
+A `GET` that is refused answers JSON, whatever its `Accept` header (recorded, two runs):
+
+| Table                                       | Status and code                                             |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| Not enabled, by no setting or by `false`    | 404 `9004010C`, naming the logical name, not the entity set |
+| No table of that name                       | 400 `9004010A`                                              |
+| Enabled, the visitor has no read permission | 403 `90040120`                                              |
+
+The recorded site has `Webapi/error/innererror` `true` and sends `innererror` with each. Set
+`observed.webApiInnerError: all-errors` for that; another recorded site sends none with these errors, which is the default.
 
 The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
 [`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.
