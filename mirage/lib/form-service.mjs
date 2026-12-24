@@ -7,6 +7,7 @@ import {
 } from './native-form-association.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
 import { DataError } from './data.mjs';
+import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { activityTables } from './portal-timeline.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { isCoveredBySecurity } from './dataverse-fls.mjs';
@@ -1561,13 +1562,28 @@ const refusedRead = (error) => Number(error?.status ?? error?.statusCode) === 40
 
 /**
  * Whether a drop-down lookup offers the posted record: a row the visitor may read of its view (of its table when no view
- * is known), or the record the form shows before an edit. The view comes from the exported form, never from the post.
+ * is known), or the record the form shows before an edit. The view comes from the exported form, never from the post. An
+ * insert form of `table` whose list renders without the rows of its view offers none of them.
  */
-async function offersLookupOption(field, posted, { metadata, store, identity, website, readProvider, shown }) {
+async function offersLookupOption(field, posted, access) {
   const { entity, id } = posted;
+  if (await listsLookupRow(field, posted, access)) return true;
+  const value = await access.shown();
+  return (
+    !empty(scalar(value)) && comparable(value) === comparable(id) && canonical(value.logical_name ?? entity) === entity
+  );
+}
+
+async function listsLookupRow(
+  field,
+  { entity, id },
+  { metadata, store, identity, website, readProvider, insert, table },
+) {
   const view = formLookupView(field, entity, metadata);
+  if (insert && view?.fetchXml && dropdownLookupWithheld(view.fetchXml, { store, identity, target: entity, table }))
+    return false;
   try {
-    const listed = view?.fetchXml
+    return view?.fetchXml
       ? await lookupViewContains(view, {
           entity,
           idColumn: store.resolveMapping(entity).idColumn,
@@ -1577,15 +1593,11 @@ async function offersLookupOption(field, posted, { metadata, store, identity, we
           readProvider,
         })
       : await readProvider.get(entity, id, identity, { skipPluginRead: true });
-    if (listed) return true;
   } catch (error) {
     // The form renders no options of a table the visitor may not read.
     if (!refusedRead(error)) throw error;
+    return false;
   }
-  const value = await shown();
-  return (
-    !empty(scalar(value)) && comparable(value) === comparable(id) && canonical(value.logical_name ?? entity) === entity
-  );
 }
 
 /**
@@ -2638,6 +2650,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
           identity,
           website: portal.website,
           readProvider,
+          insert: create,
+          table: mapping.logicalName,
           shown: () =>
             shownLookupValue(field, {
               record: current,

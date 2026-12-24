@@ -1,4 +1,5 @@
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
+import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
 import { RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
 import { savedText } from '../../lense/local-file.mjs';
@@ -3871,6 +3872,22 @@ function prepopulateValue(row, identity, now) {
         const labelColumn = view?.fields?.[0]?.name;
         const labelField = metadata?.entities?.[entity]?.fields?.[labelColumn] ?? targetMapping.fields?.[labelColumn];
         const labelLcid = formLanguage.lcid ?? formLanguage.defaultLcid;
+        const withheld =
+          mode === FORM_MODE.insert && view?.fetchXml
+            ? dropdownLookupWithheld(view.fetchXml, { store, identity, target: entity, table: mapping.logicalName })
+            : null;
+        if (withheld) {
+          options.diagnostic?.({
+            code: 'LOOKUP_CHOICES_DENIED',
+            severity: 'warning',
+            component: kind,
+            form: definition?.name ?? name,
+            field: field.name,
+            entity,
+            message: `Dropdown lookup '${field.name}' renders without choices, as on a hosted site: its view has an inner join to ${withheld}, which the current identity reads in a scope only, and the identity has neither Append on ${entity} nor Append To on ${mapping.logicalName}.`,
+          });
+          continue;
+        }
         let rows;
         try {
           rows = view?.fetchXml

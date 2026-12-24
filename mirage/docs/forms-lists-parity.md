@@ -189,6 +189,14 @@ takes its marks from the locale data (uncaptured).
   permissions of the posted table count. An unchanged lookup of an edit form is not checked. None of these local cases is
   recorded. With live data, a record the portal's Web API answers with 404 is left to the portal's own save.
 
+- **A drop-down list over an inner join.** When the view of a drop-down lookup has an inner join to a table that the
+  visitor reads by a Contact scope permission, and the visitor has neither Append nor Append To, the list holds only
+  `Select` and no query of the view is sent (recorded 2026-12-24, two runs, a basic form in insert mode). Mirage reports
+  `LOOKUP_CHOICES_DENIED`, which names the joined table. A post that names a row there is refused like any value that the
+  list does not offer; that post is not recorded. Give Append on the looked-up table or Append To on the table of the
+  form, draw the lookup with its dialog, or remove the join. Account and Parent scopes are treated like the Contact scope.
+  Other views, one of the two rights alone, an edit form and both rights are not recorded and keep their rows.
+
 - **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
   {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is.
 - **Posted dates.** Every kind of date column takes only a round-trip time with seven decimals:
