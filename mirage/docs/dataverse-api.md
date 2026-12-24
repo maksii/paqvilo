@@ -910,10 +910,11 @@ These answers are as recorded on 2026-12-23 (two runs) in an organization withou
 - Blank and unknown values get the refusal of the message itself, such as "Text can not be empty".
 
 Not recorded, so a local choice: calls that would create, start or change something in a connected service, and calls on
-rows that exist. They keep the answers below. A feature that Mirage does not have answers 400 `0x80061113`, and a message
-for internal use 501. The live organization gave neither answer. `CardGetFullJson` was recorded only for a card that does
-not exist: 400 `0x80040224`, because the service cannot load its library. The end of that text and the stack trace in the
-text of `AISummarizeRecord` are left out.
+rows that exist. They keep the answers below. A feature that Mirage does not have answers 400 `0x80061113`, and a
+message for internal use 501. The live organization gave neither answer. `RefreshRpaLicensingCapacity`, and
+`DisconnectFromGit` without a solution, were not sent, because they act on the whole organization. `CardGetFullJson` was
+recorded only for a card that does not exist: 400 `0x80040224`, because the service cannot load its library. The end of
+that text and the stack trace in the text of `AISummarizeRecord` are left out.
 
 - AI Builder, AI functions and Copilot (`Predict` and others): no model runs. A call that needs none answers as recorded,
   any other is refused with 403 `0x80048d06` unless a pack handler answers; see [service fixtures](service-fixtures.md).
