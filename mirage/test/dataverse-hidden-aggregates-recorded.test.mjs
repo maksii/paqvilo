@@ -660,8 +660,8 @@ test('the next link of a page ordered by a hidden base amount carries none of it
   assert.doesNotMatch(link.slice(link.indexOf('$skiptoken')), /x_mon/);
 });
 
-// @test-kind security: a field share of a column with a masking rule has no recording; its groups would show the clear value and stay refused
-test('a field share of a column with a masking rule keeps the refusal of its groups', async () => {
+// @test-kind security: a field share of a column with a masking rule shows its row under the mask, in a group as well (recorded 2026-12-24, two runs)
+test('a field share of a column with a masking rule groups its row under the mask', async () => {
   const { store } = organization;
   await store.transact(() => {
     (store.state.tables.maskingrule ??= []).push({
@@ -682,8 +682,12 @@ test('a field share of a column with a masking rule keeps the refusal of its gro
       '<attribute name="x_secret" alias="g" groupby="true"/><attribute name="x_partid" alias="n" aggregate="count"/>',
     ),
   ]) {
-    const { status, text } = await organization.call('shared', 'GET', route);
-    assert.equal(status, 403, text);
+    const { status, text, body } = await organization.call('shared', 'GET', route);
+    assert.equal(status, 200, text);
     assert.doesNotMatch(text, /Gamma/);
+    assert.deepEqual(
+      plain(body.value).map((row) => row.x_secret ?? row.g ?? null),
+      [null, '*****'],
+    );
   }
 });

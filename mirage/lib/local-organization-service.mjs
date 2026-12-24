@@ -720,8 +720,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           localIdentity,
           responseToken,
         });
-      // Column security as the Web API applies it: masked operands refused, hidden columns evaluated as null.
-      const secured = records?.secureInternal?.(context(), logical, { params, unmask }) ?? {};
+      // Column security as the Web API applies it: masked conditions refused, hidden columns evaluated as null.
+      const secured = records?.secureInternal?.(context(), logical, { params, unmask, sdk: true }) ?? {};
       const answer = store.query(entity, params, localIdentity, undefined, {
         dialect: 'dataverse',
         awaitIo,
@@ -732,6 +732,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         backendRowFilter: allowed,
         ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
         ...secured,
+        projectAnswer: (result) => projectAnswerRows(result, logical, unmask),
       });
       const project = (result) => {
         projectAnswerRows(result, logical, unmask);
@@ -751,8 +752,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       for (const name of tables) virtualRead(name, { fetchXml: true });
       const backendRowsFilter = (logical, row) =>
         (grants.get(logical) ?? []).some((g) => !g.predicate || g.predicate(cloneStateData(row), 'read') === true);
-      const secured = records?.secureInternal?.(context(), tables[0], { fetchXml: xml, unmask }) ?? {};
-      const answer = store.fetchXml(
+      const secured = records?.secureInternal?.(context(), tables[0], { fetchXml: xml, unmask, sdk: true }) ?? {};
+      return store.fetchXml(
         xml,
         { ...localIdentity, dataverse: true, systemUserId: profile.userId },
         {
@@ -763,13 +764,14 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           // Queried columns are checked against the organization schema, as the Dataverse Web API checks them.
           ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
           ...secured,
+          ...(records
+            ? {
+                projectAnswer: (answer) =>
+                  records.projectFetchedInternal({ ...context(), unmasked: unmask === true }, tables[0], answer),
+              }
+            : {}),
         },
       );
-      const project = (result) =>
-        records && !result.sdkCollection
-          ? records.projectFetchedInternal({ ...context(), unmasked: unmask === true }, tables[0], result)
-          : result;
-      return typeof answer?.then === 'function' ? answer.then(project) : project(answer);
     },
     create(entity, values, { responseToken, sdkCreateId } = {}) {
       prepareCreate(entity, values, sdkCreateId);

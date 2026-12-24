@@ -429,8 +429,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Read `seriesid` and `stageid` instead of `_seriesid_value` and `_stageid_value`, also in `$select` and
   `Webapi/<table>/fields`.
 - Code that reads the formatted value of a date grouped by fiscal year as a number reads the value itself.
-- A test that expects 400 for `$orderby` or `groupby` over a masked column, or for `sum` or `max` of a masked whole
-  number, gets 200 with masked values, in the order of the stored values.
+- A test that expects 400 for an order, a group, an aggregate or `distinct` over a masked column, or for a condition on it
+  through a lookup or `any(...)`, gets 200 with masked values, in the order of the stored values.
 - Set `canread` to 4 in the update that sets `canreadunmasked` on a field permission, after the column has its masking
   rule. Otherwise the update answers 400, or 404 `0x80040217` without a rule.
 - Remove masking links to money, decimal and float columns from your data. Dataverse refuses them.
@@ -938,6 +938,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   lookup answers 400 `0x80041103` for every caller when the table has no column of that name.
 - In a Dataverse Web API collection read with `$expand=children($orderby=column)`, the related rows also carry a secured
   `$orderby` column that `$select` leaves out, for a caller who can read it.
+- **Masked columns answer more queries, as Dataverse does.** Only a condition written on a masked column of a table in the
+  query is refused with 400 `0x80041155`. Conditions through a lookup or `any(...)`, orders, groups, `distinct` and
+  aggregates now run on the stored values and answer 200 with masked results, in the Web API, SOAP and plug-ins. Flows follow them.
+  **A masked reader can therefore find a value by guessing.** Mirage reports such a filter as
+  `MASKING_STORED_VALUE_TESTED`. Check your columns with a masking rule: where a value must stay secret, remove Read on
+  the column. See [masked columns](../mirage/docs/dataverse-parity.md#masked-columns-in-the-dataverse-web-api).
+- `count` and `countcolumn` of a masked column in FetchXML answer the text `"*"` instead of a number. Count the primary key
+  instead. `UnMaskedData=true` beside `fetchXml` answers 400 `0x80060888`, and the rows of `$expand=children` stay masked in a
+  collection read with `UnMaskedData=true`.
+- A `RetrieveMultiple` plug-in step on a table no longer gives plug-ins and flows the stored values of its masked columns.
+- SOAP and plug-in queries answer groups and aggregates over a hidden whole number or text as the Web API does, instead of 403
+  `0x8004f508`.
 - `ExecuteCosmosSqlQuery` refuses every query of an elastic table that has a secured column, also for a System
   Administrator: 400 `0x8009724b`. Before, only a filter or an order on a masked column was refused. Read such a table with
   `$select` and `$filter`.

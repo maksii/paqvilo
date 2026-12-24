@@ -942,8 +942,8 @@ column security, and so does the base amount (`<column>_base`) of a secured mone
 
 A portal read that filters, orders, groups, aggregates or asks distinct rows over a secured column the reading principal
 reads masked is refused with the Dataverse error `0x80041155` (filtering on masked attributes). The Dataverse Web API
-itself answers `$orderby` and some `$apply` queries over such a column
-([masked columns in queries](dataverse-api.md)); the portal's answers are not recorded. This applies to the portal Web API (`$filter`, `$orderby`,
+itself refuses only some conditions ([masked columns](#masked-columns-in-the-dataverse-web-api)); the portal's answers are
+not recorded. This applies to the portal Web API (`$filter`, `$orderby`,
 `$apply`, `$expand` options and `fetchXml`), Liquid `fetchxml`, lists and search. The portal Web API answers it as 400
 `9004010D` with the Dataverse code in `innererror` when `Webapi/error/innererror` is on. A column security profile's
 Read unmasked setting does not lift the refusal, because a portal read never asks for unmasked data. A condition or an
@@ -959,8 +959,8 @@ Web API does the same, also with `eq null`, `ne` and `not contains`, and `$order
 `or` filter can still match (recorded). A visitor under enhanced authorization follows the same rule, in Liquid `fetchxml` and in
 the portal Web API with `fetchXml`, `$filter`, `$apply` and the filter of an `$expand`. This case was not recorded; it
 follows the Dataverse recording, because it tells the visitor nothing about the column. A hidden column has no value in an
-order, a join or a `distinct` query either, and an aggregate or a group of it is refused, except in the Dataverse Web API
-as follows.
+order, a join or a `distinct` query either, and an aggregate or a group of it is refused, except in the Dataverse Web API,
+SOAP and plug-in queries as follows.
 
 ### File names in the Dataverse Web API
 
@@ -1100,7 +1100,41 @@ Not recorded, and refused with 403 `0x8004f508`:
   and of the base amount of a hidden money column, and `sum` and `avg` of a hidden text column there.
 - An aggregate through a lookup over a hidden column of another type that the table itself does not have.
 - `$orderby` beside an aggregate over a hidden column of a lookup, or beside a group on one of another type.
-- A group or aggregate of a column with a masking rule that a field share reveals.
+- A group or aggregate over a hidden column that is no whole number and no text, in SOAP and plug-in queries.
+
+### Masked columns in the Dataverse Web API
+
+These are the answers for a secured column with a masking rule (recorded 2026-12-24, two runs, for a whole number and a
+text). One rule explains them: only a condition written on a masked column of a table in the query is refused. Everything
+else runs on the stored values, and the result is masked. SOAP and plug-in queries answer the same.
+
+> **A mask does not keep a value secret.** A caller who reads a column masked can test its stored value through a
+> relationship: `$filter=parent/salary eq 5000` and `children/any(c:c/salary gt 5000)` return the rows that match. With a few
+> requests such a caller finds the value. Orders, groups and `distinct` also show which rows have equal or higher values.
+> Dataverse does not stop this. To keep a value from someone, remove Read on the column from their column security
+> profile, so that the column is hidden. All these queries then read it as null, except the
+> [order of an expansion](#hidden-columns-in-the-dataverse-web-api).
+
+Mirage reports such a filter as `MASKING_STORED_VALUE_TESTED` in the diagnostics, one entry with a `count` for each table
+and column.
+
+- **Conditions.** `$filter` on the table, `$apply=filter(...)`, the `$filter` of an `$expand` and a FetchXML condition on the
+  table or a `link-entity` answer 400 `0x80041155`. This includes a caller with `CanReadUnmasked` One Record and a caller
+  without any permission on the column. With All Records, and for a System Administrator, they compare the stored
+  values, with or without `UnMaskedData`.
+- **Orders** (`$orderby`, also in `$expand`, and `<order>`) follow the stored values.
+- **Groups and `distinct`** have a row for each stored value, so two rows can show the same mask.
+- **Aggregates** are masked as text without a formatted value: a maximum of 1234 is `"****"`. `countdistinct` in `$apply`, and
+  `count` and `countcolumn` of the column in `fetchXml`, are masked too: `"*"`. `$count` stays a number. `min`, `max` and
+  `sum` of a text answer 400 `0x8004112f`, as for any text column.
+- **No permission on the column.** It reads as null, as without a masking rule, and an amount is 0. `count` and
+  `countcolumn` in `fetchXml` still answer `"*"`.
+- **A field share** counts in its row only. The result is masked: a maximum over a shared 99 is `"**"`.
+- **`UnMaskedData=true`** gives clear values to a caller with All Records, also in `$apply` and for a parent in `$expand`. The
+  rows of `$expand=children` in a collection read stay masked; in the read of one row they are clear. Beside `fetchXml` the
+  option answers 400 `0x80060888`. SOAP and plug-ins accept it as a request parameter, also for FetchXML.
+
+The paging cookie of a query ordered by a masked column is not recorded. Mirage leaves the values out and pages by number.
 
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.

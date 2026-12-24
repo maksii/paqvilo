@@ -7,7 +7,7 @@ import { DataError } from './data-error.mjs';
 import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
 import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
 import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
-import { distinctValues, emptyAggregate, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
+import { distinctValues, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import { CRM_FUNCTIONS, choicesEqual, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
 import {
   compareForFilter,
@@ -1356,13 +1356,10 @@ export function sortRows(
   if (aggregate.method === '$count') return rows.length;
   const values = rows.map((row) => ctx.pathValue(row, aggregate.path)).filter((value) => !isEmpty(scalar(value)));
   if (aggregate.method === 'countdistinct') return distinctValues(values, ctx.settings?.collation).length;
-  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average')) {
-    const definition = ctx.pathDefinition(aggregate.path);
-    if (rows.length === 0) return emptyAggregate(definition);
-    const result = numericAggregate(aggregate.method, values, definition);
-    // As over FetchXML, an integer sum of nulls is 0 (live open5 apply.none.group).
-    return result == null && aggregate.method === 'sum' && fieldKind(definition) === 'integer' ? 0 : result;
-  }
+  // The page of a direct read answers 0 for a whole number without a value (dataverse-records.mjs nativeApplyPage).
+  if (ctx.nativeQuery && !values.length) return null;
+  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average'))
+    return numericAggregate(aggregate.method, values, ctx.pathDefinition(aggregate.path));
   const numbers = values.map((value) => Number(scalar(value))).filter(Number.isFinite);
   const definition = ctx.pathDefinition(aggregate.path),
     numericKind = fieldKind(definition),
@@ -1378,7 +1375,6 @@ export function sortRows(
       break;
     case 'min':
     case 'max': {
-      if (ctx.nativeQuery && rows.length === 0) return emptyAggregate(ctx.pathDefinition(aggregate.path));
       if (!values.length) break;
       const definition = ctx.pathDefinition(aggregate.path);
       const keyed = values.map((value) => ({ value, key: makeSortKey(value, { definition, rawChoice: true }) }));

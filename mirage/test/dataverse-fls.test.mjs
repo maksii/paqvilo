@@ -288,6 +288,7 @@ test('install seeds the field security tables itself and exposes api.fieldSecuri
     'canWrite',
     'capabilities',
     'diagnostics',
+    'hasSecuredColumn',
     'hiddenFrom',
     'isAdministrator',
     'mask',
@@ -295,6 +296,9 @@ test('install seeds the field security tables itself and exposes api.fieldSecuri
     'maskValue',
     'maskedFor',
     'maskedOperand',
+    'refusesCondition',
+    'reportTested',
+    'resultMask',
     'rowMask',
   ]);
 });

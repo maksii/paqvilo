@@ -1308,25 +1308,24 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     matches every row instead, whatever the value. Orders and joins read it as
     null, so a right and a wrong guess answer alike, with one exception that Dataverse has too: the related rows of an
     `$expand` with `$orderby` in a collection read come in the true order of the hidden values. Groups and aggregates
-    read the column as null in the Web API
-    ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)); plug-in queries refuse them with
-    403 `0x8004f508`. The base amount of a hidden money column is hidden with it.
+    read the column as null; SOAP and plug-in queries do so for whole numbers and texts
+    ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)). The base amount of a hidden money column is hidden with it.
   - **Unreadable lookups.** A lookup column can be secured. For a caller who cannot read it, the lookup is null in every
     join, condition, order, group and expansion, also when the related row is readable
     ([secured lookups](dataverse-parity.md#secured-lookup-columns)).
-  - **Masked columns in queries.** In the Web API, `$filter` on a masked column of the table needs `CanReadUnmasked` All
-    Records, with or without `UnMaskedData`, also beside `fetchXml`. It compares stored values, and the rows still show
-    masked ones. Without the permission it answers 400 `0x80041155` "Filtering on masked attributes without the read
-    unmasked column permission is not allowed."
-    `$orderby` on a column of the table sorts by stored values for every caller, so the order of masked rows tells
-    something about them. `$apply` groups by stored values and shows masked keys; `sum` and `max` of a whole number are
-    computed on stored values and masked as text, without a formatted value.
-  - Every other use of a masked column that the read does not unmask is refused with the same error: another aggregate
-    (`count` excepted), a filter, order or group through a navigation, an `$expand` option, a FetchXML condition, order,
-    group, aggregate or `distinct`, the local organization service (`query()`, `fetch()`, connector List rows) and
-    `ExportRetainedData`. How Dataverse answers these is not recorded.
-    For `ExportRetainedData` it cannot be: the recorded organization has no store for retained data, and Dataverse
-    answers 400 "Insights store database is not provisioned for this organization.".
+  - **Masked columns in queries.** Only a condition written on a masked column of a table in the query is refused, and only
+    without `CanReadUnmasked` All Records: 400 `0x80041155` "Filtering on masked attributes without the read unmasked
+    column permission is not allowed." Everything else runs on the stored values, and the result is masked. The Web API,
+    SOAP and plug-ins answer alike ([masked columns](dataverse-parity.md#masked-columns-in-the-dataverse-web-api)).
+  - **A mask does not stop guessing.** A condition through a relationship compares the stored value, so a masked reader can
+    find it by trying values. Where that matters, take the read permission on the column away from the reader.
+  - Still refused with `0x80041155`, because the answer of Dataverse is not recorded: a condition in `all(...)`, in
+    `$apply=filter(...)` through a lookup, and through a relationship inside an `$expand`; `sum` and `avg` of a masked text
+    in a `link-entity`; and every condition, order, group, aggregate and `distinct` of `ExportRetainedData`.
+    The last cannot be recorded: the recorded organization has no store for retained data, and Dataverse answers 400
+    "Insights store database is not provisioned for this organization.".
+  - The flow action List rows follows the Web API. How Dataverse answers it to a caller who reads the column masked is not
+    recorded.
   - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
     columns anywhere. How Dataverse answers other callers is not recorded. Mirage shows them the masked value, as text
     (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,

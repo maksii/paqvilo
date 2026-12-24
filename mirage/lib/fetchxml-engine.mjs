@@ -1243,6 +1243,16 @@ const webApiExtreme = (plan, column, value) =>
 // for a column hidden from the caller, and in a link-entity without a row (recorded 2026-12-23, two runs).
 const webApiValueless = (plan, column) => (plan.dataverseWebApi ? emptyAggregate(column.definition) : null);
 
+// The aggregates that answer a value of the column, not a count.
+export const AMOUNTS = new Set(['min', 'max', 'sum', 'avg']);
+// The amounts of a result row that no value went into. Such a 0 is no value of the column, so column security does not mask
+// it (dataverse-records.mjs maskGroups).
+const VALUELESS = new WeakMap();
+function markValueless(row, { key, aggregate }, values) {
+  if (!values.length && AMOUNTS.has(aggregate)) VALUELESS.set(row, (VALUELESS.get(row) ?? new Set()).add(key));
+}
+export const isValueless = (row, key) => VALUELESS.get(row)?.has(key) === true;
+
 // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
 function addTieGroups(specs, groups) {
   for (const column of groups)
@@ -2746,6 +2756,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       }
       value ??= webApiValueless(plan, column);
       if (value != null) entity[column.key] = value;
+      markValueless(entity, column, values);
     }
     if (plan.dataverseWebApi) projectGroups();
     return entity;

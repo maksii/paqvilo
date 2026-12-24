@@ -200,7 +200,7 @@ function platformType(field) {
 const cannotMask = (entity, name, field) =>
   `Attribute '${name}' of entity '${entity}' has type '${platformType(field)}' and cannot be associated with masking rule`;
 
-/** A masked column used as a filter, order or aggregate operand: 0x80041155 CannotFilterOnMaskedAttribute. */
+/** A masked column used as an operand a read refuses: 0x80041155 CannotFilterOnMaskedAttribute. */
 export function maskedOperand() {
   return new DataError(
     'Filtering on masked attributes without the read unmasked column permission is not allowed.',
@@ -410,23 +410,6 @@ function createFieldSecurity({
     return out;
   }
 
-  // Whether a field share lets the caller read the column in any row at all.
-  function sharesColumn(user, entity, name) {
-    const { principals: ids } = scopeOf('systemuser', user.systemuserid);
-    const attributeId = attributeIdOf(entity, name);
-    return rows('principalobjectattributeaccess').some(
-      (r) =>
-        r.readaccess === true && same(r.attributeid, attributeId) && ids.some((id) => same(refId(r.principalid), id)),
-    );
-  }
-
-  // An aggregate over a column the caller cannot read is refused, unless the reader answers it over nulls (assertAggregate).
-  // A field share of a column with a masking rule stays refused: the shared rows hold values the caller only reads masked.
-  function assertHiddenAggregate(user, entity, name, hiddenAsNull) {
-    if (!hiddenAsNull || (maskOf(entity, name) !== null && sharesColumn(user, entity, name)))
-      throw denied('read', user, name, entity);
-  }
-
   // A System Administrator passes every secured column (assumed); recordId is absent on create and on aggregates.
   // unmasked is the max-merged CanReadUnmasked (0 Not Allowed, 1 One Record, 3 All Records); a field share grants none.
   // A System Administrator may unmask every record, but still reads masked values until it asks.
@@ -603,10 +586,50 @@ function createFieldSecurity({
     const access = accessOf(user, logical, column, recordId);
     return access.read && readsMask(logical, column, access, view);
   };
+  // Whether Dataverse refuses a condition on the column: it has a masking rule and the caller lacks CanReadUnmasked All
+  // Records, whether it reads the column masked or not at all (recorded 2026-12-24, two runs). UnMaskedData does not matter.
+  const refusesCondition = (user, logical, named) => {
+    const column = governingColumn(mappingOf(logical), named);
+    return (
+      isSecuredField(fieldOf(logical, column)) &&
+      maskOf(logical, column) !== null &&
+      accessOf(user, logical, column).unmasked !== UNMASK_ALL
+    );
+  };
+  // The mask of a value that a query computes from the column (a group, an aggregate, a count), or null when the caller gets
+  // it clear. The values of rows it cannot read are null before (rowMask), so what is left comes from rows it reads.
+  const resultMask = (user, logical, named, view = defaultMaskView()) => {
+    const column = governingColumn(mappingOf(logical), named);
+    if (!isSecuredField(fieldOf(logical, column))) return null;
+    const access = accessOf(user, logical, column);
+    return readsMask(logical, column, access, view)
+      ? (value) => maskedValue(logical, column, value, access, view)
+      : null;
+  };
+  // assertAggregate for one secured column.
+  function assertAggregable(user, logical, column, { view, answered, hiddenAsNull }) {
+    const access = accessOf(user, logical, column);
+    if (!access.read && !hiddenAsNull) throw denied('read', user, column, logical);
+    // The maskedFor rule over the access just read.
+    if (access.read && !answered && readsMask(logical, column, access, view)) throw maskedOperand();
+  }
+  // A condition through a relationship tells a caller who reads the column masked which stored value it holds.
+  const reportTested = (table, logical, column) =>
+    diagnostic?.({
+      code: 'MASKING_STORED_VALUE_TESTED',
+      severity: 'warning',
+      table,
+      readTable: logical,
+      path: column,
+      message: `A $filter on ${table} tests ${column} of ${logical} through a relationship. Dataverse compares the stored value, also for a caller who reads the column masked, so the caller can find the value by guessing. Where that matters, take the read permission on the column away from the caller.`,
+    });
   return {
     capabilities,
     assertSecurable,
     maskedFor,
+    refusesCondition,
+    resultMask,
+    reportTested,
     /** Whether no read of this caller returns the column at all (hiddenKind), masked or not. */
     hiddenFrom: (user, logical, column) => hiddenKind(user, logical, column) !== null,
     isAdministrator: isAdmin,
@@ -615,14 +638,15 @@ function createFieldSecurity({
     /**
      * Projection hook: a secured column the caller may not read becomes null and loses its annotations; a readable one with a
      * masking rule answers its masked value unless c.unmasked (UnMaskedData=true) and CanReadUnmasked allow the clear value.
-     * single: a single-record read (Retrieve), which CanReadUnmasked One Record unmasks. resolved: see mask.
+     * single: a single-record read (Retrieve), which CanReadUnmasked One Record unmasks. masked: a row whose masks
+     * UnMaskedData does not lift. resolved: see mask.
      */
-    project(c, mapping, formatted, { prefix = '', single = false, resolved = new Map() } = {}) {
+    project(c, mapping, formatted, { prefix = '', single = false, masked = false, resolved = new Map() } = {}) {
       if (!resolved.has(mapping.logicalName)) resolved.set(mapping.logicalName, fieldNames(c.user, mapping));
       const names = resolved.get(mapping.logicalName);
       if (!names.secured.length && !names.hidden.length) return;
       const view = {
-        unmask: c.unmasked === true,
+        unmask: c.unmasked === true && !masked,
         single: single === true,
         formatted: Boolean(c.dataverseHttpReader) && !c.portal,
       };
@@ -681,11 +705,11 @@ function createFieldSecurity({
     /**
      * Aggregates and groupings read the raw column. columns: names on mapping, or { logical, column, method } resolved through
      * navigation paths. A secured column the caller cannot read is refused (403); a masked one is refused as an operand (400
-     * 0x80041155) for every method but a presence count, unless the reader masks the result itself (masksResult: the sum,
-     * maximum and groups of a direct $apply). The others are not recorded and stay refused, since over the clear value they
-     * leak the same order and equality a filter would. hiddenAsNull: the reader answers this aggregate over a column the
-     * caller cannot read, whose rows it evaluates with rowMask: a value is null unless a field share reveals it on its row
-     * (recorded 2026-12-23, two runs). A shared column with a masking rule is not recorded and keeps the refusal.
+     * 0x80041155) for every method but a presence count, unless the reader masks the result itself (masksResult, with
+     * resultMask). The others are not recorded and stay refused, since over the clear value they leak the same order and
+     * equality a filter would. hiddenAsNull: the reader answers this aggregate over a column the caller cannot read, whose
+     * rows it evaluates with rowMask: a value is null unless a field share reveals it on its row (recorded 2026-12-23, two
+     * runs; with a masking rule, whose result is masked, 2026-12-24, two runs).
      */
     assertAggregate(c, mapping, columns = []) {
       const view = { unmask: c.unmasked === true, single: false };
@@ -703,14 +727,8 @@ function createFieldSecurity({
         const column = governingColumn(owner, named);
         const field = mappingField(owner, column);
         if (!isSecuredField(field)) continue;
-        const access = accessOf(c.user, logical, column);
-        if (!access.read) {
-          assertHiddenAggregate(c.user, logical, column, hiddenAsNull);
-          continue;
-        }
-        // The maskedFor rule over the access just read.
         const answered = PRESENCE_AGGREGATES.has(method) || masksResult;
-        if (!answered && readsMask(logical, column, access, view)) throw maskedOperand();
+        assertAggregable(c.user, logical, column, { view, answered, hiddenAsNull });
       }
     },
 
@@ -855,6 +873,9 @@ export const fieldSecurity = {
       maskAll: fls.maskAll,
       maskValue: fls.maskValue,
       maskedFor: fls.maskedFor,
+      refusesCondition: fls.refusesCondition,
+      resultMask: fls.resultMask,
+      reportTested: fls.reportTested,
       hiddenFrom: fls.hiddenFrom,
       isAdministrator: fls.isAdministrator,
       hasSecuredColumn: fls.hasSecuredColumn,
@@ -882,7 +903,11 @@ export const fieldSecurity = {
       });
     }
     api.recordHooks.add('project', (c, mapping, formatted, info = {}) =>
-      fls.project(c, mapping, formatted, { single: info.single === true, resolved: info.maskNames }),
+      fls.project(c, mapping, formatted, {
+        single: info.single === true,
+        masked: info.masked === true,
+        resolved: info.maskNames,
+      }),
     );
     api.recordHooks.add('beforeWrite', (c, mapping, change) => {
       fls.beforeWrite(c, mapping, change);

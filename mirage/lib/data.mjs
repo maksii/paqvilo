@@ -7238,7 +7238,12 @@ export class DataStore {
         portalRequest: options.portalRequest === true,
       });
       options.beforeMainRead?.();
-      const answer = yield* awaitPluginIo(execute(query)),
+      // Column security of an SDK caller's rows, before the steps read them; a FetchXML answer has it already.
+      const secured = (result) => {
+        if (key === 'value') options.projectAnswer?.(result);
+        return result;
+      };
+      const answer = secured(yield* awaitPluginIo(execute(query))),
         collection =
           key === 'entities'
             ? fetchResultToSdkCollection(this, entity, answer, recordToSdkEntity, {
@@ -10750,7 +10755,7 @@ export class DataStore {
         ? this.portalApplicationUserContext(identity)
         : null;
     const buildPlan = () => planFetch(parseFetchXml(xml), planOptions);
-    const validated = options.fetchCache
+    let validated = options.fetchCache
       ? options.fetchCache.plan(JSON.stringify([xml, planOptions]), buildPlan)
       : buildPlan();
     // A visitor who may not read the table gets an empty result without that check (recorded 2026-12-23, two runs).
@@ -10769,6 +10774,8 @@ export class DataStore {
       this.tableReadGuards?.get(rootMapping.logicalName)?.({ fetchRoot: validated.root });
     const elastic = isElastic(rootMapping);
     const count = Number(validated.fetch.attrs.count);
+    // The rows are ordered by a value the caller may not see: no cookie names it, and one the caller wrote is no guess of it.
+    if (options.pagesByNumber === true) validated = { ...validated, pagingCookie: null };
     const plan = elastic
       ? {
           ...validated,
@@ -10834,7 +10841,7 @@ export class DataStore {
         lookupDisplays.set(key, this.fetchLookupDisplayField(mapping, attribute, options.metadata));
       return lookupDisplays.get(key);
     };
-    return executeFetch(plan, {
+    const answer = executeFetch(plan, {
       mapping: (name) => this.resolveMapping(name),
       // A Web API $filter sent with fetchXml is ANDed to the root's rows (dataverse-records.mjs fetchXmlPage).
       rootRowFilter: options.rootODataFilter
@@ -10904,6 +10911,10 @@ export class DataStore {
         ? (rows, column, value) => options.fetchCache.equalRows(rows, column, value)
         : undefined,
     });
+    if (options.pagesByNumber === true) answer.paging_cookie = null;
+    // Column security of an SDK caller's rows, before a RetrieveMultiple step or the SDK types read them.
+    options.projectAnswer?.(answer);
+    return answer;
   }
   /**
    * The error of a RetrieveMultiple whose plug-in rebound its query to another table. Hosted session F1 (DATA-01e, two runs,

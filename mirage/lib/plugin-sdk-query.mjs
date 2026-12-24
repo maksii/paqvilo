@@ -307,6 +307,8 @@ export function prepareFetchForSdk(xml, store) {
 const COUNTS = new Set(['count', 'countcolumn']);
 // The value of an aliased column and its text, where the query itself decides them.
 function sdkAliasedValue(store, logical, attribute, { value, spec, convert }) {
+  // The count of a column the caller reads masked is the text of its mask (recorded 2026-12-24, two runs).
+  if (COUNTS.has(spec?.aggregate) && typeof value === 'string') return { typed: value };
   if (COUNTS.has(spec?.aggregate)) {
     const typed = Number(isExactNumeric(value) ? value.value : value);
     if (!Number.isInteger(typed) || typed < 0 || typed > 2147483647)
