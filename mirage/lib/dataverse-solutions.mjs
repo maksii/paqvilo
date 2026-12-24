@@ -48,7 +48,12 @@ import {
 } from './dataverse-solution-components.mjs';
 import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
 import { assemblyFullName, isDeletedRecord, isPublishedApp, writeJoinedRecords } from './solution-record-export.mjs';
-import { archiveVariables, variableComponents } from './solution-variable-import.mjs';
+import {
+  archiveVariables,
+  componentParameters,
+  referenceComponents,
+  variableComponents,
+} from './solution-variable-import.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
@@ -1126,9 +1131,10 @@ const blockOf = (labels) => ({
   LocalizedLabels: Object.entries(labels ?? {}).map(([code, Label]) => ({ Label, LanguageCode: Number(code) })),
 });
 
-function readArchive(base64) {
+// `parameters`: the ComponentParameters of the request, which go with the archive through each kind of import.
+function readArchive(base64, parameters) {
   try {
-    return readArchiveParts(base64);
+    return { ...readArchiveParts(base64), given: componentParameters(parameters) };
   } catch (error) {
     // The XML reader refuses a damaged or DOCTYPE-carrying component file with a plain error.
     throw error instanceof DataError ? error : invalid(`The solution file is invalid: ${error.message}`);
@@ -2056,7 +2062,8 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
           }
           const components = [
             ...(archive.payloadComponents ?? []),
-            ...(archive.variables ? variableComponents(api.store, archive.variables, DEFAULT_LCID) : []),
+            ...variableComponents(api.store, archive.variables, archive.given, DEFAULT_LCID),
+            ...referenceComponents(api.store, archive.variables, archive.given),
           ];
           applySolutionPayloads(api.store.state, solution.solutionid, components, {
             overwrite,
@@ -2327,7 +2334,7 @@ export function install(api) {
     async handle(ctx) {
       requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
       const body = ctx.body ?? {};
-      const archive = readArchive(body.CustomizationFile);
+      const archive = readArchive(body.CustomizationFile, body.ComponentParameters);
       const target = stagedArchive(api, archive, body);
       const jobId = reserveImportJobId(store, body.ImportJobId);
       try {
@@ -2364,7 +2371,7 @@ export function install(api) {
     async handle(ctx) {
       requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
       const body = ctx.body ?? {};
-      const archive = readArchive(body.CustomizationFile);
+      const archive = readArchive(body.CustomizationFile, body.ComponentParameters);
       const target = stagedArchive(api, archive, body);
       const jobId = reserveImportJobId(store, body.ImportJobId);
       const overwrite = body.OverwriteUnmanagedCustomizations === true;

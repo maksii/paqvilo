@@ -338,6 +338,27 @@ export function withSolutionAppMembers(components, state, entityId) {
   return out;
 }
 
+// Writes a component row over the one that is there. The table gets a copy, as a layer keeps `written`.
+function writeComponentRow(rows, row, written, { stamp, mapping }) {
+  stamp?.(written, mapping, { existing: Boolean(row) });
+  if (row) Object.assign(row, written);
+  else rows.push(structuredClone(written));
+}
+
+function addPayloadMember(membership, solutionId, { id, type }) {
+  const isMember = (row) =>
+    lower(row.solutionid) === lower(solutionId) && lower(row.objectid) === lower(id) && row.componenttype === type;
+  if (type === undefined || membership.some(isMember)) return;
+  membership.push({
+    solutioncomponentid: randomUUID(),
+    solutionid: solutionId,
+    objectid: lower(id),
+    componenttype: type,
+    rootcomponentbehavior: 0,
+    ismetadata: true,
+  });
+}
+
 /** Capture the prior row once, then maintain per-solution definitions for restore. stamp(row, mapping, { existing }) stamps an active layer row. */
 export function applySolutionPayloads(
   state,
@@ -358,6 +379,10 @@ export function applySolutionPayloads(
     const idColumn = mapping.idColumn;
     const rows = (state.tables[table] ??= []);
     const row = rows.find((row) => guid(row[idColumn]) === id);
+    if (component.member === false) {
+      writeComponentRow(rows, row, { ...component.row }, { stamp, mapping });
+      continue;
+    }
     const record = (bag[id] ??= {
       component: { ...component, row: undefined },
       baseRow: row ? cloneStateData(row) : null,
@@ -367,32 +392,12 @@ export function applySolutionPayloads(
     record.layers.push({
       solutionId,
       row: { ...component.row, [idColumn]: id },
-      active: !row || overwrite || !record.baseRow,
+      active: !row || overwrite || component.given === true || !record.baseRow,
     });
     const layer = record.layers.at(-1);
-    if (layer.active) {
-      stamp?.(layer.row, mapping, { existing: Boolean(row) });
-      if (row) Object.assign(row, layer.row);
-      else rows.push(structuredClone(layer.row));
-    }
+    if (layer.active) writeComponentRow(rows, row, layer.row, { stamp, mapping });
     if (!row && !origin[id]) origin[id] = solutionId;
-    if (
-      component.type !== undefined &&
-      !membership.some(
-        (row) =>
-          lower(row.solutionid) === lower(solutionId) &&
-          lower(row.objectid) === id &&
-          row.componenttype === component.type,
-      )
-    )
-      membership.push({
-        solutioncomponentid: randomUUID(),
-        solutionid: solutionId,
-        objectid: id,
-        componenttype: component.type,
-        rootcomponentbehavior: 0,
-        ismetadata: true,
-      });
+    addPayloadMember(membership, solutionId, component);
   }
 }
 
@@ -406,6 +411,11 @@ function removePayloadRecord(state, id, record, removed, bag) {
   const restored = record.layers.findLast((layer) => layer.active)?.row ?? record.baseRow;
   if (index >= 0) rows.splice(index, 1, ...(restored ? [structuredClone(restored)] : []));
   else if (restored) rows.push(structuredClone(restored));
+  // The value of a variable goes with its definition, also one that the organization gave it.
+  if (index >= 0 && !restored && table === 'environmentvariabledefinition')
+    state.tables.environmentvariablevalue = (state.tables.environmentvariablevalue ?? []).filter(
+      (value) => guid(value.environmentvariabledefinitionid?.id ?? value.environmentvariabledefinitionid) !== id,
+    );
   if (!record.layers.length) delete bag[id];
   if (removed.has(lower(state.dataverse.componentOrigin?.[id]))) {
     if (record.layers.length) state.dataverse.componentOrigin[id] = record.layers[0].solutionId;

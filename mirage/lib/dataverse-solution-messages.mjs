@@ -1043,7 +1043,7 @@ function lifecycleOperations(api, tools) {
       async handle(ctx) {
         requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
         const body = ctx.body ?? {};
-        const archive = tools.readArchive(body.CustomizationFile);
+        const archive = tools.readArchive(body.CustomizationFile, body.ComponentParameters);
         assertStageable(store, archive);
         const jobId = reserveImportJobId(store, body.ImportJobId);
         let SolutionId;
@@ -1074,7 +1074,7 @@ function lifecycleOperations(api, tools) {
       async handle(ctx) {
         requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
         const body = ctx.body ?? {};
-        const archive = tools.readArchive(body.CustomizationFile);
+        const archive = tools.readArchive(body.CustomizationFile, body.ComponentParameters);
         assertStageable(store, archive);
         // The importjob row is written by the job's run, so the id stays reserved until the job has settled (a job cancelled
         // before it runs settles without its run).

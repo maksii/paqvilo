@@ -1087,7 +1087,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A deleted web resource, form, view, app or other component row leaves its Solutions: its `solutioncomponent` rows go
   with it. Before, they stayed.
 - `ImportSolution` adds the environment variable definitions and values of the zip as rows, and they stay after a restart.
-  Before, they were only kept for the next export.
+  Before, they were only kept for the next export. It also adds its connection references.
+- `ImportSolution`, `ImportSolutionAsync` and `StageAndUpgrade` read `ComponentParameters`: the values of
+  [environment variables and connection references](../mirage/docs/dataverse-api.md#solutions) for this import. Before,
+  they were ignored.
 - An export has the names, collection name and description that a request gave a Solution or standard table, and the
   `Length` of an added text column. Before, it had the old names, and an import of it lost `DatabaseLength`.
 - `$metadata` leaves out the sales messages and the private process messages that the organization does not have.
