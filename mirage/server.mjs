@@ -256,6 +256,7 @@ import {
 import {
   assertOperationRole,
   assertServerLogicEnabled,
+  assertServerLogicRole,
   assertServerLogicTimeout,
   runExportedServerLogic,
   awaitPortalFlowResponse,
@@ -632,6 +633,7 @@ import {
   assertAntiForgeryToken,
   correlationHeaders,
   handleWebApi,
+  sendNotAcceptable,
   webApiErrorOptions,
   webApiErrorResponse,
 } from './lib/webapi-handler.mjs';
@@ -4001,7 +4003,7 @@ async function startSimulator(options) {
     if (!record || config().mode === 'live') return null;
     assertServerLogicEnabled(portal, (entry) => recordDiagnostic({ ...entry, name: record.name }));
     const identity = currentIdentity();
-    assertOperationRole(record, identity);
+    assertServerLogicRole(record, identity);
     const item = operations().find((item) => item.kind === 'server-logic' && item.id === record.id);
     if (item.mode === 'placeholder') operationPlaceholder(item);
     if (item.mode === 'disabled') throw error('This backend operation is explicitly disabled locally.', 503);
@@ -7717,8 +7719,8 @@ async function startSimulator(options) {
         path: url.pathname,
         message: cause.message,
       });
-      // A local placeholder, a disabled operation and a web role refusal keep their own answer (no native capture of a
-      // role refusal yet): they are no exception of the code.
+      // A web role refusal has the recorded text (assertServerLogicRole). A local placeholder, a disabled operation and a
+      // site with server logic turned off keep their own answer: they are no exception of the code.
       if (cause.code === 'ServerLogicTimeout') return failure(400, cause.message);
       if ([403, 501, 503].includes(cause.status)) return failure(cause.status, cause.message);
       return failure(400, 'Exception occurred while processing this request');
@@ -9236,6 +9238,12 @@ async function startSimulator(options) {
         fail: (status, message) => error(message, status),
       });
     const hostedName = hostedLogicName(url.pathname);
+    // HEAD and OPTIONS answer 406 before the name, the web role and the code are looked at (recorded, two runs).
+    if (
+      ['HEAD', 'OPTIONS'].includes(req.method) &&
+      (serverLogicName(url.pathname) !== null || (hostedName && hostedServerLogic()))
+    )
+      return sendNotAcceptable(res, portal);
     if (hostedName !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, hostedName);
     const serverLogic = serverLogicName(url.pathname);
     if (serverLogic !== null) {

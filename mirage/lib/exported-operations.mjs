@@ -23,6 +23,7 @@ import { portalRecordWrites } from './form-service.mjs';
 import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
 import { hostedMissingRow, hostedCustomApiFailure, serverLogicWriteHeaders } from './server-logic.mjs';
 import { hostedServerLogicRead } from './server-logic-read.mjs';
+import { deleteOperatorLine } from './server-logic-source.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // URL rewrites (longest prefix wins), applied before the loopback check: the connector runtime's one rule.
 import { rewrite as rewritten } from './connector-runtime.mjs';
@@ -63,12 +64,18 @@ export function operationHandlers(packs = []) {
   return result;
 }
 
-export function assertOperationRole(record, identity) {
+export function assertOperationRole(
+  record,
+  identity,
+  refusal = 'The current web roles cannot execute this operation.',
+) {
   const allowed = (record.roleIds ?? []).map(canonical);
   const held = new Set((identity?.roleIds ?? []).map(canonical));
-  if (!allowed.length || !allowed.some((id) => held.has(id)))
-    throw failure('The current web roles cannot execute this operation.', 403, 'Forbidden');
+  if (!allowed.length || !allowed.some((id) => held.has(id))) throw failure(refusal, 403, 'Forbidden');
 }
+/** The web role check of a server logic, with the hosted refusal: no role on the component, or none the caller holds (recorded, two runs). */
+export const assertServerLogicRole = (record, identity) =>
+  assertOperationRole(record, identity, 'User does not have permissions to invoke Server Logic');
 
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 /**
@@ -412,6 +419,20 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
       severity: 'info',
       message: `ServerLogic/TimeoutInSeconds is ${seconds} s; the local run is bounded at ${bound} ms.`,
     });
+  const refusedLine = deleteOperatorLine(code);
+  if (refusedLine !== null) {
+    const place = `${path.basename(record.file)}, line ${refusedLine}`;
+    const message = `Server logic "${record.name}" uses the delete operator (${place}). A hosted site refuses such a file, so no function of it runs. Set the property to undefined, or copy the object without it.`;
+    note({
+      code: 'SERVER_LOGIC_DELETE_REFUSED',
+      severity: 'error',
+      name: record.name,
+      file: record.file,
+      line: refusedLine,
+      message,
+    });
+    throw failed(message);
+  }
   // Tracing: one server-logic span around the worker run (input: the function, method, body, input and query; output: the
   // raw result). No span context crosses into the Worker; its RPC requests are answered here on the main thread inside the
   // span (traces.run), so their Dataverse operations and bridges nest under it, its Logger lines are trace events on it and

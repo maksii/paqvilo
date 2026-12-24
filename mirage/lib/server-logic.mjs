@@ -7,8 +7,8 @@ import { randomUUID } from 'node:crypto';
  *
  * Unregistered calls to /_api/serverlogics/<name> receive this fallback:
  *
- * - 501 when the export has a server logic record with that name (case-insensitive), 404 when
- *   it has none;
+ * - 501 when the export has an active server logic record with that name (case-insensitive), 404 when
+ *   it has none or a deactivated one;
  * - the response envelope of server logic calls, camelCase as Microsoft's samples receive it
  *   ({ requestId, success, serverLogicName, data, error }), with success false, data null
  *   and error { code, message };
@@ -39,7 +39,7 @@ export function serverLogicUnsupported(portal, name, method = 'GET') {
   const code = record ? 'ServerLogicNotSupportedLocally' : 'ServerLogicNotFound';
   const message = record
     ? `Server logic "${record.name}" has no active local handler. Register it in a trusted project pack or configure a local mock response. Calls are not forwarded to a live site.`
-    : `The export has no server logic named "${name}".`;
+    : `The export has no active server logic named "${name}".`;
   return {
     status,
     headers: { 'x-sim-route': 'server-logic-unsupported', 'cache-control': 'no-store' },

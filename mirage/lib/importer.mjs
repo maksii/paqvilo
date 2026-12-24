@@ -1609,6 +1609,11 @@ function effectiveProfileChanges(changes, profile) {
       file,
     };
   });
+  // A deactivated server logic is not found on the hosted site (recorded, two runs), also when a Solution layer has an
+  // active copy of it (operation-catalogue.mjs withSolutionOperations).
+  const inactiveServerLogicIds = records
+    .filter((record) => record.kind === 'serverlogic' && !active(record))
+    .map((record) => record.id);
   // Cloud flows (component type 33, adx_cloudflowconsumer): the trigger URL path, the flow and
   // its web roles. Local execution requires a trusted pack registration; otherwise a trigger is 501.
   const relationshipOf = (record, name) => {
@@ -1679,6 +1684,7 @@ function effectiveProfileChanges(changes, profile) {
     websiteLanguages,
     portalLanguages,
     serverLogics,
+    inactiveServerLogicIds,
     cloudFlows,
     language: language
       ? (websiteLanguages.find((entry) => entry.id === language) ?? {

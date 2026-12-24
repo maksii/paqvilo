@@ -191,6 +191,27 @@ you enable locally.
   `PortalsContactId` in the plug-in context or `isPortalsClientCall` and `portalsContactId` in a pack handler.
   A contact ID passed in a request body cannot establish the caller.
 
+#### Calls that a hosted site refuses
+
+These answers of `/_api/serverlogics/<name>` were recorded, two runs each. The `error` text is that of `hosted` mode.
+`local` mode refuses the same calls, but it keeps its own envelope, and it answers 500 with the reason where the table
+says 400.
+
+| Call                                                             | Status | `error`                                                 |
+| ---------------------------------------------------------------- | ------ | ------------------------------------------------------- |
+| The server logic has no web role, or none that the caller holds  | 403    | `User does not have permissions to invoke Server Logic` |
+| The server logic is deactivated, or no server logic has the name | 404    | `Server Logic not found in Dataverse`                   |
+| `HEAD` or `OPTIONS` (in both modes)                              | 406    | No body and no content type                             |
+| The file has a syntax error, or uses the `delete` operator       | 400    | `Exception occurred while processing this request`      |
+
+- A deactivated server logic stays off when a Solution in `solutionRoots` has an active copy of it.
+- The `delete` operator was recorded inside the called function. Mirage takes it as a rule for the file: one operator
+  anywhere stops every function, and `SERVER_LOGIC_DELETE_REFUSED` names the file and the line. Set the property to
+  `undefined`, or copy the object without it. Mirage does not count the word in a text, a comment or a name, such as
+  `map.delete(key)`. Those cases were not recorded.
+- Microsoft's documentation names more restricted words than `delete`. What a site does with those was not recorded, so
+  Mirage runs them. Test such a file on your site.
+
 If a child read or expansion fails with `9004010D` and `0x80040216` through a Parent permission on a Contact-scoped
 table, compare the same read using `fetchXml=` plus the encoded XML. Table permissions still apply. Only configure
 `observed.serverLogicParentODataError` for child tables where you have reproduced this particular failure.

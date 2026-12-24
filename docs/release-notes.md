@@ -793,6 +793,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   only for an assembly the package does not have ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).
 - Build the plug-in assembly of an uploaded plug-in package with a `TargetFrameworkAttribute`, as every SDK build does.
   Without it the upload answers 400 `0x80040265`, as in Dataverse.
+- A server logic file that uses the `delete` operator no longer runs, as on a hosted site. Look for
+  `SERVER_LOGIC_DELETE_REFUSED`, which names the file and the line, and set the property to `undefined` instead.
+- `HEAD` and `OPTIONS` to `/_api/serverlogics/<name>` answer 406 with no body, as hosted sites do. A caller without the
+  web role gets the hosted text `User does not have permissions to invoke Server Logic`. A deactivated server logic stays
+  off when a Solution has an active copy. Correct tests that expect the
+  [earlier answers](../mirage/docs/operations.md#calls-that-a-hosted-site-refuses).
 - Creating a row in `pluginassemblies` without `isolationmode` is now refused with 403 `0x80040256`, as recorded online.
   Add `"isolationmode": 2` to scripts that register assemblies. An assembly that no package owns gets a new error text.
 - The default HTTP clients of CLR plug-ins refuse external destinations. Route them to a local service with

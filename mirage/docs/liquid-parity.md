@@ -354,8 +354,9 @@ bytes) and sends nothing.
 `HEAD` and `OPTIONS` of a table address answer 406 on every site, with no body, content type or `Allow`, and with
 `Cache-Control: no-cache, no-store, must-revalidate` (recorded, two runs). It is the same for a set, a row and a selected
 column, for a signed-in and an anonymous visitor, for a table that is enabled or not, and for a name that is no table.
-`$metadata`, `EntityDefinitions`, cloud flow, server logic, file and AI addresses under `/_api` were not recorded: they
-answer 406 only on a site with [`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md).
+A [server logic](operations.md#calls-that-a-hosted-site-refuses) address answers them the same way (recorded, two runs).
+`$metadata`, `EntityDefinitions`, cloud flow, file and AI addresses under `/_api` were not recorded: they answer 406 only
+on a site with [`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md).
 
 A `GET` that is refused answers JSON, whatever its `Accept` header (recorded, two runs):
 

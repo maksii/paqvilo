@@ -84,9 +84,11 @@ async function readSolutionComponent(root, folder, websiteId) {
   const xmlSource = await readLocalFile(file, { root, maxBytes: 1024 * 1024, encoding: 'utf8' });
   const xml = parseSolutionXml(xmlSource);
   const type = Number(childText(xml, 'powerpagecomponenttype'));
-  if (![33, 35].includes(type) || Number(childText(xml, 'statecode') ?? 0) !== 0) return null;
+  const active = Number(childText(xml, 'statecode') ?? 0) === 0;
+  if (type !== 35 && !(type === 33 && active)) return null;
   const site = child(xml, 'powerpagesiteid');
   if (canonical(site?.text.trim() || descendants(site, 'powerpagesiteid')[0]?.text) !== websiteId) return null;
+  if (!active) return { kind: 'serverLogics', inactive: canonical(xml.attrs.powerpagecomponentid) };
   const content = JSON.parse(childText(xml, 'content') || '{}');
   const field = (name) => content[Object.keys(content).find((key) => key.toLowerCase() === name.toLowerCase())];
   const record = {
@@ -125,20 +127,29 @@ async function readSolutionComponent(root, folder, websiteId) {
     );
     for (const outcome of outcomes) {
       if (!outcome.ok) throw outcome.error;
-      if (outcome.value) result[outcome.value.kind].push(outcome.value.record);
+      if (!outcome.value) continue;
+      const { kind, record, inactive } = outcome.value;
+      // A later layer that deactivates a server logic also ends the active copy of an earlier one.
+      if (inactive) result[kind] = result[kind].filter((earlier) => earlier.id !== inactive);
+      else result[kind].push(record);
     }
   }
   return result;
 }
 
-/** Source portal records win over same-id solution copies; distinct operations stay distinct. */
+/**
+ * Source portal records win over same-id solution copies, a deactivated server logic included; distinct operations stay
+ * distinct.
+ */
 export function withSolutionOperations(portal, supplementary) {
+  const inactive = new Set((portal.inactiveServerLogicIds ?? []).map(canonical));
   const merge = (kind) => [
     ...new Map(
       [...(supplementary?.[kind] ?? []), ...(portal[kind] ?? [])].map((record) => [canonical(record.id), record]),
     ).values(),
   ];
-  return { ...portal, serverLogics: merge('serverLogics'), cloudFlows: merge('cloudFlows') };
+  const serverLogics = merge('serverLogics').filter((record) => !inactive.has(canonical(record.id)));
+  return { ...portal, serverLogics, cloudFlows: merge('cloudFlows') };
 }
 
 /** `connections` lists every connector call (actions and a Dataverse trigger) with its resolved binding.

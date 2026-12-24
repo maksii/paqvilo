@@ -1041,18 +1041,7 @@ function diagnosticEntitySet(pathname) {
     if (url.pathname === '/_api') throw unknownSet('_api');
     throw new DataError('The /_api prefix is case-sensitive.', 500, 'WebApiRoutePrefixCase', { hideInner: true });
   }
-  if (answersNotAcceptable(req, url, jsonNet)) {
-    // With the gateway's request id and the response code alone, as a write's answer (method-head-entity and spare-more
-    // method-options, runs a and b); no content type and no Allow.
-    res.writeHead(406, {
-      ...apiHeaders(deps.portal),
-      'cache-control': 'no-cache, no-store, must-revalidate',
-      'x-ms-request-id': randomUUID(),
-      'server-timing': 'response-code; desc=406',
-      'content-length': '0',
-    });
-    return res.end();
-  }
+  if (answersNotAcceptable(req, url, jsonNet)) return sendNotAcceptable(res, deps.portal);
   const method = req.method === 'HEAD' ? 'GET' : req.method;
   const seen = new Set();
   // A system query option spelled in another case is refused by name: 400 9004010B "The $SELECT query parameter is not
@@ -1882,10 +1871,24 @@ function assertPreferWellFormed(header) {
     });
 }
 
+/**
+ * The 406 answer of a HEAD or OPTIONS request: the gateway's request id and the response code alone, as a write's answer
+ * (method-head-entity and spare-more method-options, runs a and b); no body, no content type and no Allow.
+ */
+export function sendNotAcceptable(res, portal) {
+  res.writeHead(406, {
+    ...apiHeaders(portal),
+    'cache-control': 'no-cache, no-store, must-revalidate',
+    'x-ms-request-id': randomUUID(),
+    'server-timing': 'response-code; desc=406',
+    'content-length': '0',
+  });
+  return res.end();
+}
 // HEAD and OPTIONS of a table address answer 406 with no body, whatever the table, also when there is none, and whoever
 // asks (paqvilo-developer online-behaviour-parity list-p-liquid, two runs; dec17-portal method-head-entity and spare-more
-// method-options). The service documents, cloud flow, server logic, file and AI addresses were not in that recording: only a
-// JSON.NET portal refuses them this way. A rich text image read reaches this handler from another path (server.mjs) and
+// method-options). A server logic does the same and is answered before this handler (server.mjs). The service documents,
+// cloud flow, file and AI addresses were not recorded: only a JSON.NET portal refuses them this way. A rich text image read reaches this handler from another path (server.mjs) and
 // keeps its HEAD.
 const NON_TABLE_ADDRESS =
   /^\/_api\/(?:\$|(?:agents|cloudflow|file|search|serverlogics|summarization)(?:\/|$)|EntityDefinitions(?=[(/]|$))/i;
