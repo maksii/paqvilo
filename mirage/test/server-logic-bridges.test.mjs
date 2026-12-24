@@ -254,7 +254,9 @@ test('a pending TriggerAsync that reaches the worker limit is a server logic tim
 
 // @test-kind security: server code can reach only declared loopback hosts
 test('HttpClient reaches a declared loopback rewrite and refuses any other host with the envelope; Logger writes with the operation id', async (t) => {
+  let requests = 0;
   const server = http.createServer((req, res) => {
+    requests += 1;
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
@@ -267,30 +269,43 @@ test('HttpClient reaches a declared loopback rewrite and refuses any other host 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   ownedFixture(t).add(() => new Promise((resolve) => server.close(resolve)));
   const local = `http://127.0.0.1:${server.address().port}/`;
-  const logs = [],
-    diagnostics = [];
   const code =
     "async function post(){ Server.Logger.Error('invented failure', 7); const a = JSON.parse(await Server.Connector.HttpClient.PostAsync('https://api.example.test/objects', JSON.stringify({ n: 1 }), { client_id: 'c1' }, 'application/json')); const b = JSON.parse(await Server.Connector.HttpClient.GetAsync('https://other.example.test/x')); return [a, b]; }";
-  const [reached, refused] = await run(t, code, {
-    services: {
-      httpRewrites: { 'https://api.example.test/': local },
-      log: (entry) => logs.push(entry),
-      diagnostic: (entry) => diagnostics.push(entry),
-    },
-  });
-  assert.deepEqual([reached.StatusCode, reached.IsSuccessStatusCode], [200, true]);
-  assert.deepEqual(JSON.parse(reached.Body), { path: '/objects', method: 'POST', body: '{"n":1}', client: 'c1' });
-  assert.deepEqual(
-    [refused.StatusCode, refused.IsSuccessStatusCode, refused.ServerError, refused.ServerErrorMessage],
-    [502, false, true, 'HTTP target is not a declared local service'],
-  );
-  assert.deepEqual(
-    diagnostics.map((entry) => [entry.code, entry.host]),
-    [['SERVER_LOGIC_HTTP_REFUSED', 'other.example.test']],
-  );
-  assert.deepEqual(
-    logs.map((entry) => [entry.level, entry.message]),
-    [['Error', 'invented failure 7']],
-  );
-  assert.equal(logs[0].operationId, diagnostics[0].operationId);
+  // The refusal is Mirage's own limit in both response modes. Only its envelope differs.
+  for (const [hosted, status, text] of [
+    [false, 502, 'HTTP target is not a declared local service'],
+    [
+      true,
+      0,
+      "Error executing GET request to 'https://other.example.test/x': An error occurred while sending the request.",
+    ],
+  ]) {
+    const logs = [],
+      diagnostics = [];
+    const [reached, refused] = await run(t, code, {
+      hosted,
+      services: {
+        httpRewrites: { 'https://api.example.test/': local },
+        log: (entry) => logs.push(entry),
+        diagnostic: (entry) => diagnostics.push(entry),
+      },
+    });
+    assert.deepEqual([reached.StatusCode, reached.IsSuccessStatusCode], [200, true]);
+    assert.deepEqual(JSON.parse(reached.Body), { path: '/objects', method: 'POST', body: '{"n":1}', client: 'c1' });
+    assert.deepEqual(
+      [refused.StatusCode, refused.IsSuccessStatusCode, refused.ServerError, refused.ServerErrorMessage],
+      [status, false, true, text],
+    );
+    assert.deepEqual(
+      diagnostics.map((entry) => [entry.code, entry.host]),
+      [['SERVER_LOGIC_HTTP_REFUSED', 'other.example.test']],
+    );
+    assert.deepEqual(
+      logs.map((entry) => [entry.level, entry.message]),
+      [['Error', 'invented failure 7']],
+    );
+    assert.equal(logs[0].operationId, diagnostics[0].operationId);
+    assert.equal(requests, 1, 'only the declared service was called');
+    requests = 0;
+  }
 });

@@ -207,9 +207,13 @@ test('ServerLogic/Enabled false refuses server logic by name with SERVER_LOGIC_D
 
 test('ServerLogic/AllowedDomains applies to the original HttpClient host before any rewrite', async (t) => {
   const { data, codes } = await serverLogicHost(t, {
-    settings: [['ServerLogic/AllowedDomains', 'allowed.example.test']],
+    settings: [
+      ['ServerLogic/AllowedDomains', 'allowed.example.test'],
+      ['ServerLogic/AllowNetworkingToAllDomains', 'false'],
+    ],
   });
-  assert.equal(data.cloud.StatusCode, 403);
+  assert.equal(data.cloud.StatusCode, 0);
+  assert.match(data.cloud.ServerErrorMessage, /'https:\/\/api\.example\.test\/x' is not allowed$/);
   assert.ok(codes.includes('SERVER_LOGIC_HTTP_DOMAIN_BLOCKED'));
   assert.equal(codes.includes('SERVER_LOGIC_HTTP_REFUSED'), false);
 });

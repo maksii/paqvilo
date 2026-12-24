@@ -14,7 +14,7 @@ import { collectPackExport } from './pack-exports.mjs';
 import { assertUserIdentity, namesUser } from './flow-identities.mjs';
 import { processFiles } from './solution-process-files.mjs';
 import { environmentVariablePayload } from './secret-resolver.mjs';
-import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
+import { hostnameOf, isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { baseHeaders } from './dataverse-odata.mjs';
@@ -216,6 +216,24 @@ const envelope = (status, body = '', headers = {}, serverError = null) => ({
   ServerErrorMessage: serverError,
   Headers: headers ?? {},
 });
+/** The envelope of an HttpClient call, with its fields in the recorded order. IsBinaryBody was recorded for text only. */
+const httpEnvelope = (...answer) => {
+  const { Headers, Body, ...rest } = envelope(...answer);
+  return { ...rest, IsBinaryBody: false, Headers, Body };
+};
+// The recorded reason of a target that cannot be reached.
+const SEND_FAILED = 'An error occurred while sending the request.';
+/** An HttpClient call that got no answer, as a hosted site describes it (list-zt-other sections 4 and 5, two runs, GetAsync only). */
+const hostedHttpFailure = ({ method, url }, reason) => ({
+  StatusCode: 0,
+  IsSuccessStatusCode: false,
+  ReasonPhrase: null,
+  ServerError: true,
+  ServerErrorMessage: `Error executing ${method} request to '${url}': ${reason}`,
+  IsBinaryBody: false,
+  Headers: null,
+  Body: null,
+});
 function hostedFlowEnvelope({ status = 200, body }) {
   const result = envelope(status, status === 202 ? '' : body);
   delete result.Headers;
@@ -247,9 +265,16 @@ export function assertServerLogicEnabled(portal, diagnostic = () => {}) {
   throw failure('Server logic is disabled for this site (ServerLogic/Enabled).', 403, 'ServerLogicDisabled');
 }
 
-/** Whether HttpClient may call `host` (the original host, before any local rewrite): ServerLogic/AllowNetworkingToAllDomains (default
- * true) and ServerLogic/AllowedDomains (comma or semicolon separated; a domain also allows its subdomains). */
+/**
+ * Whether the site lets HttpClient call `host` (the original host, before any local rewrite; null for a text that is no URL,
+ * which is refused). ServerLogic/AllowedDomains counts only with ServerLogic/AllowNetworkingToAllDomains false: alone it
+ * restricts nothing. A listed domain allows its subdomains in any letter case, and no list refuses every host (list-zt-other
+ * section 5, two runs per combination with one listed domain). More than one domain, with a comma or semicolon between
+ * them, was not recorded.
+ */
 function serverLogicDomainAllowed(portal, host) {
+  if (host === null) return false;
+  if (settingFlag(settingOf(portal, 'ServerLogic/AllowNetworkingToAllDomains'), true)) return true;
   const domains = String(settingOf(portal, 'ServerLogic/AllowedDomains') ?? '')
     .split(/[;,\s]+/)
     .map((item) =>
@@ -259,10 +284,7 @@ function serverLogicDomainAllowed(portal, host) {
         .replace(/^\*?\./, ''),
     )
     .filter(Boolean);
-  const all = settingFlag(settingOf(portal, 'ServerLogic/AllowNetworkingToAllDomains'), true);
-  // Native combination of AllowedDomains and AllowNetworkingToAllDomains is a guess: a configured list restricts, and networking off with no list refuses all.
-  if (!domains.length) return all;
-  const name = String(host ?? '').toLowerCase();
+  const name = host.toLowerCase();
   return domains.some((domain) => name === domain || name.endsWith(`.${domain}`));
 }
 
@@ -512,22 +534,25 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     },
     async http(message) {
       // The site's domain settings apply to the original host, before any local rewrite.
-      let original = null;
-      try {
-        original = new URL(message.url).hostname;
-      } catch {
-        /* An invalid URL has no allowed original host and is rejected below. */
-      }
+      const original = hostnameOf(message.url);
+      // The local response mode keeps its own status and text for a call without an answer.
+      const unanswered = (reason, status, text) =>
+        hosted ? hostedHttpFailure(message, reason) : httpEnvelope(status, '', {}, text);
       if (!serverLogicDomainAllowed(portal, original)) {
         note({
           code: 'SERVER_LOGIC_HTTP_DOMAIN_BLOCKED',
           severity: 'warning',
           host: original,
           message:
-            'HttpClient target is outside ServerLogic/AllowedDomains (or ServerLogic/AllowNetworkingToAllDomains is false).',
+            original === null
+              ? 'The HttpClient target is no URL with a host.'
+              : 'ServerLogic/AllowNetworkingToAllDomains is false and ServerLogic/AllowedDomains does not list the HttpClient target.',
         });
-        // A blocked outbound call answers 403 Forbidden (documented for disabled external calls, assumed for AllowedDomains).
-        return envelope(403, '', {}, 'HTTP target domain is not allowed for server logic');
+        return unanswered(
+          `Request to URL '${message.url}' is not allowed`,
+          403,
+          'HTTP target domain is not allowed for server logic',
+        );
       }
       // Contract: every outbound call goes through loopbackFetch; a cloud host must be rewritten to a declared local service.
       const target = rewritten(message.url, services.httpRewrites);
@@ -538,7 +563,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           host: original,
           message: 'HttpClient target is not a declared local service; declare a connection rewrite to a loopback URL.',
         });
-        return envelope(502, '', {}, 'HTTP target is not a declared local service');
+        return unanswered(SEND_FAILED, 502, 'HTTP target is not a declared local service');
       }
       const headers = Object.fromEntries(
         Object.entries(message.headers ?? {})
@@ -546,15 +571,30 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           .map(([name, value]) => [name, String(value)]),
       );
       if (message.contentType) headers['content-type'] = message.contentType;
-      const response = await tracedFetch(traces, {
-        module: 'portal',
-        operation: String(message.method ?? 'GET').toLowerCase(),
-        url: target,
-        fetch: loopbackFetch,
-        attributes: { serverLogic: record.name, client: 'HttpClient' },
-        init: { method: message.method, headers, body: message.body ?? undefined, signal: AbortSignal.timeout(bound) },
-      });
-      return envelope(response.status, await response.text(), Object.fromEntries(response.headers));
+      try {
+        const response = await tracedFetch(traces, {
+          module: 'portal',
+          operation: String(message.method ?? 'GET').toLowerCase(),
+          url: target,
+          fetch: loopbackFetch,
+          attributes: { serverLogic: record.name, client: 'HttpClient' },
+          init: {
+            method: message.method,
+            headers,
+            body: message.body ?? undefined,
+            signal: AbortSignal.timeout(bound),
+          },
+        });
+        return httpEnvelope(response.status, await response.text(), Object.fromEntries(response.headers));
+      } catch (error) {
+        note({
+          code: 'SERVER_LOGIC_HTTP_FAILED',
+          severity: 'warning',
+          host: original,
+          message: `The local service for the HttpClient target gave no answer: ${error.cause?.message || error.message}`,
+        });
+        return unanswered(SEND_FAILED, error.status ?? 500, error.message);
+      }
     },
   };
   const running = new Promise((resolve, reject) => {

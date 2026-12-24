@@ -163,7 +163,7 @@ request headers with credential values redacted.
 | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Server.Connector.Dataverse.InvokeCustomApi(httpMethod, url, payload)`           | Runs the custom API through the operation registry (unbound `name`, or `set(id)/Microsoft.Dynamics.CRM.name`; function parameters as inline literals) as the principal below. A bound row must be readable by the signed-in contact, else 403. Answers the server-object envelope (`StatusCode`, `Body`, `IsSuccessStatusCode`, `ReasonPhrase`, `ServerError`, `ServerErrorMessage`, `Headers`).                                                                                    |
 | `Server.Connector.CloudFlow.TriggerAsync(flowId, payload)`                       | Runs the site's cloud flow like `/_api/cloudflow/v1.0/trigger/<guid>` and answers the [flow API](#power-pages-flow-api)'s status and body in the envelope (a refusal, a run that ended without its Response and a Response status alike), with its web-role check. The payload carries `siteId` (the site's `Portal.id`), `siteUrl` (the local site origin, no trailing slash) and `userId` first. A flow without a Response answers 202 with an empty `Body`, reported as success. |
-| `Server.Connector.HttpClient.GetAsync/PostAsync/PutAsync/PatchAsync/DeleteAsync` | Contract: the URL is rewritten by the connections' `settings.rewrites`, and only a loopback target is called (no redirects). Any other host answers `StatusCode` 502, `ServerError: true`, `ServerErrorMessage: 'HTTP target is not a declared local service'` and records `SERVER_LOGIC_HTTP_REFUSED`.                                                                                                                                                                             |
+| `Server.Connector.HttpClient.GetAsync/PostAsync/PutAsync/PatchAsync/DeleteAsync` | Contract: the URL is rewritten by the connections' `settings.rewrites`, and only a loopback target is called (no redirects). Any other host gets [the answer of an unreachable target](#outbound-calls-of-server-logic) and records `SERVER_LOGIC_HTTP_REFUSED`.                                                                                                                                                                                                                    |
 | `Server.Logger.Log/Warn/Error`                                                   | Lines go to the diagnostics stream (`SERVER_LOGIC_LOG`) with the operation id (`Server.Context.ActivityId`).                                                                                                                                                                                                                                                                                                                                                                        |
 | `Server.EnvironmentVariable.get(name)`                                           | Non-secret effective values; see [environment variables and secrets](deployment-profiles.md#environment-variable-types-effective-values-and-secrets).                                                                                                                                                                                                                                                                                                                               |
 
@@ -273,10 +273,8 @@ Our demo returned successful reads, so this model is opt-in. See Olashyn's
 ### Server logic site settings and principal
 
 - `ServerLogic/Enabled` false refuses every call with 403 `ServerLogicDisabled` (`SERVER_LOGIC_DISABLED`).
-- `ServerLogic/AllowedDomains` (comma or semicolon separated; a domain allows its subdomains) and
-  `ServerLogic/AllowNetworkingToAllDomains` (false with no list refuses every host) are checked against the original
-  HttpClient host before any rewrite; a refused host answers the 403 envelope and records
-  `SERVER_LOGIC_HTTP_DOMAIN_BLOCKED`.
+- `ServerLogic/AllowedDomains` and `ServerLogic/AllowNetworkingToAllDomains` decide which hosts `HttpClient` may call; see
+  [outbound calls](#outbound-calls-of-server-logic).
 - Time limit: a local run defaults to 5 seconds. The simulator option `serverLogicTimeoutMs` (milliseconds, a finite
   number above 0, else a `TypeError`) replaces the default. The applied limit is capped at
   `ServerLogic/TimeoutInSeconds` (default 120, at most 240) and never below 100 ms; a site value above the local limit
@@ -297,6 +295,45 @@ Our demo returned successful reads, so this model is opt-in. See Olashyn's
   for the native Portal Application User, Service Writer and Service Deleter roles.
 - The capability record `serverLogic` lists Dataverse, InvokeCustomApi, CloudFlow, Logger, EnvironmentVariable and
   site settings at `behaviour`, HttpClient at `contract`.
+
+### Outbound calls of server logic
+
+The two site settings are checked against the host in the code, before any local rewrite (recorded, two runs for each
+row):
+
+| Site settings                                                      | Allowed hosts                          |
+| ------------------------------------------------------------------ | -------------------------------------- |
+| None                                                               | Every host, also over plain `http`     |
+| `ServerLogic/AllowedDomains` alone                                 | **Every host: the list has no effect** |
+| The list and `ServerLogic/AllowNetworkingToAllDomains` = `false`   | The listed domain and its subdomains   |
+| `ServerLogic/AllowNetworkingToAllDomains` = `false` without a list | None                                   |
+
+To restrict the calls of your site, set both. The letter case of the host does not matter. One listed domain was
+recorded. Mirage separates several with a comma or a semicolon.
+
+A call never makes the server logic fail. Read the connector's envelope:
+
+| Call                               | `StatusCode` | `ServerErrorMessage`                                                                   |
+| ---------------------------------- | ------------ | -------------------------------------------------------------------------------------- |
+| The target answers, also with 404  | Its status   | null, and `ServerError` is false. Check `IsSuccessStatusCode`                          |
+| Refused by the settings, or no URL | 0            | `Error executing GET request to '<url>': Request to URL '<url>' is not allowed`        |
+| The target cannot be reached       | 0            | `Error executing GET request to '<url>': An error occurred while sending the request.` |
+
+With `StatusCode` 0, `ReasonPhrase`, `Headers` and `Body` are null. Only `GetAsync` was recorded: Mirage puts the other
+methods into the same sentence. `IsBinaryBody` is always false in Mirage. Its value for a binary body was not recorded.
+
+**Mirage has a limit of its own.** Whatever the site settings say, it calls only a loopback service that a connection
+rewrite names. Any other host answers as a target that cannot be reached, although a hosted site would call it. The
+findings tell the cases apart and name the server logic and the host:
+
+| Finding                            | Reason                                                                            |
+| ---------------------------------- | --------------------------------------------------------------------------------- |
+| `SERVER_LOGIC_HTTP_DOMAIN_BLOCKED` | The site settings refuse the host, or the text is no URL. Your site does the same |
+| `SERVER_LOGIC_HTTP_REFUSED`        | Only Mirage refuses the host: declare a rewrite to a local service                |
+| `SERVER_LOGIC_HTTP_FAILED`         | The declared local service did not answer                                         |
+
+With `observed.serverLogicResponse: local` the three answer with status 403, 502 and 500 (or the status of the local
+error) and a text of Mirage.
 
 ## Cloud flows
 
