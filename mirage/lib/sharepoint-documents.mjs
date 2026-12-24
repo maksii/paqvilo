@@ -1066,6 +1066,23 @@ function assertUploadable(files, limits, blocked) {
       (grant) => parents.has(grant) && recordedScope(grant),
     );
   };
+  // The second visitor recorded with the integration off: a signed-in contact with one permission on the table, Read only in
+  // Contact scope, on a site without any permission on document locations or documents. The rights are asked first, so
+  // "not enabled" never comes. Which of the missing rights decides is not recorded: no other visitor is treated so.
+  const offReadOnly = (logicalName, identity) => {
+    if (integrationOn() || !identity.contactId || tableReadable(logicalName, identity)) return false;
+    let logical;
+    try {
+      logical = store.resolveMapping(lower(logicalName)).logicalName;
+    } catch {
+      return false;
+    }
+    const documents = new Set([LOCATION, 'sharepointdocument', '*']);
+    const permissions = store.portalPermissions ?? store.state.permissions;
+    if (permissions.some((item) => item.enabled !== false && documents.has(lower(item.entity)))) return false;
+    const [read, ...others] = EVERY_RIGHT.map((right) => store.rules(logical, right, identity));
+    return read.length === 1 && read[0].scope === 'contact' && others.every((grants) => !grants.length);
+  };
   const span = (target, facts) => {
     const current = store.traces?.enabled ? store.traces.current() : null;
     if (!current) return;
@@ -1095,10 +1112,13 @@ function assertUploadable(files, limits, blocked) {
     });
     const target = recordOf(regarding.LogicalName, regarding.Id);
     span(target, { transfer: 'list' });
-    // An earlier recording answered a missing record under Global scope with AccessDenied; two later runs with all rights
-    // and the same missing id answered this 500. Why is not recorded; any other visitor keeps the earlier answer.
+    // Recorded: with all rights a missing record answers this 500, with Read only on the table AccessDenied.
     if (!target && offAsRecorded(regarding.LogicalName, identity)) return message(res, 500, NO_ELEMENTS, 'NotFound');
-    if (!target || !store.allowed(target.logical, 'read', target.row, identity))
+    if (
+      !target ||
+      !store.allowed(target.logical, 'read', target.row, identity) ||
+      offReadOnly(target.logical, identity)
+    )
       return send(res, 200, envelope([], 0, true));
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
     const path = folderPathOf(body.folderPath);
@@ -1167,13 +1187,15 @@ function assertUploadable(files, limits, blocked) {
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  // A write for a missing record: the recorded answers for the recorded visitor. Any other gets the permission answer, which
+  // A write for a missing record: the recorded answers for the two recorded visitors. Any other gets the permission answer, which
   // does not tell whether a record exists, or the 500 when it reads the whole table and so knows that already.
   function missingRecord(res, action, { fields, logicalName, identity, denied }) {
     const recorded = offAsRecorded(logicalName, identity);
-    if (!recorded && !tableReadable(logicalName, identity)) return denied();
-    if (recorded && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
-    if (recorded && action === 'addfolder' && !String(fields.name ?? '')) return errorPage(res, 'NotFound');
+    const emptyName = action === 'addfolder' && !String(fields.name ?? '');
+    const readOnly = action !== 'deleteitem' && !emptyName && offReadOnly(logicalName, identity);
+    if (!recorded && !readOnly && !tableReadable(logicalName, identity)) return denied();
+    if ((recorded || readOnly) && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
+    if (recorded && emptyName) return errorPage(res, 'NotFound');
     return message(res, 500, NO_ELEMENTS, 'NotFound');
   }
 

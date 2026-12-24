@@ -148,14 +148,26 @@ or Global scope, and all rights on document locations. The scope changes nothing
 In the second run some of these were read once only: New folder for the readable record under Account and Parent scope,
 and the list under Parent scope.
 
-So with the integration off these answers tell such a visitor whether a record exists, as on the hosted site. An earlier recording
-answered a list for a missing record under Global scope with 200 and `AccessDenied: true`. The two later runs, with the
-same missing ID, answered the 500 of the table, and Mirage follows them. Why they differ is not recorded.
+The rights decide. A signed-in visitor with one permission on the table, Read only in Contact scope, on a site without any
+permission on document locations or documents, never gets "not enabled" (recorded in two runs, on an activity table):
 
-Every other visitor is not recorded: one with fewer rights on the table or on document locations, with Self or Custom
-scope, or without a sign-in. Such a visitor gets the refusals of the unreadable record for a missing one too (Delete: 400 no
-delete permission), so the answers do not tell whether a record exists. Only a write by a visitor who reads the whole table
-answers a missing record with 500 "Sequence contains no elements".
+| Request                       | Existing record, readable or not | Missing record                            |
+| ----------------------------- | -------------------------------- | ----------------------------------------- |
+| list                          | 200 with `AccessDenied: true`    | 200 with `AccessDenied: true`             |
+| New folder                    | 400 no write permission          | 500 "Sequence contains no elements"       |
+| New folder with an empty name | 400 no write permission          | 400 no write permission                   |
+| Add files                     | 400 no write permission          | 500 "PrimaryIdAttribute can not be null." |
+| Delete                        | 400 no delete permission         | 400 no delete permission                  |
+
+So with the integration off some answers tell these two visitors whether a record exists, as on the hosted site. Which
+missing right makes the difference, Write on the table or the rights on document locations, is not recorded.
+
+Every other visitor is not recorded: Read only on the table with Read on document locations, all rights on the table
+without document locations, Read only in another scope or in two permissions, any rights between these two visitors, Self or
+Custom scope, or no sign-in. Such a visitor gets the refusals of the unreadable record for a missing one too (Delete: 400
+no delete permission), so the answers do not tell whether a record exists. A list for a record that such a visitor reads
+answers "not enabled". Only a write by a visitor who reads the whole table answers a missing record with 500 "Sequence
+contains no elements".
 
 With the integration on none of this is recorded. A record the visitor cannot read is refused before anything is read or
 stored. A missing record gets the same refusal, or, on a write by a visitor who reads the whole table, 500 "Sequence

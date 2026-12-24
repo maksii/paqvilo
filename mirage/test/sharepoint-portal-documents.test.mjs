@@ -712,6 +712,54 @@ test('with the integration off each scope gives the recorded answer for each kin
     }
 });
 
+const readOnlyCase = contactScope([], ['read'])[0];
+const MISSING_READ_ONLY = {
+  ...REFUSED,
+  folder: [500, NO_ELEMENTS],
+  files: [500, 'PrimaryIdAttribute can not be null.'],
+};
+
+// @test-kind security+observation: recorded 2026-12-24 in two runs, integration off: a signed-in contact with Read only on the table in Contact scope, on a site without a permission on document locations or documents, is refused before the integration check for a readable and an unreadable record alike; a missing record answers 500 to New folder and Add files only
+test('with the integration off a visitor with Read only gets the recorded refusals', async (t) => {
+  const unused = { ...child(EVERY), enabled: false };
+  for (const permissions of [[readOnlyCase], [readOnlyCase, unused]])
+    for (const variant of [{ withStorage: false }, { observed: { sharePointIntegration: 'off' } }]) {
+      const { answers, store } = await contactDocuments(t, { permissions, ...variant });
+      const before = structuredClone(store.state.tables);
+      assert.deepEqual(await answers(OWN), REFUSED, 'readable');
+      assert.deepEqual(await answers(CASE), REFUSED, 'unreadable');
+      assert.deepEqual(await answers(MISSING), MISSING_READ_ONLY, 'missing');
+      assert.deepEqual(store.state.tables, before, 'nothing is written');
+    }
+});
+
+// @test-kind security: the neighbours of the recorded visitor with Read only are not recorded: each gets one refusal for an unreadable and a missing record
+test('a neighbour of the visitor with Read only cannot tell a missing record', async (t) => {
+  const documentsOf = (entity, roles) => ({ ...child(['read']), entity, roles });
+  const neighbours = {
+    'Read on document locations': [readOnlyCase, child(['read'])],
+    'document locations of another role': [readOnlyCase, documentsOf('sharepointdocumentlocation', ['Other'])],
+    'documents of another role': [readOnlyCase, documentsOf('sharepointdocument', ['Other'])],
+    'Account scope': [{ ...readOnlyCase, scope: 'account', field: 'x_accountid' }],
+    'Self scope': [{ ...readOnlyCase, scope: 'self', field: undefined }],
+    'Parent scope': [SCOPES.parent[0], { ...SCOPES.parent[1], operations: ['read'] }],
+    'two permissions with Read': [readOnlyCase, { ...readOnlyCase, id: 'second' }],
+    ...Object.fromEntries(
+      EVERY.filter((right) => right !== 'read').map((right) => [
+        `Read and ${right}`,
+        [{ ...readOnlyCase, operations: ['read', right] }],
+      ]),
+    ),
+  };
+  for (const [name, permissions] of Object.entries(neighbours)) {
+    const { answers } = await contactDocuments(t, { permissions, withStorage: false });
+    assert.deepEqual(await answers(CASE), REFUSED, `${name}: unreadable`);
+    assert.deepEqual(await answers(MISSING), REFUSED, `${name}: missing`);
+  }
+  const on = await contactDocuments(t, { permissions: [readOnlyCase] });
+  assert.deepEqual(await on.answers(MISSING), REFUSED, 'integration on: missing');
+});
+
 // @test-kind security: with the integration on no answer for a missing record is recorded; a visitor who reads the whole table keeps the answers Mirage gave before
 test('with the integration on a Global scope visitor keeps the answers for a missing record', async (t) => {
   const { answers } = await contactDocuments(t, { permissions: SCOPES.global });
