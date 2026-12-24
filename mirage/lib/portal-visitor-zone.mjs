@@ -7,24 +7,51 @@ import { TIME_ZONE_IDS } from './platform-time-zones.mjs';
 import { offsetAt, wallToUtc, zoneOffsetFunction } from './portal-query-time-zone.mjs';
 
 // getTimezoneOffset() of the browser -> the code the server chose with summer time supported but not in effect, supported
-// and in effect, and not supported (also when a flag is missing). Every recorded pair, and null where the server set no
-// cookie. How it chooses is not recorded, so another offset gets none.
+// and in effect, and not supported (also when a flag is missing). Recorded live 2026-12-24 for every quarter hour from -840
+// to 720, two equal runs: these offsets get a cookie, null where the server set none, and every other quarter hour gets
+// none at all. A value that is no such offset gets none too; what the server does with it is not recorded.
 const RECORDED_CODES = new Map([
   ['720', [null, null, 0]],
+  ['660', [null, null, 6]],
+  ['600', [7, null, 2]],
+  ['570', [null, null, 8]],
+  ['540', [3, 7, 9]],
   ['480', [4, 3, 11]],
   ['420', [10, 307, 15]],
+  ['360', [20, 306, 33]],
   ['300', [35, 308, 45]],
   ['240', [50, 35, 55]],
+  ['210', [60, null, null]],
+  ['180', [72, 50, 70]],
+  ['150', [null, 60, null]],
+  ['120', [73, 72, 76]],
   ['60', [80, 73, 83]],
   ['0', [84, 80, 92]],
   ['-60', [110, 84, 113]],
   ['-120', [130, 110, 140]],
   ['-180', [129, 130, 150]],
+  ['-210', [160, null, null]],
+  ['-240', [176, 129, 165]],
+  ['-270', [null, 160, 175]],
+  ['-300', [null, 176, 185]],
   ['-330', [null, null, 190]],
   ['-345', [null, null, 193]],
+  ['-360', [196, null, 195]],
+  ['-390', [null, null, 203]],
+  ['-420', [208, 196, 205]],
+  ['-480', [227, 208, 210]],
+  ['-525', [null, null, 231]],
   ['-540', [241, 227, 235]],
+  ['-570', [250, null, 245]],
   ['-600', [255, 241, 260]],
+  ['-630', [274, 250, null]],
+  ['-660', [277, 255, 280]],
+  ['-690', [null, 274, null]],
+  ['-720', [290, 277, 284]],
+  ['-765', [299, null, null]],
   ['-780', [300, 290, null]],
+  ['-825', [null, 299, null]],
+  ['-840', [null, 300, null]],
 ]);
 const codeOf = ({ timezoneoffset, isDSTSupport, isDSTObserved }) => {
   const codes = RECORDED_CODES.get(timezoneoffset);
@@ -40,8 +67,10 @@ export function visitorZoneCookie(header) {
   return code == null ? null : `timeZoneCode=${code}; path=/; secure; HttpOnly; SameSite=Lax`;
 }
 
-// Codes of the recorded choices that the zone list does not hold: British Columbia and Manitoba Standard Time.
+// Codes of the recorded choices that the zone list does not hold: Alberta, British Columbia and Manitoba Standard Time,
+// with their IANA zones of Unicode CLDR (common/supplemental/windowsZones.xml).
 const MORE_ZONES = [
+  [306, 'Alberta Standard Time', 'America/Edmonton'],
   [307, 'British Columbia Standard Time', 'America/Vancouver'],
   [308, 'Manitoba Standard Time', 'America/Winnipeg'],
 ];

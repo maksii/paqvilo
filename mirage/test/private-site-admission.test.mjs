@@ -142,3 +142,17 @@ test('a private site whose Entra sign-in is off refuses every visit and names th
     await close();
   }
 });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs of every offset: a private site answers an anonymous request with the zone cookies with 302 to the sign-in, and the cookie timeZoneCode comes with it
+test('the sign-in redirect of a private site carries the zone code of the browser', async (t) => {
+  const { app } = await simulator(t, ENTRA, initialState(), {
+    observed,
+    identityProvider: { privateSiteContactIds: ['alex'] },
+  });
+  const browser = client(app);
+  const cookie = 'timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false';
+  const challenge = await browser.request('/', { headers: { ...navigation.headers, cookie } });
+  assert.equal(challenge.status, 302);
+  const given = challenge.headers.getSetCookie().filter((value) => value.startsWith('timeZoneCode='));
+  assert.deepEqual(given, ['timeZoneCode=130; path=/; secure; HttpOnly; SameSite=Lax']);
+});

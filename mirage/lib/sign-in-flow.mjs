@@ -790,10 +790,10 @@ export function createExternalSignIn({
       );
     return challenge(res, resolved, { returnUrl, loginHint, language: languageCode(null), cookies });
   }
-  async function beginSiteAdmission(res, returnUrl, language = null) {
+  async function beginSiteAdmission(res, returnUrl, { cookies = [] } = {}) {
     const provider = idp && providerList().find((candidate) => candidate.builtIn);
     if (!provider) return false;
-    await challenge(res, provider, { returnUrl, language: languageCode(language), siteAdmission: true });
+    await challenge(res, provider, { returnUrl, language: languageCode(null), siteAdmission: true, cookies });
     return true;
   }
   async function externalLogin(req, res, url, { language }) {

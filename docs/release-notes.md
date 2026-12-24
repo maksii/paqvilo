@@ -918,8 +918,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A lookup value that a form cannot bind names the column, the table and the candidate relationships.
 - A user-local column reads a posted time without `Z` in the visitor's time zone: pages write the cookies
   `timezoneoffset`, `isDSTSupport` and `isDSTObserved`, and the server answers them with `timeZoneCode`, as a hosted
-  site does. A client without these cookies gets UTC. With a `timeZoneCode` that names no zone, the form refuses the
-  dates and saves nothing.
+  site does, also on the sign-in redirect of a private site. It chooses a code for the offsets for which a hosted site
+  chooses one, and none for any other. A client without these cookies gets UTC. With a `timeZoneCode` that names no
+  zone, the form refuses the dates and saves nothing.
 - After a post a form keeps the date text that was posted, also a refused one; a new page shows the saved date.
 
 #### Portal Web API and queries

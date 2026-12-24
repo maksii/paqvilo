@@ -8718,8 +8718,10 @@ async function startSimulator(options) {
       const wantsDocument =
         documentNavigation(req) ||
         (['GET', 'HEAD'].includes(req.method) && /\btext\/html\b/i.test(req.headers.accept ?? ''));
-      if (wantsDocument && (await externalSignIn.beginSiteAdmission(res, safeReturnUrl(url.pathname + url.search))))
-        return;
+      // The hosted site's redirect to the sign-in already carries timeZoneCode (lib/portal-visitor-zone.mjs).
+      const cookies = [visitorZoneCookie(req.headers.cookie) ?? []];
+      const returnUrl = safeReturnUrl(url.pathname + url.search);
+      if (wantsDocument && (await externalSignIn.beginSiteAdmission(res, returnUrl, { cookies }))) return;
       return refusePrivateSite(res);
     }
     if (!onAdmin(req) && !onApps(req) && localAccounts.enabled) {

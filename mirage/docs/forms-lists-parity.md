@@ -159,22 +159,26 @@ takes its marks from the locale data (uncaptured).
 - **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
   {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is.
 - **Posted dates.** Every kind of date column takes only a round-trip time with seven decimals:
-  `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset such as `+02:00`. `2026-12-22` alone, and a time without
-  decimals or with three, are refused. Other numbers of decimals are not recorded and are refused too. An offset is
-  turned into the UTC time first. A DateOnly column saves the date of that time, and a time-zone independent column the
-  time. A user-local column takes a time with `Z` as UTC and reads every other one, also after an offset, as
+  `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset such as `+02:00`. `2026-12-22` alone, and a time with 0
+  to 6, 8 or 9 decimals, are refused. A refused post shows the form again with one line per column, in form order. An
+  offset is turned into the UTC time first. A DateOnly column saves the date of that time, and a time-zone independent
+  column the time. A user-local column takes a time with `Z` as UTC and reads every other one, also after an offset, as
   local time of the visitor's zone, with the summer time of the posted date.
   The answer to a post keeps the posted text, saved or refused, and a new page shows the saved date: with a `Z` only in a
-  user-local column. This was recorded for basic forms that create and edit a row; multistep forms use the same rule.
+  user-local column. This was recorded for basic forms that create and edit a row, and for a multistep form that creates
+  one. 9 decimals, and other digits than zeros outside seven decimals, were recorded on basic forms only.
 - **The visitor's zone.** A page's script writes the browser's zone to the cookies `timezoneoffset`, `isDSTSupport` and
-  `isDSTObserved`, and the server answers them once with `timeZoneCode`, a Dataverse time zone code such as 130. A form
-  post uses the zone of that cookie. A script that posts without these cookies gets UTC, so a time with an offset saves
-  the right instant. The server never replaces a code that the browser has; it chooses one only when the cookie is missing
-  or empty. Its choice is recorded (2026-12-23, two runs), with and without summer time, for
-  the offsets 720, 480, 420, 300, 240, 60, 0, -60, -120, -180, -330, -345, -540, -600 and -780, of which 720, -330 and
-  -345 have a code only without summer time and -780 only with it. Mirage sets these codes. The rule for other offsets is
-  not recorded: send `timeZoneCode` yourself for such a browser, or its dates are read as UTC. A code that is no number also reads as UTC. With a number that names no zone no
-  date is saved, not even one with a `Z`: Mirage answers with a form message, while the site sometimes answers 500.
+  `isDSTObserved`, and the server answers them once with `timeZoneCode`, a Dataverse time zone code such as 130. The
+  redirect of a private site to its sign-in carries it too. A form post uses the zone of that cookie. A script that posts
+  without these cookies gets UTC, so a time with an offset saves the right instant. The server never replaces a code that
+  the browser has; it chooses one only when the cookie is missing or empty. Its choice is recorded for every quarter hour
+  from -840 to 720 (2026-12-24, two runs). These offsets get a code, some only with or only without summer time: 720,
+  660, 600, 570, 540, 480, 420, 360, 300, 240, 210, 180, 150, 120, 60, 0, -60, -120, -180, -210, -240, -270, -300, -330,
+  -345, -360, -390, -420, -480, -525, -540, -570, -600, -630, -660, -690, -720, -765, -780, -825 and -840. Every other
+  quarter hour gets none, and its dates are read as UTC. What the site does with a value that is no such offset, such as
+  other minutes or text, is not recorded: Mirage gives it no code. A code that is no number also reads as UTC. With a
+  number that names no zone no date is saved, not even one with a `Z`: Mirage answers with a form message, while the site
+  sometimes answers 500.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range

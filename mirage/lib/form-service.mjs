@@ -545,9 +545,10 @@ function refusesEmptyRequired(field) {
   return !SAVED_EMPTY.has(kind) || (kind === 'lookup' && field.lookupStyle === 'dropdown');
 }
 
-// The server takes a date only as a round-trip time with seven decimals, with or without a Z or an offset; no decimals,
-// three decimals and a bare date are refused in every kind of date column (recorded live 2026-12-22 and 2026-12-23, basic
-// forms that insert and edit, two equal runs each). An offset gives the UTC time first. A DateOnly column then saves the
+// The server takes a date only as a round-trip time with seven decimals, with or without a Z or an offset; 0 to 6, 8 and 9
+// decimals and a bare date are refused in every kind of date column (recorded live 2026-12-22 and 2026-12-23, basic forms
+// that insert and edit, and 2026-12-24, basic and multistep forms that insert, two equal runs each; 9 decimals on the
+// basic form only). An offset gives the UTC time first. A DateOnly column then saves the
 // date and a time-zone independent one the time. A user-local column reads that time, like one without a zone, as local
 // time of the visitor's zone (portal-visitor-zone.mjs); only a Z is UTC there.
 // Answers the value to save, or null for a refused text.
