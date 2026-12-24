@@ -324,6 +324,7 @@ test('$apply computes on stored values and answers masked text without a formatt
   }
 });
 
+// @test-kind observation: recorded over TDS on 2026-12-22 as a System Administrator, two runs of 60 single SELECT statements with equal answers
 test('SQL answers an administrator with stored values', async () => {
   const { client } = await tdsLogin(organization.transport.tdsPort, organization.tokens.admin, certificate.cert);
   try {

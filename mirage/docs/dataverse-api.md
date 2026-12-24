@@ -1661,8 +1661,12 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     "Insights store database is not provisioned for this organization.".
   - The flow action List rows follows the Web API. How Dataverse answers it to a caller who reads the column masked is not
     recorded: it needs a connection signed in as that caller and is outside the purpose of a local development tool.
-  - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
-    columns anywhere. How Dataverse answers other callers is not recorded. Mirage shows them the masked value, as text
+  - **Masked columns in SQL (TDS).** An application user with the role and the column security profile System
+    Administrator reads stored values with the columns' own types. Recorded on 22 December 2026 in two runs: the select
+    list, `WHERE` with `=` and `>`, `ORDER BY`, `GROUP BY` with `COUNT(*)`, `SUM`, `MAX`, multiplication and `CAST`, for
+    whole numbers and text in single `SELECT` statements on one table. Joins, `DISTINCT`, window functions, subqueries
+    and rules on other column types are not recorded; Mirage uses the stored values there too. How Dataverse answers
+    other callers is not recorded. Mirage shows them the masked value, as text
     (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,
     `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`, `UNION` without `ALL`,
     `INTERSECT`, `EXCEPT`, `OVER (...)`, `PIVOT` (which groups by every column it does not name), or as an aggregate
