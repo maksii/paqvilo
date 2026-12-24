@@ -740,6 +740,8 @@ export function mergeSolutionCustomizationEntries(
   mergeXmlInto(root, parseSolutionXml(generatedXml), true);
   filterCustomizationEntities(root, state);
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
+  // First the payloads: the content of an imported app is the element of its file, and the row's own columns go on top of it.
+  root = reflectSolutionPayloadRows(root, state);
   writePresentSecurity(root, state, solutionId);
   const files = writeRecords(root, [
     ...sourceFiles.filter(({ name }) => !retained.has(lower(name))),
@@ -747,6 +749,6 @@ export function mergeSolutionCustomizationEntries(
   ]);
   return [
     ...presentMaskingFiles(files, state, solutionId),
-    { name: 'customizations.xml', data: Buffer.from(serializeXml(reflectSolutionPayloadRows(root, state))) },
+    { name: 'customizations.xml', data: Buffer.from(serializeXml(root)) },
   ];
 }

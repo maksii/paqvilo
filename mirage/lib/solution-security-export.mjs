@@ -247,14 +247,29 @@ function maskingRowOf(state, table, name) {
   );
 }
 
-export function writeLabel(node, name, text) {
-  if (text == null) return;
-  if (((childNamed(node, name) && read(childNamed(node, name), 'default')) ?? '') === text) return;
-  const item = listOf(node, name);
-  const labels = item.children.filter((entry) => lower(entry.name) === 'label');
+// The one rule of the values that a row writes into its element, for texts, labels and descriptions alike: undefined says
+// nothing (the row does not have the column, or the value does not apply) and leaves the file as it is; null is a column that
+// was emptied, and is written empty where the file has a text, or else the text would come back with the next import. A column
+// that was never set gains no element.
+const presentText = (value) => (value === undefined ? undefined : String(value ?? ''));
+
+export function writeValues(node, values) {
+  for (const [name, value] of values) {
+    const text = presentText(value);
+    if (text === undefined || (read(node, name) ?? (value === null ? '' : undefined)) === text) continue;
+    write(node, [name], text);
+  }
+}
+/** Writes a label of its own element: <displayname default="..."><label description="..." languagecode="1033" /></displayname>. */
+export function writeLabel(node, name, value) {
+  const text = presentText(value);
+  const present = childNamed(node, name);
+  const labels = present?.children.filter((entry) => lower(entry.name) === 'label') ?? [];
   let label =
-    labels.find((entry) => entry.attrs.description === item.attrs.default) ??
+    labels.find((entry) => entry.attrs.description === present.attrs.default) ??
     labels.find((entry) => entry.attrs.languagecode === LANGUAGE);
+  if (text === undefined || ((present && read(present, 'default')) ?? label?.attrs.description ?? '') === text) return;
+  const item = listOf(node, name);
   if (!label) {
     label = element('label', { description: '', languagecode: LANGUAGE });
     item.children.push(label);
@@ -262,24 +277,28 @@ export function writeLabel(node, name, text) {
   label.attrs.description = text;
   item.attrs.default = text;
 }
-export function writeValues(node, values) {
-  for (const [name, text] of values) if (text != null && read(node, name) !== String(text)) write(node, [name], text);
+/** Writes a text into a list of one element for each language: <Descriptions><Description description="..." languagecode="1033" />. */
+export function writeLocalized(node, listName, name, value) {
+  const text = presentText(value);
+  const labels = childNamed(node, listName)?.children ?? [];
+  const label = labels.find((entry) => String(entry.attrs.languagecode) === LANGUAGE);
+  if (text === undefined || (label?.attrs.description ?? '') === text) return;
+  if (label) label.attrs.description = text;
+  else listOf(node, listName).children.push(element(name, { description: text, languagecode: LANGUAGE }));
 }
 const customizable = (row) => ((row.iscustomizable?.Value ?? row.iscustomizable) === false ? 0 : 1);
-const userOf = (value) => (refId(value) ? `{${guid(refId(value))}}` : null);
+const userOf = (value) => (refId(value) ? `{${guid(refId(value))}}` : undefined);
 
 const MASKING_WRITERS = {
-  // A column that was emptied is written empty: its former text would come back with the next import.
   maskingrule(node, row) {
     writeValues(node, [
       ['name', row.name],
       ['modifiedby', userOf(row.modifiedby)],
-      ...['maskedcharacter', 'regularexpression']
-        .filter((name) => (read(node, name) ?? '') !== (row[name] ?? ''))
-        .map((name) => [name, row[name] ?? '']),
+      ['maskedcharacter', row.maskedcharacter],
+      ['regularexpression', row.regularexpression],
     ]);
-    writeLabel(node, 'description', row.description ?? '');
-    writeLabel(node, 'displayname', row.displayname ?? '');
+    writeLabel(node, 'description', row.description);
+    writeLabel(node, 'displayname', row.displayname);
   },
   attributemaskingrule(node, row) {
     // Names of tables and columns compare without case, so another case is no change.

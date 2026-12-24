@@ -17,6 +17,7 @@ import {
   read,
   refId,
   writeLabel,
+  writeLocalized,
   writeValues,
 } from './solution-security-export.mjs';
 
@@ -27,7 +28,8 @@ const FLOW_CATEGORIES = new Set([5, 6]);
 const idColumnOf = (table) => (table === 'systemform' ? 'formid' : `${table}id`);
 
 const braced = (id) => `{${guid(id)}}`;
-const number = (value) => (value == null ? null : Number(value));
+// A number, a flag and a lookup are no text: without one the row says nothing, as undefined does (writeValues).
+const number = (value) => (value == null ? undefined : Number(value));
 const managedValue = (value) => value?.Value ?? value;
 const customizable = (row) => (managedValue(row.iscustomizable) === false ? 0 : 1);
 // The files of a component are named after its letters and digits and its id in capitals.
@@ -52,6 +54,10 @@ function writeName(node, name) {
     list.children.push(element('LocalizedName', { description: name, languagecode: LANGUAGE }));
   for (const label of list.children)
     if (String(label.attrs.languagecode) === LANGUAGE) label.attrs.description = String(name);
+}
+function writeNameAndDescription(node, row) {
+  writeName(node, row.name);
+  writeLocalized(node, 'Descriptions', 'Description', row.description);
 }
 
 // ---- The components of customizations.xml: where the element belongs, and what the row says of it
@@ -86,7 +92,7 @@ function formList({ root, mappings }, row) {
 const viewList = ({ root, mappings }, row) =>
   listOf(listOf(entityOf(root, row.returnedtypecode, mappings), 'SavedQueries'), 'savedqueries');
 
-const flag = (value) => (value == null ? null : Number(value === true || value === 1 || value === '1'));
+const flag = (value) => (value == null ? undefined : Number(value === true || value === 1 || value === '1'));
 const WORKFLOW_FIELDS = [
   ['Type', 'type', number],
   ['Subprocess', 'subprocess', flag],
@@ -96,23 +102,20 @@ const WORKFLOW_FIELDS = [
   ['OnDemand', 'ondemand', flag],
   ['TriggerOnCreate', 'triggeroncreate', flag],
   ['TriggerOnDelete', 'triggerondelete', flag],
-  ['TriggerOnUpdateAttributeList', 'triggeronupdateattributelist', String],
+  ['TriggerOnUpdateAttributeList', 'triggeronupdateattributelist', (value) => value],
   ['AsyncAutodelete', 'asyncautodelete', flag],
   ['SyncWorkflowLogOnFailure', 'syncworkflowlogonfailure', flag],
   ['StateCode', 'statecode', number],
   ['StatusCode', 'statuscode', number],
   ['RunAs', 'runas', number],
   ['IsTransacted', 'istransacted', flag],
-  ['UniqueName', 'uniquename', String],
+  ['UniqueName', 'uniquename', (value) => value],
   ['ModernFlowType', 'modernflowtype', number],
-  ['PrimaryEntity', 'primaryentity', String],
+  ['PrimaryEntity', 'primaryentity', (value) => value],
 ];
 function writeWorkflow({ put }, node, row) {
-  writeValues(node, [
-    ['Name', row.name],
-    ...WORKFLOW_FIELDS.map(([name, column, of]) => [name, row[column] == null ? null : of(row[column])]),
-  ]);
-  writeName(node, row.name);
+  writeValues(node, [['Name', row.name], ...WORKFLOW_FIELDS.map(([name, column, of]) => [name, of(row[column])])]);
+  writeNameAndDescription(node, row);
   const isFlow = FLOW_CATEGORIES.has(Number(row.category));
   const [content, member, extension] = isFlow
     ? [row.clientdata, 'JsonFileName', 'json']
@@ -128,8 +131,8 @@ function writeWebResource({ put, contentOf }, node, row) {
     ['Name', row.name],
     ['DisplayName', row.displayname],
     ['Description', row.description],
-    ['LanguageCode', row.languagecode],
-    ['WebResourceType', row.webresourcetype],
+    ['LanguageCode', number(row.languagecode)],
+    ['WebResourceType', number(row.webresourcetype)],
   ]);
   if (!read(node, 'FileName'))
     writeValues(node, [['FileName', `/WebResources/${fileStem(row.name, row.webresourceid).replace(/-/, '')}`]]);
@@ -139,11 +142,11 @@ function writeWebResource({ put, contentOf }, node, row) {
 
 function writeForm(_context, node, row) {
   writeValues(node, [
-    ['FormPresentation', row.formpresentation],
+    ['FormPresentation', number(row.formpresentation)],
     ['FormActivationState', row.formactivationstate ?? 1],
   ]);
   if (row.formxml) replaceChild(node, 'form', parsed(row.formxml));
-  writeName(node, row.name);
+  writeNameAndDescription(node, row);
 }
 
 function writeView(_context, node, row) {
@@ -156,20 +159,20 @@ function writeView(_context, node, row) {
     const content = row[name] && parsed(row[name]);
     if (content) replaceChild(node, name, element(name, {}, '', [content]));
   }
-  writeName(node, row.name);
+  writeNameAndDescription(node, row);
 }
 
 function writeApp({ state }, node, row) {
   writeValues(node, [
     ['UniqueName', row.uniquename],
-    ['WebResourceId', row.webresourceid == null ? null : guid(refId(row.webresourceid))],
+    ['WebResourceId', row.webresourceid == null ? undefined : guid(refId(row.webresourceid))],
     ['statecode', row.statecode ?? 0],
     ['statuscode', row.statuscode ?? 1],
-    ['FormFactor', row.formfactor],
-    ['ClientType', row.clienttype],
-    ['NavigationType', row.navigationtype],
+    ['FormFactor', number(row.formfactor)],
+    ['ClientType', number(row.clienttype)],
+    ['NavigationType', number(row.navigationtype)],
   ]);
-  writeName(node, row.name);
+  writeNameAndDescription(node, row);
   reflectAppMembers(node, row, state);
 }
 
@@ -221,7 +224,7 @@ function writeStep({ rowById }, node, row) {
   writeValues(node, [
     ['Name', row.name],
     ['SdkMessageId', guid(refId(row.sdkmessageid))],
-    ['PluginTypeName', assembly ? `${type.typename ?? type.name}, ${assemblyFullName(assembly)}` : null],
+    ['PluginTypeName', assembly ? `${type.typename ?? type.name}, ${assemblyFullName(assembly)}` : undefined],
     [type ? 'PluginTypeId' : 'EventHandler', handler],
     ['PrimaryEntity', filter?.primaryobjecttypecode ?? 'none'],
     ['AsyncAutoDelete', flag(row.asyncautodelete ?? false)],
@@ -231,9 +234,9 @@ function writeStep({ rowById }, node, row) {
     ['Mode', row.mode ?? 0],
     ['Rank', row.rank ?? 1],
     ['EventHandlerTypeCode', type ? 4602 : 4618],
-    ['Stage', row.stage],
-    ['StateCode', Number(row.statecode ?? 0) === 0 ? null : row.statecode],
-    ['ImpersonatingUserId', refId(row.impersonatinguserid) ? guid(refId(row.impersonatinguserid)) : null],
+    ['Stage', number(row.stage)],
+    ['StateCode', number(row.statecode) || (read(node, 'StateCode') === undefined ? undefined : 0)],
+    ['ImpersonatingUserId', refId(row.impersonatinguserid) ? guid(refId(row.impersonatinguserid)) : undefined],
     ['IsCustomizable', customizable(row)],
     ['SupportedDeployment', row.supporteddeployment ?? 0],
   ]);
@@ -255,7 +258,7 @@ function writeImages(images, node, step) {
     }
     writeValues(item, [
       ['EntityAlias', image.entityalias],
-      ['ImageType', image.imagetype],
+      ['ImageType', number(image.imagetype)],
       ['MessagePropertyName', image.messagepropertyname],
       ['Attributes', image.attributes],
     ]);
@@ -350,7 +353,7 @@ function writeDefinition(node, row) {
     ['iscustomizable', customizable(row)],
     ['isrequired', flag(row.isrequired ?? false)],
     ['secretstore', row.secretstore ?? 0],
-    ['type', row.type],
+    ['type', number(row.type)],
     ['valueschema', row.valueschema],
   ]);
   writeLabel(node, 'displayname', row.displayname);
@@ -389,7 +392,7 @@ function writeCustomApi({ rowById }, node, row) {
 const writeApiMember = (_context, node, row) =>
   writeApiPart(node, row, [
     ['logicalentityname', row.logicalentityname],
-    ['type', row.type],
+    ['type', number(row.type)],
     ...(row.customapirequestparameterid ? [['isoptional', flag(row.isoptional ?? false)]] : []),
   ]);
 const apiFolder = (api) => (api ? `customapis/${folder(api.uniquename)}` : null);

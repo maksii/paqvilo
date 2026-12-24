@@ -570,3 +570,92 @@ test(
     assert.deepEqual(solutions(), [ID.solution, id('20')]);
   },
 );
+
+// The texts that the rows above can have beside their names: the set, the id column, the row and the columns. Custom APIs,
+// references and variables get their ids from the organization that reads them.
+const WORDS = 'Former words';
+const LABELS = ['displayname', 'description'];
+const TEXTS = [
+  ['webresourceset', 'webresourceid', `webresourceid eq ${ID.script}`, LABELS],
+  ['systemforms', 'formid', `formid eq ${ID.form}`, ['description']],
+  ['savedqueries', 'savedqueryid', `savedqueryid eq ${ID.view}`, ['description']],
+  ['pluginassemblies', 'pluginassemblyid', `pluginassemblyid eq ${ID.assembly}`, ['description']],
+  ['plugintypes', 'plugintypeid', `plugintypeid eq ${ID.type}`, ['workflowactivitygroupname']],
+  [
+    ...['sdkmessageprocessingsteps', 'sdkmessageprocessingstepid', `sdkmessageprocessingstepid eq ${ID.step}`],
+    ['description', 'configuration'],
+  ],
+  ['customapis', 'customapiid', "uniquename eq 'xx_Do'", LABELS],
+  ['customapirequestparameters', 'customapirequestparameterid', "uniquename eq 'Note'", LABELS],
+  ['customapiresponseproperties', 'customapiresponsepropertyid', "uniquename eq 'Answer'", LABELS],
+  ['connectionreferences', 'connectionreferenceid', "connectionreferencelogicalname eq 'xx_mail'", ['description']],
+  [
+    ...['environmentvariabledefinitions', 'environmentvariabledefinitionid', "schemaname eq 'xx_Limit'"],
+    [...LABELS, 'valueschema'],
+  ],
+  ['appmodules', 'appmoduleid', `appmoduleid eq ${ID.app}`, ['description']],
+];
+async function rowsOfTexts(org) {
+  const found = [];
+  for (const [set, key, filter, columns] of TEXTS) {
+    const { value } = await org.call('GET', `${set}?$filter=${filter}`, undefined, 200);
+    assert.equal(value.length, 1, set);
+    found.push({ set, key, columns, row: value[0] });
+  }
+  return found;
+}
+/** Updates each row of TEXTS in the Solution with what `bodyOf(columns)` answers. */
+async function patchTexts(org, bodyOf) {
+  for (const { set, key, columns, row } of await rowsOfTexts(org))
+    await org.call('PATCH', `${set}(${row[key]})`, bodyOf(columns), 204, IN_CONTOSO);
+}
+const everyText = (value) => (columns) => Object.fromEntries(columns.map((column) => [column, value]));
+const countOf = ({ files }, pattern) =>
+  Object.entries(files)
+    .filter(([name]) => name.endsWith('.xml'))
+    .reduce((count, [, data]) => count + (data.toString('utf8').match(pattern)?.length ?? 0), 0);
+
+test('a text that was emptied is written empty and comes back empty, and a text that was never set adds no element', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  for (const [set, body] of rows(messageOf(org))) await org.call('POST', set, body, 204, IN_CONTOSO);
+  await patchTexts(org, everyText(null));
+  const never = await org.exported();
+  // The names are always there; the custom API parts, the script and the definition have no description or label of their own.
+  const componentsOf = (root) => [
+    ...descendants(root, 'systemform'),
+    ...descendants(root, 'savedquery'),
+    ...descendants(root, 'WebResource'),
+    ...descendants(root, 'PluginAssembly'),
+    ...descendants(root, 'SdkMessageProcessingStep'),
+    ...descendants(root, 'AppModule'),
+    ...descendants(root, 'connectionreference'),
+  ];
+  const documents = Object.keys(never.files).filter((name) =>
+    /^(?:customapis|environmentvariabledefinitions)\/.*\.xml$/.test(name),
+  );
+  assert.equal(documents.length, 4);
+  const components = [...componentsOf(never.xml('customizations.xml')), ...documents.map(never.xml)];
+  assert.equal(components.length, 11);
+  for (const node of components)
+    for (const name of ['Descriptions', 'Description', 'description', 'displayname', 'DisplayName', 'valueschema'])
+      assert.equal(descendants(node, name).length, 0, `${node.name} ${name}`);
+  assert.equal(countOf(never, /<(?:Configuration|WorkflowActivityGroupName)\b/g), 0);
+
+  await patchTexts(org, everyText(WORDS));
+  const filled = await org.exported();
+  // A label has its text twice, as the default and for the language: two for each custom API part and for the definition.
+  const count = countOf(filled, new RegExp(WORDS, 'g'));
+  assert.equal(count, TEXTS.flatMap(([, , , names]) => names).length + 8);
+
+  // A row that a Solution brought joins it with an update of nothing: each text of its file stays.
+  const second = await organization(t, [filled.zip]);
+  await patchTexts(second, () => ({}));
+  assert.equal(countOf(await second.exported(), new RegExp(WORDS, 'g')), count);
+  await patchTexts(second, everyText(null));
+  const emptied = await second.exported();
+  assert.equal(countOf(emptied, new RegExp(WORDS, 'g')), 0);
+  const third = await organization(t, [emptied.zip]);
+  for (const { set, columns: names, row } of await rowsOfTexts(third))
+    for (const name of names) assert.equal(row[name] || null, null, `${set} ${name}`);
+});
