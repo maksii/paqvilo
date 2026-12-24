@@ -146,6 +146,7 @@ import {
   repeatedPermissionJoins,
   serializePermissionFetchXml,
 } from './permission-query.mjs';
+import { PERMISSION_OPERATIONS } from './permission-shape.mjs';
 import {
   compileCustomTablePermission,
   customTablePermissionFilter,
@@ -1742,8 +1743,7 @@ function validatePermissionRule(rule) {
   validatePermissionScope(rule);
   if (rule.operations && !Array.isArray(rule.operations)) throw new DataError('Permission operations must be an array');
   for (const op of rule.operations ?? [])
-    if (!['read', 'create', 'update', 'delete', 'append', 'appendTo'].includes(op))
-      throw new DataError(`Unknown permission operation ${op}`);
+    if (!PERMISSION_OPERATIONS.includes(op)) throw new DataError(`Unknown permission operation ${op}`);
   if (rule.roles && !Array.isArray(rule.roles)) throw new DataError('Permission roles must be an array');
   if (
     rule.enabled !== false &&

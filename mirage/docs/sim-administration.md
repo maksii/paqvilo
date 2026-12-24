@@ -438,6 +438,8 @@ permission, audit and trace routes also refuse these with 400 and the `parameter
   table mapping. This is also the way for a custom table that a Solution exports only in part: a column outside that part
   is refused. A custom table without any column metadata accepts every column.
 - A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
+- A table permission with a field of another shape (`"operations": "read"`, `"enabled": "false"`), an unknown operation or
+  an unknown scope. A state import, a preset and a dataset with such a permission are refused too; nothing is written.
 - The web roles of an exported permission's local copy, in `roles` (names) or `roleIds`: a name that no active web role of
   the website has, a name that two have, and two lists that differ. Send one list and Mirage fills the other. Whole
   definitions can be sent back: the list that changed counts.

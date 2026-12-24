@@ -172,6 +172,7 @@ import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
 import { permissionCopyFinding } from './lib/permission-copies.mjs';
 import { applyRoleEdit } from './lib/permission-role-edit.mjs';
+import { assertPermissionList, assertPermissionShape, assertStatePermissions } from './lib/permission-shape.mjs';
 import { permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
@@ -871,7 +872,10 @@ function keyedConfigurationValue(target, { kind, key, method, body }, generatedP
   const previous =
     kind === 'presets' && method === 'PATCH' ? resolvePreset(target, key, generatedPresets) : target[kind][key];
   const value = changedDefinition(previous, method, body);
-  if (kind === 'presets') value.userConfigured = true;
+  if (kind === 'presets') {
+    assertPermissionList(value.permissions, 'the preset');
+    value.userConfigured = true;
+  }
   delete value.id;
   delete value.logicalName;
   if (kind === 'mappings') {
@@ -925,6 +929,7 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   const value = { ...changedDefinition(owner[kind][index], method, body), id: key };
   if (kind === 'endpoints') validateEndpoint(value);
   if (kind === 'permissions') {
+    assertPermissionShape(value);
     applyRoleEdit(value, owner[kind][index], body, portalWebRoles(portal));
     applyPermissionEdit(value, owner[kind][index], body);
   }
@@ -4807,6 +4812,7 @@ async function startSimulator(options) {
       tables: previous.tables,
       dataverse: previous.dataverse,
     };
+    assertPermissionList(preset.permissions, `the preset ${name}`);
     identifyPresetRows(name, preset, previous.mappings);
     for (const key of PRESET_SECTIONS)
       // resolvePreset returned a detached graph owned by this operation.
@@ -6996,6 +7002,7 @@ async function startSimulator(options) {
         if (!imported || typeof imported !== 'object' || Array.isArray(imported))
           throw error('State import must be a simulator state object.');
         assertStateSections(imported);
+        assertStatePermissions(imported);
         // Saved scenario definitions are workspace tooling and survive a state import.
         const scenarios = config().scenarios;
         const next = imported;

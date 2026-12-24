@@ -11,6 +11,7 @@ import path from 'node:path';
 import { DataStore, validatePlugin } from './data.mjs';
 import { mergeDatasetPermissions } from './dataset-permissions.mjs';
 import { restoreConfiguredRules } from './permission-source.mjs';
+import { assertPermissionList } from './permission-shape.mjs';
 import { assertDatasetProfile, datasetApplied, datasetVersion, startupDataset } from './startup-dataset.mjs';
 import { finishRecordSources } from './record-sources.mjs';
 import { sliceDrift, sliceOptions, sliceRecorder } from './dataset-receipt.mjs';
@@ -69,6 +70,8 @@ function validateDatasetPermissions(permissions, label) {
   if (!Array.isArray(permissions)) throw new Error(`${label}.permissions must be an array of permission objects`);
   for (const permission of permissions)
     if (!object(permission)) throw new Error(`${label}.permissions must be an array of permission objects`);
+  // The permissions of a state are the ones it already runs with.
+  if (label !== 'State') assertPermissionList(permissions, label);
 }
 
 function validateDatasetBody(value, label) {
