@@ -375,7 +375,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   A child permission without its own web role stays closed, as on a hosted site. So do
   [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents).
 - A Create permission of the Parent scope now admits a new row without a parent when the top permission of its chain has the
-  Global or Account scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table or the form if
+  Global, Account or Contact scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table or the form if
   every row needs one. To keep the refusal in Mirage, set `observed.parentScopeUnboundCreate: parent-required`. A create or
   update that names a parent row out of reach now answers 403 `90040106`.
 - A portal Web API `PATCH` with `"<navigation>@odata.bind": null` now answers 500 `9004010A` and keeps the lookup, as on a

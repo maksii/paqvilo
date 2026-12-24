@@ -73,6 +73,7 @@ const RELATIONSHIPS = [
   oneToMany('x_part_piece', 'x_piece', 'x_part', 'x_part'),
   oneToMany('x_step_acct', 'x_acct', 'x_step', 'x_step'),
   oneToMany('x_person_part', 'x_part', 'x_person', 'contact'),
+  oneToMany('x_person_acct', 'x_acct', 'x_person', 'contact'),
   oneToMany('x_person_case', 'x_case', 'x_person', 'contact'),
   oneToMany('x_case_part', 'x_part', 'x_lcase', 'x_case'),
   '<EntityRelationship Name="x_step_accts"><EntityRelationshipType>ManyToMany</EntityRelationshipType><FirstEntityName>x_step</FirstEntityName><SecondEntityName>x_acct</SecondEntityName><IntersectEntityName>x_step_accts</IntersectEntityName></EntityRelationship>',
@@ -100,8 +101,13 @@ const state = () => ({
       nameColumn: 'fullname',
       fields: { fullname: text, parentcustomerid: lookup('account') },
     },
-    x_acct: mapping('x_acct', { x_account: lookup('account') }),
+    x_acct: mapping('x_acct', { x_account: lookup('account'), x_person: lookup('contact') }),
     x_item: mapping('x_item'),
+    x_ref: mapping(
+      'x_ref',
+      { x_step: lookup('x_step'), x_part: lookup('x_part') },
+      { x_step: toOne('x_step', 'x_step'), x_part: toOne('x_part', 'x_part') },
+    ),
     x_step: mapping(
       'x_step',
       { x_acct: lookup('x_acct'), x_item: lookup('x_item') },
@@ -109,8 +115,8 @@ const state = () => ({
     ),
     x_part: mapping(
       'x_part',
-      { x_step: lookup('x_step'), x_person: lookup('contact'), x_lcase: lookup('x_case') },
-      { x_step: toOne('x_step', 'x_step'), x_lcase: toOne('x_case', 'x_lcase') },
+      { x_step: lookup('x_step'), x_item: lookup('x_item'), x_person: lookup('contact'), x_lcase: lookup('x_case') },
+      { x_step: toOne('x_step', 'x_step'), x_item: toOne('x_item', 'x_item'), x_lcase: toOne('x_case', 'x_lcase') },
     ),
     x_case: mapping('x_case', { x_person: lookup('contact') }),
     x_piece: mapping('x_piece', { x_part: lookup('x_part') }, { x_part: toOne('x_part', 'x_part') }),
@@ -177,10 +183,10 @@ async function writeExport(t, records = permissions(), relationships = RELATIONS
       adx_partialurl: '/',
       adx_isroot: true,
     }),
-    'portal/sitesetting.yml': ['x_step', 'x_item', 'x_part', 'x_piece']
+    'portal/sitesetting.yml': ['x_step', 'x_item', 'x_part', 'x_piece', 'x_ref']
       .map(
         (table) =>
-          `- adx_name: Webapi/${table}/enabled\n  adx_value: "true"\n- adx_name: Webapi/${table}/fields\n  adx_value: "${table}id,x_name,x_acct,x_step,x_part"\n`,
+          `- adx_name: Webapi/${table}/enabled\n  adx_value: "true"\n- adx_name: Webapi/${table}/fields\n  adx_value: "${table}id,x_name,x_acct,x_step,x_part,x_item"\n`,
       )
       .join(''),
   };
@@ -450,8 +456,9 @@ const LEVELS = {
   step: { table: 'x_step', lookup: 'x_acct', set: 'x_accts', own: '51', other: '53', foreign: '52' },
   leaf: { table: 'x_part', lookup: 'x_step', set: 'x_steps', own: '61', other: OWN_STEP, foreign: '62' },
 };
-const OPS = ['write', 'delete', 'move', 'empty', 'ref', 'drop'];
+const OPS = ['write', 'delete', 'move', 'empty', 'ref', 'drop', 'plain', 'item', 'named'];
 const rowId = (op, who) => (0xa0 + OPS.indexOf(op) * WHO.length + WHO.indexOf(who)).toString(16);
+const refId = (who) => `c${WHO.indexOf(who)}`;
 function writableState({ table, lookup: column, own, foreign }) {
   const initial = state();
   initial.tables.x_acct.push({ x_acctid: id('53'), x_name: 'A3', x_account: ref('0a', 'account') });
@@ -464,6 +471,9 @@ function writableState({ table, lookup: column, own, foreign }) {
         x_name: `${op} ${who}`,
         [column]: parents[who] && ref(parents[who], column),
       });
+  // The visitor's contact owns A1 and A3, for a permission with the Contact scope.
+  for (const row of initial.tables.x_acct) if (row.x_acctid !== id('52')) row.x_person = ref('0c', 'contact');
+  initial.tables.x_ref = WHO.map((who) => ({ x_refid: id(refId(who)), x_name: `ref ${who}` }));
   return initial;
 }
 const UPDATE = '90040102';
@@ -471,7 +481,7 @@ const DELETE = '90040104';
 const ASSOCIATE = '90040106';
 const every = (own, foreign, none) => ({ own, foreign, none });
 /** The answers to every write of one table: the status, or the code of the refusal. */
-async function writes(t, records, level) {
+async function writes(t, records, level, { lookups = false } = {}) {
   const { table, lookup: column, set, own, other, foreign } = LEVELS[level];
   const observed = { webApiMutationPermissionText: 'table' };
   const site = await start(t, await writeExport(t, records), { observed, initial: writableState(LEVELS[level]) });
@@ -527,6 +537,28 @@ async function writes(t, records, level) {
     ),
     delete: await each((who) => send('DELETE', at('delete', who), undefined, rowId('delete', who))),
   };
+  if (!lookups) return { result, texts };
+  // The lookup emptied by its plain name, a lookup of the row to a Global table, and a lookup of a Global table to the row.
+  const codeOf = ({ status, body }) => (status < 300 ? status : body.error.code);
+  const change = async (route, name, body, wanted) => {
+    const code = codeOf(await site.write('PATCH', route, body));
+    const [set, tail] = /^(\w+)s\(\S+(\w\w)\)$/.exec(route).slice(1);
+    const row = site.app.store.state.tables[set].find((entry) => entry[`${set}id`] === id(tail));
+    assert.equal((row[name]?.id ?? row[name] ?? null) === wanted, code === 204, `${route} ${name}`);
+    return code;
+  };
+  result.plain = await each(
+    (who) => change(`${table}s${at('plain', who)}`, column, { [column]: null }, null),
+    ['own', 'foreign'],
+  );
+  const item = id('55');
+  result.item = await each((who) =>
+    change(`${table}s${at('item', who)}`, 'x_item', { 'x_item@odata.bind': `/x_items(${item})` }, item),
+  );
+  result.named = await each((who) => {
+    const row = id(rowId('named', who));
+    return change(`x_refs(${id(refId(who))})`, table, { [`${table}@odata.bind`]: `/${table}s(${row})` }, row);
+  });
   return { result, texts };
 }
 const YES_NO_NO = {
@@ -602,6 +634,73 @@ for (const [name, level, change, expected] of [
     const unknown = [...texts].filter((line) => !known.includes(line));
     assert.deepEqual(unknown, []);
   });
+
+const only = (...rights) => ({
+  ...Object.fromEntries(Object.keys(RIGHTS).map((right) => [right, false])),
+  ...Object.fromEntries(['read', ...rights].map((right) => [`adx_${right}`, true])),
+});
+/** Append alone on the referenced tables, Append To alone on the table that holds a lookup; the two in the chain have every right. */
+const associating = (change = () => {}) =>
+  writable((records) => {
+    Object.assign(records.accounts, only('append'), {
+      adx_scope: SCOPE.contact,
+      adx_accountrelationship: undefined,
+      adx_contactrelationship: 'x_person_acct',
+    });
+    Object.assign(records.items, only('append'));
+    records.refs = permission('47', 'Refs', 'x_ref', 'global', only('write', 'appendto'));
+    change(records);
+  });
+const ASSOCIATED = {
+  active: {
+    ...ACTIVE,
+    plain: { own: 204, foreign: UPDATE },
+    item: every(204, UPDATE, UPDATE),
+    named: every(204, ASSOCIATE, ASSOCIATE),
+  },
+  below: {
+    ...BELOW,
+    plain: { own: ASSOCIATE, foreign: ASSOCIATE },
+    item: every(204, 204, 204),
+    named: every(204, 204, 204),
+  },
+  furtherBelow: {
+    ...FURTHER_BELOW,
+    plain: { own: 204, foreign: 204 },
+    item: every(204, 204, UPDATE),
+    named: every(204, 204, ASSOCIATE),
+  },
+};
+for (const [name, level, change, expected] of [
+  ['every level is active, the steps', 'step', allActive, ASSOCIATED.active],
+  ['every level is active, the parts', 'leaf', allActive, ASSOCIATED.active],
+  ['the parent of the steps is inactive, the steps', 'step', undefined, ASSOCIATED.below],
+  ['the parent of the steps is inactive, the parts', 'leaf', undefined, ASSOCIATED.furtherBelow],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: with Append alone on the referenced table and Append To alone on the table that holds the lookup, each request that sets, moves or empties a lookup
+  test(`an association needs Append on the referenced table and Append To on the holder (${name})`, async (t) => {
+    const { result } = await writes(t, associating(change), level, { lookups: true });
+    assert.deepEqual(result, expected);
+  });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: Append To on the referenced table or Append on the holder does not serve an association, 403 90040106
+test('the rights of an association do not serve the other side', async (t) => {
+  for (const change of [
+    ({ items }) => Object.assign(items, only('appendto')),
+    ({ steps }) => Object.assign(steps, only('write', 'append')),
+  ]) {
+    const records = associating((all) => {
+      allActive(all);
+      change(all);
+    });
+    const { app, write } = await start(t, await writeExport(t, records), { initial: writableState(LEVELS.step) });
+    const before = JSON.stringify(app.store.state.tables.x_step);
+    const body = { 'x_item@odata.bind': `/x_items(${id('55')})` };
+    const answer = await write('PATCH', `x_steps(${id(rowId('item', 'own'))})`, body);
+    assert.deepEqual([answer.status, answer.body.error.code], [403, ASSOCIATE]);
+    assert.equal(JSON.stringify(app.store.state.tables.x_step), before);
+  }
+});
 
 // @test-kind security: recorded 2026-12-24 on a Power Pages site, two runs that agree: an inactive parent permission gives no right that the child permission lacks
 test('without the Write right, no row below an inactive permission can be changed', async (t) => {

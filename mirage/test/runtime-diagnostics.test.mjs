@@ -17,6 +17,8 @@ async function tempDir(t) {
   return root;
 }
 
+// By default a hosted site admits a new row without a parent; these tests need its refusal.
+const REQUIRED = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
 async function fixture(t, options = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-runtime-diagnostics-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
@@ -47,7 +49,7 @@ async function fixture(t, options = {}) {
     ],
     simulator: { componentSchemas: { create: { entity: 'item', fields: [{ name: 'title' }, { name: 'parentid' }] } } },
   };
-  const app = await createSimulator({ sourceDir: root, initial, watch: false, ...options });
+  const app = await createSimulator({ sourceDir: root, initial, watch: false, observed: REQUIRED, ...options });
   ownedFixture(t).add(() => app.close());
   return { app, root };
 }
@@ -214,6 +216,7 @@ test('scoped Create denial names the grant and relationship and revokes independ
       ],
     },
   }).init();
+  store.setObserved(REQUIRED);
   store.setPluginPipeline(
     (event) => {
       if (event.entity === 'item' && event.stage === 10)

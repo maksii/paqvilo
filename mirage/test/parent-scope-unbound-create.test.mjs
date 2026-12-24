@@ -51,12 +51,13 @@ const state = ({ rootScope = 'global', rootEnabled = true } = {}) => ({
   ],
 });
 
-// @test-kind security: privilege check: with observed.parentScopeUnboundCreate parent-required a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root; by default it still needs the parent below a Contact root and below a permission that is switched off
+// @test-kind security: privilege check: with observed.parentScopeUnboundCreate parent-required a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root; by default it still needs the parent below a Self root and below a permission that is switched off
 test('parent-required refuses a new row that names no parent, and so does the default outside the recorded roots', async () => {
   const required = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
   for (const [options, observed] of [
     [{}, required],
-    [{ rootScope: 'contact' }, null],
+    [{ rootScope: 'contact' }, required],
+    [{ rootScope: 'self' }, null],
     [{ rootEnabled: false }, null],
   ]) {
     const store = await storeOf(options, observed);
@@ -65,11 +66,12 @@ test('parent-required refuses a new row that names no parent, and so does the de
   }
 });
 
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a POST without a parent lookup answered 204 under an active Account permission; an earlier capture shows the same under a Global one
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a POST without a parent lookup answered 204 under an active Account permission and under an active Contact permission; an earlier capture shows the same under a Global one
 test('by default a Parent-scope create grant admits a new row that names no parent', async () => {
   for (const [rootScope, observed, admitted] of [
     ['global', null, true],
     ['account', null, true],
+    ['contact', null, true],
     ['account', { parentScopeUnboundCreate: 'global-chain', evidence: 'Invented observation' }, false],
   ]) {
     const store = await storeOf({ rootScope }, observed);
