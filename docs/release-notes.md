@@ -344,10 +344,10 @@ Then check the lists below for what your project uses.
 - An insert form now reads the record that a lookup names with `RetrieveMultiple` before the `Create`, and the `Create` names an
   empty lookup with null, as on a hosted site. Check plug-in steps on `RetrieveMultiple` of the looked-up table, and steps that
   test whether the Target contains the lookup.
-- A row action of a list or subgrid with a `FilterCriteria` follows the live site in the cases where Mirage differed. A
-  bare `<filter>`, invalid XML or a fetch on another table no longer fails the whole grid: every row has the action, with
-  the finding `GRID_ACTION_FILTER_UNRESOLVED`. A criterion with `aggregate="true"` takes the action from every row. Write
-  the criterion as a full fetch on the table of the grid.
+- A row action of a list or subgrid with a `FilterCriteria` that cannot be asked, a bare `<filter>`, invalid XML or a
+  fetch on another table, no longer fails the whole grid: the grid answers, no row has the action, and the finding
+  `GRID_ACTION_FILTER_UNRESOLVED` names the reason. So does a query that fails. A criterion with `aggregate="true"` takes
+  the action from every row. Write the criterion as a full fetch on the table of the grid.
 - The criterion of a form, list or subgrid action is no longer limited by the visitor's table permissions, so one that
   joins a table without a permission can now offer the button. A grid answer also holds an entry with the id of the
   signed-in contact when the grid has a Deactivate action with a criterion: change a test that counts
@@ -363,8 +363,8 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
   `InnerError`, and a visitor who is not signed in gets **200** with that text and the 403 in `X-Responded-JSON`. Correct
   clients and tests that take this 200 for a success; the trace still names the missing permission. The page shows a
   refusal to a contact and sends a visitor to the sign-in.
-- The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
-  row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
+- The button of a Delete, Deactivate or Activate action of a basic form is hidden only by a full `<fetch>` on the form
+  table that finds no row, also an aggregate one. Table-specific actions such as Close Case keep their button rule. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
   criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, which
   the page script adds to Delete, Deactivate and Activate: a test of the served HTML reads `Enabled` in `data-form-layout`.
   Deactivate and Activate post to their `/_services/` address also with a criterion: change tests that expect otherwise.

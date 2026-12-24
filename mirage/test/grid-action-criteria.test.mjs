@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
+import { disabledItemActionLinks } from '../lib/grid-action-criteria.mjs';
 import { nativeFormActionShown } from '../lib/native-form-actions.mjs';
 import { gridData, subgridModel } from '../lib/native-services.mjs';
 import { acceptedId, model, parentId, pendingId } from './fixtures/subgrid.mjs';
@@ -90,7 +91,8 @@ test('the answer holds one entry for the signed-in contact under the id of the D
   }
 });
 
-test('a criterion that is not asked leaves every row its actions', async () => {
+// @test-kind security+unproven: the one recorded run shows the action on every row; until a second run agrees, a criterion that is not asked offers the action on no row
+test('a criterion that is not asked takes the actions from every row, and the grid answers', async () => {
   for (const filter of [
     named,
     '<fetch><entity name="child">',
@@ -99,20 +101,66 @@ test('a criterion that is not asked leaves every row its actions', async () => {
   ]) {
     const answer = await grid(filter);
     assert.equal(answer.data.Records.length, 2, filter);
-    assert.deepEqual(rows(answer), [], filter);
+    assert.equal(rows(answer).length, 4, filter);
     assert.equal(own(answer).length, 1, filter);
     assert.deepEqual(answer.asked, [], filter);
     assert.ok(answer.findings.includes('GRID_ACTION_FILTER_UNRESOLVED'), filter);
   }
 });
 
-test('a criterion query that fails leaves every row its actions', async () => {
+// @test-kind security+unproven: a failing criterion query is recorded in one run only, with the action on every row; until a second run agrees, it offers the action on no row
+test('a criterion query that fails takes the actions from every row, and the grid answers', async () => {
   const answer = await grid(
     criterion('<filter><condition attribute="name" operator="no-such-operator" value="1" /></filter>'),
   );
-  assert.deepEqual(rows(answer), []);
+  assert.equal(answer.data.Records.length, 2);
+  assert.equal(rows(answer).length, 4);
   assert.equal(answer.asked.length, 1);
   assert.ok(answer.findings.includes('GRID_ACTION_FILTER_UNRESOLVED'));
+});
+
+// @test-kind security+unproven: no other row action is recorded; a criterion that is not asked or fails offers none of them, in a list as in a subgrid
+test('a list and a subgrid offer no row action of any kind under a criterion that cannot be used', async () => {
+  const ids = [acceptedId, pendingId];
+  const failing = criterion('<filter><condition attribute="name" operator="no-such-operator" value="1" /></filter>');
+  for (const kind of ['list', 'subgrid']) {
+    for (const filter of [named, failing]) {
+      // Delete, Deactivate, Activate and Close Case.
+      const actions = [4, 17, 18, 9].map((Type) => ({
+        position: 'item',
+        Type,
+        FilterCriteria: filter,
+        FilterCriteriaId: `criterion-${Type}`,
+      }));
+      const reports = [];
+      const disabled = await disabledItemActionLinks(
+        actions,
+        ids.map((Id) => ({ Id })),
+        {
+          kind,
+          entity: 'child',
+          idColumn: 'childkey',
+          identity: {},
+          context: {},
+          readProvider: {
+            fetchXml: () => {
+              throw Object.assign(new Error('Invented query failure'), { status: 400 });
+            },
+          },
+          report: (message) => reports.push(message),
+        },
+      );
+      assert.deepEqual(
+        disabled,
+        actions.flatMap(({ FilterCriteriaId }) =>
+          ids.map((EntityId) => ({ EntityId, LinkUniqueId: FilterCriteriaId })),
+        ),
+      );
+      // The actions share one criterion, which is looked at once.
+      assert.equal(reports.length, 1);
+      assert.match(reports[0], /No row has the action/);
+    }
+  }
 });
 
 test('an aggregate criterion is sent and takes the actions from every row, matching rows too', async () => {

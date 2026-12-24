@@ -8,24 +8,24 @@ const recordKey = (value) =>
     .toLowerCase();
 
 /**
- * The ids, of `ids`, whose rows keep a row action with this criterion. A criterion that the portal does not ask, or whose
- * query fails, turns off no action. An aggregate query is sent and turns it off on every row (recorded 2026-12-24, one
- * run).
+ * The ids, of `ids`, whose rows keep a row action with this criterion. An aggregate query is sent and turns the action off
+ * on every row (recorded 2026-12-24, one run). A criterion that the portal does not ask, or whose query fails, turns it off
+ * too: the one recorded run shows the action on every row, and that is not followed until a second run agrees.
  */
 async function rowsWithAction(filter, ids, scope) {
   const { query, reason, aggregate } = rowActionCriterion(filter, scope, ids);
-  const every = (cause) => {
-    scope.report(`A row action's filter criteria has no effect: ${cause}. Every row has the action.`);
-    return new Set(ids.map(recordKey));
+  const none = (cause) => {
+    scope.report(`A row action's filter criteria cannot be used: ${cause}. No row has the action.`);
+    return new Set();
   };
-  if (reason) return every(reason);
+  if (reason) return none(reason);
   let rows;
   try {
     rows = await criterionRows(query, scope);
   } catch (error) {
     // A query that cannot run is the recorded failure. Any other error (no connection) is not the criterion's.
     if (error?.status !== 400 && error?.code !== 'UnknownEntity') throw error;
-    return aggregate ? new Set() : every(`its query fails (${error.message})`);
+    return none(`its query fails (${error.message})`);
   }
   if (aggregate) return new Set();
   return new Set(rows.map((row) => recordKey(row[scope.idColumn])));
@@ -45,7 +45,7 @@ function ownContactEntry(links, { kind, identity }) {
 /**
  * `DisabledItemActionLinks` of the grid data answer: the rows of the page that lack a row action of `actions`. Each
  * criterion is asked once for the page, also when several actions share it (recorded 2026-12-24, one run, for Delete and
- * Deactivate; other row actions are taken to follow them).
+ * Deactivate; other row actions are taken to choose their rows the same way).
  */
 export async function disabledItemActionLinks(actions, records, scope) {
   const links = actions.filter((action) => action.position === 'item' && action.FilterCriteria);

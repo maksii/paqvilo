@@ -5405,7 +5405,9 @@ function prepopulateValue(row, identity, now) {
             asked: askedCriteria,
             report,
           });
-          return isServiceAction(action) ? linked(shown) : renderStateActionButton({ ...button, hidden: !shown });
+          if (isServiceAction(action)) return linked(shown);
+          // A table-specific action whose criterion does not fit the record is not drawn.
+          return shown ? renderStateActionButton(button) : '';
         } catch (error) {
           report(error.message);
           return '';

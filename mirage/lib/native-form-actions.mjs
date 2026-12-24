@@ -33,8 +33,8 @@ const filterUnsupported = () =>
     501,
     'FormActionFilterUnsupported',
   );
-// A criterion that cannot be evaluated refuses the request of the action (403), with the reason. Its button is shown
-// (nativeFormActionShown). Not for Delete and Deactivate, whose request asks no criterion (nativeFormActionAllowed).
+// A criterion that cannot be evaluated refuses the request of the action (403), with the reason. Delete, Deactivate and
+// Activate still show their button (nativeFormActionShown); the request of the first two asks no criterion.
 const criterionRefused = (reason) =>
   new DataError(
     `The action's filter criteria cannot be evaluated: ${reason} The request of the action is refused.`,
@@ -203,40 +203,26 @@ function askCriterion(query, scope) {
   return asked.get(query);
 }
 
-// The button and the request can differ (nativeFormActionAllowed): the developer is told when the request is refused.
-const REQUEST_NOTE = ' Its request is still refused unless the criterion can be evaluated and matches the record.';
-function reportRefusedRequest(filter, scope) {
-  try {
-    nativeFormActionQuery(filter, scope);
-  } catch (error) {
-    scope.report?.(error.message);
-  }
-}
-
 /**
- * Whether the button of an action is shown. Only a criterion that was asked and answered with no row hides it; one that is
- * not asked, or whose query fails, hides nothing (recorded 2026-12-24, two runs).
+ * Whether the button of an action is shown. For Delete, Deactivate and Activate only a criterion that was asked and
+ * answered with no row hides it; one that is not asked, or whose query fails, hides nothing (recorded 2026-12-24, two
+ * runs). Every other action, Close Case for example, is not recorded: its button follows its request
+ * (nativeFormActionApplies), which throws for a criterion that cannot be evaluated.
  * `scope.report(message)` tells the developer about a criterion without effect.
  */
 export async function nativeFormActionShown(action, scope) {
-  if (!isRecordAction(action) && !isServiceAction(action)) throw filterUnsupported();
+  if (!isServiceAction(action)) return nativeFormActionApplies(action, scope);
   const filter = action.FilterCriteria;
   if (!filter) return true;
   const { query, reason } = shownCriterion(filter, scope, recordFilter(scope.idColumn, scope.recordId));
-  const bound = !isServiceAction(action);
   const without = (cause) => {
-    const note = bound ? REQUEST_NOTE : '';
-    scope.report?.(
-      `The action's filter criteria has no effect on its button: ${cause}. The button is always shown.${note}`,
-    );
+    scope.report?.(`The action's filter criteria has no effect on its button: ${cause}. The button is always shown.`);
     return true;
   };
   if (reason) return without(reason);
   if (typeof scope.readProvider?.fetchXml !== 'function') throw filterUnsupported();
   try {
-    const shown = await askCriterion(query, scope);
-    if (shown && bound) reportRefusedRequest(filter, scope);
-    return shown;
+    return await askCriterion(query, scope);
   } catch (error) {
     // A query that cannot run is the recorded failure. Any other error (no right, no connection) is not the criterion's.
     if (error?.status !== 400 && error?.code !== 'UnknownEntity') throw error;

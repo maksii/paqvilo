@@ -516,3 +516,27 @@ test('form table actions refuse a record in the wrong state and write nothing', 
   await refused('deal-form', 'hold-opportunity');
   assert.deepEqual([row(options, 'opportunity', DEAL).statecode, row(options, 'opportunity', DEAL).statuscode], [0, 2]);
 });
+
+// @test-kind security+unproven: the button rule of Delete, Deactivate and Activate is not recorded for a table-specific action; a criterion that does not fit the record or cannot be evaluated draws no button
+test('a table-specific action under a bare filter or a failing criterion keeps its button hidden', async () => {
+  const titled = (value) => `<filter><condition attribute="title" operator="eq" value="${value}"/></filter>`;
+  const asked = (table, body) => `<fetch><entity name="${table}">${body}</entity></fetch>`;
+  const failing = '<filter><condition attribute="title" operator="no-such-operator" value="1"/></filter>';
+  for (const [criterion, drawn, unresolved] of [
+    [titled('Invented case'), true, false],
+    [titled('Another case'), false, false],
+    [asked('incident', titled('Invented case')), true, false],
+    [asked('incident', titled('Another case')), false, false],
+    ['<fetch><entity name="incident">', false, true],
+    ['Invented case', false, true],
+    [asked('contact', ''), false, true],
+    [asked('incident', failing), false, true],
+    [`<fetch aggregate="true"><entity name="incident">${titled('Invented case')}</entity></fetch>`, false, true],
+  ]) {
+    const options = await fixture({ caseActions: [{ Type: 'CloseIncidentAction', FilterCriteria: criterion }] });
+    const findings = [];
+    const html = await render({ ...options, diagnostic: (entry) => findings.push(entry.code) }, 'Case', CASE);
+    assert.equal(/data-pp-form-action="close-case"/.test(html), drawn, criterion);
+    assert.equal(findings.includes('FORM_ACTION_FILTER_UNRESOLVED'), unresolved, criterion);
+  }
+});

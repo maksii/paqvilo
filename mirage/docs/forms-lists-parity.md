@@ -422,14 +422,17 @@ takes its marks from the locale data (uncaptured).
   `DeleteActionLink` or `DeactivateActionLink` with `"Enabled": false` and the `FilterCriteria` in clear text (recorded
   2026-12-24, two runs). So every visitor of the form can read the criterion: put no secret in it.
   Activate follows the same rule (recorded 2026-12-24, two runs); on an active row its button is hidden whatever the
-  criterion answers. The table-specific actions below use the rule too, which is not recorded for them.
+  criterion answers. This rule is for Delete, Deactivate and Activate only. The button of a table-specific action, Close
+  Case for example, is not recorded: it is drawn only when its request would accept the record (see below), and a criterion
+  that cannot be evaluated hides it with that finding.
 - **A row action of a list or subgrid with a `FilterCriteria` is on a row only when the criterion finds that row**
   (recorded 2026-12-24, one run, for Delete and Deactivate; other row actions are taken to follow them). The criterion is
   asked once for all rows of the page, with their ids as the last filter and without a permission filter; two actions
   with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on another table are
-  not asked, and a query that fails changes nothing: every row has the action, with the finding
-  `GRID_ACTION_FILTER_UNRESOLVED`. Unlike on a form, a criterion with `aggregate="true"` takes the action from every
-  row. The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
+  not asked. For these, and for a query that fails, **no row has the action**, with the finding
+  `GRID_ACTION_FILTER_UNRESOLVED`; the grid itself answers. One run on a hosted list showed the action on every row
+  instead. Mirage does not follow one run here. Unlike on a form, a criterion with `aggregate="true"` takes the action from
+  every row (one run). The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
   the id of the signed-in contact for the Deactivate action. On a subgrid, Mirage's own row delete still requires a
   criterion that matches the row.
 - **The query of a criterion is not limited by the visitor's table permissions**, on forms, lists and subgrids (recorded
@@ -464,11 +467,13 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
 - Not recorded, and answered by Mirage in its own way: such a token of a visitor who is not signed in and a token that
   was issued to another browser or sign-in (both 403), the `/_services/` addresses of the table-specific actions without
   these headers, and a Delete that a subgrid refuses by its own configuration.
-- The request of the table-specific actions under a criterion is not recorded. Mirage
+- The button and the request of the table-specific actions under a criterion are not recorded. Mirage
   checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
   `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML
-  answer 403 `FormActionFilterUnsupported`. So Mirage can show a button whose request it refuses. Live mode
-  asks a criterion through the connected portal's Web API, with the key as its only column.
+  answer 403 `FormActionFilterUnsupported`. It asks a table-specific criterion for the button in the same way, with the
+  visitor's table permissions. Mirage's own endpoint for Activate refuses the same criteria although the button is shown;
+  the button of a hosted site posts to the service, which asks nothing. Live mode asks a criterion through the connected
+  portal's Web API, with the key as its only column.
   Repeated button IDs across forms dispatch through the button's full WebForms name.
 - A basic form `WorkflowAction` shows its **Run workflow** button (label, tooltip and dialog texts from the action and
   the form's `WorkflowDialog` settings) when its filter matches the record. Confirming runs the workflow on the record
