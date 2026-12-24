@@ -478,7 +478,7 @@ export function buildPermissionModel(
     const exportedIds = sourceDefinitions.get(id(rule.id))?.roleIds ?? [];
     // A state of an earlier release can hold a missing role of the parent here.
     const missing = union(rule.unresolvedRoleIds).filter((roleId) => exportedIds.includes(roleId));
-    return union(rule.ownRoleIds ?? (rule.inheritedRoles ? [] : rule.roleIds), missing);
+    return union(rule.ownRoleIds ?? (rule.inheritedRoles ? [] : rule.roleIds), missing).filter(Boolean);
   };
   // Only the web roles that the export gives the child itself count, not those a local copy inherited.
   const ownExportedRoles = (rule) => {
@@ -669,8 +669,9 @@ export function buildPermissionModel(
         assignedIds = rule.scope === 'parent' ? union(rule.roleIds) : union(rule.roleIds, rule.unresolvedRoleIds),
         linkedIds = rule.scope === 'parent' ? ownRoleLinks(rule) : assignedIds,
         unresolvedIds = linkedIds.filter((roleId) => !identityModel.roles.has(roleId));
-      // Configured states keep the source links of a child in ownRoleIds across recompiles.
-      if (rule.scope === 'parent') rule.ownRoleIds = linkedIds.filter((roleId) => identityModel.roles.has(roleId));
+      // Configured states keep the source links of a child in ownRoleIds across recompiles, also those to missing roles:
+      // a child whose web roles are all missing is not one without web roles.
+      if (rule.scope === 'parent') rule.ownRoleIds = linkedIds;
       rule.roleIds = assignedIds.filter((roleId) => identityModel.roles.has(roleId));
       rule.unresolvedRoleIds = unresolvedIds;
       if (unresolvedIds.length)
@@ -713,11 +714,11 @@ export function buildPermissionModel(
               'A child permission rooted in Custom Access requires separate qualification.',
             );
           else {
-            const own = rule.ownRoleIds,
+            const own = linkedIds.filter((roleId) => identityModel.roles.has(roleId)),
               inherited = parent.roleIds ?? [];
             const outside = own.filter((role) => !inherited.includes(role));
             const effective =
-              childRoleMode === 'intersect' && own.length
+              childRoleMode === 'intersect' && linkedIds.length
                 ? own.filter((role) => inherited.includes(role))
                 : [...inherited];
             if (outside.length)
@@ -741,7 +742,7 @@ export function buildPermissionModel(
               });
             rule.roleIds = effective;
             rule.roles = effective.map((role) => identityModel.roles.get(role)?.name ?? role);
-            rule.inheritedRoles = childRoleMode === 'inherit' || !own.length;
+            rule.inheritedRoles = childRoleMode === 'inherit' || !linkedIds.length;
             if (!effective.length)
               disable(
                 rule,

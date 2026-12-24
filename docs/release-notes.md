@@ -318,6 +318,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A table permission of the Contact, Account or Parent scope that you switch off in `/_sim/` now stays off. Before, Mirage
   switched it on again while it saved the change. A permission that Mirage closed because its web roles were missing
   opens again when they are back, and gets all of them back. Check the permissions that you had switched off, and switch them off once more.
+- With `settings.childPermissionRoles: intersect`, a child table permission whose web roles are all inactive or missing is
+  now closed. Before, it opened for every web role of its parent permission.
 - An active child permission whose parent permission is switched off now shows all rows of its table to every visitor who
   holds it, as a hosted site does. A permission further below shows all rows with a filled parent lookup. Mirage kept these
   tables closed and said that the child had no effect. Run

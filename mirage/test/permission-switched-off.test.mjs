@@ -347,6 +347,92 @@ test('every web role that leaves and returns counts again', () => {
   }
 });
 
+// @test-kind security: a child permission never opens for a web role that neither the export nor a person gave it
+test('with "intersect" a child permission whose web roles are all missing opens for no other role', () => {
+  const [first, second, third, foreign] = ['r1', 'r2', 'r3', 'r4'];
+  const relationships = {
+    x_order_line: {
+      type: 'one-to-many',
+      schemaName: 'x_order_line',
+      referencingEntity: 'x_line',
+      referencedEntity: 'x_order',
+      referencingAttribute: 'x_order',
+      referencedAttribute: 'x_orderid',
+      source: 'Relationships.xml',
+    },
+  };
+  const base = { operations: ['read'], enabled: true, imported: true };
+  const parent = { ...base, id: 'top', entity: 'x_order', scope: 'global', roleIds: [first, second, third] };
+  const childOf = (roleIds) => ({
+    ...base,
+    id: 'child',
+    entity: 'x_line',
+    scope: 'parent',
+    roleIds,
+    parentPermissionId: 'top',
+    relationshipName: 'x_order_line',
+  });
+  const portalWith = (active, inactive, childRoles) => ({
+    website: {},
+    records: [
+      ...[...active, ...inactive].map((name) => ({
+        kind: 'webrole',
+        id: name,
+        name,
+        statecode: active.includes(name) ? 0 : 1,
+      })),
+      ...[parent, childOf(childRoles)].map((rule) => ({
+        kind: 'tablepermission',
+        id: rule.id,
+        adx_entitylogicalname: rule.entity,
+        adx_scope: rule.scope === 'parent' ? 756150003 : 756150000,
+        adx_read: true,
+        adx_entitypermission_webrole: rule.roleIds,
+        ...(rule.scope === 'parent' && {
+          adx_parententitypermission: 'top',
+          adx_parentrelationship: 'x_order_line',
+        }),
+      })),
+    ],
+  });
+  const all = [first, second, third];
+  // What the child opens for, with the web roles that are active, inactive and gone from the export.
+  const cases = [
+    { name: 'inactive', exported: [first, second], active: [third], inactive: [first, second], open: [] },
+    { name: 'deleted', exported: [first, second], active: [third], inactive: [], open: [] },
+    { name: 'of another website', exported: [foreign], active: all, inactive: [], open: [] },
+    { name: 'one is left', exported: [first, second], active: [first, third], inactive: [second], open: [first] },
+    { name: 'none in the export', exported: [], active: all, inactive: [], open: all },
+    { name: 'an empty value in the export', exported: '', active: all, inactive: [], open: all },
+    // The person gave the child a role that its export does not name.
+    { name: 'edited', exported: [first], edited: [second], active: [first, third], inactive: [second], open: [] },
+  ];
+  for (const source of ['configured', 'exported'])
+    for (const { name, exported, edited, active, inactive, open } of cases) {
+      if (edited && source === 'exported') continue;
+      const state = {
+        tables: {},
+        mappings: {},
+        settings: { childPermissionRoles: 'intersect' },
+        simulator: { permissionSource: source },
+        permissions: structuredClone([parent, childOf(edited ?? [exported].flat())]),
+      };
+      const compile = (activeRoles, inactiveRoles) => {
+        const portal = portalWith(activeRoles, inactiveRoles, exported);
+        state.permissions = buildPermissionModel(portal, state, { relationships }).permissions;
+        const child = state.permissions.find((rule) => rule.id === 'child');
+        return child.enabled === false ? [] : [...child.roleIds].sort();
+      };
+      // A second compilation must not forget the missing web roles.
+      for (const run of [1, 2]) assert.deepEqual(compile(active, inactive), open, `${source}, ${name}, run ${run}`);
+      const back = (edited ?? [exported].flat()).filter((role) => all.includes(role));
+      const expected = back.length || open.length === 0 ? back : all;
+      assert.deepEqual(compile(all, []), expected, `${source}, ${name}, all roles active`);
+      state.settings.childPermissionRoles = 'inherit';
+      assert.deepEqual(compile([third], [first, second]), [third], `${source}, ${name}, inherit`);
+    }
+});
+
 // @test-kind contract: a new list of web roles from the administration replaces the earlier one
 test('an edit of the web roles replaces the ones that are missing', async (t) => {
   const { start, roles } = await fixture(t);
