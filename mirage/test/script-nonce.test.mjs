@@ -816,7 +816,9 @@ test("the injectors' places in a normal document are unchanged, and every script
     html,
     document.replace('<head>', `<head><script ${injected} src="/__sim-static/vendor/jquery.min.js"></script>`),
   );
-  html = injectRuntimeCompatibility(html, { footerSpacing: true }, [], { injectedScripts: injected });
+  html = injectRuntimeCompatibility(html, { footerSpacing: true, compat: { footerSpacing: true } }, [], {
+    injectedScripts: injected,
+  });
   assert.ok(
     html.endsWith(
       `<footer>F</footer><script ${injected} src="/__sim-static/vendor/footer-spacing-compat.js"></script></body></html>`,

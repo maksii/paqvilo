@@ -110,6 +110,8 @@ async function portalFixture(t, { settings = [], home = null, pairedBrowserToken
     dir,
     initial,
     contact: signIn ? CONTACT : null,
+    // The absolute footer of these pages lies over their controls: the repair makes them clickable.
+    compat: { footerSpacing: true },
     ...(pairedBrowserTokens ? { identityProvider: { pairedBrowserTokens } } : {}),
   });
   const requests = [];

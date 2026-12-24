@@ -38,7 +38,7 @@ const PROGRESS = new Set([
 ]);
 // Entries written for every run, successful or not: only one that carries an error is more than information.
 const RUN_RECORDS = new Set(['CONNECTOR_INVOKE', 'FLOW_ACTION']);
-// Findings about a query of the project, raised by every read that runs it. Their other fields and the text can name what
+// Findings about a query or a page of the project, raised by every read that runs it. Their other fields and the text can name what
 // one visitor or one request holds, so CAUSE_FIELDS alone tell two causes apart.
 const QUERY_FINDINGS = new Set([
   'CALENDAR_JOINED_COLUMN',
@@ -46,6 +46,7 @@ const QUERY_FINDINGS = new Set([
   'FETCH_JOIN_LIMIT_EXCEEDED',
   'MASKING_STORED_VALUE_TESTED',
   'ODATA_PERMISSION_QUERY_MODELED',
+  'PAGE_FOOTER_OVERLAP',
   'PERMISSION_ANY_LINK_UNCHECKED',
   'PERMISSION_JOIN_NOT_RECORDED',
   'PERMISSION_JOIN_WITHOUT_READ',
@@ -59,7 +60,7 @@ const QUERY_FINDINGS = new Set([
   'WEBAPI_COLLECTION_CREATE_UNCHECKED',
   'WEBAPI_NESTED_EXPAND_EMPTY',
 ]);
-const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path'];
+const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path', 'selector'];
 // The address of a portal Web API or OData feed read, and a key in it: what stands in parentheses, quoted text included
 // (a doubled quote is two quoted texts in a row).
 const KEYED_ADDRESS = /^\/_(?:api|odata)\//i;
@@ -92,7 +93,7 @@ function withoutRowKeys(finding) {
   return { ...finding, path: [address.replace(ADDRESS_KEY, '(<id>)'), ...query].join('?') };
 }
 
-/** Whether two findings have one cause: the same query of the project, else the same finding word for word. */
+/** Whether two findings have one cause: the same query or element of the project, else the same finding word for word. */
 function sameCause(a, b) {
   if (CAUSE_FIELDS.some((field) => a[field] !== b[field])) return false;
   return QUERY_FINDINGS.has(a.code) || isDeepStrictEqual(withoutOccurrence(a), withoutOccurrence(b));

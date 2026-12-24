@@ -81,6 +81,7 @@ test('runtime injectors leave non-document output untouched and are idempotent o
     bootstrapPlugins: true,
     jqueryUiDialog: true,
     footerSpacing: true,
+    compat: { footerSpacing: true },
   };
   for (const output of [
     '{"a":1}',
@@ -131,6 +132,7 @@ test('documents report local compatibility adapters in a response header, not as
     sourceDir: root,
     stateFile: path.join(root, 'state.json'),
     watch: false,
+    compat: { footerSpacing: true },
     initial: { settings: { permissionMode: 'permissive' }, simulator: { identity: { id: null, roles: [] } } },
   });
   ownedFixture(t).add(() => app.close());

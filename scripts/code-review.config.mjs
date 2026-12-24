@@ -39,6 +39,7 @@ export const runtimeEntries = [
   'mirage/lib/jquery-migrate-compat.js',
   'mirage/lib/jquery-blockui-compat.js',
   'mirage/lib/footer-spacing-compat.js',
+  'mirage/lib/footer-overlap-check.js',
   'mirage/lib/fileuploadcontrol-compat.js',
   'mirage/lib/entitylist-map-compat.js',
   'mirage/lib/entitylist-calendar-compat.js',

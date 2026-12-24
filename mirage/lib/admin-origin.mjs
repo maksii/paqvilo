@@ -11,6 +11,7 @@ const EVENTS = /^\/__sim\/events$/;
 const SIGN_IN = /^\/__sim\/sign-in$/;
 const FORM_SUBMIT = /^\/__sim\/forms\/(?:entityform|webform)\/[^/]+\/submit$/;
 const FRAME_READY = /^\/__sim\/frame-ready\/[^/]+$/;
+const FOOTER_OVERLAP = /^\/__sim\/footer-overlap$/;
 const PERSONA_STATIC =
   /^\/__sim\/(?:persona-picker\.css|persona-picker\.mjs|persona-search\.mjs|persona-picker-view\.mjs)$/;
 const PERSONAS = /^\/__sim\/api\/personas$/;
@@ -22,7 +23,7 @@ const SESSION_TICKET = /^\/__sim\/session-token\/[^/]+$/;
 // the apps'.
 const RICH_TEXT_IMAGE =
   /^\/api\/data\/v9\.\d\/(msdyn_richtextfiles\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\/msdyn_imageblob\/\$value)$/i;
-const PORTAL_PAGE_PATHS = [SIGN_IN, /^\/__sim\/forms\//, FRAME_READY, /^\/__sim\/session-token\//];
+const PORTAL_PAGE_PATHS = [SIGN_IN, /^\/__sim\/forms\//, FRAME_READY, FOOTER_OVERLAP, /^\/__sim\/session-token\//];
 const LOG_CHANNELS = new Set(['logs', 'trace']);
 const GET_OR_HEAD = new Set(['GET', 'HEAD']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -63,6 +64,7 @@ export const PORTAL_ROUTES = [
   pathRoute(new Set(['POST']), FORM_SUBMIT),
   pathRoute(new Set(['GET', 'HEAD', 'POST']), SIGN_IN),
   pathRoute(new Set(['GET', 'HEAD', 'POST']), FRAME_READY),
+  pathRoute(new Set(['POST']), FOOTER_OVERLAP),
   pathRoute(GET_OR_HEAD, PERSONA_STATIC),
   pathRoute(GET_OR_HEAD, PERSONAS),
   FLOW_INVOKE_ROUTE,

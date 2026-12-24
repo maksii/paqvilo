@@ -192,7 +192,8 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-footer',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/app[.BootstrapV5].bundle-<hash>.js',
-    local: 'the same path: platform-app-compat.js, entity-grid-compat.js, footer-spacing-compat.js',
+    local:
+      'the same path: platform-app-compat.js, entity-grid-compat.js, footer-overlap-check.js or footer-spacing-compat.js',
     provides: [
       'entity grid, subgrid, lookup and notes runtime',
       'heading announcer',
@@ -854,7 +855,13 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'after-footer',
       names: { BootstrapV3: 'dist/app.bundle-1e948af604.js', BootstrapV5: 'dist/app.BootstrapV5.bundle-4299f393fc.js' },
       family: /^dist\/app(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.js$/i,
-      local: ['platform-app-compat.js', 'entity-grid-compat.js', 'footer-spacing-compat.js', 'multiselect-compat.js'],
+      local: [
+        'platform-app-compat.js',
+        'entity-grid-compat.js',
+        'footer-overlap-check.js',
+        'footer-spacing-compat.js',
+        'multiselect-compat.js',
+      ],
     },
     {
       id: 'moment-locale',

@@ -277,10 +277,13 @@ export function runtimeCompatibilityEdits(html, dependencies, configuredScripts 
   }
   // Inline page templates can contain a semantic footer even when source
   // dependency scanning only sees external files and shared metadata.
+  const footerScript = ['footer-overlap-check.js', 'footer-spacing-compat.js'].find((name) =>
+    adapterEnabled(name, dependencies.compat),
+  );
   if (
-    dependencies.compat?.footerSpacing !== false &&
+    footerScript &&
     (dependencies.footerSpacing || /<footer\b|\brole\s*=\s*["']contentinfo["']/i.test(html)) &&
-    !present.has('/__sim-static/vendor/footer-spacing-compat.js')
+    !present.has('/__sim-static/vendor/' + footerScript)
   ) {
     // The inserted adapters contain no closing body tag: the body end tag of the document is the same.
     const closingBody = documentAnchorsOnce().bodyEnd;
@@ -288,7 +291,7 @@ export function runtimeCompatibilityEdits(html, dependencies, configuredScripts 
       edits.push({
         start: closingBody,
         end: closingBody,
-        text: `<script${mark} src="/__sim-static/vendor/footer-spacing-compat.js"></script>`,
+        text: `<script${mark} src="/__sim-static/vendor/${footerScript}"></script>`,
       });
   }
   return edits.sort((a, b) => a.start - b.start);

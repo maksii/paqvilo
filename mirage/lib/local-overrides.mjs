@@ -67,10 +67,18 @@ export function resolveLocalOverrides(options = {}, projectRoot = process.cwd())
   return { compat, assets };
 }
 
+// The scripts of the footer switch. Unset, the page keeps the layout of its sources and covered content is a finding; on,
+// the footer is moved out of the way; off, neither.
+const FOOTER_SCRIPTS = Object.freeze({
+  'footer-overlap-check.js': undefined,
+  [COMPAT_ADAPTERS.footerSpacing]: true,
+});
+
+/** Whether a local page loads this script. Every adapter stands in for a script of the platform and is on by default. */
 export function adapterEnabled(file, compat = {}) {
-  return !Object.entries(COMPAT_ADAPTERS).some(
-    ([name, source]) => compat[name] === false && source === file.split('#')[0],
-  );
+  const script = file.split('#')[0];
+  if (Object.hasOwn(FOOTER_SCRIPTS, script)) return compat.footerSpacing === FOOTER_SCRIPTS[script];
+  return !Object.entries(COMPAT_ADAPTERS).some(([name, source]) => compat[name] === false && source === script);
 }
 
 /**

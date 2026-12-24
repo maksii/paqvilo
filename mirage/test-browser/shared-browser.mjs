@@ -347,13 +347,18 @@ export function accountListAccess(contact, { operations = ['read'], fields = [{ 
  * A simulator over `initial`, whose state file lives in `dir`, and a page in a fresh context signed in as the Member
  * `contact`. The simulator and the context close with the test; `errors` collects the page's errors.
  */
-export async function signedInSimulatorPage(t, browser, { dir, initial, contact, identityProvider, contextOptions }) {
+export async function signedInSimulatorPage(
+  t,
+  browser,
+  { dir, initial, contact, identityProvider, contextOptions, compat },
+) {
   const app = await createSimulator({
     sourceDir: dir,
     stateFile: path.join(dir, 'state.json'),
     initial,
     watch: false,
     ...(identityProvider ? { identityProvider } : {}),
+    ...(compat ? { compat } : {}),
   });
   let context;
   ownedFixture(t).add(() => context?.close());

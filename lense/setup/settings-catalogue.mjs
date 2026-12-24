@@ -64,7 +64,7 @@ const MIRAGE = {
     example: 'observed:\n  loginPath: /SignIn\n  evidence:\n    loginPath: Invented capture note, 2026-01-01\n',
   },
   dataModel: { kind: 'choice', choices: ['standard', 'enhanced'], stage: 3, example: 'dataModel: enhanced\n' },
-  compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: false\n' },
+  compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: true\n' },
   head: { kind: 'object', stage: 2, example: 'head:\n  stylesheets:\n    - ./local/invented-theme.css\n' },
   render: { kind: 'object', stage: 2, example: 'render:\n  timeLimitMs: 60000\n' },
   trace: { kind: 'object', stage: 10, example: 'trace:\n  level: summary\n  traces: 500\n' },

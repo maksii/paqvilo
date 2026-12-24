@@ -549,6 +549,7 @@ import { evidenceFor } from './lib/observed-settings.mjs';
 import { createEdgeAccess, edgeDiagnostics } from './lib/edge-access.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
 import { atOwnOrigin, OWN_ORIGIN } from './lib/runtime-origin.mjs';
+import { answerFooterOverlap, FOOTER_OVERLAP_LIMIT, FOOTER_OVERLAP_ROUTE } from './lib/footer-overlap.mjs';
 import { createFrameReadiness } from './lib/frame-readiness.mjs';
 import { formWriteError } from './lib/form-error-presentation.mjs';
 import { assertPortalSource, portalSourceDir } from './lib/source-dialect.mjs';
@@ -8979,6 +8980,14 @@ async function startSimulator(options) {
     )
       throw error('This visitor requires local Mirage execution.', 409, 'LocalRuntimeRequired');
     if (frameReadiness.handle(req, res, url)) return;
+    if (url.pathname === FOOTER_OVERLAP_ROUTE)
+      return answerFooterOverlap(req, res, {
+        origin: url.origin,
+        accepts: (token) => requestTokens.refusal(req, token) === null,
+        body: () => jsonBody(req, { limit: FOOTER_OVERLAP_LIMIT }),
+        listed: () => diagnostics.list(),
+        record: recordDiagnostic,
+      });
     // Mirage responses only; portal responses carry the HTTP/* site-setting headers.
     if (url.pathname === '/__sim' || url.pathname.startsWith('/__sim/') || url.pathname.startsWith('/__sim-'))
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -10687,6 +10696,7 @@ async function startSimulator(options) {
       ['/__sim-static/jqueryui-dialog-compat.css', new URL('./lib/jqueryui-dialog-compat.css', import.meta.url)],
       ['/__sim-static/vendor/date-format-compat.js', new URL('./lib/date-format-compat.js', import.meta.url)],
       ['/__sim-static/vendor/footer-spacing-compat.js', new URL('./lib/footer-spacing-compat.js', import.meta.url)],
+      ['/__sim-static/vendor/footer-overlap-check.js', new URL('./lib/footer-overlap-check.js', import.meta.url)],
       [PAGES_CLIENT_API_SCRIPT, PAGES_CLIENT_API_FILE],
     ]);
     const fontName = /^\/fonts\/(glyphicons-halflings-regular\.(?:eot|svg|ttf|woff2?))$/i.exec(url.pathname)?.[1];

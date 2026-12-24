@@ -394,6 +394,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/jqueryui-dialog-compat.js',
   'mirage/lib/date-format-compat.js',
   'mirage/lib/footer-spacing-compat.js',
+  'mirage/lib/footer-overlap-check.js',
   'mirage/lib/bootstrap-fonts/glyphicons-halflings-regular.woff2',
   'mirage/admin/app.mjs',
   'mirage/admin/style.css',

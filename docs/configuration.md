@@ -437,7 +437,6 @@ the largest of their limits and runs each distinct command once.
 ```yaml
 mirage:
   compat:
-    footerSpacing: false
     jqueryReadyBeforeLoad: true
   head:
     stylesheets: [./local/extra.css]
@@ -454,8 +453,34 @@ jQuery ready callbacks. For an embedded simulator pass
 `createSimulator({ sourceDir, compat: { jqueryReadyBeforeLoad: true } })`. See
 [form load ordering](../mirage/docs/forms-lists-parity.md) for what the browser waits for.
 
-The other `compat` booleans are `footerSpacing`, `dateFormat`, `dateTimePicker`, `bootstrapPlugins`, `jqueryUiDialog`,
-`jqueryUiWidgets`, `blockUi`, `entityGrid`, `platformApp` and `webForms`. `false` removes that fallback from toolkit
+#### Footer over the page content
+
+A local page keeps the layout of its sources. When the footer covers a control or text at the end of the page, as a footer
+with a fixed height can in a narrow window, the local page shows the same defect as the live page. The browser reports it,
+and Mirage lists the finding `PAGE_FOOTER_OVERLAP` with its other findings: in the administration and in
+`GET /_sim/api/diagnostics`. It names the page (`path`), the covered element (`selector`), the `footer`, how much is covered
+(`coveredPixels`, the height, and `coveredPercent`, the share of the area) and the `width` of the window. Each page and
+element has one entry with a `count`, and one load reports at most five elements. Empty space, hidden elements and dialogs
+do not count. Neither does content that scrolling brings out from under a fixed footer. The check changes nothing on the
+page.
+
+| `compat.footerSpacing` | Footer                                            | Finding |
+| ---------------------- | ------------------------------------------------- | ------- |
+| not set                | As in the sources                                 | yes     |
+| `true`                 | Moved below the content while it covers a control | no      |
+| `false`                | As in the sources                                 | no      |
+
+Most projects need no value. First check the page of the finding at the same width on the live site. If the live footer
+covers the element too, correct the styles in the sources. If it does not, a stylesheet of the live page is missing
+locally: [capture the platform styles](../mirage/docs/platform-resources.md) or add the file under `head`. Set `true` only
+when the content must be usable locally before the styles are corrected, and remove it afterwards, because it hides the
+defect. Set `false` only when the overlap is intended and the finding disturbs.
+
+#### Other fallbacks
+
+The other `compat` booleans are `dateFormat`, `dateTimePicker`, `bootstrapPlugins`, `jqueryUiDialog`,
+`jqueryUiWidgets`, `blockUi`, `entityGrid`, `platformApp` and `webForms`. Each stands in for a script that the live page
+loads from the platform, so they are on by default. `false` removes that fallback from toolkit
 injection and local platform bundles; authored and captured scripts keep their own behaviour. See
 [platform resources](../mirage/docs/platform-resources.md) for shell capture.
 

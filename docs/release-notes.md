@@ -224,6 +224,12 @@ Then check the lists below for what your project uses.
 
 #### Pages and Liquid
 
+- **`compat.footerSpacing` is off by default.** Before, Mirage moved a footer that covered a button or link below the
+  content, so a defect of the live page was hidden locally. The footer now stays where the sources put it, and the warning
+  `PAGE_FOOTER_OVERLAP` names the page, the covered element, the amount and the window width. Remove
+  `footerSpacing: false`; it still works and also turns the finding off. Correct the styles the finding points to, or set
+  `true` to get the old behaviour. A layout test or screenshot that relied on the moved footer changes. See
+  [when a project needs the setting](configuration.md#footer-over-the-page-content).
 - Mirage encodes text of `request`, `params` and `user` as a hosted site does. The site writes `| encode` into each line
   of a template before it runs it: into each output that starts with one of the three objects, and for the last `assign`
   of each object on the line. Remove `escape` where a page shows `&amp;lt;`. See

@@ -912,6 +912,7 @@ and apps path is refused to browsers as described above.
 | POST            | `/__sim/forms/(entityform\|webform)/<id>/submit`                                                                        | Native form submission; needs the portal token and the visitor's identity                                                                                 |
 | GET, HEAD, POST | `/__sim/sign-in`                                                                                                        | `GET ?persona=<key>` shows one catalogue persona (400 without it); POST needs the portal token and sets only this browser's session                       |
 | GET, HEAD, POST | `/__sim/frame-ready/<id>`                                                                                               | Frame ordering: the image is held until the page's POST reports that the DOM or jQuery is ready                                                           |
+| POST            | `/__sim/footer-overlap`                                                                                                 | A page's report of content that its footer covers; needs the portal token and only adds a finding                                                         |
 | GET, HEAD       | `/__sim/persona-picker.css`, `/__sim/persona-picker.mjs`, `/__sim/persona-search.mjs`, `/__sim/persona-picker-view.mjs` | Static code of the sign-in page's picker                                                                                                                  |
 | GET, HEAD       | `/__sim/api/personas` (exact path)                                                                                      | The persona catalogue the sign-in page shows; the writes of this catalogue are administration-only                                                        |
 | any             | `/__sim/api/flow-triggers/<id>/triggers/<name>/paths/invoke`                                                            | Authenticated by the signed callback URL or, unless the trigger is open to anyone, by a bearer token, as on the platform                                  |
@@ -1220,7 +1221,9 @@ The Power Pages host also serves the reads that join other facts to an activity.
     `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has `<id>` for the ID of the row, so it is listed once for each
     relationship, `WEBAPI_COLLECTION_CREATE_UNCHECKED`, once for each relationship too, `WEBAPI_NESTED_EXPAND_EMPTY`, once
     for each `$expand`, and `WEBAPI_ADDRESS_TOO_LONG`, whose `path` has `<id>` too. So have `CALENDAR_JOINED_COLUMN`, once
-    for each calendar address, and `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. Two pages or two tables give two entries.
+    for each calendar address, and `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. `PAGE_FOOTER_OVERLAP` is listed once
+    for each page (`path`) and covered element (`selector`), at most 50 in all
+    ([what it means](../../docs/configuration.md#footer-over-the-page-content)). Two pages or two tables give two entries.
     Details that depend on the visitor or the request, such as `grantPaths` or the number of rows in the message, are those
     of the latest occurrence. The `path` of these findings has `<id>` for each key in a Web API or OData address, so the
     reads of all rows by ID are one entry. The request of `traceId` holds the address as it was asked.

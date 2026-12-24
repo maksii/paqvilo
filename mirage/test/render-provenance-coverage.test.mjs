@@ -631,7 +631,7 @@ test('host edits of a rendered header keep every interval outside the edited reg
 test('local compatibility adapters are inserted as precise edits with identical output', () => {
   const html =
     '<!DOCTYPE html><html><head><script src="/jquery-3.7.1.min.js"></script></head><body><footer>f</footer></body></html>';
-  const dependencies = { bootstrapPlugins: true, footerSpacing: true };
+  const dependencies = { bootstrapPlugins: true, footerSpacing: true, compat: { footerSpacing: true } };
   const output = injectRuntimeCompatibility(html, dependencies);
   assert.notEqual(output, html);
   assert.match(

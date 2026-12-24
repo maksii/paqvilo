@@ -40,6 +40,7 @@ test('clean source-only forms use local date and rich-text compatibility assets 
     sourceDir: root,
     stateFile,
     watch: false,
+    compat: { footerSpacing: true },
     initial: {
       tables: { example: [] },
       mappings: { example: { entitySet: 'examples', idColumn: 'exampleid' } },
