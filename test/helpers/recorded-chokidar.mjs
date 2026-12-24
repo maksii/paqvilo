@@ -61,7 +61,8 @@ export function recordedChokidar() {
       if (!root) return;
       watcher.emit('raw', 'rename', path.relative(root, file), { watchedPath: root });
       let above = root;
-      for (const name of path.relative(root, path.dirname(file)).split(path.sep).filter(Boolean)) {
+      const folders = file === root ? '' : path.relative(root, path.dirname(file));
+      for (const name of folders.split(path.sep).filter(Boolean)) {
         above = path.join(above, name);
         if (isIgnored(above)) return;
       }
@@ -82,6 +83,8 @@ export function recordedChokidar() {
     queueMicrotask(() => {
       for (const root of roots) {
         if (!fs.lstatSync(root).isSymbolicLink()) openWatch();
+        // chokidar knows a root as an entry of its folder.
+        if (!tree.has(path.dirname(root))) tree.set(path.dirname(root), []);
         read(root);
       }
       announce = true;

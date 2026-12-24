@@ -1249,6 +1249,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Lense and Mirage keep running when a source folder is replaced by a file, when a link leads to itself, and when a
   folder or the target of a link refuses to be read. Before, such a change could end the process. Files that only cannot
   be read are no longer reported as removed.
+- On macOS, a source file that is a symbolic link is still followed after its target was deleted and created again more
+  than once. Before, later edits were not noticed until a restart.
 
 #### Windows
 

@@ -1,7 +1,8 @@
 // Watches linked folders by their real path. On macOS chokidar opens one watch for a whole folder tree, but one for every
 // folder below a symbolic link. Closing those one by one takes seconds and blocks the process. So each linked folder, a
 // root or a link inside one, gets a chokidar watcher of its own on the folder it leads to, and its paths are reported
-// below the link, as they were configured.
+// below the link, as they were configured. A linked file gets one too: chokidar follows a link once, and reports nothing
+// more after its target was deleted and created again.
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -64,15 +65,13 @@ function realPathOf(file, hops = 40) {
   }
 }
 
-/** Whether a root is a link to a folder, or to one that does not exist yet. chokidar follows a link to a file itself. */
-const isLinkedRoot = (root) => isLink(root) && (statOf(root)?.isDirectory() ?? true);
-
 // A folder has other times as soon as it is filled; it is there or not.
 const stampOf = (stat) => (stat?.isFile() ? `${stat.ino}:${stat.size}:${stat.ctimeMs}` : '');
 
 /** The files and folders that a chokidar watcher knows in `root`, each before the folder it lies in. */
 function contentOf(watcher, root) {
   const watched = watcher.getWatched();
+  if (!watched[root]) return watched[path.dirname(root)]?.includes(path.basename(root)) ? [['unlink', root]] : [];
   return Object.keys(watched)
     .filter((folder) => isOrAbove(root, folder))
     .toSorted((left, right) => right.length - left.length)
@@ -91,7 +90,7 @@ function contentOf(watcher, root) {
 export function watchLinkedFolders(roots, options, { watch }) {
   const events = new EventEmitter();
   // Every chokidar watcher: `link` is the configured path of the linked folder `real`; the watcher of the other roots has
-  // neither. `links`: the links to folders found in it, by the path chokidar uses. `missing`: those without a target,
+  // neither. `links`: the links found in it, by the path chokidar uses. `missing`: those without a target,
   // with the timer that looks for it. `above`: the real folders on the way.
   const nodes = new Set();
   const starting = new Set();
@@ -129,12 +128,9 @@ export function watchLinkedFolders(roots, options, { watch }) {
   const awaitTarget = (node, at) => {
     if (node.missing.has(at)) return;
     const look = () => {
-      const stat = statOf(at);
-      if (!stat) return;
+      if (!statOf(at)) return;
       forgetMissing(node, at);
-      if (follow(node, at) || options.ignored?.(nameIn(node, at), stat)) return;
-      report(node, 'add', at, stat);
-      node.watcher.add(at);
+      follow(node, at);
     };
     // Not fs.watchFile(): it says nothing about a target that appears before its own first look.
     node.missing.set(at, setInterval(look, MISSING_INTERVAL_MS).unref());
@@ -173,13 +169,15 @@ export function watchLinkedFolders(roots, options, { watch }) {
     }
     for (const at of node.missing.keys()) if (isChanged(at) && linkState(at) === false) forgetMissing(node, at);
   };
-  /** Whether the entry `at` of a watched folder is a link to a folder, which then has its own watcher. */
+  /** Whether the link `at` in a watched folder leads somewhere, which then has its own watcher. */
   const follow = (node, at) => {
     const root = node.paths.find((item) => item !== at && isOrAbove(item, at));
     if (closed || !root) return false;
     const target = statOf(at);
-    if (!target) awaitTarget(node, at);
-    if (!target?.isDirectory()) return false;
+    if (!target) {
+      awaitTarget(node, at);
+      return false;
+    }
     const folder = path.dirname(at);
     // A folder that a link replaced: chokidar first reports what is gone, and then asks again.
     if (node.ready && node.watcher.getWatched()[folder]?.includes(path.basename(at))) return false;
@@ -235,7 +233,7 @@ export function watchLinkedFolders(roots, options, { watch }) {
       .map((root) => path.resolve(root))
       .filter((root) => !names.has(root));
     for (const root of fresh) names.add(root);
-    const linked = new Set(fresh.filter(isLinkedRoot));
+    const linked = new Set(fresh.filter(isLink));
     const plain = [...new Set(fresh)].filter((root) => !linked.has(root));
     if (plain.length) open(plain);
     for (const link of linked) {

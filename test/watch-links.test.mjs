@@ -385,6 +385,57 @@ test('recorded: a link in a root is followed when its missing target appears', g
   assert.equal(recorder.opened(), 2);
 });
 
+for (const [when, files] of [
+  ['is missing at the start', []],
+  ['is there at the start', ['out/late.yml']],
+]) {
+  // A link to a file needs a privilege on Windows, where this watcher is not used.
+  const linksFiles = { ...guarded, skip: process.platform === 'win32' };
+  test(`recorded: a link to a file that ${when} is followed each time the file comes back`, linksFiles, async (t) => {
+    const space = workspace(t, ['out/z.yml', 'root/z.yml', ...files], {});
+    fs.symlinkSync(space.at('out/late.yml'), space.at('root/link.yml'));
+    const { seen, did } = await recorded(t, space, ['root']);
+    const target = 'out/late.yml';
+    if (!files.length) {
+      space.write(target);
+      while (!t.signal.aborted && !seen.includes('add root/link.yml')) await pause(20);
+      seen.length = 0;
+    }
+    for (let round = 0; round < 3; round++) {
+      space.write(target, `edit ${round}`);
+      assert.deepEqual(await did(target), ['change root/link.yml']);
+      fs.rmSync(space.at(target));
+      assert.deepEqual(await did(target), ['unlink root/link.yml']);
+      space.write(target);
+      assert.deepEqual(await did(target), ['add root/link.yml']);
+    }
+    fs.unlinkSync(space.at('root/link.yml'));
+    assert.deepEqual(await did('root/link.yml'), ['unlink root/link.yml']);
+  });
+
+  for (const root of ['root', 'root/link.yml'])
+    test(
+      `a link to a file that ${when} is followed each time the file comes back, with the root ${root}`,
+      macOnly,
+      async (t) => {
+        const space = workspace(t, ['out/z.yml', 'root/z.yml', ...files], { 'root/link.yml': 'out/late.yml' });
+        const { until, edited } = await watching(t, space, [root]);
+        if (!files.length) {
+          space.write('out/late.yml');
+          await until('add root/link.yml');
+        }
+        for (let round = 0; round < 2; round++) {
+          await edited('out/late.yml', 'root/link.yml');
+          fs.rmSync(space.at('out/late.yml'));
+          await until('unlink root/link.yml');
+          space.write('out/late.yml');
+          await until('add root/link.yml');
+        }
+        await edited('out/late.yml', 'root/link.yml');
+      },
+    );
+}
+
 /** From `refuse()` on, every look at a file below `folder` fails with `code`, as with a folder that denies the user. */
 function lockable(t, folder, code) {
   let locked = false;
