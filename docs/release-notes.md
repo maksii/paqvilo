@@ -1405,6 +1405,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   also wins over a changed role that no managed solution has, and `ismanaged` stays true after an unmanaged import. When
   the managed solution is deleted, the role is deleted too, although the unmanaged solution had it. Import the unmanaged
   solution again if a test needs the role after that.
+- An import that replaces a cloud flow replaces its definition too. Before, an export after the import still had the definition
+  that a request had written.
 - An update of a managed solution keeps what you changed since in a view, form, app, web resource, process, site map,
   connection reference, environment variable or its value, and updates the components that you did not change. Before, it
   replaced your change. Import with `OverwriteUnmanagedCustomizations` true to get the new version of a changed component

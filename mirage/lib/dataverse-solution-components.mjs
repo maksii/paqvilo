@@ -344,11 +344,13 @@ export function withSolutionAppMembers(components, state, entityId) {
   return out;
 }
 
-// Writes a component row over the one that is there. The table gets a copy, as a layer keeps `written`. A web resource takes its
-// bytes from the file of the import (dataverse-web-resource-content.mjs): the ones that a write left in the row win over it.
+// Writes a component row over the one that is there. The table gets a copy, as a layer keeps `written`. A web resource and a
+// flow have their content in a file of the import (dataverse-web-resource-content.mjs, solution-record-export.mjs), and the one
+// that a write left in the row wins over it.
+const FILE_COLUMN = { webresource: 'content', workflow: 'clientdata' };
 function writeComponentRow(rows, row, written, { stamp, mapping }) {
   stamp?.(written, mapping, { existing: Boolean(row) });
-  if (row && mapping.logicalName === 'webresource') delete row.content;
+  if (row) delete row[FILE_COLUMN[mapping.logicalName]];
   if (row) Object.assign(row, written);
   else rows.push(structuredClone(written));
 }

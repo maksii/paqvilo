@@ -938,7 +938,8 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
   nobody changed gets the new version. Learn describes this
   [for solution components](https://learn.microsoft.com/troubleshoot/power-platform/dataverse/working-with-solutions/changes-not-effective-solution-import);
   it is recorded only for a plug-in step.
-  Switching a process on or off does not count (a local choice). An unmanaged import always overwrites the definitions it brings,
+  Switching a process on or off does not count (a local choice).
+  A web resource or flow of which you changed only other columns gets the content of the new file (a local choice). An unmanaged import always overwrites the definitions it brings,
   the names, collection name and description of a table included ([documented](https://learn.microsoft.com/power-apps/maker/data-platform/import-update-export-solutions),
   not recorded). A name, description or language that the archive leaves out stays (a local choice).
   Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed

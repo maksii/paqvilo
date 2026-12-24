@@ -118,6 +118,19 @@ test('an update replaces what nobody changed, and keeps a change that waits for 
   assert.equal((await textsOf(org)).view, 'mine');
 });
 
+// @test-kind unproven: a local choice, not recorded: the file of a web resource follows the import while its content is unchanged
+test('an update brings the new script of a web resource of which only the label was changed', async (t) => {
+  const [first, second] = await zips(t);
+  const org = await organization(t);
+  await importZip(org, first);
+  await org.call('PATCH', `webresourceset(${SCRIPT})`, { displayname: 'My label' });
+  await publish(org);
+  await importZip(org, second);
+  assert.equal((await textsOf(org)).script, 'second');
+  const { displayname } = await org.call('GET', `webresourceset(${SCRIPT})?$select=displayname`, undefined, 200);
+  assert.equal(displayname, 'My label');
+});
+
 // @test-kind contract: the documented upgrade ("Upgrade or update a solution"): the unmanaged layer stays on top of the new version
 test('an upgrade leaves what was changed since, and an uninstall takes it along', async (t) => {
   const [first, second] = await zips(t);

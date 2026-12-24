@@ -98,3 +98,17 @@ test('an export has the changes of what a Solution source defines', async (t) =>
   await change(org, 'second');
   assert.deepEqual(await exportedParts(org), partsAs('second'));
 });
+
+// @test-kind contract: Learn "Import solutions": an unmanaged import overwrites the unmanaged customizations of its components
+test('an import replaces what a request had changed, the content of a script and a flow included', async (t) => {
+  const zip = await solutionZip(t);
+  const org = await organization(t);
+  await importZip(org, zip);
+  for (const text of ['second', 'third']) {
+    await change(org, text);
+    await importZip(org, zip);
+    assert.deepEqual(await exportedParts(org), partsAs('first'), text);
+    const { content } = await org.call('GET', `webresourceset(${SCRIPT})?$select=content`, undefined, 200);
+    assert.equal(content, base64('// first'));
+  }
+});
