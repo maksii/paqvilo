@@ -583,7 +583,8 @@ has it loads. One information diagnostic, `CONFIG_EVIDENCE_UNUSED`, names the pl
 A value that states the default behaviour, or a
 [setting without an effect](../mirage/docs/dataverse-parity.md#settings-without-an-effect), is reported once as the
 information diagnostic `OBSERVED_VALUE_REDUNDANT`, also by `mirage preflight`, so it can be removed. `bootstrapStylesheet`
-is not reported, because its default comes from the export. The default of an earlier version is reported as
+is not reported, because its default comes from the export, nor is a default that replaces another value of
+`defaults.mirage.observed`. The default of an earlier version is reported as
 `OBSERVED_VALUE_FORMER_DEFAULT` and stays in force.
 
 ### Which settings does your project need?

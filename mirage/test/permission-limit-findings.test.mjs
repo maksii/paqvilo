@@ -457,3 +457,38 @@ test('the Web API reports a list and an $expand whose permissions it could not c
     [2],
   );
 });
+
+test('a list counts a path that it can only estimate once', async (t) => {
+  // Parent permissions of x_ref over x_item, whose own Parent permission leads through a many-to-many relationship.
+  const toTop = { entity: 'x_top', from: 'x_itemid', to: 'x_topid', many: true };
+  toTop.intersect = { entity: 'x_item_top', from: 'x_itemid', to: 'x_topid' };
+  const toItem = { entity: 'x_item', from: 'x_item', to: 'x_itemid', many: false };
+  const estimate = async (count) => {
+    const site = await joinedViewSite(t, {
+      views: { refs: plain },
+      edit(state) {
+        const text = { dataverseType: 'nvarchar' };
+        const table = (name, rest) => ({ logicalName: name, entitySet: `${name}s`, idColumn: `${name}id`, ...rest });
+        const visitor = { dataverseType: 'lookup', targets: ['contact'] };
+        state.mappings.x_top = table('x_top', { nameColumn: 'x_name', fields: { x_name: text, x_visitor: visitor } });
+        state.mappings.x_item_top = table('x_item_top', { isIntersect: true, fields: {} });
+        state.mappings.x_item.relationships = { ...state.mappings.x_item.relationships, x_item_tops: toTop };
+        Object.assign(state.tables, { x_top: [], x_item_top: [] });
+        state.permissions = state.permissions.filter(({ entity }) => entity !== 'x_ref');
+        for (let index = 0; index < count; index++)
+          state.permissions.push(
+            grant(`top-${index}`, 'x_top', 'contact', { field: 'x_visitor' }),
+            grant(`item-${index}`, 'x_item', 'parent', { parentPermissionId: `top-${index}`, relationship: toTop }),
+            grant(`ref-${index}`, 'x_ref', 'parent', { parentPermissionId: `item-${index}`, relationship: toItem }),
+          );
+      },
+    });
+    const { status } = await site.get('/_api/x_refs?$select=x_name');
+    const found = await site.findings(UNCHECKED);
+    return [status, ...found.map((finding) => [finding.countedLinks, finding.estimatedLinks, finding.limit])];
+  };
+  // Three links for a path of two steps.
+  assert.deepEqual(await estimate(9), [200]);
+  assert.deepEqual(await estimate(10), [200, [0, 30, 27]]);
+  assert.deepEqual(await estimate(16), [200, [0, 48, 27]]);
+});

@@ -296,3 +296,46 @@ test('a value that the site and its project file both state is reported for neit
     });
   }
 });
+
+test('a project file selected alone knows the site that names it', async (t) => {
+  const fixture = createFixture();
+  t.after(() => fixture.cleanup());
+  const source = JSON.stringify(fixture.dir);
+  const trace = { trace: { level: 'summary' } };
+  const root = await folderOf(t, {
+    'paqvilo.config.yml': site({ project: 'app.yml', ...trace }).replace('source: portal', `source: ${source}`),
+    'app.yml': `version: 2\nportals:\n  - { id: contoso, source: ${source} }\ntrace: { level: full }\nwatch: true\n`,
+  });
+  const elsewhere = await folderOf(t, {});
+  for (const command of ['inspect', 'preflight'])
+    for (const cwd of [root, elsewhere]) {
+      let text = '';
+      const stdout = { write: (chunk) => (text += chunk) };
+      const io = { stdout, stderr: { write: () => {} }, cwd };
+      await runMirageCommand([command, '--project', path.join(root, 'app.yml'), '--json'], io);
+      const found = JSON.parse(text).diagnostics.filter(({ code }) => code === 'SETTING_WITHOUT_EFFECT');
+      // The level is stated by both files, so the project's line decides; watch is the default and nobody else states it.
+      assert.deepEqual(
+        named(found),
+        { 'app.yml': ['watch'] },
+        `${command} in ${cwd === root ? 'the folder' : 'another'}`,
+      );
+    }
+});
+
+test('a merge key without an effect has the name that the file shows', async (t) => {
+  const { findings } = await catalogueSettings(
+    t,
+    `defaults:
+  mirage: &shared { logs: { retain: 50 } }
+sites:
+  contoso:
+    source: portal
+    environments: { dev: https://contoso.example }
+    mirage:
+      <<: *shared
+      startupTimeout: 130000
+`,
+  );
+  assert.deepEqual(named(findings), { 'paqvilo.config.yml': ['sites.contoso.mirage.<<'] });
+});

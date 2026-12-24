@@ -139,7 +139,8 @@ function projectView(raw, resolved) {
   };
 }
 
-const nameOf = ({ key }) => String(key?.value ?? key);
+// The value of a merge key (<<) is a symbol.
+const nameOf = ({ key }) => String(key?.source ?? key?.value ?? key);
 const shown = ([first, ...names]) =>
   first + names.map((name) => (typeof name === 'number' ? `[${name}]` : `.${name}`)).join('');
 
@@ -275,6 +276,32 @@ const mirageSettings = ({ defaults, organizations, sites }) => [
 /** The settings of a project, those of each portal apart. */
 const projectSettings = (raw) => [raw, ...(Array.isArray(raw.portals) ? raw.portals : [])];
 
+/** The project files that the sites of a catalogue name. */
+const namedProjects = (files, configDir) =>
+  settingsIn(files)
+    .flatMap(mirageSettings)
+    .filter((settings) => typeof settings?.project === 'string')
+    .map((settings) => path.resolve(configDir, settings.project));
+
+/**
+ * The catalogue in the folder `cwd`, or in that of the project file, when one of its sites names this project file: for a
+ * command that selects the project alone.
+ */
+async function catalogueNaming(project, cwd) {
+  if (!cwd) return null;
+  return (await catalogueIn(cwd, project)) ?? catalogueIn(path.dirname(path.resolve(project.configFile)), project);
+}
+async function catalogueIn(folder, { configFile }) {
+  try {
+    const { loadCatalogue } = await import('../../lense/config.mjs');
+    const catalogue = loadCatalogue({ cwd: folder });
+    const projects = namedProjects(await readCatalogue(catalogue), catalogue.configDir);
+    return projects.includes(path.resolve(configFile)) ? catalogue : null;
+  } catch {
+    return null; // The folder has no catalogue, or one that this command does not read.
+  }
+}
+
 async function catalogueFindings({ configFile, configDir, sourceRoot }, { project }) {
   // A start without a catalogue borrows the sample of the toolkit, which is not the user's file.
   if (path.dirname(configFile) !== configDir) return [];
@@ -282,10 +309,7 @@ async function catalogueFindings({ configFile, configDir, sourceRoot }, { projec
   const [shared, personal] = await readCatalogue({ configFile, configDir });
   if (!shared) return [];
   // Each site can name a project file, not only the selected one.
-  const projects = settingsIn([shared, personal])
-    .flatMap(mirageSettings)
-    .filter((settings) => typeof settings?.project === 'string')
-    .map((settings) => path.resolve(configDir, settings.project));
+  const projects = namedProjects([shared, personal], configDir);
   if (project?.configFile) projects.push(path.resolve(project.configFile));
   const files = (await Promise.all([...new Set(projects)].map(readProject))).flat();
   const elsewhere = new Set(settingsIn(files).flatMap(projectSettings).flatMap(settingNames));
@@ -293,7 +317,7 @@ async function catalogueFindings({ configFile, configDir, sourceRoot }, { projec
   return findingsOf(shared, personal, view, elsewhere);
 }
 
-async function projectFindings({ configFile, localFile }, { catalogue }) {
+async function projectFindings({ configFile, localFile }, { catalogue: selected, cwd }) {
   const { projectResolver } = await import('./project-config.mjs');
   const shared = await read(configFile);
   if (!shared) return [];
@@ -302,7 +326,8 @@ async function projectFindings({ configFile, localFile }, { catalogue }) {
     const { raw, resolved } = await resolve(...files);
     return projectView(raw, resolved);
   };
-  const files = catalogue?.configFile ? await readCatalogue(catalogue) : [];
+  const catalogue = selected?.configFile ? selected : await catalogueNaming({ configFile }, cwd);
+  const files = catalogue ? await readCatalogue(catalogue) : [];
   const elsewhere = new Set(settingsIn(files).flatMap(mirageSettings).flatMap(settingNames));
   return findingsOf(shared, localFile ? await read(localFile) : null, view, elsewhere);
 }
@@ -310,9 +335,10 @@ async function projectFindings({ configFile, localFile }, { catalogue }) {
 /**
  * One information finding for each configuration file with values that change nothing: of `catalogue`, the loaded
  * configuration of a site (configFile, configDir, sourceRoot), and of `project`, a loaded project file. A file that
- * cannot be judged has no finding: the start reports what is wrong with it.
+ * cannot be judged has no finding: the start reports what is wrong with it. Without `catalogue`, the one in the folder
+ * `cwd` tells which settings of the project replace those of a site.
  */
-export async function settingsWithoutEffect({ catalogue = null, project = null } = {}) {
+export async function settingsWithoutEffect({ catalogue = null, project = null, cwd = null } = {}) {
   const findings = [];
   for (const [given, find] of [
     [catalogue, catalogueFindings],
@@ -320,7 +346,7 @@ export async function settingsWithoutEffect({ catalogue = null, project = null }
   ])
     if (given?.configFile)
       try {
-        findings.push(...(await find(given, { catalogue, project })));
+        findings.push(...(await find(given, { catalogue, project, cwd })));
       } catch {
         /* not readable as a start reads it */
       }

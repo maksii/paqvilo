@@ -9,6 +9,7 @@ import {
   BETA,
   CONTACT,
   GLOBAL_READ,
+  OTHER_CONTACT,
   SITE,
   WORKFLOW,
   formAction,
@@ -25,9 +26,9 @@ const TEXTS = {
   WorkflowDialogCloseButtonText: label('Not now'),
 };
 const ANY_ID = '00000000-0000-0000-0000-000000000000';
-async function formOf(app) {
+async function formOf(app, row = ALPHA) {
   const headers = signInHeaders(app, CONTACT, { roles: ['Member'] });
-  const html = await (await fetch(`${app.url}/?id=${ALPHA}`, { headers })).text();
+  const html = await (await fetch(`${app.url}/?id=${row}`, { headers })).text();
   assert.match(html, /id="UpdateButton"/);
   return {
     html,
@@ -71,10 +72,37 @@ test('an action without WorkflowId has no button', async (t) => {
   assert.equal(status(ALPHA), 1);
 });
 
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the workflow button of a basic edit form under a FilterCriteria, a signed-in contact with Read and Write in Global scope. The criterion decides only whether the button shows; the service runs the workflow for a row that it does not find
+test('a criterion decides only whether the button shows', async (t) => {
+  const actions = [formAction({ ButtonCssClass: 'btn btn-default', FilterCriteria: ALPHA_ONLY })];
+  const { app, status } = await widgetFormSite(t, { actions });
+  assert.deepEqual((await formOf(app)).recorded, [button()]);
+  const other = await formOf(app, BETA);
+  assert.deepEqual([other.recorded, other.local], [[], false]);
+  assert.deepEqual(
+    [await postWorkflow(app), await postWorkflow(app, { row: BETA })],
+    [
+      [204, ''],
+      [204, ''],
+    ],
+  );
+  assert.deepEqual([status(ALPHA), status(BETA)], [11, 11]);
+});
+
+// @test-kind security+unproven: the request under a criterion was recorded for a contact with Read and Write in Global scope only
+test('without Write in Global scope the service checks the criterion', async (t) => {
+  const actions = [formAction({ FilterCriteria: ALPHA_ONLY })];
+  const own = { ...ALL_GLOBAL[0], scope: 'contact', field: 'owner' };
+  const { app, status } = await widgetFormSite(t, { actions, rules: [GLOBAL_READ, own] });
+  assert.deepEqual(await postWorkflow(app), [204, '']);
+  assert.equal((await postWorkflow(app, { row: BETA, contact: OTHER_CONTACT }))[0], 403);
+  assert.deepEqual([status(ALPHA), status(BETA)], [11, 1]);
+});
+
 test('every other action keeps the button of Mirage, and the service does not run it', async (t) => {
   const { ShowModal, ...withoutShowModal } = TEXTS;
   for (const options of [
-    { actions: [formAction({ FilterCriteria: ALPHA_ONLY })] },
+    { actions: [formAction({ ...TEXTS, FilterCriteria: ALPHA_ONLY })] },
     { actions: [formAction({ ShowModal, Confirmation: TEXTS.Confirmation })] },
     { actions: [formAction({ ShowModal, WorkflowDialogTitle: TEXTS.WorkflowDialogTitle })] },
     { actions: [formAction(withoutShowModal)] },

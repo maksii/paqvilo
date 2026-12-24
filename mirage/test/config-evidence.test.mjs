@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createSimulator } from '../server.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { collectDoctor } from '../../lense/commands/doctor.mjs';
@@ -17,6 +19,7 @@ import { loadProjectConfig, observedConfig, projectSummary } from '../lib/projec
 import { ownedClose } from '../testing/owned-fixture.mjs';
 import { createFixture, tempDirSync, withoutToolkitEnvironment } from '../../test/fixture.mjs';
 
+const CLI = path.join(import.meta.dirname, '../../bin/paqvilo.mjs');
 const UNUSED = 'CONFIG_EVIDENCE_UNUSED';
 const TEXT = 'I did not check anything';
 const MESSAGE = '10000000-0000-4000-8000-000000000001';
@@ -229,4 +232,24 @@ test('an ownership without a text protects the step from a bypass; a row that on
   }
   assert.equal(bypassed(stepWith('custom')), true);
   assert.equal(projectOwnership({ [STEP]: { kind: 'system' } }, MESSAGE), undefined);
+});
+
+test('the texts of a site are reported beside those of its project file, each once', async (t) => {
+  withoutToolkitEnvironment(t);
+  const directory = folder(t, 'config-evidence-both-');
+  const config = path.join(directory, 'paqvilo.config.json');
+  const source = portalFolder(t);
+  const project = { version: 2, portals: [{ id: 'contoso', source }], platform: platformWith(TEXT) };
+  const mirage = { project: 'app.json', observed: { loginPath: '/SignIn', evidence: TEXT } };
+  fs.writeFileSync(path.join(directory, 'app.json'), JSON.stringify(project));
+  const site = { source, environments: { dev: 'https://portal.example.com' }, mirage };
+  fs.writeFileSync(config, JSON.stringify({ sites: { contoso: site } }));
+  // preflight takes a site or a project file, so with --site it checks the site alone.
+  const expected = { preflight: [['observed']], inspect: [['observed'], ['platform']] };
+  for (const command of Object.keys(expected)) {
+    const args = [CLI, 'mirage', command, '--config', config, '--site', 'contoso', '--json'];
+    const { stdout } = await promisify(execFile)(process.execPath, args, { cwd: directory });
+    const places = unused(JSON.parse(stdout).diagnostics).map((finding) => finding.places);
+    assert.deepEqual(places.sort(), expected[command], command);
+  }
 });

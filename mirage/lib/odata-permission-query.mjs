@@ -637,12 +637,16 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
   const authoredFilter = filters.length > 1 ? filter(filters) : filters[0];
   const unrecorded = [];
   const alternative = (grant) => {
+    const [links, terminals] = [new Set(generated), terminalConditions.length];
     try {
       const expression = render(grant);
       paths.push({ permissionId: key(grant.id), expression });
       return [expression];
     } catch (error) {
       if (!skipUnrecorded || !(error instanceof DataError)) throw error;
+      // The links that this path had made already are part of its estimate.
+      for (const link of generated) if (!links.has(link)) generated.delete(link);
+      terminalConditions.length = terminals;
       unrecorded.push({
         permission: grant.name ?? grant.id,
         reason: error.details?.path ?? error.message,

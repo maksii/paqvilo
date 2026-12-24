@@ -635,18 +635,19 @@ async function configurationCheckFor(command, args, cwd, site) {
  * Findings about the configuration files themselves, those of the selected catalogue site and of the project: values that
  * change nothing, and for a start (`mirage`: the resolved settings of the site) one that the selected profile replaces.
  */
-const configurationFindings = async ({ catalogue, project, mirage }, args) => [
-  ...(await settingsWithoutEffect({ catalogue, project })),
+const configurationFindings = async ({ catalogue, project, mirage, cwd }, args) => [
+  ...(await settingsWithoutEffect({ catalogue, project, cwd })),
   ...replacedPresetMode(args, { project, catalogue: mirage }),
 ];
 
 /**
- * All findings about the configuration files that inspect lists: those a loaded project file has, else the evidence
- * texts of the site (`mirage`), and the values that change nothing. A start and preflight add the first two themselves.
+ * All findings about the configuration files that inspect lists: the evidence texts of the site (`mirage`), those a
+ * loaded project file has, and the values that change nothing. A start and preflight add the first two themselves.
  */
-const inspectedConfiguration = async ({ catalogue, project, mirage }) => [
-  ...(project?.diagnostics ?? configEvidenceFindings(mirage)),
-  ...(await configurationFindings({ catalogue, project })),
+const inspectedConfiguration = async ({ catalogue, project, mirage, cwd }) => [
+  ...configEvidenceFindings(mirage),
+  ...(project?.diagnostics ?? []),
+  ...(await configurationFindings({ catalogue, project, cwd })),
 ];
 
 /**
@@ -849,7 +850,7 @@ async function runPreflight(args, context) {
     report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
       ...options,
       configurationFindings: await configurationFindings(
-        { catalogue: site ?? context.siteSettings, project: context.project, mirage },
+        { catalogue: site ?? context.siteSettings, project: context.project, mirage, cwd: context.cwd },
         args,
       ),
       scenario,
@@ -1165,7 +1166,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             },
             entities: Object.keys(source.metadata.entities),
             diagnostics: [
-              ...(await inspectedConfiguration({ catalogue: siteSettings, project, mirage: profileMirage })),
+              ...(await inspectedConfiguration({ catalogue: siteSettings, project, mirage: profileMirage, cwd })),
               ...withStepsNotRun(steps.sourceFindings(source.metadata.diagnostics), steps.operations),
               ...steps.diagnostics,
               ...source.solutionData.diagnostics,
@@ -1211,7 +1212,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           const simulator = await createSimulator({
             configurationCheck,
             configurationFindings: await configurationFindings(
-              { catalogue: siteSettings, project, mirage: profileMirage },
+              { catalogue: siteSettings, project, mirage: profileMirage, cwd },
               args,
             ),
             ...runtimeOptions({ project, catalogue: profileMirage, args }),
@@ -1372,7 +1373,10 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             defaultReference: project.defaultReference?.id ?? null,
             dataPacks: project.dataPacks,
             // Findings of the project file itself (an unknown key of a version-1 project is ignored and reported).
-            diagnostics: [...(await inspectedConfiguration({ catalogue: siteSettings, project })), ...personaWarnings],
+            diagnostics: [
+              ...(await inspectedConfiguration({ catalogue: siteSettings, project, mirage: profileMirage, cwd })),
+              ...personaWarnings,
+            ],
             solutionDiagnostics: bootstrapped.solutionData.diagnostics,
           },
           findings,
@@ -1384,7 +1388,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         const sessions = [];
         const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
         const fileFindings = await configurationFindings(
-          { catalogue: siteSettings, project, mirage: profileMirage },
+          { catalogue: siteSettings, project, mirage: profileMirage, cwd },
           args,
         );
         // The portals share their Solution roots: each file is parsed once during startup.
@@ -1589,7 +1593,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             ...metadataFindings,
             ...solutionData.diagnostics,
             ...personaWarnings,
-            ...(await inspectedConfiguration({ catalogue: selectedConfig, mirage: siteMirage })),
+            ...(await inspectedConfiguration({ catalogue: selectedConfig, mirage: siteMirage, cwd })),
           ];
           const choice = startupPresetChoice(args, { project, catalogue: siteMirage });
           printInspection(
@@ -1706,7 +1710,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             additionalPortals: members.map(portalEntryOptions),
             configurationCheck,
             configurationFindings: await configurationFindings(
-              { catalogue: selectedConfig ?? siteSettings, project, mirage: siteMirage },
+              { catalogue: selectedConfig ?? siteSettings, project, mirage: siteMirage, cwd },
               args,
             ),
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).

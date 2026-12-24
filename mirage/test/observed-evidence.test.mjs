@@ -252,6 +252,24 @@ test('the settings of a site merge with those of defaults.mirage.observed, whate
   });
 });
 
+test('a default that replaces another value of defaults.mirage.observed is not reported', async (t) => {
+  withoutToolkitEnvironment(t);
+  const observed = { redirect301: 'temporary', webApiInnerError: 'all-errors' };
+  const reported = async (defaults) => {
+    const { config, work } = catalogue(t, observed, defaults);
+    const { mirageConfig } = await loadConfig({ config, site: 'contoso', env: 'dev' }, {});
+    const { out } = await preflight(config, work, '--json');
+    const printed = JSON.parse(out).diagnostics.filter(({ code }) => code === REDUNDANT);
+    const settings = settingsOf(observedConfig(mirageConfig.observed));
+    assert.deepEqual(printed.map(({ setting }) => setting).sort(), settings.sort());
+    return settings;
+  };
+  assert.deepEqual(await reported(undefined), ['redirect301', 'webApiInnerError']);
+  assert.deepEqual(await reported({ redirect301: 'temporary' }), ['redirect301', 'webApiInnerError']);
+  assert.deepEqual(await reported({ redirect301: 'configured' }), ['webApiInnerError']);
+  assert.deepEqual(await reported({ redirect301: 'configured', webApiInnerError: 'dataverse-errors' }), []);
+});
+
 test('a runtime lists one information diagnostic for a default value, also after a reload', async (t) => {
   withoutToolkitEnvironment(t);
   const portal = createFixture();

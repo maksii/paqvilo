@@ -143,6 +143,7 @@ import {
   isAnonymous,
   holdsNoPermissionRow,
   holdsOnlyIgnoredCustomAccess,
+  liquidJoinPermissions,
   isListedLookupJoin,
   isRecordedAnonymousLink,
   isOuterLink,
@@ -10969,21 +10970,36 @@ export class DataStore {
    * Whether a Liquid query reads the table of `link` without a permission. Recorded for a signed-in contact without a
    * permission on the table, or without Read on it (2026-12-23, two runs). Recorded below a Global permission on the listed
    * table (2026-12-24, two runs): an ignored Custom Access permission on the table of a lookup, and for a visitor who is not
-   * signed in a table without a permission of any web role.
+   * signed in a table without a permission of their web role (liquidJoinPermissions), also of an outer lookup join inside such
+   * a join.
    */
   opensLiquidLink(link, root, identity, options) {
     if (options.liquidTag !== true || !this.readsByStandardModel(options)) return false;
     const joined = this.resolveMapping(link.attrs.name);
     const table = joined.logicalName;
-    if (!isAnonymous(identity) && !this.holdsReadRow(table, identity)) return true;
+    const permissions = liquidJoinPermissions(this.portalPermissions ?? this.state.permissions, identity);
+    const readable = permissions.filter((rule) => grantsRight(rule, 'read'));
+    if (!isAnonymous(identity) && holdsNoPermissionRow(readable, table, identity)) return true;
     const listed = this.resolveMapping(root.attrs.name);
     if (!this.rules(listed.logicalName, 'read', identity).some(isGlobal)) return false;
-    const permissions = this.portalPermissions ?? this.state.permissions;
     const byLookup = isListedLookupJoin(link, root, { listed, joined });
     if (!isAnonymous(identity)) return byLookup && holdsOnlyIgnoredCustomAccess(permissions, table, identity);
+    if (!holdsNoPermissionRow(permissions, table, identity)) return false;
     return (
-      (byLookup || isRecordedAnonymousLink(link, root, { listed, joined })) &&
-      !permissions.some(({ entity }) => [table, '*'].includes(entity))
+      byLookup ||
+      isRecordedAnonymousLink(link, root, { listed, joined }) ||
+      root.children.some((near) => this.isInOpenLookupJoin(link, near, root, identity, options))
+    );
+  }
+  /** Whether `link` is an outer lookup join directly inside `near`, an outer lookup join of the listed table that is open. */
+  isInOpenLookupJoin(link, near, root, identity, options) {
+    if (near.name !== 'link-entity' || !near.children.includes(link) || !isOuterLink(near) || !isOuterLink(link))
+      return false;
+    const [listed, between, joined] = [root, near, link].map(({ attrs }) => this.resolveMapping(attrs.name));
+    return (
+      isListedLookupJoin(near, root, { listed, joined: between }) &&
+      isListedLookupJoin(link, near, { listed: between, joined }) &&
+      this.opensLiquidLink(near, root, identity, options)
     );
   }
   /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */

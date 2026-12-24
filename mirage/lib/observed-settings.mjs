@@ -1,5 +1,6 @@
 // The values of a site's observed block that change nothing. Values are validated by observedConfig
 // (lib/project-config.mjs).
+import { replacingObserved } from './merge-settings.mjs';
 
 /**
  * The behaviour Mirage has without the setting, for each value that states that behaviour. A choice with one value
@@ -164,7 +165,8 @@ function redundancy(key, value, observed) {
     return `changes nothing: on every site ${WITHOUT_EFFECT[key]}. Delete this setting.`;
   if (!Object.hasOwn(DEFAULTS, key) || DEFAULTS[key] !== value) return '';
   if (key === 'siteVisibility' && readsPublicSite(observed)) return '';
-  return 'is the default: Mirage behaves the same without it, unless it overrides defaults.mirage.observed.';
+  if (replacingObserved(observed).includes(key)) return '';
+  return 'is the default: Mirage behaves the same without it.';
 }
 
 // The default follows the recorded state only, so no one value states it.

@@ -503,7 +503,7 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     }
   });
 
-  // @test-kind security+unproven: an inner join by a name, an any-link by a lookup, a join of the rows that name the listed one, a link inside another link, a Contact permission on the listed table and a permission of another web role on the joined one are not recorded for this visitor
+  // @test-kind security+unproven: an inner join by a name, an any-link by a lookup, a join of the rows that name the listed one, a link inside another link, and a Contact permission on the listed table are not recorded for this visitor
   test(`without a sign-in every other Liquid join to a table without a permission shows no value (${pipeline})`, async (t) => {
     const forms = await site(t, queriesOf(CLOSED_WITHOUT_SIGN_IN), {
       observed,
@@ -523,15 +523,94 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
         .toSorted(),
     );
     assert.match(told[0].message, /is not recorded.*Add a table permission with Read on x_none/);
+  });
 
-    const otherRole = await site(t, queriesOf(OPEN_WITHOUT_SIGN_IN), {
-      observed,
-      state: anonymousState((state) => state.permissions.push(grant('none', 'x_none', 'global'))),
-      anonymous: true,
+  /** The permissions on x_none, and those they stand below, by their kind; `roles` are those of all but the last two kinds. */
+  const permissionsOf = (kind, roles = ['Editors']) => {
+    const person = { roles, field: 'x_visitor' };
+    const relationship = { entity: 'x_acct', from: 'x_acct', to: 'x_acctid', many: false };
+    const below = grant('none', 'x_none', 'parent', { roles, parentPermissionId: 'top', relationship });
+    return {
+      Contact: [grant('none', 'x_none', 'contact', person)],
+      Global: [grant('none', 'x_none', 'global', { roles })],
+      Parent: [grant('top', 'x_acct', 'contact', person), below],
+      'Parent, below one without a web role,': [grant('top', 'x_acct', 'contact', { ...person, roles: [] }), below],
+      'Global, without a web role,': [grant('none', 'x_none', 'global', { roles: [] })],
+    }[kind];
+  };
+  /** x_ref with an outer or inner lookup join to x_none, and inside it an outer one to x_far, which no permission names. */
+  const JOINS = {
+    outer: [refs(byLookup('outer')), 'F1/X2;F2;F3/I1;'],
+    inner: [refs(byLookup('inner')), 'F1/X2;F3/I1;'],
+    deeper: [
+      refs(byLookup('outer', 'x_none', byLookup('outer', 'x_far').replace('alias="j"', 'alias="k"'))),
+      'F1/X2;F2;F3/I1;',
+    ],
+  };
+  const withFar = (state) => {
+    const { fields, relationships } = state.mappings.x_none;
+    state.mappings.x_far = { ...state.mappings.x_none, logicalName: 'x_far', entitySet: 'x_fars', idColumn: 'x_farid' };
+    Object.assign(state.mappings.x_far, { fields: { x_name: fields.x_name }, relationships: {} });
+    fields.x_far = { dataverseType: 'lookup', targets: ['x_far'] };
+    state.mappings.x_none.relationships = {
+      ...relationships,
+      x_far: { entity: 'x_far', from: 'x_far', to: 'x_farid', many: false },
+    };
+    state.tables.x_far = [{ x_farid: id('61'), x_name: 'Far' }];
+    for (const row of state.tables.x_none) row.x_far = ref('61', 'x_far');
+  };
+  for (const kind of [
+    'Contact',
+    'Global',
+    'Parent',
+    'Parent, below one without a web role,',
+    'Global, without a web role,',
+  ])
+    // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: Global Read on the listed table, lookup joins to a table on which only another web role, or no web role, has a permission; a visitor who is not signed in, and a signed-in contact without that role. The inner and the deeper join were recorded for Contact and Parent
+    test(`a ${kind} permission that is not the visitor's does not close a Liquid lookup join (${pipeline})`, async (t) => {
+      for (const anonymous of [true, false]) {
+        const { liquid, findings } = await site(t, queriesOf(JOINS), {
+          observed,
+          state: anonymousState((state) => {
+            withFar(state);
+            state.permissions.push(...permissionsOf(kind));
+          }),
+          anonymous,
+        });
+        for (const [key, [, expected]] of Object.entries(JOINS)) {
+          const { rows, xml } = await liquid(key);
+          assert.equal(rows, expected, `${key}, anonymous ${anonymous}`);
+          assert.doesNotMatch(xml, /<filter|distinct/, key);
+        }
+        assert.deepEqual(await findings('PERMISSION_JOIN_NOT_RECORDED'), []);
+      }
     });
-    assert.equal((await otherRole.liquid('outer')).rows, 'I1;I2;I3;I4;');
-    assert.equal((await otherRole.liquid('any-and')).rows, '');
-    assert.equal((await otherRole.liquid('any-or')).rows, 'I2;');
+
+  // @test-kind security: a permission of the visitor's own web roles still filters a Liquid join, also a Parent one through the web role above it
+  test(`a permission of the visitor's own web role filters a Liquid join (${pipeline})`, async (t) => {
+    const own = ['Member', 'Anonymous Users'];
+    const without = (rules, id) => rules.map((rule) => (rule.id === id ? { ...rule, roles: [] } : rule));
+    const switchedOff = permissionsOf('Parent').map((rule) => (rule.id === 'top' ? { ...rule, enabled: false } : rule));
+    for (const [name, rules] of Object.entries({
+      contact: permissionsOf('Contact', own),
+      parent: permissionsOf('Parent', own),
+      inherited: without(permissionsOf('Parent', own), 'none'),
+      'below one that is switched off': switchedOff,
+    }))
+      for (const anonymous of [true, false]) {
+        const { liquid } = await site(t, queriesOf(OPEN_WITHOUT_SIGN_IN), {
+          observed,
+          state: anonymousState((state) => {
+            // I3 of x_none is another contact's row.
+            state.tables.x_ref[2].x_none = ref('53', 'x_none');
+            state.permissions.push(...rules);
+          }),
+          anonymous,
+        });
+        const { rows } = await liquid('lookup-outer');
+        assert.match(rows, /F2;F3;$/, `${name}, anonymous ${anonymous}`);
+        if (anonymous) assert.equal(rows, 'F1;F2;F3;', name);
+      }
   });
 }
 

@@ -39,7 +39,8 @@ the runtime state, after the first two.
 | `FetchLinkDepth` (32), `FetchJoinRowLimit` (250,000)                                                              | **Simulator safety bounds**, not organization settings. Exceeding one is an error, never truncated data.                                                                                                                                                                                                                                             |
 
 Joins of a query count toward two limits: `QueryLinkEntityLimit` for joins, and `FetchLinkAndFilterLimit` for joins and
-filter links together. For an organization with a raised join limit, set both, in the catalogue or project:
+filter links together. The first also bounds the joined lookups of a direct Dataverse `$expand`. For an organization with a
+raised join limit, set both, in the catalogue or project:
 
 ```yaml
 platform:

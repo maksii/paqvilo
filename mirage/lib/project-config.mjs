@@ -23,7 +23,7 @@ import { isTenantAuthority } from './external-login.mjs';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
-import { deepMerge, withoutConfigEvidence, withoutEvidence } from './merge-settings.mjs';
+import { deepMerge, keepReplacing, withoutConfigEvidence, withoutEvidence } from './merge-settings.mjs';
 import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
@@ -910,7 +910,7 @@ export function observedConfig(value, label = 'observed') {
     throw new Error(
       `${label}.liquidFetchRights native-classic requires tablePermissionQueryPipeline native-classic; set both or neither`,
     );
-  return observed;
+  return keepReplacing(observed, value);
 }
 function normalizePortal(entry, index) {
   if (typeof entry === 'string') entry = { path: entry };

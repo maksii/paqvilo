@@ -261,13 +261,19 @@ are not recorded: a second level below the Custom Access permission, two permiss
 another scope on the listed table, and a permission whose parent is inactive or missing.
 
 For a visitor who is not signed in, these links in Liquid were recorded (2026-12-24, two runs), from a listed table with a
-Global permission to a table without a permission of any web role:
+Global permission to a table without a permission of the visitor's web role:
 
-- An outer and an inner join by a lookup of the listed table.
+- An outer and an inner join by a lookup of the listed table, and inside the outer one another outer join by a lookup.
 - An outer join, and a link with `link-type="any"` in the filter of the listed table, that compare two text columns.
 
+A permission that only another web role has does not close such a join, nor does a Global permission without a web role
+(recorded 2026-12-24, two runs, for the joins by a lookup, not signed in and signed in). The scopes Contact, Global and
+Parent were recorded, a Parent one below a Contact permission of the same web role or of none. The join shows every joined
+row. To limit them, give the visitor's own web role a permission on the table. The portal Web API refuses the same query
+with 403 `90040120`.
+
 Mirage opens these and asks the permission in every other case: another link type, a link from the rows that name the listed
-one, a link inside a link, another permission on either table, and the portal Web API. The hosted site may show more rows
+one, any other link inside a link, another permission of the visitor on either table, and the portal Web API. The hosted site may show more rows
 there.
 
 Where Mirage keeps such a Liquid join closed, the finding `PERMISSION_JOIN_NOT_RECORDED` names the joined table. Give the

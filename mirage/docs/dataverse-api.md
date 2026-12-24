@@ -616,7 +616,8 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   read of one row by its key accepts these queries.
 - A collection query counts **all joined lookup links**, as the recorded v9.2 organization does. Seven lookups with a nested parent each plus
   one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
-  A keyed row read accepted sixteen. Split a wider query. `observed.dataverseExpandLimit: root`, the
+  A keyed row read accepted sixteen. Split a wider query. The limit is `QueryLinkEntityLimit` under `platform`, as for
+  FetchXML: 15 by default. Only the default is recorded. `observed.dataverseExpandLimit: root`, the
   default of earlier versions, counts only the lookups at the root.
 - `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (a many-to-many navigation in a
   predefined query answers 501).

@@ -4,13 +4,34 @@
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+/**
+ * On merged `observed` settings: the names whose value replaces another value of a layer below. A default stated there
+ * decides, so it is not redundant (observed-settings.mjs observedRedundancies).
+ */
+const REPLACING = Symbol('observed values that replace another layer');
+export const replacingObserved = (observed) => observed?.[REPLACING] ?? [];
+/** `target` with that mark of the settings `source` it was made from. */
+export function keepReplacing(target, source) {
+  const names = replacingObserved(source).filter((name) => Object.hasOwn(target ?? {}, name));
+  if (names.length) Object.defineProperty(target, REPLACING, { value: names, enumerable: true });
+  return target;
+}
+function markReplacing(merged, base, over) {
+  if (!isPlainObject(base) || !isPlainObject(over)) return;
+  const replaced = Object.keys(over).filter((name) => Object.hasOwn(base, name) && base[name] !== over[name]);
+  const names = [...new Set([...replacingObserved(base), ...replacingObserved(over), ...replaced])];
+  keepReplacing(merged, { [REPLACING]: names });
+}
+
 export function deepMerge(base, over) {
   if (!isPlainObject(base) || !isPlainObject(over)) return over === undefined ? base : over;
   const out = { ...base };
   for (const [k, v] of Object.entries(over)) {
     if (['__proto__', 'prototype', 'constructor'].includes(k))
       throw Object.assign(new Error(`Invalid configuration key: ${k}`), { code: 'configuration_error' });
-    out[k] = deepMerge(Object.hasOwn(base, k) ? base[k] : undefined, v);
+    const below = Object.hasOwn(base, k) ? base[k] : undefined;
+    out[k] = deepMerge(below, v);
+    if (k === 'observed') markReplacing(out[k], below, v);
   }
   return out;
 }

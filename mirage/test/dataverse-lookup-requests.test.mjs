@@ -174,6 +174,26 @@ test('multiple expanded lookups each return their nested list in one request', a
   }
 });
 
+// @test-kind contract: platform.QueryLinkEntityLimit also bounds the joins of $expand; a raised limit is not recorded
+test('a raised join limit of the organization counts for $expand as for FetchXML', async (t) => {
+  const state = catalog();
+  state.simulator = { platformOverrides: { QueryLinkEntityLimit: 20, FetchLinkAndFilterLimit: 40 } };
+  const send = await lookupRequests(t, state);
+  const nested = terms.map(withList);
+  for (const request of [send, inBatch(send)]) {
+    const twenty = nested.slice(0, 10);
+    assert.equal((await request('GET', query + twenty.join(','))).status, 200);
+    for (const over of [[...twenty, terms[10]], nested]) {
+      const result = await request('GET', query + over.join(','));
+      assert.equal(result.status, 400);
+      assert.deepEqual(result.json.error, {
+        code: '0x8004430d',
+        message: 'Number of link entity: 21 exceed limit 20. isReport=False.',
+      });
+    }
+  }
+});
+
 // @test-kind observation: Dataverse v9.2 developer captures, 2026-12-21, consumer-100 shapes, shapes2 and same-target.
 test('joined collection reads count nested links while a keyed read can project sixteen lookups', async (t) => {
   const state = catalog();

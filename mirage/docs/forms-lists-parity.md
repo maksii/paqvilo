@@ -615,8 +615,12 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   three dialog texts it asks the `Confirmation` first, with its markup, in a dialog titled **Run workflow** with
   **Proceed** and **Cancel**; the own title and button texts are not shown. An action that names its workflow only in
   `Workflow` has no button. The request names the row and no form, so protect the row by table permissions: Mirage asks
-  for Read and Write. Not recorded, and as in the entry above with Mirage's own dialog and request: other combinations of
-  `ShowModal` and texts, a `FilterCriteria`, a `WorkflowDialog` of the form, and Bootstrap 3.
+  for Read and Write. A `FilterCriteria` decides only whether the button shows. The service runs the workflow also for a row
+  that the criterion does not find (recorded 2026-12-24, two runs, for a signed-in contact with Read and Write in Global
+  scope, on a basic and a multistep edit form, without a question). For every other visitor Mirage checks it (not recorded).
+  Check the condition again in the workflow. Not recorded, and as in the entry above with Mirage's own dialog and request:
+  other combinations of `ShowModal` and texts, a question under a `FilterCriteria`, a `WorkflowDialog` of the form, and
+  Bootstrap 3.
 - The table-specific basic form actions Microsoft Learn lists run locally on their own table: Close Case
   (`CloseIncidentAction`, with the action's `DefaultResolution` texts, else "Case Closed" and "Case Closed via Web
   Portal"), Resolve Case (`ResolveCaseAction`: its dialog asks for the resolution and its description, both required),

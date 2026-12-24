@@ -29,17 +29,21 @@ export function assertExpandText(text) {
 
 // An organization that translates nested lookups to joined link-entities counts those links as well
 // (2026-12-21 collection reads). A separately fetched collection does not join its children to this query.
-function joinedLinks(items) {
+function joinedLinks(items, limit) {
   let total = 0;
   for (const item of items) {
     if (item.many && !item.ref) continue;
-    total += 1 + joinedLinks(item.expand ?? []);
-    if (total > MAX_LOOKUP_LINKS) break;
+    total += 1 + joinedLinks(item.expand ?? [], limit);
+    if (total > limit) break;
   }
   return total;
 }
 
-export function assertExpandSize(items, starred, limit = 'root') {
+/**
+ * `limit` names what counts as a join (observed.dataverseExpandLimit); `maxJoins` is the join limit of the organization,
+ * which holds for the joined query as for FetchXML. As there, the refusal names the first join over the limit.
+ */
+export function assertExpandSize(items, starred, limit = 'root', maxJoins = MAX_LOOKUP_LINKS) {
   const collections = items.filter((item) => item.many && !item.ref);
   const named = new Set(items.map((item) => item.navigation));
   const names = [
@@ -51,10 +55,13 @@ export function assertExpandSize(items, starred, limit = 'root') {
       `Limit of number of '${MAX_COLLECTIONS}' properties allowed for $expand on one-to-many/many-to-many relationship exceeded at property ${names[MAX_COLLECTIONS]}.`,
     );
   if (limit === 'joined') {
-    if (joinedLinks(items) > MAX_LOOKUP_LINKS)
-      throw new DataError('Number of link entity: 16 exceed limit 15. isReport=False.', 400, 'InvalidRequest', {
-        innerCode: '0x8004430d',
-      });
+    if (joinedLinks(items, maxJoins) > maxJoins)
+      throw new DataError(
+        `Number of link entity: ${maxJoins + 1} exceed limit ${maxJoins}. isReport=False.`,
+        400,
+        'InvalidRequest',
+        { innerCode: '0x8004430d' },
+      );
   } else if (items.length - collections.length > MAX_LOOKUP_LINKS)
     throw new DataError('The number of root lookup expansions exceeded the limit of 15.', 400, 'InvalidRequest', {
       innerCode: '0x80040203',

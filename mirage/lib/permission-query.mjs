@@ -466,6 +466,32 @@ export function holdsNoPermissionRow(permissions, table, identity) {
   );
 }
 /**
+ * The permissions that count for the visitor on a joined table in Liquid. Left out, where every permission of the chain is
+ * active: a Parent one whose chain names web roles, none of them the visitor's, and a Global one without a web role (recorded
+ * 2026-12-24, two runs, for a parent of the same web role and one without a web role).
+ */
+export function liquidJoinPermissions(permissions, identity) {
+  const byId = new Map(permissions.map((rule) => [key(rule.id), rule]));
+  const isActive = (rule) => rule.enabled !== false && !rule.disabledCode && !rule.switchedOff;
+  const hasRoles = (rule) => Boolean(rule.roles?.length || rule.roleIds?.length);
+  // The web roles alone decide: the scope of a Parent permission would count for everybody.
+  const isOfOthers = ({ entity, roles, roleIds }) =>
+    holdsNoPermissionRow([{ entity, roles, roleIds }], entity, identity);
+  const counts = (rule) => {
+    if (!rule.parentPermissionId) return hasRoles(rule) || !isActive(rule) || (rule.scope ?? 'global') !== 'global';
+    const chain = new Set();
+    for (let at = rule; at; at = at.parentPermissionId && byId.get(key(at.parentPermissionId))) {
+      if (chain.has(at) || !isActive(at)) return true;
+      chain.add(at);
+      // A missing parent.
+      if (at.parentPermissionId && !byId.has(key(at.parentPermissionId))) return true;
+    }
+    const named = [...chain].filter(hasRoles);
+    return !named.length || !named.every(isOfOthers);
+  };
+  return permissions.filter(counts);
+}
+/**
  * What the portal does with the rows of a table that the view of a grid joins, by the kind of join: 'unchecked' reads them
  * without a table permission, where that is recorded for the grid and the table; 'checked' keeps the permission. null is not
  * recorded: the pipeline decides, so the default one checks the rows and native-classic does not.

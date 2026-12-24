@@ -65,6 +65,7 @@ import {
   assertActionSource,
   nativeActionStateValues,
   nativeCloseActivity,
+  nativeFormActionApplies,
   nativeFormWorkflowId,
 } from './native-form-actions.mjs';
 import { disabledItemActionLinks } from './grid-action-criteria.mjs';
@@ -3414,16 +3415,17 @@ function offeredSubgridWorkflows(reference, context, websiteId) {
 
 /**
  * The basic forms whose workflow button sends the request, which is the request of a list (recorded 2026-12-24, two runs).
- * The request names no form, so the visitor needs Read and Write on the row, as the button does.
+ * The request names no form, so the visitor needs Read and Write on the row, as the button does. `form` is the action of the
+ * form.
  */
 const offeredFormWorkflows = (reference, { portal }) =>
   (portal.forms ?? [])
     .filter((form) => canonical(form.entityName) === reference.entity && Number(form.mode) === 100000001)
-    .filter((form) => {
+    .flatMap((form) => {
       const settings = formSettings(form);
       const draws = (action) =>
         nativeFormWorkflowId(action) === reference.workflowId && formDrawsWorkflowButton(portal, action, settings);
-      return Array.isArray(settings.Actions) && settings.Actions.some(draws);
+      return Array.isArray(settings.Actions) ? settings.Actions.filter(draws) : [];
     })
     .map((form) => ({ ...reference, form }));
 
@@ -3438,11 +3440,13 @@ const formSettings = (form) => {
 
 /**
  * Whether a basic edit form draws the recorded button for a workflow action, which posts to the service (recorded
- * 2026-12-24 with Bootstrap 5, two runs). Every other action keeps the button of Mirage, which asks first and posts to the
- * form.
+ * 2026-12-24 with Bootstrap 5, two runs; under a criterion without a question). Every other action keeps the button of
+ * Mirage, which asks first and posts to the form.
  */
 export const formDrawsWorkflowButton = (portal, action, settings) =>
-  drawsWorkflowLinks(portal) && !action.FilterCriteria && recordedQuestion(action, settings);
+  drawsWorkflowLinks(portal) &&
+  recordedQuestion(action, settings) &&
+  !(action.FilterCriteria && (Number(action.ShowModal) === 1 || action.Confirmation));
 
 /** The subgrids of the basic forms that show the table, each with its form. */
 const subgridCells = ({ portal, schemas }, entity) =>
@@ -3521,6 +3525,21 @@ async function workflowScope({ secure, model }, row, { identity, readProvider })
   return { ...secure, parent };
 }
 
+/**
+ * The server does not check the criterion of a form's workflow button (recorded 2026-12-24, two runs) for a signed-in
+ * contact with Read and Write in Global scope. For every other visitor it is not recorded, and Mirage checks it.
+ */
+async function assertFormWorkflowCriterion(action, { entity, recordId }, context) {
+  const { store, identity, readProvider, portal } = context;
+  if (!action.FilterCriteria) return;
+  if (['read', 'update'].every((operation) => holdsGlobally(store, entity, operation, identity))) return;
+  const { idColumn } = store.resolveMapping(entity);
+  const scope = { entity, idColumn, recordId, readProvider, identity, context: { website: portal.website } };
+  if (await nativeFormActionApplies(action, scope)) return;
+  context.unmetCriteria?.push(action.FilterCriteria);
+  fail('This action is not available for the selected record.', 403, 'AccessDenied');
+}
+
 async function authorizeListWorkflow(input, context) {
   const { model, actions, entity, recordId, filter, form } = input;
   const { store, identity, readProvider } = context;
@@ -3528,7 +3547,10 @@ async function authorizeListWorkflow(input, context) {
   const row = await readProvider.get(entity, recordId, identity);
   const stored = row && store.get(entity, recordId, { admin: true });
   if (!stored) fail('This action requires read and write access to the selected record.', 403, 'AccessDenied');
-  if (form) return assertWorkflowWrite(store, entity, stored, identity);
+  if (form) {
+    assertWorkflowWrite(store, entity, stored, identity);
+    return assertFormWorkflowCriterion(form, input, context);
+  }
   const checks = workflowLinkChecks(input, context);
   if (checks.write) assertWorkflowWrite(store, entity, stored, identity);
   const view = await executeGridQuery(

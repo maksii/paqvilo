@@ -22,7 +22,7 @@ import {
 // properties, navigation, $ref and collection-bound actions. The Dataverse layer
 // authorizes each call here before the store runs under the bypass identity.
 import { DataError } from './data-error.mjs';
-import { assertAttachmentObject } from './platform-settings.mjs';
+import { assertAttachmentObject, platformValues } from './platform-settings.mjs';
 import {
   callerParties,
   createdParties,
@@ -3113,7 +3113,8 @@ export function createRecordHandlers({
         throw new DataError('Aggregation is not supported while doing a $expand', 501, 'UnsupportedQueryFunction');
     }
     assertOwnStar(read.expand, mapping);
-    whileReading(() => assertExpandSize(c.bound, c.starCollections, c.dataverseExpandLimit));
+    const { QueryLinkEntityLimit: maxJoins } = platformValues(store.state);
+    whileReading(() => assertExpandSize(c.bound, c.starCollections, c.dataverseExpandLimit, maxJoins));
     if (apply?.grouped && order.length)
       throw invalid('An alias is required for an order clause for an aggregate Query.', '0x80041134');
     if (!apply?.grouped) assertOrderLinks(c, mapping, c.url.searchParams.get('$orderby'));

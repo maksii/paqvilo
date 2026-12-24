@@ -22,7 +22,7 @@ import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
 import { platformConfig } from './platform-config.mjs';
-import { withoutConfigEvidence } from './merge-settings.mjs';
+import { keepReplacing, withoutConfigEvidence } from './merge-settings.mjs';
 import { renderSettings } from './render-settings.mjs';
 import { traceSettings } from './trace-settings.mjs';
 import { personaContextSettings } from './persona-context-settings.mjs';
@@ -515,30 +515,33 @@ export const MIRAGE_SETTINGS = Object.freeze({
     },
     resolve: (value, { sourceRoot }) =>
       isPlainObject(value)
-        ? {
-            ...structuredClone(value),
-            ...(isPlainObject(value.pluginSources)
-              ? {
-                  pluginSources: Object.fromEntries(
-                    Object.entries(value.pluginSources).map(([name, source]) => [
-                      name,
-                      isPlainObject(source)
-                        ? {
-                            ...structuredClone(source),
-                            // In catalogue settings a relative root resolves against the catalogue's sourceRoot (the
-                            // portal checkout root, like `source`), not the catalogue folder; an absent root is
-                            // sourceRoot. A project file resolves a relative root against its own folder instead.
-                            root:
-                              typeof source.root === 'string' && source.root.trim()
-                                ? path.resolve(sourceRoot, source.root)
-                                : (source.root ?? sourceRoot),
-                          }
-                        : source,
-                    ]),
-                  ),
-                }
-              : {}),
-          }
+        ? keepReplacing(
+            {
+              ...structuredClone(value),
+              ...(isPlainObject(value.pluginSources)
+                ? {
+                    pluginSources: Object.fromEntries(
+                      Object.entries(value.pluginSources).map(([name, source]) => [
+                        name,
+                        isPlainObject(source)
+                          ? {
+                              ...structuredClone(source),
+                              // In catalogue settings a relative root resolves against the catalogue's sourceRoot (the
+                              // portal checkout root, like `source`), not the catalogue folder; an absent root is
+                              // sourceRoot. A project file resolves a relative root against its own folder instead.
+                              root:
+                                typeof source.root === 'string' && source.root.trim()
+                                  ? path.resolve(sourceRoot, source.root)
+                                  : (source.root ?? sourceRoot),
+                            }
+                          : source,
+                      ]),
+                    ),
+                  }
+                : {}),
+            },
+            value,
+          )
         : null,
     fallback: null,
   },
