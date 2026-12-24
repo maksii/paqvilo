@@ -1084,6 +1084,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `<IsCustomField>0</IsCustomField>`. Before, `ImportSolution` refused the file with 400 `0x80044366`.
 - An unmanaged `ImportSolution` also overwrites the names, collection name and description of a table that is already
   there. Before, it kept them.
+- A deleted web resource, form, view, app or other component row leaves its Solutions: its `solutioncomponent` rows go
+  with it. Before, they stayed.
 - `ImportSolution` adds the environment variable definitions and values of the zip as rows, and they stay after a restart.
   Before, they were only kept for the next export.
 - An export has the names, collection name and description that a request gave a Solution or standard table, and the

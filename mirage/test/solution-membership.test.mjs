@@ -605,6 +605,27 @@ test('a deleted component leaves the export', async (t) => {
   assert.ok(!Object.keys(files).some((name) => name.startsWith('WebResources/')));
 });
 
+// @test-kind unproven: the recording of 2026-12-24 has deleted roles only, which left their solutions; the other components follow them here
+test('a deleted component is no member of any Solution, and the parts that go with it are none either', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  for (const [set, { 'PluginTypeId@odata.bind': _type, ...body }] of rows(messageOf(org)))
+    if (!/^(?:plugin|sdkmessage)/.test(set)) await org.call('POST', set, body, 204, IN_CONTOSO);
+  await org.call('POST', 'roles', { roleid: id('60'), name: 'Packer' }, 204, IN_CONTOSO);
+  const everywhere = async () =>
+    (await org.call('GET', 'solutioncomponents?$select=objectid,componenttype', undefined, 200)).value
+      .map((row) => `${row.componenttype} ${row.objectid}`)
+      .filter((member) => !/^[12] /.test(member)); // the table and its column
+  assert.ok((await everywhere()).length > 10);
+  const gone = [
+    [`webresourceset(${ID.script})`, `systemforms(${ID.form})`, `savedqueries(${ID.view})`, `workflows(${ID.flow})`],
+    [`customapis(${ID.api})`, `connectionreferences(${ID.reference})`, `appmodules(${ID.app})`, `roles(${id('60')})`],
+    [`environmentvariabledefinitions(${ID.variable})`],
+  ];
+  for (const route of gone.flat()) await org.call('DELETE', route);
+  assert.deepEqual(await everywhere(), []);
+});
+
 const IN_CONTOSO_SOAP = { SolutionUniqueName: '<b:value i:type="c:string">Contoso</b:value>' };
 const soapString = (value) => `<b:value i:type="c:string">${value}</b:value>`;
 const soapLabel = (tag, value) =>

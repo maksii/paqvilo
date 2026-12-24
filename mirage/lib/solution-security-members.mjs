@@ -5,12 +5,21 @@ import { securityComponents } from './dataverse-security.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const keyOf = ({ type, id }) => `${type}|${lower(id)}`;
+const TYPE = { role: 20, fieldsecurityprofile: 70 };
 // What a start listed of a solution, so that a member that was removed since stays out of it.
 const listedKey = (solutionid) => `security/${lower(solutionid)}`;
 
 /** Whether the source of a solution defines the role or profile (type 20 or 70): its root components are the ones the source states. */
 export const isSourceSecurity = (state, solutionid, type, id) =>
   Boolean(state.dataverse?.sourceSolutions?.[listedKey(solutionid)]?.includes(keyOf({ type, id })));
+
+/** Forgets that a start listed a deleted role or profile: when the source brings it back, it is a member again. */
+export function forgetSourceSecurity(state, table, id) {
+  const key = keyOf({ type: TYPE[table], id });
+  for (const [listing, keys] of Object.entries(state.dataverse?.sourceSolutions ?? {}))
+    if (listing.startsWith(listedKey('')) && keys.includes(key))
+      state.dataverse.sourceSolutions[listing] = keys.filter((item) => item !== key);
+}
 
 /** Lists the roles and profiles that `source` defines for the solution row { solutionid, uniquename }, at each start. */
 export function listSourceSecurity(api, source, { solutionid, uniquename }) {
@@ -41,9 +50,8 @@ function dropMembers(state, solutionid, uniquename, gone) {
     )
       rows.splice(at, 1);
   const notes = state.dataverse.solutionComponents;
-  const types = { role: 20, fieldsecurityprofile: 70 };
   if (notes?.[lower(uniquename)])
     notes[lower(uniquename)] = notes[lower(uniquename)].filter(
-      ({ kind, name }) => !gone.has(keyOf({ type: types[kind], id: name })),
+      ({ kind, name }) => !gone.has(keyOf({ type: TYPE[kind], id: name })),
     );
 }

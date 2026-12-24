@@ -259,6 +259,16 @@ export function joinSolution(api, c, table, id) {
   addSolutionComponents(api, name, withViewTables(api, entries));
 }
 
+/** Takes a deleted component row out of every solution, as the deleted roles left theirs (recorded 2026-12-24, two runs). */
+export function leaveSolutionsAsRow({ store }, table, id) {
+  if (!Object.hasOwn(RECORD_COMPONENT_TYPE, table)) return;
+  const gone = new Set([lower(id)]);
+  if (table === 'appmodule') gone.add(lower(appSettingOf(id).id));
+  const rows = store.state.tables.solutioncomponent ?? [];
+  for (let at = rows.length - 1; at >= 0; at -= 1)
+    if (gone.has(lower(rows[at].objectid))) store.removeRow('solutioncomponent', rows, at);
+}
+
 // Dataverse makes a component of type AppSetting beside each app (recorded 2026-12-24, two runs). Mirage has no such row: the
 // member has an id made from the app's.
 const APP_SETTING_NAMESPACE = 'c6a0f1c2-52d5-4f0e-8a3f-0f1f1f0b8f52';

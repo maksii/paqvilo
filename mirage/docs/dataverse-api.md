@@ -915,6 +915,8 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
 - A managed solution is ignored. A name that no solution has refuses every create and update, also of an ordinary row:
   404 `0x80040217` "The given solution unique name (NoSuch) is not valid". Nothing is stored. An ordinary row with the name
   of an existing solution is stored and adds no component.
+- A deleted part leaves every solution, with the parts that are deleted with it. This is recorded for roles; the others
+  follow them.
 - Each part has a `solutioncomponent` row of its own, with `rootcomponentbehavior` 0. An app module also adds one of type
   `AppSetting`; Mirage has no setting row behind it.
 - A column of a table that is not in the solution brings that table with only this column (behavior 1). A view brings its

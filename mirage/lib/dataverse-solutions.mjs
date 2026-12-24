@@ -77,7 +77,7 @@ import {
 } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
-import { isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
+import { forgetSourceSecurity, isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
 import { RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
 import { readSolutionSource } from './solution-source-archive.mjs';
@@ -96,6 +96,7 @@ import {
   requireMetadataPrivilege,
   addSolutionComponents,
   joinSolution,
+  leaveSolutionsAsRow,
   namedSolution,
   solutionHeadersOf,
   assertUnpatched,
@@ -2263,6 +2264,10 @@ export function install(api) {
   api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
     if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
   });
+  store.rowDeleted = (table, id) => {
+    leaveSolutionsAsRow(api, table, id);
+    forgetSourceSecurity(store.state, table, id);
+  };
   installSolutionDelete(api);
   installSolutionMessages(api, {
     readArchive,

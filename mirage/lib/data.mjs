@@ -9820,6 +9820,7 @@ export class DataStore {
       options.authorizeEffectiveWrite?.(mapping.logicalName, 'delete', rows[index], null);
       this.removeRow(mapping.logicalName, rows, index);
       options.deleted?.push({ logicalName: mapping.logicalName, row: clone(row) });
+      this.rowDeleted?.(mapping.logicalName, row[mapping.idColumn]);
     }
     this.applySecondary(effects);
     if (isElastic(mapping)) {
