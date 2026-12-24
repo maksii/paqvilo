@@ -4668,7 +4668,8 @@ function prepopulateValue(row, identity, now) {
         settings.DeleteEnabled = false;
         // Adding a comment creates a portal comment regarding the record: the visitor needs Create and Append on the portal
         // comment table and AppendTo on the record (the open-sourced portal's NotesControlTemplate permission check).
-        settings.CreateEnabled = createConfigured && portalCommentAllowed(store, schema.entity, id, record, identity);
+        settings.CreateEnabled =
+          createConfigured && missingCommentRights(store, schema.entity, id, record, identity).length === 0;
         const custom = customTable(schema.entity);
         options.diagnostic?.({
           code: custom ? 'PORTAL_TIMELINE_CUSTOM_TABLE_NOTES' : 'PORTAL_TIMELINE_ACTIVITIES',
@@ -6210,19 +6211,21 @@ function renderNotesControl({
 
 // The notes services, or the activity timeline's (the platform's default portal route, EntityActivity/GetActivities),
 // which neither adds notes nor edits them here.
-/** Whether the visitor may add a portal comment regarding the record (Create and Append on the comment, AppendTo on it). */
-export function portalCommentAllowed(store, entity, id, record, identity) {
-  if (typeof store?.allowed !== 'function' || !record) return false;
+const COMMENT_RIGHTS = ['create', 'append', 'appendTo'];
+
+/** The rights that the visitor lacks to comment on the record: Create and Append on the comment, AppendTo on the record. */
+export function missingCommentRights(store, entity, id, record, identity) {
+  if (typeof store?.allowed !== 'function' || !record) return COMMENT_RIGHTS;
   try {
     store.resolveMapping(PORTAL_COMMENT_TABLE);
   } catch {
-    return false;
+    return COMMENT_RIGHTS;
   }
   const comment = { regardingobjectid: { id: canonicalId(id), logical_name: entity } };
-  return (
-    store.allowed(PORTAL_COMMENT_TABLE, 'create', comment, identity) &&
-    store.allowed(PORTAL_COMMENT_TABLE, 'append', comment, identity) &&
-    store.allowed(entity, 'appendTo', record, identity)
+  return COMMENT_RIGHTS.filter((right) =>
+    right === 'appendTo'
+      ? !store.allowed(entity, right, record, identity)
+      : !store.allowed(PORTAL_COMMENT_TABLE, right, comment, identity),
   );
 }
 

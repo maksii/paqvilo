@@ -151,26 +151,100 @@ test('the timeline metadata decides about the button, the dialog and its file fi
   assert.deepEqual(await noFile.comment([]), [201, '']);
 });
 
-// @test-kind security: the rules for the files come from the form metadata: a request with other settings than a page gave, or without any, stores no file, and the table permissions are asked before the files
+const NO_CREATE = [400, '{"Message":null}'];
+const findings = async (app, code) => {
+  const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+  return diagnostics.filter((entry) => entry.code === code).map((entry) => entry.message);
+};
+/** The permissions of the site without one operation on a table, or without the table. */
+const without = (entity, operation) =>
+  PERMISSIONS.filter((permission) => operation || permission.entity !== entity).map((permission) =>
+    permission.entity === entity
+      ? { ...permission, operations: permission.operations.filter((name) => name !== operation) }
+      : permission,
+  );
+
+// @test-kind observation+security: recorded 2026-12-24, two runs: AddPortalComment with changed attachmentSettings answers the platform's 500 and stores nothing, with and without a file
+test('changed file settings answer 500 and store nothing, with or without a file', async (t) => {
+  const { app, comment, settings } = await openTimeline(t);
+  const middle = Math.floor(settings.length / 2);
+  const other = (at) => settings.slice(0, at) + (settings[at] === 'A' ? 'B' : 'A') + settings.slice(at + 1);
+  for (const attachmentSettings of [
+    other(middle),
+    other(0),
+    settings.slice(0, -4),
+    'abc',
+    'x1'.repeat(settings.length / 2),
+    ' ',
+  ])
+    for (const files of [[OK], []])
+      assert.deepEqual(await comment(files, { attachmentSettings }), [500, FAILED], attachmentSettings.slice(0, 20));
+  assert.deepEqual(storedComments(app), NOTHING);
+  const [message, ...more] = await findings(app, 'TIMELINE_ATTACHMENT_SETTINGS_CHANGED');
+  assert.match(message, /^The page was opened before Mirage was restarted: load it again\./);
+  assert.deepEqual(more, []);
+});
+
+// @test-kind observation: recorded 2026-12-24, two runs: a comment without a file needs no attachmentSettings
+test('a comment without a file needs no file settings', async (t) => {
+  for (const attachmentSettings of [null, '']) {
+    const { app, comment } = await openTimeline(t);
+    assert.deepEqual(await comment([], { attachmentSettings }), [201, '']);
+    assert.deepEqual(storedComments(app), stored());
+    assert.equal((await findings(app, 'TIMELINE_ATTACHMENT_SETTINGS_MISSING')).length, 0);
+  }
+});
+
+// @test-kind security: stricter than the live site on purpose: it stores a file that comes without attachmentSettings and applies no rule of the form (recorded 2026-12-24, two runs), so a visitor could skip the rules; Mirage refuses the file and a finding names the difference
+test('a file without the file settings is refused and a finding says what a live site does', async (t) => {
+  const { app, comment } = await openTimeline(t);
+  for (const attachmentSettings of [null, ''])
+    for (const file of [OK, TEXT]) assert.deepEqual(await comment([file], { attachmentSettings }), REFUSED);
+  assert.deepEqual(storedComments(app), NOTHING);
+  assert.equal((await findings(app, 'TIMELINE_ATTACHMENT_SETTINGS_MISSING')).length, 1);
+});
+
+// @test-kind observation: recorded 2026-12-24, two runs, with a comment permission of all rights: the files of a comment need no permission on annotation
+test('a visitor without a permission on notes adds a comment with its files', async (t) => {
+  const { app, comment, html } = await openTimeline(t, { permissions: without('annotation') });
+  assert.match(html, /data-add-enabled="True"/);
+  assert.match(html, /<input[^>]*name="file"/);
+  assert.deepEqual(await comment([OK, OK]), [201, '']);
+  assert.deepEqual(storedComments(app), stored(OK, OK));
+});
+
+// @test-kind observation+security: recorded 2026-12-24, two runs: without Create on the comment, and all rights on annotation, the page has no Add button but still the settings, and the request answers 400 without a text
+test('a visitor without Create on the comment has no button and stores nothing', async (t) => {
+  const { app, comment, html } = await openTimeline(t, { permissions: without('adx_portalcomment', 'create') });
+  assert.match(html, /data-add-enabled="False" data-attachmentsettings="[^"]+"/);
+  assert.doesNotMatch(html, /class="addnote/);
+  for (const files of [[OK], []]) assert.deepEqual(await comment(files), NO_CREATE);
+  assert.deepEqual(storedComments(app), NOTHING);
+});
+
+// @test-kind security: the rules for the files come from the form metadata: a request with other settings than a page gave, or without any, stores no file, and the table permissions are asked before the files. The form of two refusals is as recorded 2026-12-24 in two runs: 500 for changed settings, 400 without Create on the comment
 test('changed or missing file settings and missing permissions store nothing', async (t) => {
   const { app, comment } = await openTimeline(t);
   const forged = Buffer.from(JSON.stringify({ t: 'timeline-files', restrict: false })).toString('base64');
-  for (const attachmentSettings of [null, '', forged])
-    assert.equal((await comment([OK], { attachmentSettings }))[0], 403, String(attachmentSettings));
+  for (const [attachmentSettings, status] of [
+    [null, 403],
+    ['', 403],
+    [forged, 500],
+  ])
+    assert.equal((await comment([OK], { attachmentSettings }))[0], status, String(attachmentSettings));
   assert.deepEqual(storedComments(app), NOTHING);
   for (const [entity, operation] of [
     ['adx_portalcomment', 'create'],
     ['adx_portalcomment', 'append'],
     ['x_order', 'appendTo'],
   ]) {
-    const permissions = PERMISSIONS.map((permission) =>
-      permission.entity === entity
-        ? { ...permission, operations: permission.operations.filter((name) => name !== operation) }
-        : permission,
-    );
-    const refused = await openTimeline(t, { permissions });
+    const refused = await openTimeline(t, { permissions: without(entity, operation) });
     for (const files of [[], [OK], [TEXT], [BIG]]) {
       const [status, body] = await refused.comment(files);
+      if (operation === 'create') {
+        assert.deepEqual([status, body], NO_CREATE);
+        continue;
+      }
       assert.equal(status, 403, `${entity} ${operation}`);
       assert.match(body, /You don't have the appropriate permissions\./);
     }

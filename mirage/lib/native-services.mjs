@@ -50,7 +50,7 @@ import {
   PAGE_HEADERS,
   contentDisposition,
 } from './response-headers.mjs';
-import { contextualViewFetchXml, isTimelineCell, portalCommentAllowed, timelineCommentRules } from './platform.mjs';
+import { contextualViewFetchXml, isTimelineCell, missingCommentRights, timelineCommentRules } from './platform.mjs';
 import {
   NATIVE_STATE_ACTIONS,
   assertActionSource,
@@ -3863,13 +3863,31 @@ function commentLookup(context, column, target, id) {
     : { [column]: { id: canonical(id), logical_name: target.logicalName } };
 }
 
+/** The signed file settings of a comment request: null without any, undefined when no page of this run wrote them. */
+function submittedFileSettings(token) {
+  if (token == null || token === '') return null;
+  try {
+    return unprotectConfiguration(token);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The rules for the files of a comment. The page sends back signed settings that name the form and the record they were
- * written for; settings of another record or site are refused as changed ones are. The rules are read from the sources.
+ * written for; those of another record or site are refused (not recorded). The rules are read from the sources.
  */
-function submittedFileRules(token, context, { target, id }) {
-  const secure = unprotectConfiguration(token);
+function submittedFileRules(secure, context, { target, id }) {
   const { portal, schemas } = context;
+  // A live site stores a file without settings and checks no rule (recorded 2026-12-24, two runs). A visitor could so
+  // skip the rules of the form: refused here on purpose.
+  if (!secure)
+    reportTimeline(
+      context,
+      'TIMELINE_ATTACHMENT_SETTINGS_MISSING',
+      'warning',
+      'A timeline comment with a file came without attachmentSettings and was refused. A live site stores such a comment and applies no file rule of the form: check the files in a plug-in as well.',
+    );
   if (
     secure?.t !== 'timeline-files' ||
     canonical(secure.w) !== canonical(portal.website?.id) ||
@@ -3889,10 +3907,16 @@ function submittedFileRules(token, context, { target, id }) {
 
 const fileBytes = (file) => Buffer.from(String(file.content ?? ''), 'base64').length;
 
-/** Refuses files with the message of the live site alone, as recorded; the error is on the request's trace as well. */
-function sendCommentFileRefusal(res, status, message) {
-  res[HTTP_ERROR] = { code: 'CommentFileRefused', message };
+/** Refuses a comment with the message of the live site alone, as recorded; the reason is on the request's trace. */
+function sendCommentRefusal(res, status, message, error = null) {
+  res[HTTP_ERROR] = error ?? { code: 'CommentFileRefused', message };
   sendJson(res, status, { Message: message }, {}, platformJson);
+}
+
+/** The message that refuses the files before anything is stored: the type of any file, the size of the first one; or null. */
+function fileRefusal(rules, files, fits) {
+  if (files.some((file) => !timelineFileAccepted(rules, file))) return rules.typeMessage;
+  return fits(files[0]) ? null : rules.sizeMessage;
 }
 
 /** Stores a file of a portal comment as a note regarding the comment. */
@@ -3930,9 +3954,26 @@ async function submittedComment(req, context) {
   const target = mappingFor(context.store, entity);
   const regarding = await context.readProvider.get(target.logicalName, id, context.identity);
   if (!regarding) fail('The regarding record was not found', 404, 'NotFound');
-  if (!portalCommentAllowed(context.store, target.logicalName, id, regarding, context.identity))
-    fail("You don't have the appropriate permissions.", 403, 'PermissionDenied');
   return { body, files, native, contact, id, text, target, regarding };
+}
+
+/**
+ * The recorded refusals of a comment (2026-12-24, two runs), with or without a file: a form request without Create on the
+ * comment answers 400 without a text, and settings that no page wrote answer the platform's 500. The other missing rights
+ * are not recorded. The rights come first.
+ */
+function commentRefusal({ native, id, target, regarding }, settings, context) {
+  const missing = missingCommentRights(context.store, target.logicalName, id, regarding, context.identity);
+  const denied = "You don't have the appropriate permissions.";
+  if (native && missing.join(',') === 'create')
+    return [400, null, { code: 'PermissionDenied', message: `${denied} The comment needs Create.` }];
+  if (missing.length) fail(denied, 403, 'PermissionDenied');
+  if (settings !== undefined) return null;
+  const code = 'TIMELINE_ATTACHMENT_SETTINGS_CHANGED';
+  const message =
+    'The page was opened before Mirage was restarted: load it again. If it was not, the request sent changed attachmentSettings: send data-attachmentsettings of the page as it is. The comment was not stored.';
+  reportTimeline(context, code, 'warning', message);
+  return [500, TIMELINE_FAILURE_MESSAGE, { code, message }];
 }
 
 /**
@@ -3949,13 +3990,16 @@ async function submittedComment(req, context) {
  */
 async function handleAddPortalComment(req, res, context) {
   if (req.method !== 'POST') fail('AddPortalComment accepts POST only', 405, 'MethodNotAllowed');
-  const { body, files, native, contact, id, text, target, regarding } = await submittedComment(req, context);
-  const rules = files.length ? submittedFileRules(body.attachmentSettings, context, { target, id }) : null;
-  if (files.some((file) => !timelineFileAccepted(rules, file)))
-    return sendCommentFileRefusal(res, 400, rules.typeMessage);
+  const request = await submittedComment(req, context);
+  const { body, files, native, contact, id, text, target, regarding } = request;
+  const settings = submittedFileSettings(body.attachmentSettings);
+  const rights = commentRefusal(request, settings, context);
+  if (rights) return sendCommentRefusal(res, ...rights);
+  const rules = files.length ? submittedFileRules(settings, context, { target, id }) : null;
   const fits = (file) => timelineFileFits(rules, fileBytes(file));
   const [firstFile, ...laterFiles] = files;
-  if (firstFile && !fits(firstFile)) return sendCommentFileRefusal(res, 400, rules.sizeMessage);
+  const refused = firstFile ? fileRefusal(rules, files, fits) : null;
+  if (refused) return sendCommentRefusal(res, 400, refused);
   const ownerId = canonical(regarding.ownerid?.id ?? regarding.ownerid);
   const ownerTable = regarding.ownerid?.logical_name ?? regarding.owneridtype ?? (ownerId ? 'systemuser' : null);
   const owner = ownerId && ownerTable ? { id: ownerId, logical_name: ownerTable } : null;
@@ -4003,7 +4047,7 @@ async function handleAddPortalComment(req, res, context) {
     ),
   );
   for (const file of laterFiles) {
-    if (!fits(file)) return sendCommentFileRefusal(res, 500, TIMELINE_FAILURE_MESSAGE);
+    if (!fits(file)) return sendCommentRefusal(res, 500, TIMELINE_FAILURE_MESSAGE);
     await context.change(() => addCommentFile(context, created, file, writer));
   }
   if (native) return sendEmpty(res, 201);

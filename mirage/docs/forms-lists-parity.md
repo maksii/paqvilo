@@ -731,15 +731,27 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   timeline then refuses every file; the start names such a form with `FORM_TIMELINE_KEY_WITHOUT_EFFECT`. And a good file
   beside one that is too big stores the comment although the answer is 500, so sending it again stores it twice.
 
-  The page's `attachmentSettings` are signed and hold for the site, the table and the record that it showed; those of
-  another record answer 403. The rules are read from the form at each comment, so an open page follows reloaded sources.
-  After a restart of Mirage, load the page again: a comment with a file answers 403. **What stays open:** the request does not
-  name the form. When two forms show the same record, a script can send the settings of the one with the wider rules. Give
-  both the same rules, or check the files in a plug-in.
+  The files need no permission on `annotation`. Without Create on `adx_portalcomment` there is no Add button and the request
+  answers 400 `{"Message":null}`.
+
+  The page sends its `attachmentSettings` with each comment. Changed settings answer the 500 of the table above and store
+  nothing, also without a file. The usual local reason is a page that was opened before Mirage was restarted: load it again.
+  The finding `TIMELINE_ATTACHMENT_SETTINGS_CHANGED` says so.
+
+  **Do not rely on the file rules of the form alone.** A live site stores a comment whose `attachmentSettings` are missing or
+  empty with 201 and checks no file (recorded 2026-12-24, two runs), so a visitor can skip the rules. Mirage refuses such a
+  file with 403 on purpose, and the finding `TIMELINE_ATTACHMENT_SETTINGS_MISSING` says so. Check the files in a plug-in as
+  well. A comment without a file needs no settings, here and on a live site.
+
+  The settings hold for the site, the table and the record that the page showed; a file with those of another record answers
+  403 (not recorded). The rules are read from the form at each comment, so an open page follows reloaded sources.
+  **What stays open:** the request does not name the form. When two forms show the same record, a script can send the
+  settings of the one with the wider rules. Give both the same rules, or check the files in a plug-in.
 
   Not recorded: a timeline with metadata of type Notes only (its button follows those settings and its files are not
   checked), `AttachFileRestrictAccept` false, several files that begin with one that is too big (refused with 400 here),
-  Bootstrap 3, and a request whose `attachmentSettings` are missing, changed or of another record (refused with 403 here).
+  Bootstrap 3, `attachmentSettings` of another record or form, a visitor who is not signed in, and a visitor without Append
+  on the comment or Append to on the record (403 here).
 
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal
   Timeline View** (the activitypointer view `620cdb5e-d7c9-e511-80d1-00155d20b011`, or that name in the Solutions). The
