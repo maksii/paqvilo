@@ -1,3 +1,4 @@
+// @test-kind contract: a form reads the row that its address names once, as the visitor and as a request of the page itself, and never writes it
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFragment } from 'parse5';
@@ -8,6 +9,8 @@ const actor = '10000000-0000-4000-8000-000000000001';
 const parent = '20000000-0000-4000-8000-000000000001';
 const second = '20000000-0000-4000-8000-000000000002';
 const identity = { contactId: actor, roles: ['Reader'] };
+/** The visitor as a form reads rows for them: the same contact and web roles, marked as a request of the page itself. */
+const readsAs = { ...identity, requestPart: 'service' };
 const attributes = (node) => Object.fromEntries((node.attrs ?? []).map(({ name, value }) => [name, value]));
 function input(html, id) {
   let found;
@@ -123,7 +126,7 @@ test('a sole permitted metadata attribute match fills the reference lookup and k
   assert.equal(result.name.readonly, '');
   assert.equal(result.calls.length, 1);
   assert.equal(result.calls[0].method, 'query');
-  assert.strictEqual(result.calls[0].principal, identity);
+  assert.deepStrictEqual(result.calls[0].principal, readsAs);
   assert.equal(result.calls[0].query.$filter, "sample_code eq 'invented-code'");
   assert.equal(result.calls[0].query.$top, 1);
 });
@@ -188,7 +191,7 @@ test('exact GUID primary-key lookup retains the get path and principal', async (
   assert.equal(result.calls.length, 1);
   assert.equal(result.calls[0].method, 'get');
   assert.equal(result.calls[0].id, parent);
-  assert.strictEqual(result.calls[0].principal, identity);
+  assert.deepStrictEqual(result.calls[0].principal, readsAs);
 });
 
 test('missing query parameter performs no reference query', async () => {
