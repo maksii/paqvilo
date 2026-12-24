@@ -3815,7 +3815,9 @@ function prepareRow(t, policy, mapping, body, operation, id) {
 // <set>(<id>)/<one-to-many navigation> with the child's columns answered 204, as Dataverse creates the related row, without
 // the OData-EntityId and entityid headers of a create).
 // It asks for Write on the addressed row first; without it the answer names that row's table (recorded 2026-12-24, two runs
-// of a Parent scope below a Contact scope). The new row then needs Create and the rights of an association.
+// of a Parent scope below a Contact scope). The table permissions of the new row's own table are not asked (recorded
+// 2026-12-24, one run), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. A many-to-many collection was not
+// recorded and asks for them.
 async function createInNavigation(t) {
   const { mapping, store, target } = t;
   const navigation = target.segment;
@@ -3831,13 +3833,13 @@ async function createInNavigation(t) {
   const body = await readBody(t);
   assertBindOrigins(t, body, childMapping);
   const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
-  await writeAndRepresent(t, childMapping, null, async () => {
+  const options = rel.intersect ? {} : { createdRow: true };
+  const { id: createdId } = await writeAndRepresent(t, childMapping, null, async () => {
     // The organization gets an update of the addressed row that carries the new one: Update on the parent, Create and Update
     // on the child (the same runs).
     if (!rel.intersect) await portalUpdate(t, mapping, id, {}, { ifMatch: undefined, ifNoneMatch: undefined });
-    const created = await portalCreate(t, childMapping, prepared);
+    const created = await portalCreate(t, childMapping, prepared, options);
     const childId = (created.row ?? created)[childMapping.idColumn];
-    const options = { createdRow: true };
     store.authorizedAssociation(mapping.logicalName, id, navigation, childId, t.deps.identity, {
       portalRequest: true,
       ...options,
@@ -3845,7 +3847,24 @@ async function createInNavigation(t) {
     await portalAssociation(t, mapping, id, navigation, childId, true, options);
     return created;
   });
+  reportUncheckedCreate(t, childMapping, createdId);
   return sendNoContent(t);
+}
+
+/** Tells the developer that the table permissions of a row created through the collection of its parent do not allow it. */
+function reportUncheckedCreate(t, childMapping, createdId) {
+  const { mapping, store, target } = t;
+  const [parent, child] = [mapping.logicalName, childMapping.logicalName];
+  const row = store.findByKey(childMapping, createdId, { readOnly: true });
+  if (!row || store.allowed(child, 'create', row, t.deps.identity)) return;
+  t.deps.reportUncheckedRead?.({
+    code: 'WEBAPI_COLLECTION_CREATE_UNCHECKED',
+    severity: 'warning',
+    table: child,
+    readTable: parent,
+    path: `/_api/${mapping.entitySet}(<id>)/${target.segment}`,
+    message: `The visitor created a row of ${child} through the collection ${target.segment} of ${parent}, although no table permission gives the visitor Create on it. The portal checks the table permission on ${parent} for this request, not the one on ${child}. Check which web roles have Write on ${parent}.`,
+  });
 }
 
 async function createEntity(t) {

@@ -8670,10 +8670,10 @@ export class DataStore {
    * lookup bind on create and update, single- and collection-valued $ref and a many-to-many $ref: either missing grant
    * is 403 90040106 "...associate or disassociate table <related> to <request table>".
    */
-  assertAssociationPermissions(mapping, row, targetMapping, target, identity) {
+  assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly = false } = {}) {
     for (const [logical, operation, record, related] of [
       [mapping.logicalName, 'appendTo', row, targetMapping.logicalName],
-      [targetMapping.logicalName, 'append', target, mapping.logicalName],
+      ...(sourceOnly ? [] : [[targetMapping.logicalName, 'append', target, mapping.logicalName]]),
     ]) {
       const check = () => {
         try {
@@ -9080,7 +9080,9 @@ export class DataStore {
     };
     // A duplicate primary key is refused after PreValidation and PreOperation, at the main operation (recorded native
     // privilege: Create 10 and 20 run, then 412 0x80040237); assertUniqueIdentity runs again before the row is stored.
+    const throughParent = this.createsThroughParent(options);
     if (
+      !throughParent &&
       !identity.admin &&
       this.state.settings.permissionMode !== 'permissive' &&
       !this.rules(m.logicalName, 'create', identity).length
@@ -9238,6 +9240,7 @@ export class DataStore {
     }
     this.applySecondary(effects);
     const assertCreateScope = () => {
+      if (throughParent) return;
       try {
         this.assertAllowed(m.logicalName, 'create', row, identity);
       } catch (cause) {
@@ -9582,7 +9585,8 @@ export class DataStore {
     const latest = rows[index];
     // A row created through the collection of its parent has the rights of a child of it before the link is stored.
     const reached = options.createdLink ? { ...latest, ...options.createdLink } : latest;
-    if (authorizedWrite) this.assertAllowed(mapping.logicalName, 'update', reached, identity);
+    const checked = authorizedWrite && !this.createsThroughParent(options);
+    if (checked) this.assertAllowed(mapping.logicalName, 'update', reached, identity);
     const merged = clone(latest);
     for (const key of new Set([...stagedDefaults, ...Object.keys(target)])) {
       if (own(row, key)) merged[key] = clone(row[key]);
@@ -9594,7 +9598,7 @@ export class DataStore {
       this.touchRow(latest, row, this.systemColumnsFor(options.systemColumns, mapping, row));
     if (onBehalf) row.modifiedonbehalfby = clone(row.modifiedby);
     if (authorizedWrite && this.pluginPipeline) {
-      this.assertUpdatedRow(mapping, reached, row, identity);
+      if (checked) this.assertUpdatedRow(mapping, reached, row, identity);
       // Only the caller's bindings are authorized: platform stamps and lookups a plug-in sets
       // or changes in the Target are not visitor-authored associations.
       const bindingInput = this.pluginBindingInput(mapping, rawInput, target, identity, { sentOnly: true });
@@ -10269,6 +10273,14 @@ export class DataStore {
     return context;
   }
   /**
+   * Whether a write creates a row through the one-to-many collection of its parent. The portal checks the parent row then
+   * and not the table permissions of the new row's table (recorded 2026-12-24, one run). Enhanced authorization was not
+   * recorded and checks both.
+   */
+  createsThroughParent(options) {
+    return options.createdRow === true && !this.enhancedAuthorization();
+  }
+  /**
    * Write on the row whose collection a request changes. The portal reports its absence as 403 90040103 "...create records
    * for <table> table." (captured 2026-11-23; for the web role membership intersect too, hosted session F1, AUTH-03c).
    */
@@ -10282,6 +10294,11 @@ export class DataStore {
     }
   }
   authorizeAssociation({ mapping, row, targetMapping, target, relationship, nativeIntersect, options, identity }) {
+    if (!relationship.intersect && this.createsThroughParent(options)) {
+      if (this.associationEnforced())
+        this.assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly: true });
+      return;
+    }
     if (!nativeIntersect) return this.assertBindingTarget(mapping, row, targetMapping, target, identity);
     try {
       this.assertAssociationPermissions(mapping, row, targetMapping, target, identity);
@@ -10330,7 +10347,8 @@ export class DataStore {
     const { row, stored: target, targetMapping, relationship, associate, identity, options } = context;
     if (relationship.to === targetMapping.idColumn)
       throw new DataError('Collection mapping cannot reassign a target primary key', 400, 'InvalidAssociation');
-    this.assertAllowed(targetMapping.logicalName, 'update', context.target, identity);
+    const throughParent = this.createsThroughParent(options);
+    if (!throughParent) this.assertAllowed(targetMapping.logicalName, 'update', context.target, identity);
     let value;
     if (associate) value = clone(row[relationship.from]);
     // A Dataverse collection $ref DELETE writes null even when this lookup is empty or names another row.
@@ -10344,7 +10362,7 @@ export class DataStore {
     const rows = this.state.tables[targetMapping.logicalName];
     const input = { ...target, [relationship.to]: value };
     const next = this.touchRow(target, input, this.systemColumnsFor(options.systemColumns, targetMapping, input));
-    this.assertUpdatedRow(targetMapping, context.target, next, identity);
+    if (!throughParent) this.assertUpdatedRow(targetMapping, context.target, next, identity);
     const relinkTarget = {
       [relationship.to]: clone(value),
       [targetMapping.idColumn]: target[targetMapping.idColumn],
@@ -10354,7 +10372,7 @@ export class DataStore {
       bypassCustomAsync: options.bypassCustomAsync === true,
       bypassStepIds: options.bypassStepIds,
       ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
-      ...(options.createdRow === true ? { createdLink: { [relationship.to]: value } } : {}),
+      ...(options.createdRow === true ? { createdRow: true, createdLink: { [relationship.to]: value } } : {}),
     });
   }
   /** startup: the tables a declared pack DATA file owns keep the file's rows (pack DATA is authoritative at startup). */

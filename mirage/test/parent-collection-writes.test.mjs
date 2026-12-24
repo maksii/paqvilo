@@ -47,7 +47,7 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
           parentPermissionId: 'folders',
           relationship: { entity: 'x_folder', from: 'x_folder', to: 'x_folderid' },
         }),
-      ],
+      ].filter(({ operations }) => operations.length),
       mappings: {
         contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname', fields: { fullname: text } },
         x_folder: {
@@ -101,6 +101,10 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
     },
     url: app.url,
     writes,
+    async findings(code) {
+      const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+      return diagnostics.filter((finding) => finding.code === code);
+    },
     /** Whether each answer had a header with the address of its row. */
     named,
     /** The folder of each note by the name of the note. */
@@ -178,21 +182,40 @@ test('the lookup of the child: a bind of null fails, its $ref and the plain null
 
 const without = (right) => RIGHTS.filter((name) => name !== right);
 
-// @test-kind security: a create through the collection of a parent requires each right on the parent and on the child, and a refused one stores no row
-test('a POST to a collection needs every right of the parent and of the child', async (t) => {
+// @test-kind security: a create through the collection of a parent requires each right on the parent, and a refused one stores no row
+test('a POST to a collection needs every right of the parent', async (t) => {
   for (const [grants, expected] of [
     [{ folder: without('update') }, noCreate('x_folder').slice(0, 2)],
     [{ folder: without('appendTo') }, noLink('x_note', 'x_folder').slice(0, 2)],
     [{ folder: without('read') }, [403, '90040120']],
-    [{ note: without('create') }, [403, '90040103']],
-    [{ note: without('append') }, [403, '90040106']],
-    [{ note: without('update') }, [403, '90040102']],
   ]) {
     const { write, notes } = await start(t, grants);
     const answer = await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' });
     assert.deepEqual(answer.slice(0, 2), expected, JSON.stringify(grants));
     assert.deepEqual(notes(), BEFORE);
   }
+});
+
+// @test-kind observation: recorded 2026-12-24, one run: with all rights on the parent, the table permissions of the child decide a create in its own set and an unlink, and not a create through the collection of the parent (mirage/docs/dataverse-parity.md)
+test('a POST to a collection does not ask for a permission on the child table, and a finding says so', async (t) => {
+  for (const observed of PIPELINES)
+    for (const [note, unlinked, plain, found] of [
+      [[], noLink('x_note', 'x_folder'), noCreate('x_note').slice(0, 2), 1],
+      [without('create'), [204], noCreate('x_note').slice(0, 2), 1],
+      [RIGHTS, [204], [204], 0],
+    ]) {
+      const { write, notes, findings } = await start(t, { note, observed });
+      assert.deepEqual(await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' }), [204]);
+      assert.equal(notes().new, OWN);
+      const reported = await findings('WEBAPI_COLLECTION_CREATE_UNCHECKED');
+      assert.equal(reported.length, found);
+      for (const { table, readTable, path: address } of reported)
+        assert.deepEqual([table, readTable, address], ['x_note', 'x_folder', '/_api/x_folders(<id>)/x_notes']);
+      assert.deepEqual(await write('DELETE', `x_folders(${OWN})/x_notes(${id('71')})/$ref`), unlinked);
+      assert.equal(notes().own, unlinked.length === 1 ? null : OWN);
+      assert.deepEqual((await write('POST', 'x_notes', { x_name: 'plain' })).slice(0, 2), plain);
+      assert.equal('plain' in notes(), plain.length === 1);
+    }
 });
 
 // @test-kind security: a create through a collection never links a parent out of reach, also when only the body names it

@@ -1037,8 +1037,13 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
 - `$id` works as the absolute address of the row on the portal without percent-encoding, as `$pages.webAPI` sends it (recorded
   on another site). `encodeURIComponent` around it, or `<child set>(<child id>)`, gives the 400. The form with the key of the
   child has no such limit.
-- Both need Write and Append To on the parent row and Append and Write on the child row. The `POST` also needs Read on the
-  parent row and Create on the child table.
+- The `DELETE` needs Write and Append To on the parent row and Append and Write on the child row.
+- The `POST` checks the table permission on the parent, and not the one on the child table (recorded 2026-12-24, one run). A
+  visitor without Create on the child table, or without any permission on it, gets 204 and the row is created. The same
+  visitor gets 403 `90040103` for a `POST` to the child's own set. Without any permission on the child table the `DELETE`
+  answers 403 `90040106`. Mirage asks for Read, Write and Append To on the parent row.
+- The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` (warning) reports such a create, once for each relationship. Check which web
+  roles have Write on the parent table.
 
 #### OData permission queries
 
