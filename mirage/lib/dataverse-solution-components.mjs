@@ -40,6 +40,10 @@ const managedFlags = (node, { hidden = false } = {}) => ({
   ...(hidden ? { ishidden: value(node, 'IsHidden') === '1' } : {}),
   componentstate: 0,
 });
+/** The ids of the managed solutions. */
+export const managedSolutionIds = (state) =>
+  new Set((state.tables.solution ?? []).filter((row) => row.ismanaged === true).map((row) => guid(row.solutionid)));
+
 export const PAYLOAD_COMPONENTS = Object.freeze({
   systemform: 60,
   savedquery: 26,
@@ -339,9 +343,11 @@ export function withSolutionAppMembers(components, state, entityId) {
   return out;
 }
 
-// Writes a component row over the one that is there. The table gets a copy, as a layer keeps `written`.
+// Writes a component row over the one that is there. The table gets a copy, as a layer keeps `written`. A web resource takes its
+// bytes from the file of the import (dataverse-web-resource-content.mjs): the ones that a write left in the row win over it.
 function writeComponentRow(rows, row, written, { stamp, mapping }) {
   stamp?.(written, mapping, { existing: Boolean(row) });
+  if (row && mapping.logicalName === 'webresource') delete row.content;
   if (row) Object.assign(row, written);
   else rows.push(structuredClone(written));
 }
@@ -360,12 +366,36 @@ function addPayloadMember(membership, solutionId, { id, type }) {
   });
 }
 
-/** Capture the prior row once, then maintain per-solution definitions for restore. stamp(row, mapping, { existing }) stamps an active layer row. */
+// Puts what a solution says of a component on top of the layers of its row, and answers that layer.
+function pushPayloadLayer(bag, solutionId, { component, id, row, mapping, taken, managed, overwrite }) {
+  const record = (bag[id] ??= {
+    component: { ...component, row: undefined },
+    baseRow: row ? cloneStateData(row) : null,
+    layers: [],
+  });
+  if (taken === 'unmanaged') record.baseRow = null;
+  record.layers = record.layers.filter((layer) => lower(layer.solutionId) !== lower(solutionId));
+  // A component that a managed solution has stays managed.
+  const ismanaged = [{ solutionId }, ...record.layers].some((layer) => managed.has(lower(layer.solutionId)));
+  const layer = {
+    solutionId,
+    row: { ...component.row, [mapping.idColumn]: id, ...(mapping.fields?.ismanaged ? { ismanaged } : {}) },
+    active: !row || overwrite || component.given === true || !record.baseRow || taken === 'source',
+  };
+  record.layers.push(layer);
+  return layer;
+}
+
+/**
+ * Capture the prior row once, then maintain per-solution definitions for restore. stamp(row, mapping, { existing }) stamps an
+ * active layer row. takes(component) tells which row the import, a managed one, takes over (rowOwners in managed-takeover.mjs): its
+ * uninstall deletes an `unmanaged` one, and gives a `source` one back.
+ */
 export function applySolutionPayloads(
   state,
   solutionId,
   components,
-  { overwrite = false, definitionOf, entityId, stamp } = {},
+  { overwrite = false, definitionOf, entityId, stamp, takes = () => '' } = {},
 ) {
   state.dataverse ??= {};
   // Replaced, not changed: a metadata memo tells by the object that no payload was added or removed.
@@ -373,6 +403,7 @@ export function applySolutionPayloads(
   state.dataverse.solutionPayloads = bag;
   const membership = (state.tables.solutioncomponent ??= []);
   const origin = (state.dataverse.componentOrigin ??= {});
+  const managed = managedSolutionIds(state);
   for (const component of withSolutionAppMembers(components, state, entityId)) {
     const id = lower(component.id),
       table = component.logical;
@@ -385,30 +416,23 @@ export function applySolutionPayloads(
       writeComponentRow(rows, row, { ...component.row }, { stamp, mapping });
       continue;
     }
-    const record = (bag[id] ??= {
-      component: { ...component, row: undefined },
-      baseRow: row ? cloneStateData(row) : null,
-      layers: [],
-    });
-    record.layers = record.layers.filter((layer) => lower(layer.solutionId) !== lower(solutionId));
-    record.layers.push({
-      solutionId,
-      row: { ...component.row, [idColumn]: id },
-      active: !row || overwrite || component.given === true || !record.baseRow,
-    });
-    const layer = record.layers.at(-1);
+    const taken = row ? takes(component) : '';
+    const layer = pushPayloadLayer(bag, solutionId, { component, id, row, mapping, taken, managed, overwrite });
     if (layer.active) {
       writeComponentRow(rows, row, layer.row, { stamp, mapping });
       dropUnpublished(state, table, id, component.row);
     }
-    if (!row && !origin[id]) origin[id] = solutionId;
+    if (taken === 'unmanaged' || (!row && !origin[id])) origin[id] = solutionId;
     addPayloadMember(membership, solutionId, component);
   }
 }
 
-function removePayloadRecord(state, id, record, removed, bag) {
+function removePayloadRecord(state, id, record, removed, bag, managed) {
   if (!record.layers.some((layer) => removed.has(lower(layer.solutionId)))) return;
   record.layers = record.layers.filter((layer) => !removed.has(lower(layer.solutionId)));
+  // What a managed solution introduced or took over goes with the last managed one, whatever unmanaged solution has it too.
+  const own = removed.has(lower(state.dataverse.componentOrigin?.[id]));
+  if (own) record.layers = record.layers.filter((layer) => managed.has(lower(layer.solutionId)));
   const table = record.component.logical,
     idColumn = table === 'systemform' ? 'formid' : `${table}id`;
   const rows = (state.tables[table] ??= []),
@@ -423,7 +447,7 @@ function removePayloadRecord(state, id, record, removed, bag) {
       (value) => guid(value.environmentvariabledefinitionid?.id ?? value.environmentvariabledefinitionid) !== id,
     );
   if (!record.layers.length) delete bag[id];
-  if (removed.has(lower(state.dataverse.componentOrigin?.[id]))) {
+  if (own) {
     if (record.layers.length) state.dataverse.componentOrigin[id] = record.layers[0].solutionId;
     else delete state.dataverse.componentOrigin[id];
   }
@@ -434,7 +458,8 @@ export function removeSolutionPayloads(state, solutionIds) {
   if (!state.dataverse?.solutionPayloads) return;
   const bag = { ...state.dataverse.solutionPayloads };
   state.dataverse.solutionPayloads = bag;
-  for (const [id, record] of Object.entries(bag)) removePayloadRecord(state, id, record, removed, bag);
+  const managed = managedSolutionIds(state);
+  for (const [id, record] of Object.entries(bag)) removePayloadRecord(state, id, record, removed, bag, managed);
 }
 
 export function reassignSolutionPayloads(state, sourceIds, targetId) {

@@ -295,8 +295,9 @@ or field permissions and its user and team associations. Masking rules and their
 
 **A role in a managed and in an unmanaged solution** follows the last import, in both orders. `ismanaged` becomes true
 with the managed import and stays true. Deleting or uninstalling the managed solution then deletes the role, although the
-unmanaged solution still has it; that solution stays without the role. This is recorded for a role. Profiles and masking
-rules follow the same rule in Mirage, which is not recorded.
+unmanaged solution still has it; that solution stays without the role. This is recorded for a role. For a column security
+profile only the order unmanaged first, then managed is recorded. The other order and masking rules follow the same rule
+in Mirage.
 
 The roles and profiles of a Solution are in its `solutioncomponents` and in those of `Default`, from a source at each
 start and from `ImportSolution`. `RemoveSolutionComponent` takes one out of the Solution and its export, also after a restart; the role
@@ -853,8 +854,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   Other root component types are not listed.
 - Deleting an unmanaged solution leaves its components: tables, roles, column security profiles, masking rules, and what
   they give to users and teams. Uninstalling a managed one (`UninstallSolutionAsync`, or a
-  `DELETE` of its row) removes its tables and global choices that no other source holds, and is refused while another
-  table depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
+  `DELETE` of its row) [deletes its components with their data](#uninstalling-a-managed-solution), and is refused while
+  another component depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
   new state, brings it back.
 - `ExportSolution` (`prvExportCustomization`) returns the zip as `ExportSolutionFile`, including metadata written with
   `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms and
@@ -881,7 +882,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   `<IsSecured>0</IsSecured>`.
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
-  decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings,
+  decides whether such a customization is replaced. A component that no managed solution has yet is
+  [taken over](#uninstalling-a-managed-solution) without that option. An unmanaged import always overwrites the definitions it brings,
   the names, collection name and description of a table included ([documented](https://learn.microsoft.com/power-apps/maker/data-platform/import-update-export-solutions),
   not recorded). A name, description or language that the archive leaves out stays (a local choice).
   Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed
@@ -911,9 +913,10 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 - An import adds the environment variable definitions and values of the zip as rows. A definition that the organization
   has under the same schema name keeps its row and id, and has one value. An import with
   `OverwriteUnmanagedCustomizations` replaces what such a row holds; without it, a row that no import brought stays, as
-  for forms and apps. An uninstall removes the rows the solution brought. A
+  for forms and apps; a managed solution [takes it over](#uninstalling-a-managed-solution). An uninstall removes the rows
+  the solution brought or took over. A
   Secret variable with a plain value is refused. The id of a new definition is a local one, because its file has none.
-  What Dataverse does with a value that is already there is not recorded.
+  What an unmanaged import does in Dataverse with a value that is already there is not recorded.
 - An import also adds the connection references of the zip as rows. One that the organization has keeps its row and its
   connection.
 - `ComponentParameters` of `ImportSolution`, `ImportSolutionAsync`, `StageAndUpgrade` and `StageAndUpgradeAsync` gives
@@ -938,6 +941,32 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   asynchronous import ends Failed (31) with the same code and text. Its `message` leaves out the fault detail Dataverse
   adds. Other entries of `MissingDependencies` are not checked.
   Nothing is refused when this or an earlier zip holds a plug-in package, whose types the zip does not list.
+
+#### Uninstalling a managed solution
+
+**Uninstalling a managed solution deletes its components, and its tables and columns with their data.** This also covers
+components that you had before: the import of a managed solution takes over every unmanaged component of the same name or
+id. It replaces its values, also with `OverwriteUnmanagedCustomizations` false, and `ismanaged` becomes true. The uninstall
+then deletes it, although an unmanaged solution has it too. That solution stays, without the component. Make a copy of the
+state before you try this with data that you need.
+
+- Recorded in Dataverse: a column security profile with its permissions and assignments, a role, a web resource, a view, a
+  column, a global choice (an option that you added stays until the uninstall), and an environment variable with its value.
+- The same rule in Mirage, not recorded: whole tables, alternate keys, relationships, forms, workflows, apps, site maps,
+  connection references and masking rules. An upgrade follows it too: it deletes what the new version no longer has.
+- A component stays while another managed solution has it. What the platform itself has stays too, such as the table
+  `account` and its own columns.
+- A table that the managed solution has only as a shell (`behavior="2"`) is not taken over: it stays unmanaged, with its
+  rows and its primary columns (recorded).
+- A component that a configured Solution source defines cannot go while its files are there. It gets the definition of the
+  source back (a role or profile at the next start at the latest), and a column loses its data. A whole table of a source keeps its rows. Dataverse has no sources, so this is
+  a rule of Mirage.
+
+`RetrieveDependenciesForUninstall` lists what blocks an uninstall. After `UninstallSolutionAsync` the `message` of the job
+says how many components were deleted, and which tables and columns with their data. This text is Mirage's own.
+
+A managed solution in a state of an earlier version did not take over tables, columns and the other components that you had
+before, so its uninstall leaves them. Uninstall it and import it again if you want the new rule.
 
 #### Components that a request adds
 

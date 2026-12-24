@@ -54,6 +54,7 @@ import { standardTable } from './solution-standard.mjs';
 import {
   payloadComponentsOf,
   PAYLOAD_COMPONENTS,
+  managedSolutionIds,
   removeSolutionPayloads,
   reassignSolutionPayloads,
 } from './dataverse-solution-components.mjs';
@@ -544,23 +545,20 @@ function promotable(store, uniquename) {
 const heldBy = (store, solutionid) => new Set(membersOf(store, solutionid).map((r) => lower(r.objectid)));
 // Metadata id of a table or column: the id the metadata reader gives it (dataverse-metadata.mjs metadataIdOf). Managed layers are keyed by it.
 
-// The components a solution outside the removed ones, or keptIds, holds; the Default solution does not count.
+// The components a managed solution outside the removed ones, or keptIds, holds. An unmanaged one keeps none (recorded
+// 2026-12-24, two runs: managed-takeover.mjs).
 function heldOutside(store, removing, keptIds) {
-  const defaults = new Set(
-    rowsOf(store, 'solution')
-      .filter(isDefaultSolution)
-      .map((s) => lower(s.solutionid)),
-  );
+  const managed = managedSolutionIds(store.state);
   const held = new Set(keptIds);
   for (const r of rowsOf(store, 'solutioncomponent'))
-    if (!removing.has(lower(r.solutionid)) && !defaults.has(lower(r.solutionid))) held.add(lower(r.objectid));
+    if (!removing.has(lower(r.solutionid)) && managed.has(lower(r.solutionid))) held.add(lower(r.objectid));
   return held;
 }
 
 // The plan for removing a set of solutions (uninstall deletes a managed solution's components; DeleteAndPromote deletes the
-// base solution and its patches). A component is removed when a removed solution holds it, no solution outside the removed ones
-// and the Default solution holds it (keptIds counts as holding), and the removed solutions introduced it (componentOrigin). A
-// table's columns that no other solution holds go with it. A component another component depends on, and that stays, blocks the
+// base solution and its patches). A component is removed when a removed solution holds it, no other managed solution holds it
+// (keptIds counts as holding), and the removed solutions introduced it or took it over (componentOrigin). A table's columns that
+// no other managed solution holds go with it. A component another component depends on, and that stays, blocks the
 // removal (0x8004F01D). Pure: the plan is checked before anything is written, so a blocked removal writes nothing.
 // sourced(component) is true for what only the removed solutions' source files define (sourcedOnlyBy): it goes whoever holds it,
 // as its definition leaves with those files.
@@ -635,7 +633,7 @@ function applyRemoval(api, plan) {
   removeComponentDefinitions(api, removed, dropping);
   const origin = state.dataverse?.componentOrigin ?? {};
   for (const id of plan.removedIds) delete origin[id];
-  popLayers(api, plan.removing, removed);
+  return { removed, security: popLayers(api, plan.removing, removed) };
 }
 // Removes the removed solutions' layers from every managed stack (uninstalling a managed solution lets the
 // managed solution below it take effect; only that layer is removed). A removed
@@ -666,16 +664,25 @@ function keepLayeredSecurity(store, removing) {
   }
 }
 
+// A column of a Solution source that the managed solution took over: its data goes, and the source defines it again.
+function emptySourceColumn(state, { logical, name }) {
+  for (const row of state.tables?.[logical] ?? []) delete row[name];
+  delete state.dataverse.customColumns?.[logical]?.[name];
+}
+
 function popOrdinaryLayer(api, id, layer, kept, topChanged, layers) {
   if (!kept.length) {
     delete layers[id];
+    if (layer.empties) emptySourceColumn(api.store.state, layer);
     return;
   }
   if (topChanged && LAYER_KINDS.has(layer.kind) && restorable(api, layer) && !activeOnTop(api, layer))
     restoreLayer(api, null, layer);
 }
 
+// Answers how many roles, profiles, masking rules and masking columns went with their last layer.
 function popLayers(api, removing, removed = []) {
+  let security = 0;
   const state = api.store.state;
   const layers = state.dataverse?.managedLayers ?? {};
   const gone = new Set(removed.map((c) => managedLayerId(api, c.kind, c.logical, c.kind === 'entity' ? null : c.name)));
@@ -694,10 +701,14 @@ function popLayers(api, removing, removed = []) {
       layer,
       stack.filter((entry) => !kept.includes(entry)),
     );
-    if (popSecurityLayer(api, id, layer, kept, topChanged, layers)) continue;
+    if (popSecurityLayer(api, id, layer, kept, topChanged, layers)) {
+      if (!kept.length) security += 1;
+      continue;
+    }
     popOrdinaryLayer(api, id, layer, kept, topChanged, layers);
   }
   projectManagedFlags(api);
+  return security;
 }
 // The live definition a restore replaces exists: the column, or a table the metadata API owns (updateTable's guard). A system
 // column has no definition to restore, only options (takeBackOptions).
@@ -800,9 +811,23 @@ function sourcedOnlyBy(api, uniquename) {
 
 // Uninstalls a planned solution. Its source files stay on disk: they are named in the state, so that no later start reads them,
 // and the host reads the remaining sources again once the uninstall has committed (rereadSources).
+// Answers what the job says: how much was deleted, and which tables and columns with their data.
 function uninstall(api, plan) {
   const { store } = api;
-  applyRemoval(api, plan);
+  const { removed, security } = applyRemoval(api, plan);
+  keepSourceAway(store, plan);
+  const count = removed.length + security;
+  const tables = removed.filter(({ kind }) => kind === 'entity').map(({ logical }) => logical);
+  const columns = removed
+    .filter(({ kind, logical }) => kind === 'attribute' && !tables.includes(logical))
+    .map(({ logical, name }) => `${logical}.${name}`);
+  const data = Object.entries({ tables, columns })
+    .filter(([, names]) => names.length)
+    .map(([kind, names]) => `${kind} ${names.join(', ')}`);
+  const message = `Components deleted: ${count}.`;
+  return data.length ? `${message} Deleted with their data: ${data.join('; ')}.` : message;
+}
+function keepSourceAway(store, plan) {
   if (!plan.source) return;
   for (const [logical, column] of plan.source.columns)
     for (const row of store.state.tables?.[logical] ?? []) delete row[column];
@@ -1164,8 +1189,9 @@ function lifecycleOperations(api, tools) {
         const asyncId = await api.systemJob(
           { name: `Uninstall ${name}`, operationtype: OPERATION_TYPE.uninstall, callerId: ctx.caller.systemuserid },
           async () => {
-            await write(() => uninstall(api, planUninstall(api, name)));
+            const message = await write(() => uninstall(api, planUninstall(api, name)));
             await rereadSources(api);
+            return message;
           },
         );
         return asyncResponse(ctx, 'Microsoft.Dynamics.CRM.UninstallSolutionAsyncResponse', {

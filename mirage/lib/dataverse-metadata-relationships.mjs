@@ -1387,9 +1387,10 @@ export function localOptions(api, logical, name) {
 
 /**
  * Brings an import's options to a choice: new ones are added, the ones it has are replaced only with replace, and none is
- * deleted. before is the list it had, when the import has already replaced the column. Returns what the managed layer keeps.
+ * deleted. before is the list it had, when the import has already replaced the column. The options that only the organization
+ * has go last, or first with `last` (a managed import over an unmanaged choice, recorded). Returns what the managed layer keeps.
  */
-export function addImportedOptions(api, component, options, { before, replace }) {
+export function addImportedOptions(api, component, options, { before, replace, last = false }) {
   const { logical } = component;
   const pristine =
     component.kind === 'optionset' && !findSet(api, logical)?.edited && declaredSets(api).has(lower(logical));
@@ -1403,9 +1404,9 @@ export function addImportedOptions(api, component, options, { before, replace })
       : { ...known.get(option.value), ...option, label: pickLabel(option.labels) ?? String(option.value) },
   );
   const values = new Set(own.map((option) => option.value));
-  const list = replace
-    ? [...own, ...base.filter((option) => !values.has(option.value))]
-    : [...base, ...own.filter((option) => !known.has(option.value))];
+  const others = base.filter((option) => !values.has(option.value));
+  const replaced = last ? [...others, ...own] : [...own, ...others];
+  const list = replace ? replaced : [...base, ...own.filter((option) => !known.has(option.value))];
   if (!isDeepStrictEqual(list, holder[key])) {
     holder[key] = structuredClone(list);
     logChoice(api, body);

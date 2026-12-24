@@ -964,6 +964,7 @@ function applyProfilePermissions(store, profileId, permissions) {
       cancreate: permission.cancreate,
       canupdate: permission.canupdate,
       canreadunmasked: permission.canreadunmasked,
+      ismanaged: profile?.ismanaged === true,
     });
   }
   return permissionSignature(store, profileId);
@@ -1294,14 +1295,16 @@ export function securityComponents(organizationId, { securityRoles = [], fieldSe
   ];
 }
 // Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
-function importGranting(store, org, kind, id, definition, solutionId, { row, grants, unstated }) {
+function importGranting(store, org, kind, id, definition, solutionId, { row, grants, stated }) {
   const table = securityTableOf(kind);
   const owner = ownerOf(store, org, kind, id, definition, solutionId);
+  // An import wins over what a person changed. How a managed one updates a changed component that is managed is not recorded.
+  const wins = solutionId && (definition.managed !== true || !isOwned(store, org, kind, id, null));
   pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
     solutionid: solutionId ?? definition.solution ?? null,
     imported: Boolean(solutionId),
     body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
-    unstated,
+    ...(wins ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) } : {}),
   });
   Object.assign(rowOfId(store, table, id), owner);
 }
@@ -1333,11 +1336,8 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
   const id = importedRoleId(org, role);
   // A source puts nothing into its roles. One that ImportSolution brought too keeps what the import put there.
   if (solutionId || layerRecord(store, org, 'securityrole', id)?.imported) addSharePointGrants(grants, privileges);
-  const stated = { description: role.description, isinherited: role.isInherited };
-  // An import wins over what the role has now. How a managed one updates a changed role that is managed is not recorded.
-  const wins = solutionId && (role.managed !== true || !isOwned(store, org, 'securityrole', id, null));
   importGranting(store, org, 'securityrole', id, role, solutionId, {
-    ...(wins ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) } : {}),
+    stated: { description: role.description, isinherited: role.isInherited },
     row: {
       isinherited: role.isInherited ?? INHERITED_DEFAULT,
       businessunitid: lookupRow(store, 'businessunit', root),
@@ -1350,6 +1350,7 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
 function importSecurityProfile(store, org, solutionId, profile) {
   // The definition replaces the profile's permissions, as a managed import replaces a role's privileges.
   importGranting(store, org, 'fieldsecurityprofile', importedProfileId(org, profile), profile, solutionId, {
+    stated: { description: profile.description },
     grants: profile.permissions ?? [],
   });
 }

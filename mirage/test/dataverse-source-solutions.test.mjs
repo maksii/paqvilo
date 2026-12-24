@@ -1194,9 +1194,9 @@ const statesOf = (reasons) =>
     [1, 'Inactive', `defaultstatus="${reasons[0][0]}"`],
   ]) +
   stateColumn('status', [[1, 'Active', 'state="0"'], ...reasons.map(([value, label]) => [value, label, 'state="1"'])]);
-const statusFile = ({ version = '1.0.0.0', managed = 0, reasons, name = 'InventedStates' }) => {
+const statusFile = ({ version = '1.0.0.0', managed = 0, reasons, name = 'InventedStates', behavior = 0 }) => {
   const parts = {
-    'solution.xml': `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName>${labels('LocalizedName', 'States')}<Version>${version}</Version><Managed>${managed}</Managed><Publisher><UniqueName>InventedPublisher</UniqueName><CustomizationPrefix>xx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="1" schemaName="xx_state" behavior="0" /></RootComponents></SolutionManifest></ImportExportXml>`,
+    'solution.xml': `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName>${labels('LocalizedName', 'States')}<Version>${version}</Version><Managed>${managed}</Managed><Publisher><UniqueName>InventedPublisher</UniqueName><CustomizationPrefix>xx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="1" schemaName="xx_state" behavior="${behavior}" /></RootComponents></SolutionManifest></ImportExportXml>`,
     'customizations.xml': `<ImportExportXml><Entities>${entity('xx_state', statesOf(reasons))}</Entities></ImportExportXml>`,
   };
   return zipOf(Object.entries(parts).map(([file, data]) => ({ name: file, data: Buffer.from(data) }))).toString(
@@ -1237,8 +1237,8 @@ test('an import over an existing table adds and updates its status reasons and d
   );
   assert.equal(closed.json.statuscode, 777, 'the new default of the inactive state');
 
-  // A managed solution's status reasons leave with it.
-  await bring(statusFile({ name: 'InventedManaged', managed: 1, reasons: [[888, 'Managed']] }));
+  // A managed solution's status reasons leave with it. It has the table as a shell: a whole one would go too.
+  await bring(statusFile({ name: 'InventedManaged', managed: 1, behavior: 2, reasons: [[888, 'Managed']] }));
   assert.ok((await reasonsOf(org)).includes('888 Managed'));
   const removed = await org.call('POST', 'UninstallSolutionAsync', { SolutionUniqueName: 'InventedManaged' });
   let job;

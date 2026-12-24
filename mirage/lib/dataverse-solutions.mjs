@@ -56,6 +56,7 @@ import {
 } from './solution-variable-import.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { isPlatformColumn, partOwners, rowOwners, tableBehaviors } from './managed-takeover.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
   installSolutionDelete,
@@ -350,10 +351,6 @@ const limitsXml = (f, type) =>
   MEDIA.has(type)
     ? el('MaxValue', f.maxSizeInKB ?? f.maxValue) // the size limit of a file or image, in KB
     : el('MinValue', f.minValue) + el('MaxValue', f.maxValue);
-
-// A column that the platform gives a table, such as the name of an account.
-const isPlatformColumn = (logical, name, { isCustomField }) =>
-  isCustomField === false || Object.hasOwn(standardTableDef(logical)?.attributes ?? {}, name);
 
 function attributeXml(mapping, logical, name, { primary = false, formulas }) {
   const field = mapping.fields[name];
@@ -1438,7 +1435,8 @@ function copyOptionSetFacts(set, stored) {
 
 // An imported choice that exists takes the import's options (addImportedOptions). An unmanaged import changes a choice made
 // here only with OverwriteUnmanagedCustomizations.
-function applyOptionSets({ api, state, optionSets, log, members, layers, overwrite, becomesTop, unmanagedOnTop }) {
+function applyOptionSets({ api, state, optionSets, log, members, layers, overwrite, rules }) {
+  const { becomesTop, unmanagedOnTop, takes } = rules;
   for (const set of optionSets) {
     const declared = declaredSets(api).get(lower(set.name));
     const stored = Object.values(state.dataverse?.globalOptionSets ?? {}).find(
@@ -1450,7 +1448,10 @@ function applyOptionSets({ api, state, optionSets, log, members, layers, overwri
     if (existing && ((declared ?? stored).type ?? 'picklist') === 'picklist' && (layers || overwrite || declared)) {
       customized = Boolean(layers && stored) && unmanagedOnTop('optionset', set.name);
       const replace = !layers || (becomesTop('optionset', set.name) && (overwrite || !customized));
-      choice = addImportedOptions(api, { kind: 'optionset', logical: set.name }, set.options, { replace });
+      choice = addImportedOptions(api, { kind: 'optionset', logical: set.name }, set.options, {
+        replace,
+        last: takes('optionset', set.name),
+      });
       customized &&= !replace;
       log.push({ kind: 'optionset', name: set.name, action: 'overwritten' });
     } else if (existing) {
@@ -1495,7 +1496,7 @@ function overwriteTableLabels(c, key, state, { logicalName: logical, ...entity }
   return true;
 }
 
-function applyEntityTable({ c, state, entity, attributes, replaces, managed, log }) {
+function applyEntityTable({ c, state, entity, attributes, replaces, takes, managed, log }) {
   const logical = entity.logicalName;
   const key = `LogicalName='${logical}'`;
   const existed = state.mappings[logical] !== undefined;
@@ -1511,7 +1512,8 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
     return { existed, outcome, tableReplaced, key };
   }
   if (tableReplaced) updateTable(c, key, entityLayerBody(entity));
-  const relabeled = !managed && overwriteTableLabels(c, key, state, entity);
+  const renames = !managed || (takes('entity', logical) && !tableReplaced);
+  const relabeled = renames && overwriteTableLabels(c, key, state, entity);
   log.push({ kind: 'entity', name: logical, action: tableReplaced || relabeled ? 'overwritten' : 'kept' });
   const mapping = state.mappings[logical];
   const previous = new Map(attributes.map((a) => [a.name, localOptions(c.api, logical, a.name)]));
@@ -1634,19 +1636,21 @@ function applyEntityKeys(c, key, mapping, entity, logical, members) {
   }
 }
 
-function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, layers }) {
+function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, shell, layers }) {
   const { outcome, existed, tableReplaced } = table;
   const primary = (attribute) => attribute.name === entity.primaryNameAttribute || attribute.isPrimaryName === true;
   const entityKept = existed && !tableReplaced && unmanagedOnTop('entity', logical);
-  layers.push({
-    kind: 'entity',
-    logical,
-    name: null,
-    body: entityLayerBody(entity),
-    customizable: entity.isCustomizable !== false,
-    applied: !existed || tableReplaced,
-    kept: entityKept,
-  });
+  // A shell brings nothing of the table itself, so a table that is there stays whose it is (recorded).
+  if (!(shell && existed))
+    layers.push({
+      kind: 'entity',
+      logical,
+      name: null,
+      body: entityLayerBody(entity),
+      customizable: entity.isCustomizable !== false,
+      applied: !existed || tableReplaced,
+      kept: entityKept,
+    });
   // Every column of the table takes its layer, the primary name column included (its body keeps IsPrimaryName).
   for (const attribute of attributes) {
     const kept = outcome.get(attribute.name) === 'kept';
@@ -1670,13 +1674,14 @@ function applyEntityLayers({ entity, logical, attributes, choices, table, unmana
     layers.push({ kind: 'key', logical, name: lower(sourceKey.name), body: null, applied: true, kept: false });
 }
 
-function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanagedOnTop, log, members, layers }) {
+function applyEntity({ c, state, entity, managed, overwrite, rules, log, members, layers }) {
+  const { replaces, takes, unmanagedOnTop, isShell } = rules;
   const logical = entity.logicalName;
   const attributes = importableAttributes(entity);
-  const table = applyEntityTable({ c, state, entity, attributes, replaces, managed, log });
+  const table = applyEntityTable({ c, state, entity, attributes, replaces, takes, managed, log });
   members.push({ kind: 'entity', logical, name: null, created: !table.existed });
   const mapping = state.mappings[logical];
-  applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite);
+  applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite || takes('entity', logical));
   const choices = applyColumnOptions({ api: c.api, entity, table, managed, replaces, unmanagedOnTop });
   applyEntityKeys(c, table.key, mapping, entity, logical, members);
   for (const attribute of attributes)
@@ -1686,22 +1691,11 @@ function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanaged
       name: attribute.name,
       created: table.outcome.get(attribute.name) === 'created',
     });
-  if (managed) applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, layers });
+  if (managed)
+    applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, shell: isShell(logical), layers });
 }
 
-function applyEntities({
-  c,
-  state,
-  entities,
-  relationships,
-  managed,
-  overwrite,
-  replaces,
-  unmanagedOnTop,
-  log,
-  members,
-  layers,
-}) {
+function applyEntities({ c, state, entities, relationships, managed, overwrite, rules, log, members, layers }) {
   const intersects = new Set(
     relationships
       .filter((relationship) => relationship.type === 'many-to-many')
@@ -1709,7 +1703,7 @@ function applyEntities({
   );
   for (const entity of entities) {
     if (entity.isIntersect || intersects.has(entity.logicalName)) continue;
-    applyEntity({ c, state, entity, managed, overwrite, replaces, unmanagedOnTop, log, members, layers });
+    applyEntity({ c, state, entity, managed, overwrite, rules, log, members, layers });
   }
 }
 
@@ -1790,32 +1784,46 @@ function copyRelationshipFacts(sides, rel) {
       if (rel[key] !== undefined) side.rel[key] = structuredClone(rel[key]);
 }
 
+// An update deletes no option: the ones of the version before (`earlier`, its layer) are still this solution's.
+function optionsOfLayer(choice, earlier) {
+  const values = new Set(choice.options.map((option) => option.value));
+  return [...choice.options, ...(earlier?.options ?? []).filter((option) => !values.has(option.value))];
+}
+
+// Puts the layer of the solution `ownId` on the stack of a component, or in the place of its former one.
+function pushManagedLayer(record, ownId, version, seq, { body, customizable, applied, kept, choice, empties }) {
+  const stack = layerStack(record);
+  if (empties) record.empties = true;
+  const entry = { solutionid: ownId, version, body, customizable, seq };
+  const at = ownId ? stack.findIndex((item) => lower(item.solutionid) === lower(ownId)) : -1;
+  if (choice) {
+    if (!stack.length) Object.assign(record, { base: choice.base, pristine: choice.pristine });
+    entry.options = optionsOfLayer(choice, stack[at]);
+  }
+  if (at >= 0) stack[at] = entry;
+  else stack.push(entry);
+  if (applied) Object.assign(record, { activeOnTop: false, seq });
+  else if (kept) record.activeOnTop = true;
+  else record.seq = seq; // a lower layer: what it added is no customization
+}
+
 function applyManagedLayers(api, state, archive, ownId, layers) {
   state.dataverse ??= {};
   state.dataverse.managedLayers ??= {};
   const stacks = state.dataverse.managedLayers;
   const seq = lastMetadataSeq(api);
-  for (const { kind, logical, name, body, customizable, applied, kept, choice } of layers) {
+  const version = archive.solution.version ?? null;
+  for (const layer of layers) {
+    const { kind, logical, name } = layer;
     const id = managedLayerId(api, kind, logical, name);
     const record = (stacks[id] ??= { kind, logical, name, stack: [], activeOnTop: false, seq });
-    const stack = layerStack(record);
-    const entry = { solutionid: ownId, version: archive.solution.version ?? null, body, customizable, seq };
-    const at = ownId ? stack.findIndex((item) => lower(item.solutionid) === lower(ownId)) : -1;
-    if (choice) {
-      if (!stack.length) Object.assign(record, { base: choice.base, pristine: choice.pristine });
-      // An update deletes no option: the ones of the version before are still this solution's.
-      const values = new Set(choice.options.map((option) => option.value));
-      const earlier = (stack[at]?.options ?? []).filter((option) => !values.has(option.value));
-      entry.options = [...choice.options, ...earlier];
-    }
-    if (at >= 0) stack[at] = entry;
-    else stack.push(entry);
-    if (applied) Object.assign(record, { activeOnTop: false, seq });
-    else if (kept) record.activeOnTop = true;
-    else record.seq = seq; // a lower layer: what it added is no customization
+    pushManagedLayer(record, ownId, version, seq, layer);
   }
   projectManagedFlags(api);
 }
+
+const isPrimary = (mapping, name) =>
+  name === mapping?.idColumn || mapping?.fields?.[name]?.columnMetadata?.isPrimaryName === true;
 
 function apply(api, archive, { overwrite, origin, version, caller }, log) {
   const state = api.store.state;
@@ -1826,17 +1834,31 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
   const ownId =
     (state.tables.solution ?? []).find((s) => lower(s.uniquename) === lower(archive.solution.uniqueName))?.solutionid ??
     null;
+  const behaviors = tableBehaviors(archive.manifest?.solution?.rootComponents);
+  const isShell = (logical) => behaviors.get(logical) === 2;
+  const ownerOf = partOwners(api);
+  // A managed import takes over the parts that no managed solution has, also without `overwrite` (managed-takeover.mjs). The key
+  // and the primary name of a table are the table's.
+  const takes = (kind, logical, name = null) => {
+    if (!managed) return '';
+    const isTable = kind === 'entity' || (kind === 'attribute' && isPrimary(state.mappings[logical], name));
+    if (isTable && isShell(logical)) return '';
+    return isTable ? ownerOf('entity', logical) : ownerOf(kind, logical, name);
+  };
   const unmanagedOnTop = (kind, logical, name = null) => {
     const layer = managedLayerOf(api, kind, logical, name);
-    return layerStack(layer).length ? activeOnTop(api, layer) : true;
+    return layerStack(layer).length ? activeOnTop(api, layer) : !takes(kind, logical, name);
   };
   const becomesTop = (kind, logical, name = null) => {
     const stack = layerStack(managedLayerOf(api, kind, logical, name));
     const at = ownId ? stack.findIndex((entry) => lower(entry.solutionid) === lower(ownId)) : -1;
     return at === -1 || at === stack.length - 1;
   };
-  const replaces = (kind, logical, name = null) =>
-    managed ? becomesTop(kind, logical, name) && (overwrite || !unmanagedOnTop(kind, logical, name)) : overwrite;
+  const replaces = (kind, logical, name = null) => {
+    if (!managed) return overwrite;
+    if (kind === 'entity' && isShell(logical)) return false;
+    return becomesTop(kind, logical, name) && (overwrite || !unmanagedOnTop(kind, logical, name));
+  };
   applyOptionSets({
     api,
     state,
@@ -1845,8 +1867,7 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
     members,
     layers: managed ? layers : null,
     overwrite,
-    becomesTop,
-    unmanagedOnTop,
+    rules: { becomesTop, unmanagedOnTop, takes },
   });
   applyEntities({
     c,
@@ -1855,13 +1876,20 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
     relationships: archive.relationships,
     managed,
     overwrite,
-    replaces,
-    unmanagedOnTop,
+    rules: { replaces, takes, unmanagedOnTop, isShell },
     log,
     members,
     layers,
   });
   applyRelationships(api, state, archive, managed, log, members, layers);
+  for (const member of members) member.taken = member.created ? '' : takes(member.kind, member.logical, member.name);
+  // The uninstall empties a column of a Solution source that is taken over on its own. A whole table of a source keeps its rows:
+  // what Dataverse would do is not recorded.
+  for (const layer of layers)
+    layer.empties =
+      layer.kind === 'attribute' &&
+      takes('attribute', layer.logical, layer.name) === 'source' &&
+      !takes('entity', layer.logical);
   if (managed) applyManagedLayers(api, state, archive, ownId, layers);
   return members;
 }
@@ -1892,14 +1920,6 @@ function recordHoldingBase(dv, solutions, holdingFor, solutionId) {
   dv.holdingSolutions ??= {};
   dv.holdingSolutions[solutionId] = base.solutionid;
 }
-
-// The behavior of each root table: 0 with all its parts, 1 without them, 2 the shell only (Learn "Solution Component").
-const tableBehaviors = (rootComponents = []) =>
-  new Map(
-    rootComponents
-      .filter(({ type, schemaName }) => type === 1 && schemaName)
-      .map(({ schemaName, behavior = 0 }) => [lower(schemaName), behavior]),
-  );
 
 // The solution and publisher rows, created or updated, and the membership of the imported components.
 function recordSolution(api, archive, members) {
@@ -1940,12 +1960,12 @@ function recordSolution(api, archive, members) {
     row.solutionid,
     componentsOf(store.state, api.settings.organizationId).filter((component) => keyIds.has(component.id)),
   );
-  // A created component records the solution that introduced it (the base layer an uninstall or upgrade removes). The managed
+  // A component that is created or taken over records its solution (the base layer an uninstall or upgrade removes). The managed
   // layers this import recorded take the solution too.
   const dv = (store.state.dataverse ??= {});
   const origin = (dv.componentOrigin ??= {});
   for (const member of members)
-    if (member.created)
+    if (member.created || member.taken === 'unmanaged')
       origin[lower(componentObjectId(member, api.settings.organizationId, store.state.mappings))] = row.solutionid;
   if (archive.holdingFor) recordHoldingBase(dv, solutions, archive.holdingFor, row.solutionid);
   for (const layer of Object.values(dv.managedLayers ?? {}))
@@ -2071,6 +2091,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
             overwrite,
             definitionOf: standardTableDef,
             entityId: (logical) => metadataIdOf(api, 'entity', logical),
+            takes: archive.solution.managed === true ? rowOwners(api) : undefined,
             stamp: (row, mapping, options) => stampImportedRow(api.store, caller, row, mapping, options),
           });
           writeJob(api, { jobId, archive, log, progress: 100 });
