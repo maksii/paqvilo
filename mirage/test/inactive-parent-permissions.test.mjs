@@ -489,7 +489,6 @@ const contactAccounts = {
   adx_contactrelationship: 'x_person_acct',
 };
 for (const [name, table, tail, change, scope] of [
-  ['Global', 'x_step', '61', ({ accounts }) => (accounts.adx_scope = SCOPE.global), /"Accounts" has the global scope/],
   ['Self', 'x_step', '61', ({ accounts }) => (accounts.adx_scope = SCOPE.self), /"Accounts" has the self scope/],
   ['Contact', 'x_step', '61', ({ accounts }) => Object.assign(accounts, contactAccounts), /has the contact scope/],
   [
@@ -510,7 +509,7 @@ for (const [name, table, tail, change, scope] of [
     /"Steps" has the parent scope below the inactive permission "Accounts" with the account scope/,
   ],
 ])
-  // @test-kind security+unproven: recorded are an inactive Account permission and an inactive Parent permission below an active Account one (2026-12-24, two runs); below any other inactive permission the portal Web API and Liquid stay closed, and only observed.tablePermissionOrphans unrestricted opens them
+  // @test-kind security+unproven: recorded are an inactive Account permission, an inactive Parent permission below an active Account one and, for a signed-in visitor, an inactive Global one (2026-12-24, two runs); below any other inactive permission the portal Web API and Liquid stay closed, and only observed.tablePermissionOrphans unrestricted opens them
   test(`the table stays closed below an inactive permission that is not recorded (${name})`, async (t) => {
     const directory = await writeExport(t, writable(change));
     const page = table === 'x_step' ? 'steps' : 'parts';
@@ -1987,4 +1986,100 @@ test('the fingerprint of the permission graph does not contain what is recorded 
   const plain = permissionOrderGraphFingerprint([permission()]);
   assert.equal(permissionOrderGraphFingerprint([permission({ recorded: 'signed in' })]), plain);
   assert.notEqual(permissionOrderGraphFingerprint([permission({ parentPermissionId: id('41') })]), plain);
+});
+
+/** A Global permission of x_step is inactive; the permission of x_part below it is active, alone or beside a second one. */
+function belowGlobal(second, anonymous) {
+  const records = anonymousRecords(undefined, anonymous ? ['steps', 'parts', 'own'] : [], Boolean(second));
+  delete records.accounts;
+  Object.assign(records.steps, { adx_scope: SCOPE.global, statecode: 1, statuscode: 2 });
+  delete records.steps.adx_parententitypermission;
+  delete records.steps.adx_parentrelationship;
+  if (second) Object.assign(records.own, second);
+  return records;
+}
+for (const [name, second, expected] of [
+  ['alone', undefined, { list: PAIR_ROWS, byId: 200, patch: 204 }],
+  ['beside a second one with Read', {}, { list: ['both', 'person'], byId: 403, patch: 204 }],
+  ['beside a second one with Read and Write', { adx_write: true }, { list: ['both', 'person'], byId: 403, patch: 403 }],
+])
+  // @test-kind security: recorded 2026-12-24 on a Power Pages site, two runs that agree: the direct parent permission has the Global scope and is inactive, its relationship is a lookup; what a signed-in visitor reads, changes, deletes and creates through /_api and what Liquid shows, alone and beside a second Contact permission
+  test(`directly below an inactive Global permission, through /_api (${name})`, async (t) => {
+    const directory = await writeExport(t, belowGlobal(second, false), RELATIONSHIPS, anonymousRole);
+    const { app, api, liquid, write, findings } = await start(t, directory, { initial: anonymousState() });
+    const stored = () => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId('foreign'));
+    const counted = await api('x_parts?$select=x_name&$count=true');
+    assert.deepEqual(names(counted), expected.list.toSorted());
+    assert.equal(counted.body['@odata.count'], expected.list.length);
+    assert.equal(
+      (await liquid('parts')).rows,
+      expected.list
+        .toSorted()
+        .map((row) => `${row};`)
+        .join(''),
+    );
+    const foreign = `x_parts(${pairId('foreign')})`;
+    // `neither` has no parent row.
+    for (const row of ['foreign', 'neither'])
+      assert.equal((await api(`x_parts(${pairId(row)})?$select=x_name`)).status, expected.byId, row);
+    assert.equal((await write('PATCH', foreign, { x_name: 'changed' })).status, expected.patch);
+    assert.equal(stored().x_name, expected.patch === 204 ? 'changed' : 'foreign');
+    assert.equal((await write('DELETE', foreign)).status, 204);
+    assert.equal(stored(), undefined);
+    assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 204);
+    const count = app.store.state.tables.x_part.length;
+    const bound = await write('POST', 'x_parts', { x_name: 'bound', 'x_step@odata.bind': `/x_steps(${id('61')})` });
+    assert.deepEqual([bound.status, bound.body.error.code], [403, '90040106']);
+    assert.match(bound.body.error.message, /associate or disassociate table x_step to x_part/);
+    assert.equal(app.store.state.tables.x_part.length, count);
+    const finding = findings().find(({ entity }) => entity === 'x_part');
+    assert.equal(finding.code, OPEN);
+    assert.match(finding.message, /recorded for \/_api and Liquid and a visitor who is signed in/);
+  });
+
+// @test-kind security+unproven: below an inactive Global permission only a visitor who is signed in is recorded; one who is not stays closed, and only observed.tablePermissionOrphans unrestricted opens them
+test('directly below an inactive Global permission a visitor without a sign-in gets nothing', async (t) => {
+  const everyone = await writeExport(t, belowGlobal(undefined, true), RELATIONSHIPS, anonymousRole);
+  const visitor = { initial: anonymousState(), anonymous: true };
+  const without = await start(t, everyone, visitor);
+  assert.deepEqual(await reached(without, 'x_part', pairId('own').slice(-2)), NOTHING);
+  assert.equal((await without.liquid('parts')).rows, '');
+  const { message } = without.findings().find(({ entity }) => entity === 'x_part');
+  assert.match(
+    message,
+    /NOT signed in can do on the live site then is not recorded, and Mirage opens nothing for them/,
+  );
+  const open = await start(t, everyone, { ...visitor, initial: anonymousState(), observed: UNRESTRICTED });
+  assert.deepEqual(await reached(open, 'x_part', pairId('own').slice(-2)), opened(PAIR_ROWS.toSorted()));
+  assert.notEqual((await open.liquid('parts')).rows, '');
+});
+
+for (const scope of ['global', 'account'])
+  // @test-kind security+unproven: below an inactive permission a many-to-many relationship has no two runs that agree; the table stays closed
+  test(`a many-to-many relationship below an inactive ${scope} permission stays closed`, async (t) => {
+    const records = writable(({ accounts, steps }) => {
+      accounts.adx_scope = SCOPE[scope];
+      steps.adx_parentrelationship = 'x_step_accts';
+    });
+    const site = await start(t, await writeExport(t, records));
+    assert.deepEqual(await reached(site, 'x_step', '61'), NOTHING);
+    assert.equal((await site.liquid('steps')).rows, '');
+    const finding = site.findings().find(({ entity }) => entity === 'x_step');
+    assert.equal(finding.code, CLOSED);
+    assert.match(finding.message, /is many-to-many, and what the live site does then is not recorded/);
+  });
+
+// @test-kind security+unproven: below an inactive Global permission only the direct child is recorded; two levels below, the table stays closed, and only observed.tablePermissionOrphans unrestricted opens it
+test('two levels below an inactive Global permission the table stays closed', async (t) => {
+  const records = writable(({ accounts }) => (accounts.adx_scope = SCOPE.global));
+  const directory = await writeExport(t, records);
+  const site = await start(t, directory);
+  assert.deepEqual(names(await site.api('x_steps?$select=x_name')), ALL);
+  assert.deepEqual(await reached(site, 'x_part', '71'), NOTHING);
+  assert.equal((await site.liquid('parts')).rows, '');
+  const finding = site.findings().find(({ entity }) => entity === 'x_part');
+  assert.equal(finding.code, 'PERMISSION_PARENT_DISABLED');
+  assert.match(finding.message, /"Accounts" has the global scope, and what the live site does then is not recorded/);
+  const open = await start(t, directory, { observed: UNRESTRICTED });
+  assert.deepEqual(await reached(open, 'x_part', '71'), opened(FILLED));
 });

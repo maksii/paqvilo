@@ -497,9 +497,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   set `observed.tablePermissionOrphans: closed`. With `unrestricted`, rows with an empty parent lookup are now returned too.
   A child permission without its own web role stays closed, as on a hosted site.
   This is recorded for an inactive permission with the Account scope, and for one with the Parent scope below an active Account
-  permission, in a chain of at most three permissions.
+  permission, in a chain of at most three permissions. Below an inactive permission with the Global scope it is recorded for
+  its direct child, for signed-in visitors, through `/_api` and Liquid.
   [Every other case](../mirage/docs/dataverse-parity.md#not-recorded-below-an-inactive-permission) stays closed, among them an
-  inactive Global, Contact or Self permission; below an inactive Contact permission only an insert form creates a row. If
+  inactive Contact or Self permission; below an inactive Contact permission only an insert form creates a row. If
   your site opens such a case, set `observed.tablePermissionOrphans: unrestricted`.
 - A visitor who is not signed in now gets an empty list instead of 403 `90040120` when the only permissions for them have the
   Contact, Account or Self scope, or the Parent scope below one of these, as on a hosted site. Beside such a permission, one

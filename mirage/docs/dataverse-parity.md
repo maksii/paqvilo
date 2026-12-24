@@ -938,7 +938,9 @@ portal OData lists and reads by id:
 
 Mirage does the same by default. Two runs with different rows agree on the last three lines. `$count`, aggregates and joins
 were recorded for the second line only. The inactive permission of the recordings has the Account scope, or it has the Parent
-scope directly below an active Account permission. Below any other inactive permission nothing is recorded, with one
+scope directly below an active Account permission. Below an inactive permission with the Global scope the second line is
+recorded for its direct child, for a visitor who is signed in, through Liquid and `/_api`: lists, reads by id, `PATCH`,
+`DELETE` and `POST`. Mirage opens only these. Below any other inactive permission nothing is recorded, with one
 exception, and [Mirage keeps the table closed](#not-recorded-below-an-inactive-permission).
 
 Read, write and delete reach the same rows: a visitor who may change or delete the child table can do so with the rows of
@@ -1020,7 +1022,9 @@ such permission with its file, and the running portal shows the same finding:
 
 These cases are not recorded. Mirage keeps them closed by default, for reads and writes, and the finding says so:
 
-- The inactive permission has the Global, Contact, Self or Custom Access scope, or it has the Parent scope and the permission
+- The inactive permission has the Global scope, in every other case than the one above: lists, forms, a visitor who is
+  not signed in, and two levels below.
+- The inactive permission has the Contact, Self or Custom Access scope, or it has the Parent scope and the permission
   above it is inactive too or has another scope than Account. One exception is recorded (2026-12-24, two runs): directly
   below an inactive **Contact** permission, an insert form creates a row for a visitor who is signed in when the parent lookup
   stays empty. Mirage opens only that form.
