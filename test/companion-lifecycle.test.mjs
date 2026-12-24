@@ -11,7 +11,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isAlive } from '../lense/process-identity.mjs';
-import { isRunning, killWithWatchdogs, ownerOf, watchdogsOf } from './helpers/process-state.mjs';
+import { isRunning, killWithWatchdogs, ownerOf, watchdogsOf, windowsProcesses } from './helpers/process-state.mjs';
 import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { cli, workspace } from './mirage-stop-workspace.mjs';
@@ -483,5 +483,21 @@ test(
       }
       await ended(pids);
     }
+  },
+);
+
+// @test-kind tooling: the tests above read the list of all processes, also beside a stranger with an arrow in its command line.
+test(
+  'the process list of Windows is read whatever a command line holds',
+  { skip: !WINDOWS && 'the list of Windows PowerShell' },
+  async (t) => {
+    const program = '/* \u2192 */ process.stdout.write("ready"); setInterval(() => {}, 1000)';
+    const stranger = spawn(process.execPath, ['-e', program], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    t.after(() => stranger.kill());
+    await once(stranger.stdout, 'data');
+    assert.match(windowsProcesses().get(stranger.pid).CommandLine, /\u2192/);
   },
 );

@@ -29,18 +29,25 @@ export function answersSignals(pid) {
 
 const ps = (...args) => spawnSync('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim();
 
+// Written as UTF-8: in the output code page of a console an arrow in any command line becomes the control character 0x1A.
 const WINDOWS_TABLE =
+  '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ' +
   'Get-CimInstance Win32_Process | Where-Object CreationDate | Select-Object ProcessId, ParentProcessId, CommandLine, ' +
   "@{ Name = 'Started'; Expression = { $_.CreationDate.ToFileTimeUtc() } } | ConvertTo-Json -Compress";
 
-/** The process that started the launch wrapper around the Windows process `pid`. */
-function windowsOwner(pid) {
+/** The rows of WINDOWS_TABLE by their process ID. */
+export function windowsProcesses() {
   const { stdout } = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_TABLE], {
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   });
-  const table = new Map(JSON.parse(stdout).map((row) => [row.ProcessId, row]));
+  return new Map(JSON.parse(stdout).map((row) => [row.ProcessId, row]));
+}
+
+/** The process that started the launch wrapper around the Windows process `pid`. */
+function windowsOwner(pid) {
+  const table = windowsProcesses();
   // Windows keeps the number of a parent that has ended, and another process can get that number later.
   const parent = (row) => {
     const found = table.get(row?.ParentProcessId);
