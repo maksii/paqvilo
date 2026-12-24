@@ -685,6 +685,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A write that includes a formula column is no longer refused with 400: it succeeds and the value is ignored, as in a hosted
   organization. The warning `FORMULA_WRITE_IGNORED` names the column. Remove the column from the write, and update a test
   that expects the error.
+- `ExecuteFxExpression` answers as a hosted organization does: a scalar in `Value` instead of `Result`, a record as its own
+  properties, an error as 400 `0x80040265` with every message, and a formula that does not check as 400 `0x80040224`. Read
+  `Value` in a script that read `Result`.
+- Power Fx `Sort` and `SortByColumns` put blanks last in both directions and order text by culture (`a`, `A`, `ä`, `b`), as
+  recorded for a hosted organization. Update expected orders. An order that Dataverse itself applies to a table does not change.
 - Expect masked values in the columns that a masking rule of your Solution covers. Rows you added as data for the same
   rules can go. Move a link that `SOLUTION_MASKING_RULE_FOLDER` names to the folder of its rule: until then its column
   reads null.

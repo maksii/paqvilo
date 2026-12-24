@@ -19,6 +19,7 @@ import { parseEntityReference } from './data.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { payloadFault } from './dataverse-payload-reader.mjs';
+import { fxExpressionResult } from './fx-expression-answer.mjs';
 
 const TIMELINE_ROLLUP = new Set(['account', 'contact', 'opportunity', 'lead']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
@@ -1139,20 +1140,15 @@ function operations(api) {
       kind: 'action',
       binding: 'unbound',
       // api.fxEvaluator (a function) wins; else the host's Power Fx provider (canvas-power-fx.mjs, a pack `powerFx` adapter) through
-      // its synchronous path. Neither present answers 501. The response property name Result is a guess.
+      // its synchronous path. Neither present answers 501. The result and the faults are those of fx-expression-answer.mjs; an
+      // api.fxEvaluator gives the members of its answer itself.
       handle: async (c) => {
         const args = argsOf(c);
         const expression = requiredText(args.expression, 'expression');
         const powerFx = api.providers?.powerFx;
         let evaluate;
         if (typeof api.fxEvaluator === 'function') evaluate = api.fxEvaluator;
-        else if (typeof powerFx?.evaluateSync === 'function')
-          evaluate = (input) => ({
-            Result: powerFx.evaluateSync(input.expression, {
-              values: input.inputparameters ?? {},
-              principal: input.user?.systemuserid ?? null,
-            }).value,
-          });
+        else if (typeof powerFx?.evaluateSync === 'function') evaluate = (input) => fxExpressionResult(powerFx, input);
         if (!evaluate)
           throw new DataError(
             'Power Fx expressions are not simulated: no evaluator is installed.',

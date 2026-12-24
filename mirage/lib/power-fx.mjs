@@ -92,6 +92,15 @@ export class FxError {
 export const fxError = (kind, message) => new FxError([{ Kind: kind, Message: message }]);
 // The data source's own refusal (a DataError: privilege, validation, not found) behind an error record.
 export const CAUSE = Symbol('power-fx.cause');
+// Where in the formula an error record arose: [start, end], or null for a record that the formula wrote itself.
+export const SPAN = Symbol('power-fx.span');
+/** Gives the records of an error value the place of the node that made them; a record keeps its first place. */
+export function located(value, span = null) {
+  if (value instanceof FxError)
+    for (const record of value.errors)
+      if (!Object.hasOwn(record, SPAN)) Object.defineProperty(record, SPAN, { value: span });
+  return value;
+}
 
 // kind 'datetime': ms is the UTC instant; tzi marks a time zone independent value (UTCNow, a TimeZoneIndependent column) whose
 // parts read in UTC. kind 'date': ms is UTC midnight of the calendar date. kind 'time': ms since midnight.
@@ -191,7 +200,7 @@ export function toFx(value) {
 // { id, logical_name }, a data source read in full. An error throws (the host decides its envelope).
 export function fromFx(value, fx = null) {
   if (value === null || value === undefined) return null;
-  if (value instanceof FxError) throw runtimeError(value);
+  if (value instanceof FxError) throw runtimeError(value, true);
   if (value instanceof FxDate) return isoOf(value);
   if (value instanceof FxFloat) return value.value;
   if (value instanceof FxChoice) return value.value;
@@ -205,7 +214,7 @@ export function fromFx(value, fx = null) {
 }
 
 /** The DataError a host answers for an error value: 400 PowerFxError with the first Learn error record. */
-function runtimeError(error) {
+function runtimeError(error, nested = false) {
   const first = error.errors[0] ?? { Kind: ErrorKind.Unknown, Message: 'Unknown error.' };
   // A refused data-source write answers the data source's own error (the Web API envelope), not a generic formula error.
   if (first[CAUSE]) return first[CAUSE];
@@ -214,6 +223,7 @@ function runtimeError(error) {
     kind,
     errorKind: first.Kind,
     errors: error.errors,
+    ...(nested ? { nested } : {}),
   });
 }
 
@@ -745,7 +755,7 @@ const isPlainNumber = (value) =>
 
 class FxSyntaxError extends DataError {
   constructor(message, position) {
-    super(`${message} (position ${position + 1}).`, 400, 'PowerFxSyntaxError', { position });
+    super(`${message} (position ${position + 1}).`, 400, 'PowerFxSyntaxError', { position, reason: message });
   }
 }
 
@@ -894,10 +904,11 @@ function lex(text, numberIsFloat, depth) {
       continue;
     }
     const next = lexToken(text, i, numberIsFloat, depth);
+    next.token.end = next.end;
     tokens.push(next.token);
     i = next.end;
   }
-  tokens.push({ k: 'eof', at: text.length });
+  tokens.push({ k: 'eof', at: text.length, end: text.length });
   return tokens;
 }
 
@@ -1017,6 +1028,8 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
   const peek = () => tokens[pos];
   const next = () => tokens[pos++];
   const isOp = (v) => peek().k === 'op' && peek().v === v;
+  // The place of a node in the text, from `start` to the last token read. A nested island does not know its own place.
+  const placed = (node, start) => (depth === 0 ? { ...node, span: [start, tokens[pos - 1].end] } : node);
   const expect = (v) => {
     if (!isOp(v)) throw new FxSyntaxError(`Expected '${v}'`, peek().at);
     return next();
@@ -1061,7 +1074,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       const op = binaryOp();
       if (!op || BINARY[op] < min) return left;
       terms = countTerm(terms);
-      next();
+      const token = next();
       if (op === 'As') {
         left = { t: 'as', e: left, name: identifier() };
         continue;
@@ -1071,7 +1084,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       let operator = op;
       if (op === 'Or') operator = '||';
       else if (op === 'And') operator = '&&';
-      left = { t: 'bin', op: operator, l: left, r: right };
+      left = { t: 'bin', op: operator, l: left, r: right, ...(depth === 0 ? { span: [token.at, token.end] } : {}) };
     }
   }
   function unary() {
@@ -1090,20 +1103,20 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       next();
       return { t: 'unary', op: '!', e: expression(PREFIX) };
     }
-    return postfix(primary());
+    return postfix(primary(), token.at);
   }
-  function postfix(node) {
+  function postfix(node, start) {
     let terms = 1;
     for (;;) {
       if (isOp('.')) {
         terms = countTerm(terms);
-        next();
+        const dot = next();
         const name = identifier();
         if (isOp('(') && dottedName(node) !== null) {
-          node = call(`${dottedName(node)}.${name}`);
+          node = call(`${dottedName(node)}.${name}`, start);
           continue;
         }
-        node = { t: 'dot', obj: node, name };
+        node = placed({ t: 'dot', obj: node, name }, dot.at);
         continue;
       }
       if (isOp('[@') && node.t === 'id') {
@@ -1123,7 +1136,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       return node;
     }
   }
-  function call(name) {
+  function call(name, start) {
     expect('(');
     const args = [];
     if (!isOp(')')) {
@@ -1137,7 +1150,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       }
     }
     expect(')');
-    return { t: 'call', name, args };
+    return placed({ t: 'call', name, args }, start);
   }
   function recordPrimary() {
     const fields = [];
@@ -1184,7 +1197,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       expect(']');
       return { t: 'id', name, global: true, at: token.at };
     }
-    if (token.v === '{') return { ...recordPrimary(), at: token.at };
+    if (token.v === '{') return placed({ ...recordPrimary(), at: token.at }, token.at);
     if (token.v === '[') return tablePrimary();
     return invalidPrimary(token);
   }
@@ -1198,8 +1211,8 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
         return { t: 'interp', parts: token.parts };
       case 'id':
         if (!token.quoted && (token.v === 'true' || token.v === 'false')) return { t: 'lit', v: token.v === 'true' };
-        if (isOp('(')) return call(token.v);
-        return { t: 'id', name: token.v, at: token.at };
+        if (isOp('(')) return call(token.v, token.at);
+        return placed({ t: 'id', name: token.v, at: token.at }, token.at);
       case 'op':
         return operatorPrimary(token);
       default:
@@ -1322,8 +1335,8 @@ const ENUMS = {
 export const powerFxBuiltinEnums = () => Object.keys(ENUMS);
 
 class FxNameError extends DataError {
-  constructor(name) {
-    super(`Name isn't valid. '${name}' isn't recognized.`, 400, 'PowerFxNameUnknown', { name });
+  constructor(name, span = null) {
+    super(`Name isn't valid. '${name}' isn't recognized.`, 400, 'PowerFxNameUnknown', { name, span });
   }
 }
 
@@ -1392,7 +1405,7 @@ function lookupName(fx, node) {
   const source = fx.host.dataSource?.(name);
   if (source) return source;
   if (Object.hasOwn(ENUMS, name)) return ENUMS[name];
-  throw new FxNameError(name);
+  throw new FxNameError(name, node.span);
 }
 
 function lookupScopedName(fx, name) {
@@ -1541,10 +1554,10 @@ function memberOf(fx, node, base) {
   const isEnum = node.obj.t === 'id' && Object.hasOwn(ENUMS, node.obj.name) && base === ENUMS[node.obj.name];
   if (isEnum && node.obj.name === 'Color') {
     const key = Object.keys(base).find((item) => item.toLowerCase() === node.name.toLowerCase());
-    if (!key) throw new FxNameError(`${node.obj.name}.${node.name}`);
+    if (!key) throw new FxNameError(`${node.obj.name}.${node.name}`, node.span);
     return base[key];
   }
-  if (isEnum && !Object.hasOwn(base, node.name)) throw new FxNameError(`${node.obj.name}.${node.name}`);
+  if (isEnum && !Object.hasOwn(base, node.name)) throw new FxNameError(`${node.obj.name}.${node.name}`, node.span);
   return member(fx, base, node.name);
 }
 function evaluateRecord(fx, node) {
@@ -1605,7 +1618,9 @@ function evaluateSpine(fx, node) {
     operand = spineOperand(operand);
   }
   let value = fx.ev(operand);
-  for (let index = steps.length - 1; index >= 0; index -= 1) value = applySpineStep(fx, steps[index], value);
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    value = located(applySpineStep(fx, steps[index], value), steps[index].span);
+  }
   return value;
 }
 function evaluateNode(fx, node) {
@@ -1632,7 +1647,7 @@ function evaluateNode(fx, node) {
     case 'chain':
       return evaluateChain(fx, node);
     case 'call':
-      return callFunction(fx, node);
+      return located(callFunction(fx, node), node.span);
     default:
       throw new DataError(`Unknown Power Fx node '${node.t}'.`, 500, 'PowerFxInternal');
   }
@@ -1871,10 +1886,29 @@ function calledNames(node, out = new Set()) {
   return out;
 }
 
+// What `Error` does not take: a blank, a member of ErrorKind alone and a record without a Kind do not check (recorded
+// 2026-12-24 in ExecuteFxExpression, two runs). Not recorded: the same inside Table().
+function errorArgument(arg) {
+  if (arg?.t === 'rec' && !arg.fields.some(([name]) => name === 'Kind'))
+    return "Missing column. Your formula is missing a column 'Kind' with a type of 'ErrorKind'.";
+  const blank = arg?.t === 'call' && arg.name === 'Blank';
+  const kind = arg?.t === 'dot' && arg.obj.t === 'id' && arg.obj.name === 'ErrorKind';
+  return blank || kind ? 'Invalid argument type.' : null;
+}
+function errorArguments(node, out = []) {
+  if (Array.isArray(node)) node.forEach((item) => errorArguments(item, out));
+  else if (node && typeof node === 'object') {
+    const message = node.t === 'call' && node.name === 'Error' ? errorArgument(node.args[0]) : null;
+    if (message) out.push({ code: 'POWERFX_ERROR_ARGUMENT', message, span: node.args[0].span ?? null });
+    Object.values(node).forEach((value) => errorArguments(value, out));
+  }
+  return out;
+}
+
 /**
  * The core engine in the evaluator adapter shape: evaluateSync / evaluate answer { value, diagnostics } with the value
  * converted for the host (fromFx); an error value throws 400 PowerFxError (runtimeError) so each host answers its own
- * envelope. checkSync / check parse the formula and name unknown functions.
+ * envelope. checkSync / check parse the formula and name unknown functions and arguments that Error does not take.
  */
 export const powerFxEngine = Object.freeze({
   evaluateSync(expression, { values = {}, host = {} } = {}) {
@@ -1891,14 +1925,13 @@ export const powerFxEngine = Object.freeze({
       const unknown = [...calledNames(ast)].filter(
         (name) => !Object.hasOwn(FUNCTIONS, name) && typeof host.functions?.[name] !== 'function',
       );
-      return {
-        ok: unknown.length === 0,
-        diagnostics: unknown.map((name) => ({
-          code: 'POWERFX_FUNCTION_UNSUPPORTED',
-          function: name,
-          message: `'${name}' is an unknown or unsupported function.`,
-        })),
-      };
+      const diagnostics = unknown.map((name) => ({
+        code: 'POWERFX_FUNCTION_UNSUPPORTED',
+        function: name,
+        message: `'${name}' is an unknown or unsupported function.`,
+      }));
+      diagnostics.push(...errorArguments(ast));
+      return { ok: diagnostics.length === 0, diagnostics };
     } catch (error) {
       return {
         ok: false,

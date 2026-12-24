@@ -44,6 +44,7 @@ import {
   isRecord,
   isDateFormat,
   isoOf,
+  located,
   member,
   nameOwner,
   numberSeparators,
@@ -1265,16 +1266,17 @@ export const FUNCTIONS = {
     fn(fx, value) {
       if (value instanceof FxError) return value;
       if (isBlank(value) || (Array.isArray(value) && !value.length)) return null;
-      // Assumed: Error("text") (used by Learn's low-code plug-in examples) is a Custom error with that message.
+      // Error("text") is a Custom error with that message (recorded 2026-12-24, two runs).
       if (typeof value === 'string') return fxError(ErrorKind.Custom, value);
       const records = Array.isArray(value) ? value : [value];
-      return new FxError(
+      const error = new FxError(
         records.map((record) => ({
           ...record,
           Kind: record.Kind ?? ErrorKind.Custom,
           Message: record.Message ?? null,
         })),
       );
+      return located(error); // an error written as a record names no place (recorded 2026-12-24, two runs)
     },
   },
   Blank: { min: 0, max: 0, fn: () => null },
@@ -1311,7 +1313,9 @@ export const FUNCTIONS = {
   // Learn (formula column data types): Float, Sqrt, Ln, Power, Exp and ^ return a float.
   Exp: numeric((x) => new FxFloat(Math.exp(x))),
   Ln: numeric((x) => (x <= 0 ? fail('Numeric', 'Ln needs a positive number.') : new FxFloat(Math.log(x)))),
-  Sqrt: numeric((x) => (x < 0 ? fail('Numeric', 'Sqrt needs a non-negative number.') : new FxFloat(Math.sqrt(x)))),
+  Sqrt: numeric((x) =>
+    x < 0 ? fail('Numeric', "The function 'Sqrt' returned a non-finite number.") : new FxFloat(Math.sqrt(x)),
+  ),
   Power: {
     min: 2,
     max: 2,
@@ -2125,8 +2129,7 @@ export const FUNCTIONS = {
               };
               c = index(a.key[k]) - index(b.key[k]);
             } else {
-              c = compareKeys(fx, a.key[k], b.key[k]);
-              if (String(order).toLowerCase() === 'descending') c = -c;
+              c = compareKeys(fx, a.key[k], b.key[k], String(order).toLowerCase() === 'descending');
             }
             if (c) return c;
           }
@@ -2551,18 +2554,23 @@ function countColumn(name, include) {
       }),
   };
 }
-// Blank first in ascending order. Power Fx's placement of blanks and its text collation are not known; text compares by code
-// unit here.
-function compareKeys(fx, a, b) {
-  if (isBlank(a) || isBlank(b)) {
-    if (isBlank(a) && isBlank(b)) return 0;
-    return isBlank(a) ? -1 : 1;
-  }
-  const c = compare(a, b, fx);
-  return c instanceof FxError ? 0 : c;
+// Text sorts by culture: "_" before digits, a before A before ä before b. A blank comes last in both directions, an empty text
+// is not blank, and rows with equal keys keep their order (recorded 2026-12-24 in ExecuteFxExpression, two runs; the culture of
+// another language is not recorded).
+const collators = new Map();
+function textOrder(language) {
+  if (!collators.has(language)) collators.set(language, new Intl.Collator(language, { sensitivity: 'variant' }));
+  return collators.get(language);
+}
+function compareKeys(fx, a, b, descending) {
+  if (isBlank(a) || isBlank(b)) return Number(isBlank(a)) - Number(isBlank(b));
+  const texts = typeof a === 'string' && typeof b === 'string';
+  const c = texts ? textOrder(fx.language).compare(a, b) : compare(a, b, fx);
+  if (c instanceof FxError) return 0;
+  return descending ? -c : c;
 }
 function sortRows(fx, keyed, [descending]) {
-  return [...keyed].sort((a, b) => (descending ? -1 : 1) * compareKeys(fx, a.key, b.key)).map((item) => item.row);
+  return [...keyed].sort((a, b) => compareKeys(fx, a.key, b.key, descending)).map((item) => item.row);
 }
 function columnsFunction(name, project) {
   return {
