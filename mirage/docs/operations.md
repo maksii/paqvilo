@@ -395,7 +395,8 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   fails the action. Response headers are validated locally.
 - **Variables** must be declared at the global workflow level (nested declarations are rejected unless mocked or
   disabled) and get no inferred default without an initial value.
-- **Not approximated:** an action-level `retryPolicy`, `operationOptions`, `limit` (except on `Until`) or
+- **Not approximated:** an action-level `retryPolicy`, `operationOptions`, `limit` (except on `Until`, and `timeout` on a
+  connector action, which has no effect) or
   `staticResults`, an enabled `runtimeConfiguration.staticResult`, and arbitrary external connectors. A connector
   action accepts `runtimeConfiguration.secureData` and `inputs.retryPolicy` ([flow runs](#flow-runs-waits-and-approvals)).
   Any action accepts `runtimeConfiguration.staticResult` with `staticResultOptions` `Disabled` (and its `name`), which
@@ -595,11 +596,17 @@ column '0': '<reason>'.` An `Until` names line `1` and, on the service, a column
   `BadRequest` and the message of the service. The status is then `Failed`, not `TimedOut`. The service refuses loopback URLs;
   Mirage calls them. A loopback service that is down, and a URL that Mirage does not call, have a local code
   (`ProviderUnavailable`).
-- **An unbound Dataverse action that is refused with status 400** (`PerformUnboundAction`) has no `error`. The reason is in
-  `body('<action>')?['error']` (recorded 2026-12-24 for `RetrieveEnvironmentVariableSecretValue`).
+- **A connector action that is refused** has no `error`. Its `code` is the name of the status (`BadRequest`, `Forbidden`,
+  `NotFound`), and its `outputs` hold `statusCode` and `body`. Read the reason from `body('<action>')?['error']`. This is recorded
+  for the Dataverse connector and the statuses 400, 403 and 404 (2026-12-24, two runs). Mirage does the same for other
+  connectors and for every status of 400 or more. It adds no response headers and no annotations to a Dataverse refusal.
+- **A connector action without an answer in 120 seconds** is `Failed`, not `TimedOut`, with the `code` and `error` `BadRequest`
+  and no `outputs` (recorded 2026-12-24, two runs). For Dataverse this is a plug-in that reaches its time limit.
+  `limit.timeout` of the action does not end the call.
+- **A `Scope` with a failed action** is `Failed` with the `code` and `error` `ActionFailed`, also when an action that runs after the
+  failure succeeds and another one is skipped (recorded 2026-12-24, two runs).
 - **Another failed call** of a connector, `Http` or child flow has the `error` `ActionFailed` and keeps the answer, or the local
-  error, in its `outputs`. What a hosted connector action without an answer has there is not recorded. The `error` is the same after a
-  wait or a restart of the runtime. An action mocked as `Failed` takes it from the mock's `outputs`: from `error`
+  error, in its `outputs`. The `error` is the same after a wait or a restart of the runtime. An action mocked as `Failed` takes it from the mock's `outputs`: from `error`
   (`{ code, message }`) or from a `statusCode` of 400 or more.
 - A message names the text that `json` could not read, up to 10,000 characters of it. In a run with secure inputs or
   outputs it leaves the text out.
@@ -786,10 +793,11 @@ Validation runs when the configuration loads and stops with a message that names
 principal), `PermissionDenied` (403), `OperationUnsupported` (501), `ProviderUnavailable` (503, including a non-loopback
 URL), `ProviderTimeout` (504, including a pack connector operation or `httpFixtures` responder that has not settled
 within the call's time limit), `ProviderFailed` (502, including a refused redirect); Dataverse backend errors such as
-`LocalBackendPermissionDenied` keep their codes. A failed call, or a connector, `Http`, child-flow or pack action answer
+`LocalBackendPermissionDenied` keep their codes. A failed call, or an `Http`, child-flow or pack action answer
 of 400 or above (including the last answer of an exhausted retry policy), fails the action with
 `error: { code: 'ActionFailed', message }` and keeps the status, headers and body as outputs; a throwing provider adds
-`cause: { code }` and keeps `{ error: { code, message } }` as outputs. `runAfter` failure branches handle both. Every
+`cause: { code }` and keeps `{ error: { code, message } }` as outputs. `runAfter` failure branches handle both. A
+connector action that is refused, or gets no answer in time, differs: see [failed actions](#failed-actions-and-expressions). Every
 call records `CONNECTOR_INVOKE` (connector, operation, reference, connection, provider, principal id, caller, status,
 duration, correlation id), never parameter values, URLs, headers or bodies.
 

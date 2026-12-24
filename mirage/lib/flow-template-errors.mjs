@@ -47,6 +47,10 @@ export function controlResultFailure(kind, action, expression, value) {
   return new DataError(message, 400, code);
 }
 
+const NO_ANSWER_IN_TIME = [
+  'BadRequest',
+  'Http request failed: the server did not respond within the timeout limit. Please see logic app limits at https://aka.ms/logic-apps-limits-and-config#http-limits.',
+];
 // Why an Http action got no answer, as the provider marks its error (`noAnswer`): the code and message of the service (recorded
 // 2026-12-23, two runs). A service that is not reachable for another reason keeps the local code and message.
 const NO_ANSWER = {
@@ -59,11 +63,11 @@ const NO_ANSWER = {
     'BadRequest',
     "Http request failed as there is an error: 'The SSL connection could not be established, see inner exception.'.",
   ],
-  timeout: () => [
-    'BadRequest',
-    'Http request failed: the server did not respond within the timeout limit. Please see logic app limits at https://aka.ms/logic-apps-limits-and-config#http-limits.',
-  ],
+  timeout: () => NO_ANSWER_IN_TIME,
 };
+/** Whether an action's error, also one read from a journal or a mock, is that of a call without an answer in time. */
+export const isNoAnswerInTime = (error) =>
+  error?.code === NO_ANSWER_IN_TIME[0] && error.message === NO_ANSWER_IN_TIME[1];
 /** The failure of an Http action without an answer. A `sealed` run does not name the host. */
 export function httpActionFailure(error, sealed) {
   const { kind, host } = error.noAnswer ?? {};

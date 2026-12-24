@@ -37,6 +37,7 @@ import {
   flowTypeName,
   inputsFailureText,
   httpActionFailure,
+  isNoAnswerInTime,
   integerFailure,
   parameterFailure,
   selectionFailure,
@@ -127,6 +128,8 @@ const connectorCall = (action) => {
     };
   return null;
 };
+// The time limit of a connector action: it does not end a call (recorded 2026-12-24, two runs).
+const callLimitOk = (limit) => Object.keys(limit ?? {}).join() === 'timeout' && durationMs(limit.timeout) !== null;
 const paginationOk = (value) =>
   value &&
   typeof value === 'object' &&
@@ -1074,7 +1077,7 @@ export function inspectFlowDefinition(
             (action.type === 'Foreach' && foreachConcurrencyOk(configuration)))
         ) &&
         !(setting === 'operationOptions' && operationOptionsOk(action, connector)) &&
-        !(setting === 'limit' && action.type === 'Until')
+        !(setting === 'limit' && (action.type === 'Until' || (connector && callLimitOk(action.limit))))
       )
         errors.push(
           'Unsupported action setting ' + key + '/' + setting + '; configure an explicit mock or disable it.',
@@ -2023,6 +2026,7 @@ function flowIdentity(definition, context, store, correlationId) {
 }
 // What a run and a Scope with a failed action say (recorded 2026-12-23, two runs).
 const FAILED_INSIDE = 'An action failed. No dependent actions succeeded.';
+const failedInside = () => ({ code: 'ActionFailed', error: { code: 'ActionFailed', message: FAILED_INSIDE } });
 // How the own expression of an If, Switch or Foreach fails its action, before an action inside it starts.
 const CONTROL_EXPRESSION_CODES = new Set(['InvalidTemplate', 'ExpressionEvaluationFailed']);
 // The run's failed action as its failure reports it: the action's path, and its iteration path inside a loop.
@@ -2065,8 +2069,7 @@ function reported(action, entry) {
     };
   if (error) return { outputs: entry.outputs, code: error.code ?? entry.status, error };
   // Recorded for a Scope with a failed action; a condition and a loop follow it.
-  if (['Scope', 'If', 'Switch', 'Foreach', 'Until'].includes(action.type))
-    return { code: 'ActionFailed', error: { code: 'ActionFailed', message: FAILED_INSIDE } };
+  if (['Scope', 'If', 'Switch', 'Foreach', 'Until'].includes(action.type)) return failedInside();
   return { outputs: entry.outputs, code: entry.status };
 }
 // result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
@@ -2286,12 +2289,20 @@ const missingRowAnswer = ({ code, message, details }) =>
   code === 'NotFound' && details?.innerCode === '0x80040217'
     ? { statusCode: 404, body: { error: { code: details.innerCode, message } } }
     : {};
-// An unbound action that Dataverse refuses with status 400 has its reason in the body of its answer and no error of its own
-// (recorded 2026-12-24, two runs).
-function refusedByDataverse(action, outputs) {
-  if (outputs?.statusCode !== 400 || outputs.error) return false;
-  const call = connectorCall(action);
-  return call?.connectorId === DATAVERSE_CONNECTOR && call.operationId === 'PerformUnboundAction';
+const CONNECTOR_ACTIONS = new Set(['OpenApiConnection', 'OpenApiConnectionWebhook', 'ApiConnection']);
+// What the Dataverse connector answers for a request that Dataverse refuses, or null for a failure of another kind (recorded
+// 2026-12-24 for the statuses 400, 403 and 404, two runs).
+function dataverseRefusal(action, { status, message, details }) {
+  if (!CONNECTOR_ACTIONS.has(action.type) || connectorCall(action)?.connectorId !== DATAVERSE_CONNECTOR) return null;
+  if (!(status >= 400 && status < 500) || !/^0x[0-9a-f]{8}$/i.test(details?.innerCode ?? '')) return null;
+  return { statusCode: status, body: { error: { code: details.innerCode, message } } };
+}
+// A connector action that failed with an answer has a code and no error of its own: the reason is in the body of the answer. One
+// without an answer has the error of the service (recorded 2026-12-24, two runs). Null for every other result.
+function connectorFailure(action, outputs, failure) {
+  if (!CONNECTOR_ACTIONS.has(action.type)) return null;
+  if (outputs?.statusCode >= 400 && !outputs.error) return { code: answerCodeName(action, outputs.statusCode) };
+  return isNoAnswerInTime(failure) ? { code: failure.code, error: failure } : null;
 }
 // How the run history names the end of a run that a failed action failed (recorded 2026-12-23, two runs). The caller and the
 // diagnostics receive the local error, which names the action.
@@ -2782,6 +2793,11 @@ export function executeFlowDefinition({
       return call && code !== 'ActionTimedOut' ? { code: 'ActionFailed', message, cause: { code } } : { code, message };
     return Number.isInteger(outputs?.statusCode) && outputs.statusCode >= 400 ? answerFailure(outputs) : null;
   };
+  // Why a call got no answer, as the service words it. For a connector action only its time limit is recorded.
+  const unansweredCall = (action, error) =>
+    action.type === 'Http' || (CONNECTOR_ACTIONS.has(action.type) && error?.noAnswer?.kind === 'timeout')
+      ? httpActionFailure(error, sealedRun())
+      : error;
   const answerFailure = ({ statusCode }) => ({
     code: 'ActionFailed',
     message: 'The action answered status ' + statusCode + '.',
@@ -2845,12 +2861,15 @@ export function executeFlowDefinition({
     turns,
     unanswered,
   }) => {
-    const answer = outputs === undefined || unanswered ? { status } : { status, outputs },
+    // Recorded for a Scope (2026-12-24, two runs): it has a code and an error, and no outputs.
+    const failedScope = action.type === 'Scope' && status === 'Failed' && !error && !failure;
+    const answer = outputs === undefined || unanswered || failedScope ? { status } : { status, outputs },
       result = {
         ...answer,
         // Recorded for a succeeded loop only.
         ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
-        ...(refusedByDataverse(action, outputs) ? {} : actionError(called && !unanswered, error, failure)),
+        ...(connectorFailure(action, outputs, failure) ?? actionError(called && !unanswered, error, failure)),
+        ...(failedScope ? failedInside() : {}),
       };
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);
@@ -2976,9 +2995,15 @@ export function executeFlowDefinition({
         // A Wait has no outputs.
         outputs = action.type === 'Wait' && override.outputs == null ? undefined : clone(override.outputs ?? {});
         if (['Failed', 'TimedOut'].includes(status))
-          failure = replayedFailure(outputs, !['Wait', 'Http'].includes(action.type) && mayWait(action));
-        // The journal and a mock hold the error of an Http action without an answer as { error }.
-        unanswered = action.type === 'Http' && failure !== null && outputs?.statusCode === undefined;
+          failure = replayedFailure(
+            outputs,
+            !['Wait', 'Http'].includes(action.type) && mayWait(action) && !isNoAnswerInTime(outputs?.error),
+          );
+        // The journal and a mock hold the error of a call without an answer as { error }.
+        unanswered =
+          (action.type === 'Http' || isNoAnswerInTime(failure)) &&
+          failure !== null &&
+          outputs?.statusCode === undefined;
       } else
         switch (action.type) {
           case 'Compose':
@@ -3199,7 +3224,7 @@ export function executeFlowDefinition({
             fail('Unsupported action ' + key);
         }
     } catch (error_) {
-      const cause = called && action.type === 'Http' ? httpActionFailure(error_, sealedRun()) : error_;
+      const cause = called ? unansweredCall(action, error_) : error_;
       if (cause instanceof FlowSuspended) {
         suspension ??= cause;
         ctl.held.add(name);
@@ -3221,16 +3246,18 @@ export function executeFlowDefinition({
       else status = 'Failed';
       // An action that failed before it called a provider has an error and no outputs (recorded 2026-12-22), except for a
       // ParseJson that does not match its schema. An Http action without an answer has none either (recorded 2026-12-23): its
-      // error stays in `outputs` for the journal only. Another failed call
-      // keeps its error in the outputs too: what a hosted action answers then is recorded for a missing row only.
+      // error stays in `outputs` for the journal only, and so does that of a connector action that got no answer in time (recorded
+      // 2026-12-24). Another failed call keeps its error in the outputs too: what a hosted action has then is not recorded.
       failure = { code: cause.code ?? 'LocalFlowError', message: cause.message };
       // An Until reads its condition after a turn, so its actions have run.
       if (['If', 'Switch', 'Foreach'].includes(action.type) && CONTROL_EXPRESSION_CODES.has(cause.code))
         skipInside(action, key, frame, (inner) =>
           skippedByParent(inner, name, 'Failed', templateCode(action, cause.code)),
         );
-      outputs = called ? { ...missingRowAnswer(cause), error: failure } : cause.actionOutputs;
-      if (called && action.type === 'Http') unanswered = true;
+      outputs = called
+        ? (dataverseRefusal(action, cause) ?? { ...missingRowAnswer(cause), error: failure })
+        : cause.actionOutputs;
+      unanswered = called && (action.type === 'Http' || isNoAnswerInTime(failure));
     }
     finishStep({
       name,

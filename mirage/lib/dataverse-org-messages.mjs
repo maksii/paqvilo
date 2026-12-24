@@ -47,17 +47,15 @@ const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode: '0x80040217' });
-// A refusal that the Dataverse connector of a flow gets as an answer (connector-runtime.mjs).
-const connectorRefusal = (message, innerCode = '0x80040216') =>
-  new DataError(message, 400, 'InvalidRequest', { innerCode, connectorAnswer: true });
 // One text for a secret that is disabled, missing or not readable for the caller, and for a variable without a value.
-const unreadableSecret = () => connectorRefusal('Error occurred while reading secret. See server logs for details.');
+const unreadableSecret = () =>
+  invalid('Error occurred while reading secret. See server logs for details.', '0x80040216');
 const secretVariableName = (name) => {
-  if (name === '') throw connectorRefusal('Expected non-empty string.', '0x80040203');
+  if (name === '') throw invalid('Expected non-empty string.');
   if (name === null)
     throw payloadFault(
       "Microsoft.OData.ODataException: A null value was found for the property named 'EnvironmentVariableName', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.",
-      { position: 'operation', reason: 'null-value', connectorAnswer: true },
+      { position: 'operation', reason: 'null-value' },
     );
   return requiredText(name, 'EnvironmentVariableName');
 };
@@ -701,11 +699,11 @@ function operations(api) {
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, name);
         if (!definition)
-          throw connectorRefusal(`No environment variable definition was found with schema name '${name}'`);
+          throw invalid(`No environment variable definition was found with schema name '${name}'`, '0x80040216');
         authorizeRead(c, ENV_DEFINITION, definition);
         const reference = singleValue(c, definition);
         if (Number(definition.type) !== 100000005)
-          throw connectorRefusal(`Unsupported secret type '${definition.type}' found.`);
+          throw invalid(`Unsupported secret type '${definition.type}' found.`, '0x80040216');
         if (Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
           throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
         if (!reference) throw unreadableSecret();

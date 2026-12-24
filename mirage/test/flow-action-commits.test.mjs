@@ -134,7 +134,6 @@ test('each action commits by itself: others see and change the row while the run
   assert.deepEqual(journal.Last.outputs, {
     statusCode: 404,
     body: { error: { code: '0x80040217', message } },
-    error: { code: 'NotFound', message },
   });
 });
 

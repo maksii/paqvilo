@@ -102,6 +102,8 @@ export function pluginFailure(error, plugin, timeoutMs) {
     'Microsoft.PowerApps.CDS.InnerError.Message': message,
   };
   const failure = new DataError(message, 400, 'InvalidRequest', { innerCode: code, cdsAnnotations: cds });
+  // The connector of a flow stops waiting at the same time and does not see this answer (flow-template-errors.mjs).
+  if (error?.timedOut) failure.noAnswer = { kind: 'timeout' };
   notePluginFault(failure, {
     pluginType: type,
     step: id ?? null,

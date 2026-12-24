@@ -73,7 +73,7 @@ const CODES = {
   ProviderFailed: 502,
 };
 const connectorError = (code, message) => new DataError(message, CODES[code], code);
-// noAnswer: { kind, host? }, why an Http action of a flow got no answer (flow-template-errors.mjs httpActionFailure).
+// noAnswer: { kind, host? }, why an Http or connector action of a flow got no answer (flow-template-errors.mjs httpActionFailure).
 const fail = (code, message, noAnswer) => {
   throw Object.assign(connectorError(code, message), noAnswer && { noAnswer });
 };
@@ -570,27 +570,20 @@ function runDataverseFileAction(store, operationId, context, entity, p, notWired
   );
 }
 
-// A refusal that the message marks as recorded for the connector is an answer of the action, not a failed call.
-function connectorAnswer(error) {
-  const { connectorAnswer: answered, innerCode } = error?.details ?? {};
-  if (!answered) throw error;
-  return { statusCode: error.status, body: { error: { code: innerCode, message: error.message } } };
-}
-
 function runDataverseBoundAction(store, operationId, context, entity, p, values, notWired) {
   const entry = store.recordPipeline?.executeMessageInternal;
   if (typeof entry !== 'function') notWired('A Dataverse bound or unbound action');
   if (typeof p.actionName !== 'string' || !p.actionName)
     throw new DataError('The action name is missing.', 400, 'LocalFlowExpression');
-  const call = () =>
+  return inRun(store, () =>
     entry({
       principal: context.principal,
       // The designer exports the namespace-qualified name; messages are registered by their bare names.
       name: p.actionName.replace(/^Microsoft\.Dynamics\.CRM\./i, ''),
       target: operationId === 'PerformBoundAction' ? { entity, id: p.recordId } : null,
       parameters: values,
-    });
-  return inRun(store, call).catch(connectorAnswer);
+    }),
+  );
 }
 
 function executeDataverseChangeset(store, service, p, context, run) {
@@ -886,7 +879,12 @@ async function packAnswer(call, context, what) {
   let disarm;
   const expired = new Promise((_resolve, reject) => {
     disarm = armDeadline(
-      () => reject(connectorError('ProviderTimeout', what + ' did not answer within the action time limit.')),
+      () =>
+        reject(
+          Object.assign(connectorError('ProviderTimeout', what + ' did not answer within the action time limit.'), {
+            noAnswer: { kind: 'timeout' },
+          }),
+        ),
       timeBudgetMs(context?.timeoutMs),
     );
   });
