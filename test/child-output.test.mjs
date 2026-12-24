@@ -65,9 +65,9 @@ test('what is still unread at the exit is read, however long this process is bus
   t.after(() => server.close());
   await once(server, 'listening');
   const child = Object.assign(new EventEmitter(), { stdout: net.connect(server.address().port, '127.0.0.1') });
-  const [program] = await once(server, 'connection');
+  // Either end can be ready first.
+  const [[program]] = await Promise.all([once(server, 'connection'), once(child.stdout, 'ready')]);
   t.after(() => program.destroy());
-  await once(child.stdout, 'ready');
   let read = 0;
   child.stdout.on('data', (part) => (read += part.length));
   releaseOutputAtExit(child);
