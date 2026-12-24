@@ -1063,7 +1063,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   as it does for the rows of a list. If your code reads `<column>_name`, add it to `$select`. See
   [file names](../mirage/docs/dataverse-parity.md#file-names-in-the-dataverse-web-api).
 - A `PUT` or `PATCH` of a file column with an empty body answers 400 `0x80060888` in the Dataverse Web API and keeps the
-  file. To remove a file, send `DELETE`. The token of an unfinished upload as the value of a file column answers 400 too.
+  file. To remove a file, send `DELETE`. The same request to an image column answers 204 and removes the image; Mirage
+  answered 400 when it was sent as `application/octet-stream`. Send no empty body when the image must stay. The token of
+  an unfinished upload as the value of a file column answers 400 too.
 - In Dataverse Web API `fetchXml`, a file column in a `matchfirstrowusingcrossapply` link answers only the name of the
   file, as `<column>_Name`, and an alias on it answers 500 `0x80044150`. `<column>_name` of an elastic row is null.
 - A Liquid query can join a child table to the parent that grants it no Read, `comparePermissionModels` follows this, and

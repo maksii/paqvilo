@@ -829,7 +829,11 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   that replaces an elastic row removes its files. Use an upload, the file messages, `DELETE` of the column or
   `DeleteFile` to change a file.
 - A `PUT` or `PATCH` of a file column with an empty body answers 400 `0x80060888` "Validate the request.", and the row
-  keeps its file. An image column was not recorded.
+  keeps its file.
+- The same request to an image column answers 204 and **removes the image**, as `null` or `DELETE` does, with any content
+  type or none. The row takes a new version even when it had no image. Check in your code that there are bytes before you
+  send them. One byte that is no image answers 400 `0x80072553`, `{"value":""}` answers 400 `0x80040216`, and both keep
+  the image (recorded 2026-12-24, two runs).
 - `<column>_name` of an elastic row is null, although the row has a file. Mirage still names the file in
   a download; that was not recorded.
 - [The name of a file in a read](dataverse-parity.md#file-names-in-the-dataverse-web-api) depends on the first row.

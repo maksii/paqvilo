@@ -1113,7 +1113,16 @@ export function install(api) {
     const type = String(header(c, 'content-type') ?? '').trim();
     return type !== '' && !/^application\/json\b/i.test(type);
   };
-  // A direct upload to a file column without a byte. An image column was not recorded.
+  // A direct write of an image column without a byte removes the image as null does, whatever its content type (recorded
+  // 2026-12-24, two runs). The start and the chunks of a chunked upload carry their own bodies.
+  const emptyImageWrite = (c, kind) =>
+    kind === 'image' &&
+    Boolean(c.dataverseHttpReader) &&
+    !c.portal &&
+    c.emptyBody === true &&
+    header(c, 'x-ms-transfer-mode') == null &&
+    !c.url.searchParams.has('sessiontoken');
+  // A direct upload to a file column without a byte.
   const emptyFileUpload = (c, kind) =>
     kind === 'file' && Boolean(c.dataverseHttpReader) && !c.portal && !c.bodyBuffer?.length;
   // A row named by an alternate key takes the same requests; the records layer answers for one it does not find.
@@ -1140,6 +1149,9 @@ export function install(api) {
     if (route.kind === 'value' && direct && found.kind === 'file' && (c.method === 'PATCH' || c.method === 'DELETE'))
       throw valueWriteError();
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
+    // The records layer writes the null: a PUT without a body clears the property there.
+    if (direct && (c.method === 'PUT' || c.method === 'PATCH') && emptyImageWrite(c, found.kind))
+      return c.method === 'PUT' ? undefined : api.records.handle({ ...c, method: 'PUT' });
     if (c.method === 'PATCH' || (c.method === 'PUT' && direct && (sendsBytes(c) || emptyFileUpload(c, found.kind))))
       return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
