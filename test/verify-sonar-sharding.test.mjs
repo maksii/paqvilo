@@ -189,6 +189,7 @@ test('the real Mirage verify lane executes volume and toolkit files once on shar
     '.github/scripts/change-scope.mjs',
     // The lense leaves scripts/ci.mjs imports.
     'lense/process-identity.mjs',
+    'lense/child-output.cjs',
     'lense/child-output.mjs',
     'lense/process-tree.mjs',
     'lense/child-groups.mjs',

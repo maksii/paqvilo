@@ -161,7 +161,7 @@ test('Git awareness reads "no repository" from Git and rejects when Git gives no
 function syncGit(t, answer) {
   const original = childProcess.execFileSync;
   const replaced = t.mock.method(childProcess, 'execFileSync', (file, args, options) => {
-    const failure = answer(args);
+    const failure = answer(args, options);
     if (failure) throw failure;
     return original(file, args, options);
   });
@@ -194,6 +194,35 @@ test('a baseline read Git does not answer makes the baseline unavailable instead
   // An answered "not there" stays a new file and keeps the baseline available.
   assert.equal(shown.show(fx.file('web-files/never-committed.js')), null);
   assert.equal(shown.available, true);
+});
+
+test('a baseline read that Git cannot write makes the baseline unavailable instead of the file new', (t) => {
+  const fx = fixture(t);
+  const file = fx.file('web-files/app.js');
+  let failing = 'show',
+    message = '';
+  // As with a full temporary folder: Git fails with a status, and its message can be lost as well.
+  syncGit(t, (args, { stdio }) => {
+    if (!args.includes(failing)) return;
+    fs.writeSync(stdio[2], message);
+    return Object.assign(new Error('Command failed: git show'), { status: 128 });
+  });
+  const silent = new GitBaseline(fx.dir, 'HEAD');
+  assert.equal(silent.show(file), null);
+  assert.equal(silent.available, false);
+  assert.match(silent.error, /temporary folder can be full/);
+  message = 'fatal: unable to stream the file to stdout\n';
+  const told = new GitBaseline(fx.dir, 'HEAD');
+  assert.equal(told.show(fx.file('web-files/never-committed.js')), null);
+  assert.equal(told.available, true, 'the commit has no such file');
+  assert.equal(told.show(file), null);
+  assert.equal(told.available, false, 'it has this one');
+  // The start says no more than it knows either.
+  failing = 'rev-parse';
+  message = '';
+  const started = new GitBaseline(fx.dir, 'HEAD');
+  assert.equal(started.available, false);
+  assert.ok(!started.outsideRepository, 'Git did not say so');
 });
 
 test('the source watcher keeps polling HEAD while Git gives no answer and warns once per outage', async (t) => {

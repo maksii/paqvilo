@@ -591,6 +591,7 @@ export function validateReleaseFiles(files) {
       !COMPANY_QUALIFICATION_SOURCES.has(name) &&
       !designDocuments.has(name) &&
       !CLR_SOURCES.test(name) &&
+      name !== 'lense/child-output.cjs' &&
       name !== 'mirage/lib/outbound-guard-node.cjs' &&
       !API_DECLARATIONS.has(name) &&
       name !== 'mirage/lib/code-apps-sdk.d.ts' &&

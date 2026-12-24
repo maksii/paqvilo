@@ -5,8 +5,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { isFolder } from './local-file.mjs';
 
-// child-output.mjs is loaded by the first read: resolving settings that name no worktree reads nothing, and loads few
-// modules (test/settings-contracts.test.mjs).
+// child-output.cjs is loaded by the first read: resolving settings that name no worktree reads nothing, and loads few
+// modules (test/settings-contracts.test.mjs). It is CommonJS: not every supported Node.js can require() an ES module.
 const require = createRequire(import.meta.url);
 
 const GIT_ARGS = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true'];
@@ -17,9 +17,12 @@ export const GIT_HANG_GUARD_MS = 120_000;
 /**
  * Whether a failed Git command was answered by Git: it ran and exited with a status (`code` of an execFile error,
  * `status` of an execFileSync one). A command that could not start, was killed or outlasted its hang guard gave
- * no answer, which callers never read as a negative one.
+ * no answer, which callers never read as a negative one. Neither did one that failed without a message: Git ends with 1
+ * for a quiet no and otherwise says why, unless it cannot write that either (a full temporary folder).
  */
-export const gitAnswered = (error) => Number.isInteger(error?.code) || Number.isInteger(error?.status);
+export const gitAnswered = (error) =>
+  Number.isInteger(error?.code) || (Number.isInteger(error?.status) && !failedSilently(error));
+const failedSilently = (error) => error.status > 1 && error.stderr?.length === 0;
 
 /**
  * Whether a Git command could not start because no `git` program was found: Git is not installed or not on PATH.
@@ -96,7 +99,7 @@ const readsWorkingFiles = (args) => args[0] === 'status' || args[1] === 'diff';
 const git = (repo, args, options) => {
   const filters = repo.profiled && readsWorkingFiles(args) ? disableFilters(git(repo, FILTER_KEYS)) : [];
   const command = [...repo.args, ...filters, ...args];
-  const { result, stdout } = require('./child-output.mjs').withOutputFiles(
+  const { result, stdout } = require('./child-output.cjs').withOutputFiles(
     gitOptions(repo, options),
     (given) => execFileSync('git', command, given), // NOSONAR: fixed developer tool from PATH
   );
@@ -113,7 +116,7 @@ const executeAsync = (repo, args, options) =>
     /* NOSONAR */ const child = execFile('git', [...repo.args, ...args], settings, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
-    require('./child-output.mjs').releaseOutputAtExit(child);
+    require('./child-output.cjs').releaseOutputAtExit(child);
     // A Git process that exits early reports through the callback; an unread stdin is no crash.
     if (input !== undefined) child.stdin.on('error', () => {}).end(input);
   });
@@ -530,6 +533,7 @@ export class GitBaseline {
       }
     // The same error code also means that the folder the command runs in is gone.
     let reason = gitMissing(err) && fs.existsSync(this.sourceDir) ? GIT_MISSING_MESSAGE : err.message.split('\n')[0];
+    if (failedSilently(err)) reason += ' (Git gave no reason; the temporary folder can be full)';
     if (this.outsideRepository) reason = 'not a Git repository; baseline comparison skipped';
     else if (this.unborn && gitAnswered(err)) reason = 'the repository has no commits yet';
     this.error = `Cannot read baseline ${this.spec}: ${reason}`;
@@ -642,13 +646,27 @@ export class GitBaseline {
       const rel = this.#relative(this.gitFile(file));
       if (rel) content = git(this.#git, ['show', `${this.commit}:./${rel}`], { buffer: true }).toString('utf8');
     } catch (err) {
-      if (!gitAnswered(err)) {
+      if (!this.#isAbsent(file, err)) {
         this.#unavailable(err);
         return null;
       }
     }
     this.cache.set(file, content);
     return content;
+  }
+
+  /**
+   * Whether the commit has no such file, after a read that failed with `error`. `git show` ends in the same way when it
+   * cannot write what it read (a full disk), so ls-tree is asked: it succeeds, and lists nothing for a missing file.
+   */
+  #isAbsent(file, error) {
+    if (!gitAnswered(error)) return false;
+    try {
+      const path = `:(literal)./${this.#relative(this.gitFile(file))}`;
+      return git(this.#git, ['ls-tree', '--name-only', '-z', this.commit, '--', path]) === '';
+    } catch {
+      return false;
+    }
   }
 
   #changePlan(files, forceFull = false) {

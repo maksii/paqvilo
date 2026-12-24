@@ -3,9 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { releaseOutputAtExit } from '../lense/child-output.mjs';
+import { releaseOutputAtExit, runSync } from '../lense/child-output.mjs';
+import { tempDirSync } from './fixture.mjs';
 
 const MARK = 'invented:end';
 /** Keeps this process busy: no event is handled for `ms`. */
@@ -100,4 +102,41 @@ test('close follows the exit of a spawned program, and output that nobody holds 
   const missing = releaseOutputAtExit(spawn(path.join(import.meta.dirname, 'no-such-program')));
   const [error] = await once(missing, 'error');
   assert.equal(error.code, 'ENOENT');
+});
+
+/** A folder of its own for the temporary files of this process. */
+function temporaryFolder(t) {
+  const dir = tempDirSync('paqvilo-child-output-');
+  const before = ['TMPDIR', 'TEMP', 'TMP'].map((name) => [name, process.env[name]]);
+  for (const [name] of before) process.env[name] = dir;
+  t.after(() => {
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+// Prints its input and the names in its temporary folder.
+const LIST = `process.stdout.write(require('node:fs').readFileSync(0, 'utf8') + JSON.stringify(require('node:fs').readdirSync(process.argv[1])))`;
+const listed = (dir) => runSync(process.execPath, ['-e', LIST, dir], { encoding: 'utf8', input: 'given' });
+
+test('the files of a synchronous call have no name while its program runs, so a kill leaves none', (t) => {
+  assert.equal(listed(temporaryFolder(t)).stdout, 'given[]');
+});
+
+test('files that keep their name while they are open are removed after the synchronous call', (t) => {
+  const dir = temporaryFolder(t);
+  const refuse = () => {
+    throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' });
+  };
+  const unlink = t.mock.method(fs, 'unlinkSync', refuse);
+  const { status, stdout } = listed(dir);
+  assert.deepEqual([status, JSON.parse(stdout.replace('given', '')).length], [0, 3]);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  // Nor does a file that cannot be removed at all change the answer.
+  const remove = t.mock.method(fs, 'rmSync', refuse);
+  assert.match(listed(dir).stdout, /^given\[/);
+  unlink.mock.restore();
+  remove.mock.restore();
 });
