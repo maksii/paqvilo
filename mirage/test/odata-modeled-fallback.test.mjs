@@ -90,12 +90,6 @@ const MODELED = {
     ['A1'],
     /an end other than/,
   ],
-  'a many-to-many path that ends at a Global permission': [
-    'x_site',
-    [all('x_area'), below('x_site', 'x_area', 'x_area-all', { from: 'x_siteid', many: true, intersect })],
-    ['A1'],
-    /an end other than/,
-  ],
   'a path of a lookup and a many-to-many relationship that ends at a Global permission': [
     'x_room',
     [
@@ -144,6 +138,17 @@ const MODELED = {
     /a lookup after a many-to-many relationship/,
   ],
 };
+// @test-kind observation: recorded live 2026-12-24, two runs that agree: a signed-in visitor lists a table below a Global permission over one many-to-many relationship; the query is converted. Without a sign-in no recording exists, so the modeled pipeline answers
+test('a list below a Global permission over a many-to-many relationship is converted for a signed-in visitor', () => {
+  const permissions = [
+    all('x_area'),
+    below('x_site', 'x_area', 'x_area-all', { from: 'x_siteid', many: true, intersect }),
+  ];
+  assert.deepEqual(list(storeOf(permissions), 'x_site'), { names: ['A1'], count: undefined, findings: [] });
+  const anonymous = list(storeOf(permissions), 'x_site', {}, { roles: ['Member'] });
+  assert.deepEqual(anonymous.names, ['A1']);
+  assert.match(anonymous.findings[0].message, /an end other than/);
+});
 for (const [name, [table, permissions, rows, reason]] of Object.entries(MODELED))
   test(`the modeled pipeline answers a list under ${name}`, () => {
     const { names, findings } = list(storeOf(permissions), table);

@@ -267,6 +267,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
   );
 }
 
+const signedIn = (identity) => Boolean(identity.contactId || identity.id);
+
 /** Construct the bounded, witnessed scalar OData query contract. The caller
  * supplies authored OData converted to an unexpanded Fetch AST. This compiler
  * never accepts a captured full query or a business-case response lookup.
@@ -424,6 +426,15 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
     terminalConditions = [],
     paths = [],
     diagnostics = [];
+  // A Global permission directly above a many-to-many relationship asks for a linked row and nothing else (recorded
+  // 2026-12-24, two runs, for a visitor who is signed in).
+  const anyLinkedRow = (grant, anyallalias) => {
+    const linked = condition(primary(grant.entity), 'not-null');
+    terminalConditions.push({ ...linked.attrs });
+    const expression = filter([linked], { anyallalias });
+    aliasFilters.add(expression);
+    return expression;
+  };
   /* NOSONAR */ function render(grant, anyallalias, visiting = new Set()) {
     if (visiting.has(key(grant.id)) || visiting.size >= 64) fail('Cyclic or excessive OData permission parent path.');
     const visited = new Set([...visiting, key(grant.id)]);
@@ -446,7 +457,9 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
       if (relation.intersect) {
         const edge = relation.intersect;
         if (!edge.entity || !edge.from || !edge.to) fail('OData permission intersect metadata is incomplete.');
-        const nested = render(parent, edge.entity + '1', visited);
+        const alias = edge.entity + '1';
+        const oneStep = visiting.size === 0 && (parent.scope ?? 'global') === 'global';
+        const nested = oneStep && signedIn(identity) ? anyLinkedRow(parent, alias) : render(parent, alias, visited);
         const parentLink = node(
           'link-entity',
           { name: relation.entity, to: edge.to, from: relation.to, 'link-type': 'inner' },

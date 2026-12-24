@@ -1300,6 +1300,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   pipeline and reported as `ODATA_PERMISSION_QUERY_MODELED`. It answered 501, for example for a table with two permissions, for
   `not (...)` in `$filter`, or for a path of a lookup and a many-to-many relationship, which it called cyclic. The [refusals that stay](../mirage/docs/dataverse-parity.md#odata-permission-queries) are
   listed in the guide.
+- An OData list of a table whose Parent permission leads over one many-to-many relationship to a Global permission now sends
+  the recorded query for a signed-in visitor, also to plug-in steps. With `native-classic` it no longer gives the finding
+  `ODATA_PERMISSION_QUERY_MODELED`. The rows are the same: each row with a link once, none without a link.
 - The Excel download of a list or a subgrid shows no more than its grid. A request that named a column outside the view as a
   number got its stored value, and a masked whole number was written unmasked in the standard data model.
 - A list and its downloads show the masked text of a masked whole number instead of `NaN`.

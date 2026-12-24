@@ -582,6 +582,7 @@ joined row.
 | Case                                                                                   | Basis                         |
 | -------------------------------------------------------------------------------------- | ----------------------------- |
 | Parent scope through a many-to-many relationship, with a contact scope above it        | Recorded 2026-12-22, two runs |
+| The same with an Account or a Global scope above it, Read, signed in, lists and counts | Recorded 2026-12-24, two runs |
 | Authored `distinct="false"`, aggregates and Global grants, in Liquid and Web API       | Recorded 2026-10-16           |
 | `count`, `page`, `distinct` and `ne` in `q.xml` of a query without an aggregate        | Recorded 2026-12-22, two runs |
 | `count`, `page` and `distinct` in `q.xml` of an aggregate Liquid query                 | Recorded 2026-12-22, two runs |
@@ -1178,7 +1179,8 @@ No recording shows the query of the following lists. The `modeled` pipeline answ
 permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the table and the reason:
 
 - a table with several permissions, none of them Global, without `odataPermissionGrantOrder`;
-- a Parent path that ends at a Global permission or at another one than Contact, Account or Self;
+- a Parent path that ends at a Global permission, except over one many-to-many relationship for a signed-in visitor, or at
+  another one than Contact, Account or Self;
 - a Parent path with a parent permission on the same table further up, or on the same table itself without
   `odataSameTableParentAnchor` when it has more than one step;
 - a Parent path with a parent table that points at its children further up, or with a lookup after a many-to-many
