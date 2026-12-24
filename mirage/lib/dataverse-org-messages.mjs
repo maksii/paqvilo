@@ -151,8 +151,22 @@ function referenceOf(store, value, name) {
   return { logical: store.resolveMapping(ref.set).logicalName, id: String(ref.id) };
 }
 
-// Keyword wildcards: * and % match any text; everything else is literal (case-insensitive by the caller).
-const escapeText = (text) => text.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
+/**
+ * Whether a text contains the keyword in any case; * and % match any text. Each part is looked for once, from the end of the
+ * one before it, so no wildcard backtracks.
+ */
+function keywordMatcher(keyword) {
+  const parts = String(keyword).toLowerCase().split(/[*%]/).filter(Boolean);
+  return (value) => {
+    const text = String(value ?? '').toLowerCase();
+    let end = 0;
+    return parts.every((part) => {
+      const found = text.indexOf(part, end);
+      end = found + part.length;
+      return found >= 0;
+    });
+  };
+}
 const WALL_PARAMS = [
   ['PageNumber', 'Edm.Int32'],
   ['PageSize', 'Edm.Int32'],
@@ -489,9 +503,7 @@ function operations(api) {
     const start = given(args.StartDate) ? TIME(args.StartDate) : null;
     const end = given(args.EndDate) ? TIME(args.EndDate) : null;
     const source = given(args.Source) ? integerOf(args.Source, 'Source') : null;
-    const pattern = given(args.Keyword)
-      ? new RegExp(String(args.Keyword).split(/[*%]/).map(escapeText).join('.*'), 'i')
-      : null;
+    const matches = given(args.Keyword) ? keywordMatcher(args.Keyword) : null;
     const ascending = args.SortDirection === true || args.SortDirection === 'true';
     const candidates = tableOf(store, 'post').filter((p) => {
       const regarding = refId(p.regardingobjectid);
@@ -519,7 +531,7 @@ function operations(api) {
       if (start !== null && at < start) return false;
       if (end !== null && at > end) return false;
       if (source !== null && Number(p.source) !== source) return false;
-      return !pattern || pattern.test(p.text ?? '');
+      return !matches || matches(p.text);
     });
     // Equal createdon (whole seconds) follows the table's insertion order: the earlier inserted first ascending, the later
     // inserted first otherwise.

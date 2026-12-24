@@ -1463,6 +1463,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   honour `ExcludeTeamBasic`.
 - Data imports, notes uploaded in blocks, `Book`, series, emails from a template and the Power Fx create permission work
   for a member who may create rows only for its team.
+- `RetrieveRecordWall` and `RetrievePersonalWall` answer a `Keyword` with several wildcards at once, also for a long post.
+  `*` and `%` now match across line breaks too.
 
 #### SQL endpoint
 
