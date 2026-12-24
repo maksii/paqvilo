@@ -300,9 +300,13 @@ export async function joinedViewSite(
     (context) => context.operation === 'retrievemultiple',
   );
   const { cookieHeader: cookie } = app.signIn(VISITOR, { roles: ['Member'] });
-  const get = async (route) => {
+  const open = async (route) => {
     const response = await fetch(app.url + route, { headers: { cookie } });
-    return { status: response.status, body: await response.text() };
+    return { status: response.status, type: response.headers.get('content-type'), body: await response.text() };
+  };
+  const get = async (route) => {
+    const { status, body } = await open(route);
+    return { status, body };
   };
   const layoutsOf = (html, selector) => {
     const start = html.indexOf(selector);
@@ -331,6 +335,8 @@ export async function joinedViewSite(
   return {
     app,
     get,
+    /** The answer of an address with its content type. */
+    open,
     sent,
     /** The data request of a list, with search, sortExpression, page and pageSize as the grid sends them. */
     async list(key, request = {}) {

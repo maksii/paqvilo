@@ -471,7 +471,7 @@ takes its marks from the locale data (uncaptured).
   [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).
 - A calendar shows columns of the listed table only. When a calendar field of the list names a joined column, such as
   `a_case.x_name`, the feed answers `{"success": 0, "error": "There was a problem loading data for this calendar."}` and the
-  iCalendar address 500 (recorded 2026-12-24, two runs). The finding `CALENDAR_JOINED_COLUMN` names the column.
+  iCalendar address the site's error page with status 500 (recorded 2026-12-24, two runs). The finding `CALENDAR_JOINED_COLUMN` names the column.
 - A list with its OData feed switched on has no feed: `/_odata`, `/_odata/$metadata` and `/_odata/<entity set>` answer 404 with
   the page "Page Not Found" (recorded 2026-12-24, two runs). For a site that still serves the feeds, set
   `observed.listODataFeeds: served`.

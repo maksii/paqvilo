@@ -421,8 +421,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
   which names the view and the table, and remove the join and its column where the values must stay hidden.
-  The dialog that associates rows of a many-to-many subgrid and the Excel download of a list show these values too, and the calendar of a list shows
-  the rows that such a join selects. A CSV download, the iCalendar address and that dialog of a one-to-many
+  The dialog that associates rows of a many-to-many subgrid and the Excel download of a list show these values too, and the calendar of a list,
+  its iCalendar address included, shows the rows that such a join selects. A CSV download and that dialog of a one-to-many
   subgrid keep the permission, because they were not recorded.
   In a list, a subgrid and an `entityview` this includes a join inside a join, also to a table without any permission. A sort
   by a column of such a join now orders the listed table by its column of the same name.
@@ -434,8 +434,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   listed table, and a sort by a joined column is accepted but does not order the rows. Correct tests that search or sort
   by a joined column.
 - A calendar list with a field that names a column of a joined table now shows no events, as on a hosted site: its feed
-  answers an error and its iCalendar address 500. Mirage left the field empty. Look for the finding `CALENDAR_JOINED_COLUMN` and
-  choose a column of the listed table.
+  answers an error and its iCalendar address the error page with status 500. Mirage left the field empty. Look for the finding `CALENDAR_JOINED_COLUMN` and
+  choose a column of the listed table. The iCalendar address without a range now has the events from ten years before to
+  ten years after now, not all of them.
 - A list or a subgrid that is asked for the page after its last one answers the rows of the last page under the requested
   page number, as on a hosted site; Mirage answered no rows. Any later page has no rows. In a grid record, the columns of joined tables follow all columns of the
   listed table. Read the columns by name, not by position.

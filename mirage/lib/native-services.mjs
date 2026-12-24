@@ -74,6 +74,7 @@ import {
   CALENDAR_RANGE_ERRORS,
   parseCalendarPath,
 } from './list-views.mjs';
+import { platformErrorDocument } from './page-error-presentation.mjs';
 import { CALENDAR_TEMPLATES } from './entitylist-calendar-templates.mjs';
 import { clientDateControlsRuntime } from './date-controls.mjs';
 import { readFileSync } from 'node:fs';
@@ -756,12 +757,11 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     // The platform feed answers a list without its start or end date column with this error.
     if (!model.calendar?.start || !model.calendar?.end)
       return (sendCalendarJson(res, { success: 0, error: 'Calendars require both a start and end date.' }), true);
-    // The feed refuses a range outside its format; the download lists every event then (hosted-f2 summary-F2
-    // LIST-01f runs a-d).
+    // The feed refuses a range outside its format; the download ignores it then (hosted-f2 summary-F2 LIST-01f runs a-d).
     const range = calendarRange(url.searchParams);
     if (range.error && route.kind !== 'icalendar')
       return (sendCalendarJson(res, { success: 0, error: CALENDAR_RANGE_ERRORS[range.error] }), true);
-    const { from, to } = range.error ? { from: Number.NaN, to: Number.NaN } : range;
+    const { from, to } = range.error ? downloadRange(context.store?.clock?.now() ?? Date.now()) : range;
     const events = await calendarEventRows(model, route, url, context, { from, to });
     if (!events)
       return (sendCalendarJson(res, { success: 0, error: "You don't have permissions to view these records." }), true);
@@ -785,11 +785,17 @@ async function handleCalendarService(req, res, url, context, websiteId) {
   return true;
 }
 
-/** The feed answers a field of a joined table with a text of its own, the iCalendar address with 500 (recorded 2026-12-24, two runs). */
+/** The iCalendar address without a range asks for ten years before to ten years after now (recorded 2026-12-24, two runs). */
+function downloadRange(now) {
+  const yearsFromNow = (years) => new Date(now).setUTCFullYear(new Date(now).getUTCFullYear() + years);
+  return { from: yearsFromNow(-10), to: yearsFromNow(10) };
+}
+
+/** The feed answers a field of a joined table with a text of its own, the iCalendar address with the error page (recorded 2026-12-24, two runs). */
 function sendCalendarFailure(res, error, { route, context, url }) {
   if (error.code !== CALENDAR_JOINED_COLUMN) return sendError(res, error);
   context.recordDiagnostic?.({ code: error.code, severity: 'warning', message: error.message, path: url.pathname });
-  if (route.kind === 'icalendar') return sendError(res, error);
+  if (route.kind === 'icalendar') return sendErrorPage(res, error);
   sendCalendarJson(res, { success: 0, error: 'There was a problem loading data for this calendar.' });
 }
 
@@ -1195,10 +1201,11 @@ const JOINED_TABLE_READS = {
   associate: 'unchecked', // the dialog of a many-to-many subgrid (recorded 2026-12-24, two runs), as the next two
   excelDownload: 'unchecked', // of a list
   calendarFeed: 'unchecked', // of a list
+  iCalendar: 'unchecked', // the iCalendar address of a list (recorded 2026-12-24, two runs)
   associateOneToMany: null, // the dialog of a one-to-many subgrid
   view: null, // the portal search
   codeComponent: null, // a dataset code component, which can send conditions of its own
-  calendar: null, // the iCalendar address
+  calendar: null, // a calendar of another grid
   download: null, // a CSV download, and every download of another grid
 };
 
@@ -1209,7 +1216,8 @@ const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview']);
 function gridReadKind(model, request, context) {
   if (context.secure?.pcf) return 'codeComponent';
   const isList = model.kind === 'list';
-  if (context.calendarWindow) return isList && context.calendarWindow.feed ? 'calendarFeed' : 'calendar';
+  if (context.calendarWindow && isList) return context.calendarWindow.feed ? 'calendarFeed' : 'iCalendar';
+  if (context.calendarWindow) return 'calendar';
   if (request.download) return isList && request.download === 'excel' ? 'excelDownload' : 'download';
   if (model.kind === 'associate' && !model.relationship?.intersect) return 'associateOneToMany';
   return model.kind;
@@ -2904,6 +2912,13 @@ function sendError(res, error) {
   // Native grid services return the reason phrase; JSON bodies carry
   // {Message, InnerError} so the native client can display the cause.
   sendJson(res, status, { Message: message, InnerError: { Message: message, Code: error.code ?? 'Error' } });
+}
+
+/** The site's error page (500), as a service answers a failure that it does not handle. */
+function sendErrorPage(res, { code, message }) {
+  res[HTTP_ERROR] = { code, message };
+  res.writeHead(500, { 'content-type': 'text/html; charset=utf-8', ...PAGE_HEADERS });
+  res.end(platformErrorDocument());
 }
 
 function verifyToken(req, csrf) {

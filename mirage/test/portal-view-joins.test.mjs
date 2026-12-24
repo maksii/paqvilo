@@ -369,7 +369,7 @@ async function askedOpen(kind, request = {}, extra = {}, model = {}) {
 const FEED = { calendarWindow: { from: 0, to: 1, feed: true } };
 const PCF = { secure: { pcf: true } };
 
-// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download, the iCalendar address, a download or a calendar of another grid, the associate dialog of a one-to-many subgrid, the portal search and a dataset code component
+// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download, a download or a calendar of another grid, the associate dialog of a one-to-many subgrid, the portal search and a dataset code component
 test('only the recorded grids ask to read joined tables unchecked', async () => {
   for (const kind of ['list', 'subgrid', 'entityview', 'lookup'])
     assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
@@ -382,8 +382,6 @@ test('only the recorded grids ask to read joined tables unchecked', async () => 
   assert.deepEqual(await askedOpen('list', {}, PCF), [null]);
   assert.deepEqual(await askedOpen('list', { download: 'excel' }, PCF), [null]);
   assert.deepEqual(await askedOpen('list', {}, { ...PCF, ...FEED }), [null]);
-  // The iCalendar address.
-  assert.deepEqual(await askedOpen('list', {}, { calendarWindow: { from: 0, to: 1 } }), [null]);
   for (const kind of ['subgrid', 'entityview', 'lookup', 'associate', 'view']) {
     assert.deepEqual(await askedOpen(kind, { download: 'excel' }), [null], `Excel download of ${kind}`);
     assert.deepEqual(await askedOpen(kind, {}, FEED), [null], `calendar feed of ${kind}`);
@@ -391,9 +389,10 @@ test('only the recorded grids ask to read joined tables unchecked', async () => 
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two agreeing runs, for a visitor whose Liquid and Web API reads leave the foreign value empty; list-joined-columns.test.mjs shows the rows
-test('a many-to-many associate dialog, the Excel download and the calendar feed of a list ask to read joined tables unchecked', async () => {
+test('a many-to-many associate dialog, the Excel download and both addresses of the calendar of a list ask to read joined tables unchecked', async () => {
   const manyToMany = { relationship: { many: true, intersect: { entity: 'x_item_ref' } } };
   assert.deepEqual(await askedOpen('associate', {}, {}, manyToMany), [{ name: 'View' }]);
   assert.deepEqual(await askedOpen('list', { download: 'excel' }), [{ name: 'View' }]);
-  assert.deepEqual(await askedOpen('list', {}, FEED), [{ name: 'View' }]);
+  for (const window of [FEED, { calendarWindow: { from: 0, to: 1 } }])
+    assert.deepEqual(await askedOpen('list', {}, window), [{ name: 'View' }]);
 });

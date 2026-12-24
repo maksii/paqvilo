@@ -251,7 +251,7 @@ lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an 
 
 The view of a list, a subgrid, an `entityview` or the lookup dialog of a form (recorded 2026-12-24, two runs) gets no
 permission filter for a table that it joins. The same holds for the dialog that associates rows of a many-to-many subgrid, the Excel download of a list
-and the calendar of a list (recorded 2026-12-24, two runs). A permission on the
+and the calendar of a list with its iCalendar address (recorded 2026-12-24, two runs). A permission on the
 joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
 rows that the visitor may not read, also when the visitor has no permission on that table. A view that only filters on the
 joined table, or joins it with an inner join, lists rows by such values. The finding `PERMISSION_VIEW_JOIN_UNCHECKED` names
@@ -279,21 +279,22 @@ with 403 `90040120`.
   column shows what the grid shows. This is a safeguard of Mirage; what a hosted site answers to such a request is not
   recorded.
 - A calendar over an outer join shows each row of the listed table. Over an inner join it shows the rows with a joined row, also
-  one that the visitor may not read, and one event for each pair.
+  one that the visitor may not read, and one event for each pair. The iCalendar address has the same events, with one `UID`
+  for all pairs of a row. Without a range it asks for ten years before to ten years after now (recorded 2026-12-24, two runs).
 - A record names the columns of the listed table first, its ID and state included, then those of the joined tables.
 - A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
   view form of such a lookup is checked.
 
 The default pipeline keeps the permissions of the joined table where nothing was recorded: the dialog that
 associates rows of a one-to-many subgrid, the portal search, a CSV
-download, the iCalendar address of a calendar, a download of a subgrid, dataset code components, a join inside a join of a
+download, a download of a subgrid, dataset code components, a join inside a join of a
 lookup or associate dialog, an Excel download or a calendar, a many-to-many join, a join back to the listed table, a link
 in a `<filter>`, the joins inside these three, and enhanced authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site
 shows in the cases above is not recorded. `PERMISSION_VIEW_JOIN_UNCHECKED` names the view and each joined table that is
 read without a check, also a table joined inside a join or in a `<filter>`, and also in lookups shown as a list of
-choices, the portal search, the iCalendar address, CSV downloads, list OData feeds and dataset code components. It does not name:
+choices, the portal search, CSV downloads, list OData feeds and dataset code components. It does not name:
 
 - a table that the visitor reads by a Global permission;
 - a link that the grid adds itself, for example to the parent row of a subgrid;

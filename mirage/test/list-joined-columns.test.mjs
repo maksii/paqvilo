@@ -66,8 +66,8 @@ test('an Excel download holds every row of the view and asks for 5000', async (t
   assert.deepEqual(await reported(site), [['x_case', 'download-as-excel', 1]]);
 });
 
-/** A site whose lists LIST (outer join) and INNER show a calendar; `fields` names its columns by the part of the calendar. */
-async function calendarSite(t, { fields = {}, edit, pairs } = {}) {
+/** A site whose lists LIST (outer join) and INNER show a calendar; `fields` names its columns by the part of the calendar, `starts` the start of each row. */
+async function calendarSite(t, { fields = {}, edit, pairs, starts = [] } = {}) {
   const views = { cases, inner: view(pairs ?? join('x_case', 'inner')) };
   const shown = { startdate: 'x_start', enddate: 'x_end', summary: 'x_name', ...fields };
   const calendar = [
@@ -87,8 +87,10 @@ async function calendarSite(t, { fields = {}, edit, pairs } = {}) {
     edit: (state) => {
       edit?.(state);
       for (const name of ['x_start', 'x_end']) state.mappings.x_ref.fields[name] = { dataverseType: 'datetime' };
-      for (const row of state.tables.x_ref)
-        Object.assign(row, { x_start: '2026-11-03T09:00:00Z', x_end: '2026-11-03T10:00:00Z' });
+      state.tables.x_ref.forEach((row, index) => {
+        const x_start = starts[index] ?? '2026-11-03T09:00:00Z';
+        Object.assign(row, { x_start, x_end: starts[index] ?? '2026-11-03T10:00:00Z' });
+      });
     },
   });
   const base = (list) => `/EntityList/Calendar/${WEBSITE}/${list}/${viewIds[[LIST, INNER].indexOf(list)]}`;
@@ -96,7 +98,7 @@ async function calendarSite(t, { fields = {}, edit, pairs } = {}) {
   return {
     ...site,
     feed: async (list) => JSON.parse((await site.get(base(list) + range)).body),
-    download: (list) => site.get(`${base(list)}/icalendar`),
+    download: (list) => site.open(`${base(list)}/icalendar`),
   };
 }
 
@@ -137,16 +139,40 @@ test('a calendar shows one event for each pair of an inner join', async (t) => {
   );
 });
 
-// @test-kind security+unproven: the rows of a CSV download and of the iCalendar address are not recorded, so both keep the permission of the joined table
-test('a CSV download and the iCalendar address keep the permission of the joined table', async (t) => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the iCalendar address sends no filter for a joined table, so a foreign joined row shows its event
+test('the iCalendar address has the events of the feed, one for each pair, foreign ones included', async (t) => {
+  const site = await calendarSite(t);
+  const { status, type, body } = await site.download(INNER);
+  assert.deepEqual([status, type], [200, 'text/calendar; charset=utf-8']);
+  assert.deepEqual(body.match(/(?<=SUMMARY:)\S+/g).toSorted(), ['F1', 'F2']);
+  const [link] = linksOf(site.sent.at(-1));
+  assert.deepEqual(
+    link.children.map(({ name }) => name),
+    ['attribute'],
+  );
+  assert.deepEqual(await reported(site), [['x_case', 'Calendar', 1]]);
+  const pairs =
+    '<link-entity name="x_case" from="x_item" to="x_item" alias="j" link-type="inner"><attribute name="x_name"/></link-entity>';
+  const uids = (await (await calendarSite(t, { pairs })).download(INNER)).body.match(/(?<=UID:)\S+/g);
+  assert.deepEqual([uids.length, new Set(uids).size], [9, 3]);
+});
+
+test('the iCalendar address asks for ten years before to ten years after now', async (t) => {
+  const years = (count) => new Date(new Date().setUTCFullYear(new Date().getUTCFullYear() + count));
+  const site = await calendarSite(t, {
+    starts: [years(-9), years(9), years(-11)].map((date) => date.toISOString()),
+  });
+  assert.deepEqual((await site.download(LIST)).body.match(/(?<=SUMMARY:)\S+/g).toSorted(), ['F1', 'F2']);
+  const dates = sentOf(site.sent.at(-1), 'filter').find(({ attrs }) => attrs.type === 'or');
+  assert.equal(dates.children.length, 3);
+});
+
+// @test-kind security+unproven: the rows of a CSV download are not recorded, so it keeps the permission of the joined table
+test('a CSV download keeps the permission of the joined table', async (t) => {
   const csv = await joinedViewSite(t, { views: { cases } });
   const text = await csv.download('cases');
   assert.ok(text.includes('X1') && text.includes('F2') && !text.includes('X3'), text);
   assert.deepEqual(await reported(csv), []);
-  const calendar = await calendarSite(t);
-  const { body } = await calendar.download(INNER);
-  assert.deepEqual(body.match(/(?<=SUMMARY:)\S+/g), ['F1']);
-  assert.deepEqual(await reported(calendar), []);
 });
 
 // @test-kind security+unproven: only the dialog of a many-to-many subgrid is recorded, so that of a one-to-many one keeps the permission of the joined table
@@ -178,6 +204,7 @@ test('the permission of the listed table holds in the dialog, the workbook and t
   const calendar = await calendarSite(t, { edit });
   assert.deepEqual(await titles(calendar, LIST), ['F1', 'F3']);
   assert.deepEqual(await titles(calendar, INNER), ['F1']);
+  assert.deepEqual((await calendar.download(INNER)).body.match(/(?<=SUMMARY:)\S+/g), ['F1']);
 });
 
 // @test-kind security+unproven: a join inside a join of these grids and enhanced authorization are not recorded, so both keep the permissions
@@ -208,7 +235,9 @@ for (const field of ['summary', 'startdate'])
       success: 0,
       error: 'There was a problem loading data for this calendar.',
     });
-    assert.equal((await site.download(LIST)).status, 500);
+    const { status, type, body } = await site.download(LIST);
+    assert.deepEqual([status, type], [500, 'text/html; charset=utf-8']);
+    assert.match(body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
     const [finding] = await site.findings('CALENDAR_JOINED_COLUMN');
     assert.match(finding.message, /"j\.x_name", a column of a joined table/);
   });
