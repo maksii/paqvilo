@@ -863,6 +863,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Two table permissions with the same parent permission and the same relationship each add their joins and their condition to a
   query, as on the hosted site. Mirage merged them, so a query near the limit of 15 joins can now fail. Remove the
   repeated permission.
+- Several table permissions over many-to-many or one-to-many relationships no longer multiply the rows that Mirage joins, so
+  such a read does not pass `FetchJoinRowLimit`. An aggregate still counts each combination, as the hosted site does.
 - `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.

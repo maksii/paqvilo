@@ -521,7 +521,9 @@ ancestors disable that optimization. Structural link changes require a separate 
 
 The local evaluator applies necessary root-only expressions along AND paths before expanding authored and permission
 joins. Each OR group retains its alternatives, and alias-dependent filters evaluate against joined rows. The
-intermediate row limit applies to the remaining join work.
+intermediate row limit applies to the remaining join work. The paths of several permissions do not multiply it: a list
+needs one row of each path and counts its own rows once, whatever the number of permissions. An aggregate counts each
+combination of the joined rows, as recorded, but computes the number instead of joining them.
 
 The portal Web API validates enabled fields, column permissions and authored linked-table access before executing
 FetchXML. Generated permission links inspect relationship rows without exposing their columns. Default execution retains

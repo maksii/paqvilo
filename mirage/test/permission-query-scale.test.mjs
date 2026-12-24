@@ -1,3 +1,4 @@
+// @test-kind contract: how Mirage evaluates the joins of table permissions is its own; it may change neither the query it shows nor the rows
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
@@ -227,4 +228,117 @@ test('observer references to unaliased permission intersections keep full path s
     ({ operation }) => operation === 'retrievemultiple',
   );
   assert.deepEqual(store.fetchXml(source, visitor).entities, full.entities);
+});
+
+const guid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const visitor = { contactId: guid(1), id: guid(1), roles: ['Member'] };
+const manyToMany = (pair) => ({
+  entity: 'x_parent',
+  from: 'x_childid',
+  to: 'x_parentid',
+  many: true,
+  intersect: { entity: pair, from: 'x_childid', to: 'x_parentid' },
+});
+const children = { entity: 'x_parent', from: 'x_childid', to: 'x_child', many: true };
+
+/** Children that each have `links` parents of the visitor by every relationship, and a last one with parents of nobody. */
+function linkedStore(t, { rows, links, relationships, settings = {} }) {
+  const table = (entity) => ({ entitySet: `${entity}s`, idColumn: `${entity}id`, nameColumn: 'x_name' });
+  const parents = [];
+  const pairs = { x_pair: [], x_pair2: [] };
+  for (let row = 0; row <= rows; row++)
+    for (let link = 0; link < links; link++) {
+      const key = row * links + link;
+      parents.push({
+        x_parentid: guid(1000000 + key),
+        x_child: { id: guid(5000 + row), logical_name: 'x_child' },
+        x_owner: row < rows ? { id: guid(1), logical_name: 'contact' } : null,
+      });
+      for (const [pair, stored] of Object.entries(pairs))
+        stored.push({
+          [`${pair}id`]: guid(2000000 + key),
+          x_childid: guid(5000 + row),
+          x_parentid: guid(1000000 + key),
+        });
+    }
+  const grant = { roles: ['Member'], operations: ['read'] };
+  const store = new DataStore({
+    state: {
+      mappings: {
+        ...Object.fromEntries(['contact', 'x_child', 'x_parent'].map((entity) => [entity, table(entity)])),
+        ...Object.fromEntries(
+          Object.keys(pairs).map((pair) => [pair, { entitySet: `${pair}s`, idColumn: `${pair}id`, isIntersect: true }]),
+        ),
+      },
+      tables: {
+        contact: [{ contactid: guid(1) }],
+        x_child: Array.from({ length: rows + 1 }, (_, row) => ({ x_childid: guid(5000 + row), x_name: `C${row}` })),
+        x_parent: parents,
+        ...pairs,
+      },
+      permissions: [
+        { ...grant, id: 'top', entity: 'x_parent', scope: 'contact', field: 'x_owner' },
+        ...relationships.map((relationship, index) => ({
+          ...grant,
+          id: `child-${index}`,
+          entity: 'x_child',
+          scope: 'parent',
+          parentPermissionId: 'top',
+          relationship,
+        })),
+      ],
+      settings: { permissionMode: 'enforce', ...settings },
+    },
+  });
+  t.after(() => store.close());
+  return store;
+}
+const LANES = [
+  { portalRequest: true, liquidTag: true, authoredPortalFetchXml: true },
+  { portalRequest: true, profile: 'webapi', authoredPortalFetchXml: true },
+];
+const PATHS = {
+  'the same many-to-many relationship': Array.from({ length: 7 }, () => manyToMany('x_pair')),
+  'two many-to-many relationships': [manyToMany('x_pair'), manyToMany('x_pair2'), manyToMany('x_pair')],
+  'one-to-many children': Array.from({ length: 4 }, () => children),
+  'mixed relationships': [children, manyToMany('x_pair2'), children, manyToMany('x_pair')],
+};
+
+// @test-kind contract: the bound on joined rows is Mirage's own, so permissions that add no row to an answer cannot pass it
+test('the paths of several permissions do not multiply the joined rows of a list', (t) => {
+  const list =
+    '<fetch returntotalrecordcount="true"><entity name="x_child"><attribute name="x_name"/><attribute name="x_childid"/><order attribute="x_childid"/></entity></fetch>';
+  for (const [label, relationships] of Object.entries(PATHS)) {
+    // The bound allows each of the 21 rows once.
+    const store = linkedStore(t, { rows: 20, links: 20, relationships, settings: { fetchJoinRowLimit: 21 } });
+    for (const lane of LANES) {
+      const answer = store.fetchXml(list, visitor, lane);
+      assert.deepEqual(
+        answer.entities.map((row) => row.x_name),
+        Array.from({ length: 20 }, (_, row) => `C${row}`),
+        label,
+      );
+      assert.equal(answer.total_record_count, 20, label);
+    }
+  }
+});
+
+// @test-kind contract: an aggregate counts each combination of the joined rows (recorded 2026-12-23, two runs), and the local bound does not refuse one that the platform's own limit of 50,000 rows allows
+test('an aggregate counts the combinations of the permission paths without joining them', (t) => {
+  const count =
+    '<fetch aggregate="true"><entity name="x_child"><attribute name="x_childid" alias="total" aggregate="count"/><attribute name="x_childid" alias="different" aggregate="countcolumn" distinct="true"/></entity></fetch>';
+  const settings = { fetchJoinRowLimit: 1 };
+  for (const [label, relationships] of Object.entries(PATHS)) {
+    const store = linkedStore(t, { rows: 2, links: 3, relationships, settings });
+    for (const lane of LANES)
+      assert.deepEqual(
+        store.fetchXml(count, visitor, lane).entities.map(({ total, different }) => [total, different]),
+        [[2 * 3 ** relationships.length, 2]],
+        label,
+      );
+  }
+  const relationships = PATHS['two many-to-many relationships'];
+  const store = linkedStore(t, { rows: 20, links: 20, relationships });
+  for (const lane of LANES)
+    assert.throws(() => store.fetchXml(count, visitor, lane), /AggregateQueryRecordLimit exceeded/);
 });

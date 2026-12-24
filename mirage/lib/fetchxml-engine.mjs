@@ -1658,7 +1658,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   // Both the sidecar and an unchanged, sole predicate for that generated alias
   // are required; an authored generated-looking alias supplies no authority.
   const permissionPredicates = new Map();
-  if (plan.distinct && !plan.aggregate) {
+  if (plan.distinct || plan.aggregate) {
     const conditions = [],
       nodes = [];
     const collect = (node) => {
@@ -1728,6 +1728,14 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       ? rows.filter((row) => childPlan.index.has(joinKey(fieldValue(row, child.attrs.to))))
       : rows;
   };
+  // Each row left on a path of a table permission leads to a row that meets its condition, and a distinct query shows none
+  // of them. So one row is enough, where a join per permission would multiply the rows of all of them.
+  const provesExistence = (link, permissionPredicate) => {
+    if (plan.aggregate || !ctx.permissionLink?.(link)) return false;
+    const below = children(link, 'link-entity');
+    if (!below.length) return Boolean(permissionPredicate);
+    return !permissionPredicate && below.length === 1 && linkPlan(below[0]).existenceOnly;
+  };
   const unfilteredLinkIndex = (link) => indexRows(candidatesFor(link), link.attrs.from);
   const linkPlan = (link) => {
     if (linkPlans.has(link)) return linkPlans.get(link);
@@ -1744,7 +1752,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     const local = !children(link, 'filter').some((f) => referencesOtherAlias(f, alias));
     let rows = candidatesFor(link);
     if (filter && local) rows = rows.filter((row) => filter({ base: null, aliases: { [alias]: row } }));
-    const permissionPredicate = permissionPredicates.get(link);
+    // An aggregate counts the joined rows, so its paths keep every row (permissionWeight).
+    const permissionPredicate = plan.aggregate ? undefined : permissionPredicates.get(link);
     if (permissionPredicate) rows = rows.filter(permissionPredicate);
     // Propagate a qualified terminal restriction up its compiler-owned path.
     // Outer paths with no qualifying principal remain null alternatives; other
@@ -1756,6 +1765,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       index,
       filter: local ? null : filter,
       unfiltered: null,
+      existenceOnly: local && provesExistence(link, permissionPredicate),
       permissionRestricted:
         Boolean(permissionPredicate) ||
         children(link, 'link-entity').some((child) => linkPlans.get(child)?.permissionRestricted),
@@ -1848,7 +1858,17 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       next.push(withLink(row, plan.aliasOf.get(link), null));
     }
   }
+  /** One row of a permission path for each row. The paths of a table add no row, so the bound counts only the first. */
+  function joinExistence(rows, link, nodeAlias, type) {
+    const { alias } = linkPlan(link);
+    const parent = plan.parentOf.get(link);
+    const first = children(parent, 'link-entity').find((other) => linkPlan(other).existenceOnly);
+    if (first === link && !ctx.permissionLink(parent)) countJoined(rows.length, link);
+    const next = rows.map((row) => withLink(row, alias, candidatesOf(row, link, nodeAlias)[0] ?? null));
+    return joinTree(type === 'outer' ? next : next.filter((row) => row.aliases[alias] !== null), link);
+  }
   function joinRowsForLink(rows, link, nodeAlias, type, remaining) {
+    if (linkPlan(link).existenceOnly) return joinExistence(rows, link, nodeAlias, type);
     const crossApply = type === 'matchfirstrowusingcrossapply';
     const leaf = !children(link, 'link-entity').length;
     const next = [];
@@ -1877,7 +1897,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   // The parent row of a subgrid is known: its link restricts the root rows directly, without a join.
   const parentRow = gridParentOf(plan, ctx.gridParent);
   const joinedLinks = (node) => {
-    const links = children(node, 'link-entity');
+    const links = children(node, 'link-entity').filter((link) => !weighedLinks.has(link));
     return parentRow?.whole && node === root ? links.filter((link) => link !== parentRow.link) : links;
   };
   function joinTree(rows, node, remaining = Infinity) {
@@ -1893,6 +1913,84 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       rows = joinRowsForLink(rows, link, nodeAlias, type, link === links.at(-1) ? remaining : Infinity);
     }
     return rows;
+  }
+
+  // An aggregate counts each combination of the rows that its permission paths join (recorded 2026-12-23, two runs). No
+  // column reads those rows, so their number is enough: `weight` of a row under one or-filter of permissions.
+  const weighedLinks = new Set();
+  const topOfPath = (link) => {
+    let top = link;
+    while (ctx.permissionLink?.(plan.parentOf.get(top))) {
+      top = plan.parentOf.get(top);
+      if (children(top, 'link-entity').length !== 1) return null;
+    }
+    return top;
+  };
+  /** The joined rows of a path for a parent row, and those that meet its condition. */
+  const countPath = (link, parent, predicate, counted) => {
+    const linked = linkPlan(link);
+    const key = parent == null ? null : joinKey(fieldValue(parent, link.attrs.to));
+    if (counted.get(link)?.has(key)) return counted.get(link).get(key);
+    const [below] = children(link, 'link-entity');
+    const found = (key == null ? undefined : linked.index.get(key)) ?? [];
+    const missing = link.attrs['link-type'] === 'outer' ? [null] : [];
+    const answer = { all: 0, met: 0 };
+    for (const row of found.length ? found : missing) {
+      const next = below ? countPath(below, row, predicate, counted) : { all: 1, met: predicate(row) ? 1 : 0 };
+      answer.all += next.all;
+      answer.met += next.met;
+    }
+    if (!counted.has(link)) counted.set(link, new Map());
+    counted.get(link).set(key, answer);
+    return answer;
+  };
+  /** The paths and the other conditions of an or-filter whose paths can be counted, or null. */
+  function weighedFilter(filter) {
+    if (filter.name !== 'filter' || filter.attrs.type !== 'or') return null;
+    const paths = [],
+      others = [];
+    for (const part of filter.children) {
+      const link = part.name === 'condition' ? plan.byAlias.get(part.attrs.entityname) : null;
+      const predicate = permissionPredicates.get(link);
+      const top = predicate ? topOfPath(link) : null;
+      if (top) paths.push({ top, predicate });
+      else if (readsPermissionPath(part)) return null;
+      else others.push(compileFilterPart(part, null));
+    }
+    if (!paths.length || paths.some(({ top }) => !countsPath(top))) return null;
+    const counted = new Map();
+    return {
+      links: paths.map(({ top }) => top),
+      weight: (row) => {
+        let all = 1,
+          unmet = 1;
+        for (const { top, predicate } of paths) {
+          const owner = plan.parentOf.get(top);
+          const parent = owner === root ? row.base : row.aliases[plan.aliasOf.get(owner)];
+          const path = countPath(top, parent, predicate, counted);
+          all *= path.all;
+          unmet *= path.all - path.met;
+        }
+        return others.some((other) => other(row)) ? all : all - unmet;
+      },
+    };
+  }
+  const readsPermissionPath = (node) =>
+    ctx.permissionLink?.(plan.byAlias.get(node.attrs.entityname)) === true || node.children.some(readsPermissionPath);
+  const countsPath = (link) =>
+    ['inner', 'outer', undefined].includes(link.attrs['link-type']) &&
+    !linkPlan(link).filter &&
+    children(link, 'link-entity').every(countsPath);
+  /** Repeats each row by its weights, up to the number of rows that an aggregate reads. */
+  function repeatWeighed(joined, weights) {
+    const most = (plan.aggregateLimit ?? plan.limits?.aggregateRecords ?? FETCH_LIMITS.aggregateRecords) + 1;
+    const repeated = [];
+    for (const row of joined) {
+      const times = weights.reduce((product, weight) => product * weight(row), 1);
+      for (let i = 0; i < times && repeated.length < most; i++) repeated.push(row);
+      if (repeated.length >= most) break;
+    }
+    return repeated;
   }
 
   const lookupName = (ref) => ctx.lookupName?.(ref) ?? ref?.name;
@@ -2041,11 +2139,18 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   }));
   const filters = children(root, 'filter');
   const afterJoin = [];
+  const weights = [];
   if (filters.some((filter) => referencesOtherAlias(filter, null))) {
     // Conditions on AND paths constrain every satisfying row. Move root-only
     // expressions as a unit, preserving the alternatives of each OR filter.
     const beforeJoin = [];
     for (const part of filters.flatMap(conjuncts)) {
+      const weighed = plan.aggregate ? weighedFilter(part) : null;
+      if (weighed) {
+        weights.push(weighed.weight);
+        for (const link of weighed.links) weighedLinks.add(link);
+        continue;
+      }
       const predicate = compileFilterPart(part, null);
       if (readsOnlyRootColumns(part)) beforeJoin.push(predicate);
       else afterJoin.push(predicate);
@@ -2062,6 +2167,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   let rootOrder;
   if (limit == null) {
     rows = applyJoinedFilters(joinTree(rows, root));
+    if (weights.length) rows = repeatWeighed(rows, weights);
   } else {
     // Rows of one root stay together and roots keep the final order, so joining roots
     // in that order and stopping once `limit` rows exist gives the same first rows.

@@ -108,7 +108,11 @@ test('each read over the bound of joined rows reports it once', async (t) => {
   });
   // A read by ID checks the permissions of one row without joining rows; the form sends its own query for the row.
   const byId = ['a record', 'two records', 'the Web API by ID'];
-  const queries = Object.entries(reads).filter(([name]) => !byId.includes(name));
+  // That query joins one row, however many permissions it has, so it stays within a bound of one.
+  const form = 'an edit form';
+  assert.match((await reads[form][0](site)).body, /F1/);
+  assert.deepEqual(await occurrences(site, JOIN_ROWS), []);
+  const queries = Object.entries(reads).filter(([name]) => ![...byId, form].includes(name));
   const lanes = {
     ...Object.fromEntries(queries),
     'a download': [(site) => site.download('refs'), '/_services/download'],
