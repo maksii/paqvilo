@@ -67,7 +67,7 @@ test('default values and values without an effect are reported, observations are
     ['webApiAntiForgery', 'decryption-401'],
     ['nativeFormTransport', 'postback'],
     ['subgridLabelMarkup', 'sanitized'],
-    ['powerBiOutput', 'empty'],
+    ['powerBiOutput', 'placeholder'],
     ['richTextEmptyValue', 'absent'],
     ['richTextReadyEvent', 'absent'],
     ['hostDirectories', 'host-answers'],

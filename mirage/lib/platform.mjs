@@ -3030,16 +3030,12 @@ function powerBiMarkup(args, context, options) {
       message: 'The Power BI fixture supplied no HTML.',
     });
   }
-  // The recorded hosted site prints nothing for any form of the tag (2026-12-24, two runs); the local drawing is asked
-  // for with observed.powerBiOutput.
-  if ((options.observed ?? options.portal?.observed)?.powerBiOutput !== 'placeholder') {
+  if ((options.observed ?? options.portal?.observed)?.powerBiOutput === 'empty') {
     options.diagnostic?.({
       code: 'LIQUID_POWERBI_OBSERVED_EMPTY',
       severity: 'info',
       component: 'powerbi',
-      message:
-        'The powerbi tag prints nothing, as on the recorded hosted site. Where your site shows a report, set ' +
-        'observed.powerBiOutput to "placeholder", with its evidence, for a local iframe or placeholder.',
+      message: 'The powerbi tag emits empty output according to this site’s recorded observation.',
     });
     return '';
   }

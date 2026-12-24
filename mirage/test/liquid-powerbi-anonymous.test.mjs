@@ -9,8 +9,6 @@ function renderer(diagnostics, options = {}) {
   const site = { settings: {} };
   const host = (kind, args, context) =>
     renderComponent(kind, '', context, {
-      // The local iframe and placeholder are drawn only where the site's observation asks for them.
-      observed: { powerBiOutput: 'placeholder' },
       ...options,
       portal: site,
       args,
@@ -24,8 +22,8 @@ const PUBLIC_REPORT = 'https://app.powerbi.com/view?r=inventedEmbedKey01&pageNam
 const IFRAME =
   '<iframe class="powerbi" data-mirage-component="powerbi" title="Power BI report" src="https://app.powerbi.com/view?r=inventedEmbedKey01&amp;pageName=Overview" frameborder="0" allowfullscreen="true"></iframe>';
 
-// @test-kind observation: recorded on Power Pages 2026-12-24, two runs: {% powerbi %} prints nothing in every form, and no element stands in its place
-test('by default every form of the powerbi tag prints nothing', async () => {
+// @test-kind observation: recorded on Power Pages 2026-12-24, two runs, the integration switched off: {% powerbi %} prints nothing in every form, and no element stands in its place
+test('with powerBiOutput empty every form of the powerbi tag prints nothing', async () => {
   const view = 'https://app.powerbi.com/view?r=inventedEmbedKey01';
   const report = 'https://app.powerbi.com/groups/11111111-2222-4333-8444-555555555555/reports/inventedReport';
   for (const tag of [
@@ -44,7 +42,8 @@ test('by default every form of the powerbi tag prints nothing', async () => {
   ]) {
     const diagnostics = [];
     const source = `{% assign address = "${view}" %}a{% powerbi ${tag} %}b`;
-    assert.equal(await renderer(diagnostics, { observed: undefined }).renderString(source), 'ab', tag);
+    const off = renderer(diagnostics, { observed: { powerBiOutput: 'empty' } });
+    assert.equal(await off.renderString(source), 'ab', tag);
     assert.deepEqual(
       diagnostics.map((entry) => [entry.code, entry.severity]),
       [['LIQUID_POWERBI_OBSERVED_EMPTY', 'info']],

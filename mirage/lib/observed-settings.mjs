@@ -52,7 +52,7 @@ const DEFAULTS = {
   odataGlobalGrantParentPaths: 'unbound',
   odataPermissionQueryPipeline: 'modeled',
   pageErrorPresentation: 'diagnostic',
-  powerBiOutput: 'empty',
+  powerBiOutput: 'placeholder',
   powerPagesFlowTriggerSchema: 'enforced',
   privateSiteAdmissionLifetime: 'application-cookie',
   redirect301: 'configured',

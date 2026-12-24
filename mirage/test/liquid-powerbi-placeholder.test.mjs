@@ -30,8 +30,6 @@ function fixture(diagnostics, options = {}) {
         portal,
         args,
         metadata: { views: [] },
-        // The placeholder is drawn only where the site's observation asks for it.
-        observed: { powerBiOutput: 'placeholder' },
         ...options,
         diagnostic: (entry) => diagnostics.push(entry),
       }),

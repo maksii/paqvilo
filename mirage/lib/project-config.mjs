@@ -278,7 +278,7 @@ export const OBSERVED_CHOICES = {
   liquidTimesDispatch: ['dotliquid', 'observed'],
   liquidFilterErrors: ['dotliquid', 'observed'],
   liquidServiceTags: ['dotliquid', 'observed'],
-  // Records output only; an empty response, the default, does not establish the native integration's admin state.
+  // Records output only; an empty response does not establish the native integration's admin state.
   powerBiOutput: ['empty', 'placeholder'],
   // Generative AI for site users (Copilot hub governance at tenant, environment or site level; Power Platform admin,
   // not exported): "disabled" answers the Data Summarization API with 400 90041001 (lib/portal-data-summary.mjs).

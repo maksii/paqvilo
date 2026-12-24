@@ -16,12 +16,11 @@ Each host resolves a service and operation to one answer, in this order:
 
 Built-in operations are `powerBi.embed`, `aiBuilder.predict` and `copilot.ask`, each with the fallback only; `dynamics`
 and any other service exist only through packs. The first fallback answer for an operation reports
-`SERVICE_FIXTURE_DISABLED` (warning) once. `{% powerbi %}` resolves `powerBi.embed`, and without a fixture it [prints
-nothing](#power-bi-in-liquid) instead of answering the fallback. The local CAPTCHA of basic and multistep forms and
-local registration resolves the pack-only `captcha.challenge`: a fixture called with `{ surface }` returns `{ prompt,
-answer }`, and it is used only on a loopback runtime without live writes or live data. `aiBuilder.predict` and
-`copilot.ask` are listed but no host calls them. `ServiceDisabled` and the diagnostic codes are local names, not Power
-Platform codes.
+`SERVICE_FIXTURE_DISABLED` (warning) once. `{% powerbi %}` resolves `powerBi.embed`, and without a fixture it renders
+its placeholder instead of the fallback. The local CAPTCHA of basic and multistep forms and local registration
+resolves the pack-only `captcha.challenge`: a fixture called with `{ surface }` returns `{ prompt, answer }`, and it is
+used only on a loopback runtime without live writes or live data. `aiBuilder.predict` and `copilot.ask` are listed but
+no host calls them. `ServiceDisabled` and the diagnostic codes are local names, not Power Platform codes.
 
 The Dataverse AI Builder, AI function and Copilot messages (`Predict` and others) are separate Web API messages. A
 trusted pack's `dataverseMessages` handler replaces them ([data packs](data-packs.md)). Without one, Mirage uses no model
@@ -68,32 +67,32 @@ No remote report request is made.
 
 - A synchronous `{ html: string }` answer (an empty string included) is trusted local markup; fixture HTML is
   executable authored content under the pack trust contract. An answer without `html` reports
-  `LIQUID_POWERBI_FIXTURE_UNAVAILABLE` and the tag then does what it does without a fixture; a non-string `html` or a
-  promise renders the Liquid error "powerBi.embed must synchronously return { html: string } or { error }." in place
-  of the tag.
-- Without a fixture the tag prints nothing and reports `LIQUID_POWERBI_OBSERVED_EMPTY` (info). The recorded hosted site
-  printed nothing for every form of the tag: `Anonymous` with a Publish to web URL, also without the authentication
-  type, with a page name, a `filter`, `roles` and `tileid` or a path in a variable, another host, text that is no URL,
-  no path, and `AAD` (recorded 2026-12-24, two runs). Why it prints nothing there is not known, and the markup of a site
-  that shows a report is not recorded. A tag that does not exist is an error: a page whose template holds one answers
-  `Unknown tag '<name>'`.
-- Where your site shows a report, set `observed: { powerBiOutput: placeholder, evidence: <path to capture> }` for a
-  local drawing. An `Anonymous` tag then renders the report's iframe. `Anonymous` is the default authentication type,
+  `LIQUID_POWERBI_FIXTURE_UNAVAILABLE` and falls back to the observation below or the placeholder; a non-string `html`
+  or a promise renders the Liquid error "powerBi.embed must synchronously return { html: string } or { error }." in
+  place of the tag.
+- Without a fixture, an `Anonymous` tag renders the report's iframe. `Anonymous` is the default authentication type,
   and Learn's Dataverse Liquid tags page says it embeds a Publish to web report. The path must be the Publish to web URL
   `https://app.powerbi.com/view?r=<embed key>`, and the iframe takes the shape of Power BI's embed code
   (`<iframe class="powerbi" title="Power BI report" src="…" frameborder="0" allowfullscreen="true">`). The browser loads
   the public report from Power BI; Mirage makes no request. Learn says that an anonymous report does not support
   filtering, so `filter`, `roles` and `tileid` are not applied. The info diagnostic `LIQUID_POWERBI_ANONYMOUS_EMBED`
-  reports it. A site whose `frame-src`, or the loopback confinement policy, does not allow `https://app.powerbi.com`
-  blocks the frame in the browser.
-- With that setting any other tag renders a labelled `.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder`
-  container (its inputs as `data-powerbi-*` attributes, with URL user names, passwords and query values redacted) and
-  reports `LIQUID_POWERBI_PLACEHOLDER`. This covers an anonymous path in another shape (another scheme, host, port or
-  route, or credentials in the URL), so a value never becomes a script URL or a frame of another origin. `AAD` and
-  `powerbiembedded` reports need an embed token that the platform's own Microsoft Entra application or Power BI Embedded
-  service principal issues. A local runtime cannot obtain that token for the site, so the diagnostic names the missing
-  token and points to Lense on the live site.
-- A trusted fixture that answers `html` takes precedence over the setting.
+  reports it. The markup of a site with the Power BI integration switched on is not recorded: this iframe and the
+  placeholder below are a local drawing. A site whose `frame-src`, or the loopback confinement policy, does not allow
+  `https://app.powerbi.com` blocks the frame in the browser.
+- Any other tag renders a labelled `.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder` container (its inputs
+  as `data-powerbi-*` attributes, with URL user names,
+  passwords and query values redacted) and reports `LIQUID_POWERBI_PLACEHOLDER`. This covers an anonymous path in another shape (another scheme, host, port
+  or route, or credentials in the URL), so a value never becomes a script URL or a frame of another origin. `AAD` and
+  `powerbiembedded` reports need an embed token that the platform's own Microsoft Entra application or Power BI
+  Embedded service principal issues. A local runtime cannot obtain that token for the site, so the diagnostic names the
+  missing token and points to Lense on the live site.
+- A hosted site with the Power BI integration switched off printed nothing for every form of the tag: `Anonymous` with
+  a Publish to web URL, also without the authentication type, with a page name, a `filter`, `roles` and `tileid` or a
+  path in a variable, another host, text that is no URL, no path, and `AAD` (recorded 2026-12-24, two runs; "Power BI
+  Visualization" and "Power BI Embedded Service" were off on all three recorded sites). For such a site set
+  `observed: { powerBiOutput: empty, evidence: <path to capture> }` to render nothing
+  (`LIQUID_POWERBI_OBSERVED_EMPTY`). A trusted fixture that answers `html` takes precedence over the setting.
+- A tag that does not exist is an error: a page whose template holds one answers `Unknown tag '<name>'`.
 
 On a page with a built-in placeholder, `window.powerbi.get(container)` returns a stable local handle for that element.
 Subscribe with `on('loaded', handler)` and `on('rendered', handler)` immediately after the first `get`. The two events
