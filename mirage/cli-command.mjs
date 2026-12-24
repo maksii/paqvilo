@@ -790,8 +790,8 @@ async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...sou
 
 /**
  * The metadata findings of a loaded portal that inspect reports, with the verdict on each plug-in step that preflight
- * gives it, the table permissions below an inactive one, and the FetchXML of its sources that the portal does not run as
- * written. `settings` selects the configuration (lib/plugin-step-report.mjs hostInputs).
+ * gives it, the table permissions below an inactive one, the FetchXML of its sources that the portal does not run as
+ * written, and the visitor text that it prints without encoding. `settings` selects the configuration (lib/plugin-step-report.mjs hostInputs).
  */
 async function inspectedMetadata({ portal, metadata, solutionData }, args, runtime, settings) {
   const { hostInputs, resolvedOperations, withStepsNotRun } = await import('./lib/plugin-step-report.mjs');
@@ -802,12 +802,15 @@ async function inspectedMetadata({ portal, metadata, solutionData }, args, runti
     runtime,
   });
   const { portalFetchTopFindings } = await import('./lib/portal-fetch-top.mjs');
+  const { portalVisitorTextFindings } = await import('./lib/portal-visitor-text.mjs');
   const { inactiveParentFindings } = await import('./lib/permissions.mjs');
+  const limits = settings.analysisLimits ?? settings.catalogue?.analysisLimits;
   return [
     ...withStepsNotRun(sourceFindings(metadata.diagnostics), operations),
     ...diagnostics,
     ...inactiveParentFindings(portal, solutionData),
-    ...portalFetchTopFindings(portal, settings.analysisLimits ?? settings.catalogue?.analysisLimits),
+    ...portalFetchTopFindings(portal, limits),
+    ...portalVisitorTextFindings(portal, limits),
   ];
 }
 

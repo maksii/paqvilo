@@ -13,7 +13,7 @@ const PAGED =
   'the portal never applies the top attribute of FetchXML: beside count or page, Liquid ignores it and /_api?fetchXml= fails. Remove top.';
 
 /** The line of each offset of a unit, asked in ascending order: it counts on from the one before. */
-function lineCounter() {
+export function lineCounter() {
   let counted = {};
   return (unit, offset) => {
     if (counted.unit !== unit) counted = { unit, offset: 0, line: 1 };

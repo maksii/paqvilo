@@ -165,6 +165,8 @@ equal results. The rule does not depend on `liquidRuntimeCompatibility`. With `S
 > Write `| escape` there: `{{- params.q | escape }}`, `{{ a | escape }}`, `{{ r['q'] | escape }}`. More such forms are under
 > "Raw visitor text" below.
 
+`mirage inspect` [names these places](bootstrap-and-sources.md) with file and line, as far as it can be certain.
+
 **The rule** works on each **line** of the source text apart, in the page and in every included template. A page copy and a
 content snippet are templates of their own too. It was recorded again on 2026-12-24 with 85 more lines:
 
