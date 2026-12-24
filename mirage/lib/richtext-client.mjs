@@ -220,6 +220,9 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     for (const paragraph of copy.querySelectorAll('p'))
       if ([...paragraph.children].some((child) => child.matches(BLOCKS)))
         paragraph.replaceWith(...paragraph.childNodes);
+    // The empty line that the editor keeps after an image at the end (openLine) is not part of the value.
+    if (copy.lastElementChild?.matches('figure + p') && isEmptied(copy.lastElementChild))
+      copy.lastElementChild.remove();
     release(copy);
     return copy.innerHTML;
   };
@@ -232,29 +235,36 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     if (!response.ok || !value) throw new Error('The anti-forgery token is unavailable (' + response.status + ').');
     return value;
   };
-  // An image stored as the hosted control stores it: a rich text file row naming its parent row and column, then the
-  // image column's bytes; the inserted image reads the full-size image through the Dataverse path the portal serves.
+  /**
+   * Stores an image file as the hosted editor does, recorded 2026-12-24: a rich text file row that names the table, the
+   * column and, when the form has one, the row, then the image column's bytes. Returns the address that the text reads.
+   */
   const storeImage = async (images, field, file) => {
-    const headers = { __RequestVerificationToken: await antiForgeryToken(), 'x-requested-with': 'XMLHttpRequest' };
-    const created = await fetch('/_api/' + images.entitySet, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { ...headers, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        msdyn_parententityname: images.parentEntity,
-        msdyn_parententity_fieldname: field,
-        [images.parentIdField]: images.parentId,
-      }),
-    });
-    const row = /\(([0-9a-f-]{36})\)\s*$/i.exec(created.headers.get('OData-EntityId') ?? '')?.[1];
-    if (!created.ok || !row) throw new Error('The image could not be stored (' + created.status + ').');
-    const uploaded = await fetch('/_api/' + images.entitySet + '(' + row + ')/' + images.column, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: { ...headers, 'content-type': 'application/octet-stream' },
-      body: file,
-    });
-    if (!uploaded.ok) throw new Error('The image could not be uploaded (' + uploaded.status + ').');
+    const send = async (path, method, headers, body) => {
+      const response = await fetch('/_api/' + images.entitySet + path, {
+        method,
+        credentials: 'same-origin',
+        headers: {
+          __RequestVerificationToken: await antiForgeryToken(),
+          'x-requested-with': 'XMLHttpRequest',
+          ...headers,
+        },
+        body,
+      });
+      if (!response.ok) throw new Error('The image was refused (' + response.status + '): ' + (await response.text()));
+      return response;
+    };
+    const parent = {
+      msdyn_parententityname: images.parentEntity,
+      msdyn_parententity_fieldname: field,
+      ...(images.parentId ? { [images.parentIdField]: images.parentId } : {}),
+    };
+    const created = await send('', 'POST', { 'content-type': 'application/json' }, JSON.stringify(parent));
+    const row = created.headers.get('entityid');
+    // A header takes no other characters; a name with them was not recorded.
+    const name = file.name.replaceAll(/[^\x20-\x7e]/gu, encodeURIComponent);
+    const bytes = { 'content-type': 'application/octet-stream', 'x-ms-file-name': name };
+    await send('(' + row + ')/' + images.column, 'PUT', bytes, file);
     return '/api/data/v9.1/' + images.entitySet + '(' + row + ')/' + images.column + '/$value?size=full';
   };
   const compatibilityEditor = (id, input, container, configuration) => {
@@ -284,6 +294,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       'aria-readonly': String(readOnly),
       'data-placeholder': 'Enter text...',
     });
+    const view = make('div', { class: 'fui-FluentProvider' }, toolbar, editing);
     const controlHost = make(
       'span',
       { id: id + '_Container', class: 'flexbox' },
@@ -292,11 +303,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         'div',
         { id: id + '_ControlView', class: 'flexbox' },
         make('span', { class: 'sim-compatibility-badge' }, 'Compatibility editor'),
-        make(
-          'div',
-          { id: 'RichTextEditorControlV2', role: 'presentation' },
-          make('div', { class: 'fui-FluentProvider' }, toolbar, editing),
-        ),
+        make('div', { id: 'RichTextEditorControlV2', role: 'presentation' }, view),
       ),
     );
     // The replaced textarea stays behind the editor in the control.
@@ -346,9 +353,15 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         editing.replaceChildren(pageContent(String(html)));
       },
     });
+    /** A line to type in after an image at the end of the text; authoredHtml leaves it out. */
+    const openLine = () => {
+      if (configuration.wrapper && editing.lastElementChild?.matches('figure'))
+        editing.append(make('p', {}, make('br')));
+    };
     /** Shows the current value in the text box. */
     const show = () => {
       editing.replaceChildren(unwrap(pageContent(current)));
+      openLine();
       shown = editing.innerHTML;
       loaded = new WeakSet([
         ...editing.querySelectorAll('b,strike'),
@@ -364,12 +377,18 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       console.error(error);
     };
     const run = (command, value = null) => document.execCommand(command, false, value); // NOSONAR: deprecated API kept for compatibility
-    // Pasted or dropped markup enters through the sanitizer, as setData does.
-    const insertClean = (event, data) => {
+    // Pasted or dropped markup enters through the sanitizer, as setData does; files alone are stored as images.
+    const insertClean = async (event, data) => {
       const html = data?.getData('text/html');
       const text = data?.getData('text/plain');
-      if (!html && !text) return;
+      const files = [...(data?.files ?? [])];
+      if (!html && !text && !files.length) return;
       event.preventDefault();
+      if (readOnly) return;
+      if (!html && !text) {
+        for (const file of images ? files : []) await insertImage(file);
+        return;
+      }
       if (html) run('insertHTML', make('div', {}, pageContent(html)).innerHTML);
       else run('insertText', text);
     };
@@ -414,17 +433,51 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       run('createLink', link);
       selection.collapseToEnd();
     };
+    /** The hosted editor's message, recorded 2026-12-24 for a refused upload. */
+    const uploadFailed = () => {
+      view.querySelector('.sim-richtext-notice')?.remove();
+      const dismiss = make('button', { type: 'button' }, 'Dismiss');
+      const text = make('span', {}, 'File upload failed. Please try again');
+      const notice = make('div', { role: 'alert', class: 'sim-richtext-notice' }, text, dismiss);
+      dismiss.addEventListener('click', () => notice.remove());
+      view.append(notice);
+    };
+    /** Stores an image and puts it into the text as a block of its own, after the line of the caret. */
     const insertImage = async (file) => {
-      if (!file) return;
+      container.querySelector('[data-sim-richtext-error]')?.setAttribute('hidden', '');
+      const size = await createImageBitmap(file).catch(() => null);
+      // What the hosted editor does with another kind of file was not recorded.
+      if (!size) return report(new Error("Mirage's editor takes only image files that the browser can show."));
+      const { width, height } = size;
+      size.close();
+      let line = caret().startContainer;
+      while (line !== editing && line.parentNode !== editing) line = line.parentNode;
       try {
-        const image = make('img', { src: await storeImage(images, id, file) });
-        const range = caret();
-        range.deleteContents();
-        range.insertNode(image);
-        document.getSelection().collapse(image.parentNode, [...image.parentNode.childNodes].indexOf(image) + 1);
+        const src = await storeImage(images, id, file);
+        const figure = make(
+          'figure',
+          {
+            class: 'image',
+            style:
+              'display: table; clear: both; text-align: center; margin: 0.9em auto; min-width: 50px; max-width: 100%;',
+          },
+          make('img', {
+            style: `display: block; aspect-ratio: ${width}/${height}; height: auto; max-width: 100%; width: ${width}px;`,
+            src,
+            width,
+            height,
+          }),
+        );
+        if (line === editing || !editing.contains(line)) editing.append(figure);
+        else line.after(figure);
+        // An empty line gives its place to the image.
+        if (line.nodeName === 'P' && isEmptied(line)) line.remove();
+        openLine();
+        document.getSelection().collapse(figure.nextSibling, 0);
         sync();
       } catch (error) {
-        report(error);
+        console.error(error);
+        uploadFailed();
       }
     };
     [
@@ -440,12 +493,24 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       ['Superscript', 'superscript'],
     ].forEach(commandButton);
     if (images) {
-      const attach = () => {
+      const upload = make('button', { type: 'button', role: 'menuitem' }, 'Upload from this device');
+      const menu = make('div', { role: 'menu', 'aria-label': 'File Attachment', hidden: '' }, upload);
+      const opener = button('File Attachment', () => {
+        menu.hidden = !menu.hidden;
+        upload.focus();
+      });
+      opener.setAttribute('aria-haspopup', 'menu');
+      upload.addEventListener('click', () => {
+        menu.hidden = true;
         const picker = make('input', { type: 'file', accept: '*' });
         picker.addEventListener('change', () => insertImage(picker.files[0]));
         picker.click();
-      };
-      button('File Attachment', attach, readOnly || !images.parentId);
+      });
+      menu.addEventListener('focusout', () => (menu.hidden = true));
+      menu.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') opener.focus();
+      });
+      toolbar.after(menu);
     }
     button('Create or modify a link', insertLink);
     show();

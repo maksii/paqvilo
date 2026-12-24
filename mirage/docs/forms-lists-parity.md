@@ -335,19 +335,25 @@ takes its marks from the locale data (uncaptured).
     `window.top` with `detail.parentEntity` naming `typeName` (table) and `fieldName` (column), as
     [Learn](https://learn.microsoft.com/power-apps/maker/model-driven-apps/rich-text-editor-control#frequently-asked-questions)
     documents.
-  - File Attachment: when the configuration does not set `disableImages` and the site enables `Webapi/<table>/enabled` for the
-    configuration's `imageEntity` (default `msdyn_richtextfiles`, `msdyn_imageblob`, `msdyn_parentid`), the toolbar
-    has File Attachment for images. It sends the sequence the Power Pages rich text editor tutorial describes (no hosted capture of it):
-    `POST /_api/msdyn_richtextfiles` with
-    `msdyn_parententityname`, `msdyn_parententity_fieldname` and the parent row id, `PUT` of the raw bytes to
-    `/_api/msdyn_richtextfiles(<id>)/msdyn_imageblob`, then inserts
-    `<img src="/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value?size=full">`. The portal origin
-    answers that `/api/data` image read (only that path, GET/HEAD) as the `/_api` read, with the same table
-    permissions; the image column must store full images (`CanStoreFullImage`), else the read is empty (204). Without
-    the table in the Web API, or when the runtime's schema does not declare its image column (the standard table
-    catalogue does not carry `msdyn_richtextfile` columns; a project declares them), there is no such command. On a
-    form that creates its row the command is disabled, which was not observed hosted. Drag and drop and paste of image files are not modelled;
-    pasted markup is sanitized.
+  - Images, as recorded in two runs: an author pastes or drops an image file, or takes File Attachment > "Upload from this
+    device". It works on a form that creates its row, too. The editor sends `POST /_api/msdyn_richtextfiles` with
+    `msdyn_parententityname`, `msdyn_parententity_fieldname` and, on an edit form, the row ID in `msdyn_parentid`, then
+    `PUT /_api/msdyn_richtextfiles(<id>)/msdyn_imageblob` with the bytes and `x-ms-file-name`. The text gets a block of
+    its own: `<figure class="image" …><img … src="/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value?size=full">`
+    with the image's width, height and aspect ratio. The portal address answers that read, and only that path with GET or
+    HEAD, as the `/_api` read with the visitor's table permissions.
+  - Set up the site as the
+    [tutorial on Learn](https://learn.microsoft.com/power-pages/configure/component-rte-tutorial) describes. Without
+    `Webapi/msdyn_richtextfile/enabled` the first request answers 404 `9004010C`, without the Create permission 403
+    `90040103`. The command stays, nothing more is sent, the text does not change and the editor shows
+    "File upload failed. Please try again" with Dismiss. Declare the columns of `msdyn_richtextfile` in the project,
+    because the standard table catalogue does not carry them. The image column must store full images
+    (`CanStoreFullImage`), else the read is empty (204).
+  - Not recorded, so a local choice: a refused drop without the permission and a refused File Attachment behave like a
+    refused paste; an image goes after the line of the caret and replaces an empty line; characters outside ASCII in the
+    file name are percent-encoded. Mirage's editor takes only files that the browser can show as a bitmap image and names
+    that limit for any other file, SVG and HTML included. "Upload image with web address" is not offered. A configuration
+    with `disableImages` has no File Attachment.
   - The hosted control reads `/api/data/v9.1/EntityDefinitions(...)` from the page and gets 403 with an empty body.
     Mirage answers the same status from its apps-origin gate, whose body is its JSON refusal (`AppsOriginRequired`);
     that gate is a security boundary of the local runtime and keeps its body.

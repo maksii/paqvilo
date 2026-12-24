@@ -58,3 +58,18 @@
   outline: 2px solid #145ea8;
   outline-offset: -2px;
 }
+
+/* An image is one piece: text goes beside it, never into it. */
+[data-sim-editor-mode='compatibility'] .ck-editor__editable[contenteditable='true'] figure.image {
+  -webkit-user-modify: read-only;
+}
+
+[data-sim-editor-mode='compatibility'] .sim-richtext-notice {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #a4262c;
+  background: #fff;
+  color: #242424;
+}

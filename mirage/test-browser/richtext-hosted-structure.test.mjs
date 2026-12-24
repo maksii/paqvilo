@@ -1,4 +1,4 @@
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs (16 page loads): RichTextEditorControlV2 draws its toolbar and text box into the page inside PcfControl_<hex> > <column>_Container > <column>_ControlView, without a frame, before the hidden input, and never sends rteEditorReady; the image requests follow the Power Pages rich text editor tutorial on Learn; restated on an invented table
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs (16 page loads): RichTextEditorControlV2 draws its toolbar and text box into the page inside PcfControl_<hex> > <column>_Container > <column>_ControlView, without a frame, before the hidden input, and never sends rteEditorReady; File Attachment > Upload from this device stores an image and puts it into the text as a figure, on a create form and without the table's settings too; restated on an invented table
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -164,6 +164,7 @@ test('File Attachment stores a rich text file for the row and column, uploads it
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   const chooser = page.waitForEvent('filechooser');
   await command(page, 'File Attachment').click();
+  await page.getByRole('menuitem', { name: 'Upload from this device' }).click();
   await (await chooser).setFiles({ name: 'invented.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForFunction(() => /<img /.test(document.getElementById('x_body').value));
   const [rowFile] = app.store.snapshot().tables.msdyn_richtextfile;
@@ -190,7 +191,12 @@ test('File Attachment stores a rich text file for the row and column, uploads it
   });
   const src = `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_imageblob/$value?size=full`;
   const html = JSON.parse(await page.locator('#x_body').inputValue());
-  assert.equal(html, authoredRichText(`<p>Saved text.<img src="${src}"></p>`));
+  assert.equal(
+    html,
+    authoredRichText(
+      `<p>Saved text.</p><figure class="image" style="display: table; clear: both; text-align: center; margin: 0.9em auto; min-width: 50px; max-width: 100%;"><img style="display: block; aspect-ratio: 1/1; height: auto; max-width: 100%; width: 1px;" src="${src}" width="1" height="1"></figure>`,
+    ),
+  );
   // The image the editor shows answers with its bytes on the portal origin, on both paths.
   for (const address of [src, src.replace('/api/data/v9.1/', '/_api/')]) {
     const read = await page.evaluate(async (address) => {
@@ -218,21 +224,15 @@ test('File Attachment stores a rich text file for the row and column, uploads it
   assert.deepEqual(errors, []);
 });
 
-test('without the rich text file table in the Web API there is no file command; a form creating its row cannot insert one yet', async (t) => {
-  {
-    const { page, errors, url } = await fixture(t, { richTextFiles: false });
+test('File Attachment is offered without the settings of the file table and on a form that creates its row', async (t) => {
+  for (const options of [{ richTextFiles: false }, { mode: 100000000 }]) {
+    const { page, errors, url } = await fixture(t, options);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-    assert.equal(await command(page, 'Bold').count(), 1);
-    assert.equal(await command(page, 'File Attachment').count(), 0);
-    assert.deepEqual(errors, []);
-  }
-  {
-    const { page, errors, url } = await fixture(t, { mode: 100000000 });
-    await page.goto(url, { waitUntil: 'domcontentloaded' });
-    await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-    const image = command(page, 'File Attachment');
-    assert.equal(await image.isDisabled(), true);
+    const attachment = command(page, 'File Attachment');
+    assert.equal(await attachment.isEnabled(), true);
+    assert.equal(await attachment.getAttribute('title'), null);
+    assert.doesNotMatch(await page.locator('body').innerText(), /Save the record/);
     assert.deepEqual(errors, []);
   }
 });

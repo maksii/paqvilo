@@ -12,7 +12,6 @@ import { renderFormLabel } from './form-labels.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { clientManagedControlsRuntime, validateManagedControlDefinition } from './managed-controls.mjs';
 import { mountRichTextEditors } from './richtext-client.mjs';
-import { standardTable } from './solution-standard.mjs';
 import { customTable, notesRichTextEnabled, PORTAL_COMMENT_TABLE } from './portal-timeline.mjs';
 import { TIMELINE_METADATA_TYPE, timelineFileRules } from './timeline-files.mjs';
 import { clientLocalSelfOriginRuntime } from './local-self-origin.mjs';
@@ -5266,7 +5265,6 @@ function prepopulateValue(row, identity, now) {
     readyEvent: observedSite?.richTextReadyEvent === 'sent',
     managedControls,
     richTextCompatibility,
-    store,
     entity: schema.entity,
     recordId: id,
   });
@@ -6949,10 +6947,10 @@ function richTextInput(field, current, { portal, managedControls, nameAttr, empt
 }
 
 // The rich text file table and image column of a field's configuration (Learn, rich-text-editor-control: imageEntity,
-// disableImages; the default stores images in msdyn_richtextfiles.msdyn_imageblob), when the site's Web API serves that
-// table (Webapi/<table>/enabled, power-pages/configure/component-rte-tutorial). Null when images are disabled or the
-// site does not expose the table: the editor then has no image command.
-function richTextImages(configuration, { portal, store, entity, recordId }) {
+// disableImages; the default stores images in msdyn_richtextfiles.msdyn_imageblob). Null when images are disabled. The
+// site's settings and permissions do not matter here: the hosted editor keeps its commands and the upload is refused
+// (recorded 2026-12-24).
+function richTextImages(configuration, { entity, recordId }) {
   if (truthy(configuration?.disableImages)) return null;
   const image = configuration?.imageEntity ?? {};
   const entitySet = String(image.imageEntityName ?? 'msdyn_richtextfiles');
@@ -6960,26 +6958,6 @@ function richTextImages(configuration, { portal, store, entity, recordId }) {
   const parentIdField = String(image.parentEntityIdField ?? 'msdyn_parentid');
   const names = [entitySet, column, parentIdField];
   if (!names.every((name) => /^[a-z_][a-z0-9_]*$/i.test(name))) return null;
-  // The image column must be an image column the runtime knows, or the upload could not be stored.
-  const imageColumn = (logical, mapping) =>
-    String(
-      mapping?.fields?.[column]?.dataverseType ??
-        portal.webApiEntities?.[logical]?.fields?.[column]?.dataverseType ??
-        '',
-    ).toLowerCase() === 'image';
-  const enabled = Object.entries(portal.settings ?? {}).some(([name, value]) => {
-    const logical = /^webapi\/([a-z0-9_]+)\/enabled$/i.exec(name)?.[1]?.toLowerCase();
-    if (!logical || !truthy(value)) return false;
-    let mapping = null;
-    try {
-      mapping = store?.resolveMapping?.(logical) ?? null;
-    } catch {
-      // A table without a mapping keeps its documented entity set.
-    }
-    const set = mapping?.entitySet ?? standardTable(logical)?.entitySet;
-    return set?.toLowerCase() === entitySet.toLowerCase() && imageColumn(logical, mapping);
-  });
-  if (!enabled) return null;
   return {
     entitySet,
     column,
@@ -6991,7 +6969,7 @@ function richTextImages(configuration, { portal, store, entity, recordId }) {
 
 async function richTextRuntime(
   fields,
-  { portal, managedControls, richTextCompatibility, readyEvent, store, entity, recordId },
+  { portal, managedControls, richTextCompatibility, readyEvent, entity, recordId },
 ) {
   const settings = {};
   for (const field of fields.filter((candidate) => candidate.richText && !managedControls[candidate.richText.name])) {
@@ -7021,10 +6999,7 @@ async function richTextRuntime(
       wrapper: true,
       entity: entity ?? null,
       readyEvent,
-      images:
-        richTextCompatibility && !field.readOnly
-          ? richTextImages(configuration, { portal, store, entity, recordId })
-          : null,
+      images: richTextCompatibility && !field.readOnly ? richTextImages(configuration, { entity, recordId }) : null,
     };
   }
   return Object.keys(settings).length ? `<script>${clientRichTextRuntime(settings)}</script>` : '';

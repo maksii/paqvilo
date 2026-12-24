@@ -318,6 +318,10 @@ Then check the lists below for what your project uses.
 - The rich text editor no longer sends `rteEditorReady`, because the recorded hosted editor never did. A script that
   waited for it does not run: look for `.ck-editor__editable` instead. If your site sends the event, set
   `observed.richTextReadyEvent: sent` with your evidence.
+- The rich text editor has no Image button. Paste or drop an image, or use File Attachment > "Upload from this device",
+  on a form that creates its row, too. The image is stored as a `<figure class="image">`. The command also shows when the
+  site does not serve `msdyn_richtextfile` in the Web API; the upload then fails with a message. Change tests that click
+  Image or compare the bare `<img>`.
 - Basic and multistep forms accept a posted date only as a time with seven decimals, such as
   `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset, in every kind of date column, and save the date or time
   that a hosted form saves. Change tests that post another form, and update tests that compare the old date format
