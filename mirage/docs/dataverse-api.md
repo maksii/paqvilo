@@ -778,7 +778,13 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 - A new app is hidden from a plain read until `PublishXml` or `PublishAllXml` publishes it. `RetrieveUnpublished` and
   `RetrieveUnpublishedMultiple` show it before that, with `componentstate` 1. A GET by id answers 404 `0x80040217`.
   `PublishXml` refuses a new app without a site map with 400 `0x80050114`: give it one with `AddAppComponents`.
-  A change of a published app shows at once, also without publishing it again; the answer of Dataverse is not recorded.
+- A change of a published app, view or form waits for a publish. Until then a plain read, `ExportSolution` and the pages of
+  an app keep the former values. `RetrieveUnpublished`, `RetrieveUnpublishedMultiple` and the answer of the change have the
+  new ones, with `componentstate` 1. `PublishXml` publishes an app and a dashboard by its id, and views and forms by their
+  `<entity>`; `PublishAllXml` publishes all. A change that waits stays through a restart and goes with its row, a reset, or
+  an import that writes the same columns. A changed source file shows at once.
+  Not recorded: other reads than a GET by id, `versionnumber` (moves with the change), `modifiedon` (waits), the images of a
+  step, and an import over a change that waits. `CopySystemForm` into a form and an edit in `/_sim/` show at once.
 - `PublishXml` and `PublishAllXml` are accepted (other writes already apply) and run the plug-in steps registered on the
   `Publish` and `PublishAll` messages; `PublishAllXmlAsync` is a type 204 system job.
 

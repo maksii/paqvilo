@@ -81,6 +81,7 @@ import {
   securityComponents,
 } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
+import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { forgetSourceSecurity, isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
 import { FORM_TYPE, RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
@@ -2299,6 +2300,7 @@ export function install(api) {
   store.rowDeleted = (table, id) => {
     leaveSolutionsAsRow(api, table, id);
     forgetSourceSecurity(store.state, table, id);
+    dropUnpublished(store.state, table, id);
   };
   installSolutionDelete(api);
   installSolutionMessages(api, {

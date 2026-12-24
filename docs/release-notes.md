@@ -586,6 +586,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Dataverse operations
 
+- An app, a view and a form must be published, as online. A new app is hidden from plain reads, and a changed app, view or
+  form keeps its former values in plain reads, in `ExportSolution` and in the pages of an app. After a create or `PATCH` of
+  `appmodules`, `savedqueries` or `systemforms`, send `PublishAllXml`, or `PublishXml` with the `<entity>` of the views and
+  forms and the `<appmodule>` of the app. `PublishXml` refuses a new app without a site map with 400 `0x80050114`: add one
+  with `AddAppComponents`.
 - Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or the
   request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
 - Send one `UpdateMultiple` entry per row, with its final `statecode` and `statuscode` together. For repeated rows the
@@ -1130,8 +1135,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   custom APIs, connection references and masking rules have no line. A view brings its table. An app is exported only when
   it is published: call `PublishXml` or `PublishAllXml` before the export. An import still reads the lines that an earlier
   export wrote.
-- A new app (`appmodules`) is hidden from a plain read until `PublishXml` or `PublishAllXml` publishes it, as online. Read it
-  before that with `RetrieveUnpublished` or `RetrieveUnpublishedMultiple`. `PublishXml` refuses a new app without a site map.
+- `RetrieveUnpublished` and `RetrieveUnpublishedMultiple` show a new app, and the changes of an app, view or form, before
+  they are [published](../mirage/docs/dataverse-api.md#metadata-writes).
 - `solutioncomponentdefinitions` lists the component types. Numbers above 10000 differ between organizations, so read them
   from there.
 - `ExportSolution` marks the platform's own columns of a standard table, such as the name of `account`, with

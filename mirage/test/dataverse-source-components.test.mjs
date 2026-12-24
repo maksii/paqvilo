@@ -507,6 +507,8 @@ async function sourceWritesSurviveRestart(t) {
     204,
   );
   await connected.read(await connected.api('PATCH', `/systemforms(${FORM})`, { name: 'Renamed source form' }), 204);
+  // An app and a form show a change once it is published (recorded 2026-12-24, two runs).
+  await connected.read(await connected.api('POST', '/PublishAllXml', {}), 204);
   const catalogue = await connected.catalogue();
   const app = catalogue.apps.find((app) => app.id === APP);
   assert.equal(app.name, 'Renamed source app');

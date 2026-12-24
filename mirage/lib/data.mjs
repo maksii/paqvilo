@@ -4882,6 +4882,10 @@ export class DataStore {
   stagingSpan(event) {
     return (event && typeof event === 'object' && this.stagingSpans?.get(event)) || null;
   }
+  /** Tells the storage observers of a row that changed outside a record operation, which no step and no flow follows. */
+  noteRowChange(entity, row, attributes) {
+    runMutationObservers(this, { entity, operation: 'update', row: clone(row), submittedAttributes: attributes }, {});
+  }
   recordCommittedEvent(entity, operation, row, attributes, details = {}) {
     if (
       !this.mutationObservers?.size &&

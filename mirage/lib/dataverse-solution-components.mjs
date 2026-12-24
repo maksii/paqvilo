@@ -12,6 +12,7 @@ import {
   pickLabel,
   serializeXml,
 } from './solution-xml.mjs';
+import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import {
@@ -379,6 +380,7 @@ export function applySolutionPayloads(
     const idColumn = mapping.idColumn;
     const rows = (state.tables[table] ??= []);
     const row = rows.find((row) => guid(row[idColumn]) === id);
+    if (!row) dropUnpublished(state, table, id);
     if (component.member === false) {
       writeComponentRow(rows, row, { ...component.row }, { stamp, mapping });
       continue;
@@ -395,7 +397,10 @@ export function applySolutionPayloads(
       active: !row || overwrite || component.given === true || !record.baseRow,
     });
     const layer = record.layers.at(-1);
-    if (layer.active) writeComponentRow(rows, row, layer.row, { stamp, mapping });
+    if (layer.active) {
+      writeComponentRow(rows, row, layer.row, { stamp, mapping });
+      dropUnpublished(state, table, id, component.row);
+    }
     if (!row && !origin[id]) origin[id] = solutionId;
     addPayloadMember(membership, solutionId, component);
   }
@@ -411,6 +416,7 @@ function removePayloadRecord(state, id, record, removed, bag) {
   const restored = record.layers.findLast((layer) => layer.active)?.row ?? record.baseRow;
   if (index >= 0) rows.splice(index, 1, ...(restored ? [structuredClone(restored)] : []));
   else if (restored) rows.push(structuredClone(restored));
+  if (!restored) dropUnpublished(state, table, id);
   // The value of a variable goes with its definition, also one that the organization gave it.
   if (index >= 0 && !restored && table === 'environmentvariabledefinition')
     state.tables.environmentvariablevalue = (state.tables.environmentvariablevalue ?? []).filter(

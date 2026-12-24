@@ -706,6 +706,9 @@ test('selected Dataverse locale reaches source apps, navigation, forms, views an
   assert.equal((await body(await org('GET', `/systemforms(${FORM})?$select=name`))).name, 'Informations');
   assert.equal((await body(await org('GET', `/savedqueries(${VIEW})?$select=name`))).name, 'Articles actifs');
   await body(await org('PATCH', `/appmodules(${APP})`, { name: 'Locally renamed' }));
+  // An app and a form show a change once it is published (recorded 2026-12-24, two runs).
+  const publish = async () => assert.equal((await org('POST', '/PublishAllXml', {})).status, 204);
+  await publish();
   assert.equal((await body(await ui(sim, 'GET'))).apps[0].name, 'Locally renamed');
   await body(
     await org('PATCH', `/systemforms(${FORM})`, {
@@ -713,6 +716,7 @@ test('selected Dataverse locale reaches source apps, navigation, forms, views an
         '<form><tabs><tab><columns><column><sections><section><rows><row><cell><control datafieldname="x_name"/></cell><cell><control datafieldname="x_missing"/></cell><cell><control id="unsupported"/></cell></row></rows></section></sections></column></columns></tab></tabs></form>',
     }),
   );
+  await publish();
   const overlaidFields = (await body(await ui(sim, 'GET'))).tables.x_item.forms[0].tabs[0].sections[0].fields;
   assert.equal(overlaidFields[0].supported, true);
   assert.equal(Object.hasOwn(overlaidFields[0], 'reason'), false);

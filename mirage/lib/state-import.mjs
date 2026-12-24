@@ -31,6 +31,7 @@ const DATAVERSE_OBJECTS = [
   'sourceSeeded',
   'sourceSolutions',
   'sourceSolutionComponents',
+  'unpublishedComponents',
 ];
 const DATAVERSE_LISTS = ['applications', 'federatedIssuers', 'managedIdentities'];
 const DATAVERSE_NAMES = ['customApiMessages', 'seededManagedIdentityIds'];

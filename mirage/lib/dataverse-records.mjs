@@ -191,6 +191,7 @@ import {
   writtenColumns,
 } from './dataverse-fls.mjs';
 import { changeKey, createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
+import { keepUnpublished, unpublishedRow } from './dataverse-unpublished.mjs';
 import {
   componentDefaults,
   disabledFile,
@@ -2180,14 +2181,14 @@ export function createRecordHandlers({
         });
     }
   };
-  // A write answers with its own row, also one that a plain read does not show yet.
-  const showsUnpublished = (c) => c.unpublished === true || c.method !== 'GET';
+  // A write answers with its own row, also with what a plain read does not show yet (dataverse-unpublished.mjs).
+  const asWritten = (c) => ({ ...c, unpublished: true });
   const filterOf = (c, mapping) =>
     principals.readFilter({
       user: c.user,
       entity: mapping.logicalName,
       mapping,
-      unpublished: showsUnpublished(c),
+      unpublished: c.unpublished,
     }) ?? null;
   // Row filter for every table a query reads: root, $expand, navigation $filter/$orderby and link-entity. Those tables are
   // read-authorized up front (assertQueryMembers, fetchXmlPage), so an empty table still answers 403; this trims rows.
@@ -2199,8 +2200,7 @@ export function createRecordHandlers({
         if (!filters.has(name))
           filters.set(
             name,
-            principals.readFilter({ user: c.user, entity: name, single, unpublished: showsUnpublished(c) }) ??
-              (() => true),
+            principals.readFilter({ user: c.user, entity: name, single, unpublished: c.unpublished }) ?? (() => true),
           );
         return filters.get(name)(row);
       };
@@ -2231,7 +2231,15 @@ export function createRecordHandlers({
       ...(c.sdkQuery ? { sdkQuery: c.sdkQuery } : {}),
       sdkResponseToken: c.sdkResponseToken,
       ...(fs?.rowMask ? columnSecurityOf(c) : {}),
+      ...(c.unpublished ? { backendRowsMask: unpublishedMask(c, fs) } : {}),
     };
+  };
+  // The rows with their changes that are not published, under the same column security.
+  const unpublishedMask = (c, fs) => (name) => {
+    const changed = unpublishedRow(store, store.resolveMapping(name)?.logicalName);
+    const mask = fs?.rowMask?.(c.user, name) ?? null;
+    if (!changed || !mask) return changed ?? mask;
+    return Object.assign((row) => mask(changed(row)), { hiddenColumn: mask.hiddenColumn });
   };
   // Web API reads add their request inputs to the Retrieve/RetrieveMultiple Target-less parameters (native recorder
   // parity corpus, reads): IncludeAnnotations (whether Prefer asks for annotations), and for collections the app-module
@@ -6663,6 +6671,7 @@ export function createRecordHandlers({
       if (operation === 'create') settleOwner(c, mapping, row, ownerChecked);
       stampPersonName(store, mapping, operation, row, target);
       runHooks('mainOperation', c, mapping, { operation, row, previous, target, ...request });
+      keepUnpublished(store, mapping, { operation, row, previous, target, writesPublished: c.writesPublished });
     };
   // A step on the Create (of the row or of a nested one) may have named another owner: the final one is checked, and the
   // owner columns follow it.
@@ -7099,7 +7108,7 @@ export function createRecordHandlers({
       return { status: 204, headers: { 'OData-EntityId': url, Location: url } };
     }
     // The new row representation answers every column; the 201 carries no ETag (only Preference-Applied).
-    const represented = entityBody(c, mapping, id, entityParams(c, mapping), { allColumns: true });
+    const represented = entityBody(asWritten(c), mapping, id, entityParams(c, mapping), { allColumns: true });
     return { status: 201, headers: writtenHeader(c.prefer), body: represented };
   }
 
@@ -7266,8 +7275,10 @@ export function createRecordHandlers({
       outcome.created ||
       c.url.searchParams.get('$expand') ||
       (named && !named.split(',').some((name) => name.trim() === '*'))
-        ? entityBody(c, mapping, outcome.id, entityParams(c, mapping), { allColumns: true })
-        : withoutNullColumns(entityBody(c, mapping, outcome.id, entityParams(c, mapping), { allColumns: true }));
+        ? entityBody(asWritten(c), mapping, outcome.id, entityParams(c, mapping), { allColumns: true })
+        : withoutNullColumns(
+            entityBody(asWritten(c), mapping, outcome.id, entityParams(c, mapping), { allColumns: true }),
+          );
     return {
       status: outcome.created ? 201 : 200,
       headers: { ...etagOf(represented), ...writtenHeader(c.prefer) },
@@ -7739,7 +7750,8 @@ export function createRecordHandlers({
     const { mapping } = c;
     if (!node || !c.prefer.representation || c.url.search) return { status: 204 };
     const id = key.row[mapping.idColumn];
-    const body = { ...withoutNullColumns(entityBody(c, mapping, id, entityParams(c, mapping), { allColumns: true })) };
+    const written = entityBody(asWritten(c), mapping, id, entityParams(c, mapping), { allColumns: true });
+    const body = { ...withoutNullColumns(written) };
     delete body['@odata.context'];
     return {
       status: 200,

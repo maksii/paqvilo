@@ -349,7 +349,9 @@ function operations(api) {
             row,
             mapping: c.target.mapping,
           });
-          await api.records.updateInternal(c, 'systemform', row[idColumn], content, { authorized: true });
+          // Not recorded: whether the copy into a form waits for a publish. It shows at once.
+          const published = { ...c, writesPublished: true };
+          await api.records.updateInternal(published, 'systemform', row[idColumn], content, { authorized: true });
           return row[idColumn];
         });
         return read(c, `/api/data/${c.version}/systemforms(${newId})`);

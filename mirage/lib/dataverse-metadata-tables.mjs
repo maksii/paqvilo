@@ -49,6 +49,7 @@ import { assertRollupDefinition } from './dataverse-rollup.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
+import { publishChanges } from './dataverse-unpublished.mjs';
 import { lastSystemColumnNumber } from './dataverse-metadata-defaults.mjs';
 import { alternateKeyOf, alternateKeyValues, alternateKeyKinds } from './alternate-key-values.mjs';
 import {
@@ -1484,8 +1485,8 @@ export async function activateKey(api, logical, keyName, callerId = null) {
   return jobId;
 }
 
-// A change applies at once, so publishing marks the apps only: an app that a request created is in no export before it is
-// published (solution-record-export.mjs isPublishedApp).
+// An app that a request created is hidden from plain reads and in no export before it is published
+// (solution-record-export.mjs isPublishedApp).
 function publishApps(api, xml) {
   const named =
     xml === null ? null : new Set(descendants(parseSolutionXml(xml), 'appmodule').map((node) => idText(node.text)));
@@ -1495,11 +1496,7 @@ function publishApps(api, xml) {
   if (!apps.length) return;
   if (named) apps.forEach((app) => assertPublishable(api.store.state.tables, app));
   const at = new Date(api.clock?.() ?? Date.now()).toISOString();
-  api.store.transact(() => {
-    for (const row of api.store.state.tables.appmodule)
-      if (apps.some((app) => app.appmoduleid === row.appmoduleid))
-        Object.assign(row, { publishedon: at, componentstate: 0 });
-  });
+  for (const row of apps) Object.assign(row, { publishedon: at, componentstate: 0 });
 }
 const idText = (value) => lower(value).replace(/[{}\s]/g, '');
 // PublishXml of a new app that has no site map among its components (type 62) is refused (recorded 2026-12-24, two runs).
@@ -1513,7 +1510,9 @@ function publish(c) {
   if (c.method !== 'POST') throw fail(`${c.method} is not supported for ${c.route.name}.`, 405, 'MethodNotAllowed');
   if (c.route.name === 'PublishXml' && typeof c.body?.ParameterXml !== 'string')
     throw fail('ParameterXml is required.');
-  publishApps(c.api, c.route.name === 'PublishXml' ? c.body.ParameterXml : null);
+  const xml = c.route.name === 'PublishXml' ? c.body.ParameterXml : null;
+  publishApps(c.api, xml);
+  publishChanges(c.api.store, xml);
   return { status: 204 };
 }
 
@@ -1609,7 +1608,7 @@ export function seedMappings(api) {
   if (Object.keys(api.store.state.dataverse?.managedLayers ?? {}).length) projectManagedFlags(api);
 }
 
-/** PublishXml and PublishAllXml (route.kind 'function'), synchronously: a plug-in's SDK Execute calls it too. */
+/** PublishXml and PublishAllXml (route.kind 'function'), in the caller's transaction: a plug-in's SDK Execute calls it too. */
 export function handleMetadataPublish(c) {
   const { api, method, route } = c;
   if (!PUBLISH.has(route.name)) throw fail(`${route.name} is not a metadata action.`, 404, 'NotFound');
@@ -1656,7 +1655,7 @@ function dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey,
 /** Dispatches one metadata write. The privilege is checked first; each change then runs in one store transaction. */
 export async function handleMetadataWrite(c) {
   const { api, method, route } = c;
-  if (route.kind === 'function') return api.change(() => handleMetadataPublish(c));
+  if (route.kind === 'function') return api.change(() => api.store.transact(() => handleMetadataPublish(c)));
   if (route.set !== 'EntityDefinitions') throw fail(`${route.set} is not a metadata resource.`, 404, 'NotFound');
   if (c.body !== undefined && (typeof c.body !== 'object' || c.body === null || Array.isArray(c.body)))
     throw fail('The request body must be a JSON object.');

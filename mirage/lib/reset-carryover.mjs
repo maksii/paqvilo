@@ -4,7 +4,7 @@ import { jsonChunks } from './state-stream.mjs';
 
 // Parts that say which solution rows were written before. A reset removes those rows and seeds them again, which it would
 // not do for a solution that is known already: its row then counts as deleted by the user.
-const SOLUTION_ROW_NOTES = new Set(['sourceSolutions', 'solutionComponents']);
+const SOLUTION_ROW_NOTES = new Set(['sourceSolutions', 'solutionComponents', 'unpublishedComponents']);
 // Application users are created by the administration API and the Organization Web API, not by the settings.
 const USER_TABLES = ['systemuser', 'systemuserroles'];
 // Parts of `dataverse` that describe ordinary rows, which a reset replaces. A write of such a row changes them.

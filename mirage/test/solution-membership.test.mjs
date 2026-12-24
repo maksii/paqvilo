@@ -810,9 +810,11 @@ async function rowsOfTexts(org) {
   return found;
 }
 /** Updates each row of TEXTS in the Solution with what `bodyOf(columns)` answers. */
+// The export has the texts of a form, a view and an app once they are published (recorded 2026-12-24, two runs).
 async function patchTexts(org, bodyOf) {
   for (const { set, key, columns, row } of await rowsOfTexts(org))
     await org.call('PATCH', `${set}(${row[key]})`, bodyOf(columns), 204, IN_CONTOSO);
+  await org.call('POST', 'PublishAllXml', {});
 }
 const everyText = (value) => (columns) => Object.fromEntries(columns.map((column) => [column, value]));
 const countOf = ({ files }, pattern) =>
@@ -898,6 +900,7 @@ test('a changed view and a changed app of a Solution go into the export instead 
     const patch = async (view, app) => {
       await target.call('PATCH', `savedqueries(${ID.view})`, view, 204, IN_CONTOSO);
       await target.call('PATCH', `appmodules(${ID.app})`, app, 204, IN_CONTOSO);
+      await target.call('POST', 'PublishAllXml', {}); // the export has the published values
     };
     const description = 'New words';
     await patch({ name: 'Sorted boxes', description, fetchxml }, { name: 'Crates', description, clienttype: 2 });
@@ -940,6 +943,7 @@ test('a description of a Solution source is read, and the one that a person gave
   const describe = async (from, description) => {
     for (const { set, key, row } of await rowsOfTexts(from))
       if (DESCRIBED.has(set)) await from.call('PATCH', `${set}(${row[key]})`, { description });
+    await from.call('POST', 'PublishAllXml', {}); // a changed form, view and app are read once they are published
   };
   await describe(unchanged, 'Own words');
   const changed = await reopened(unchanged);

@@ -534,7 +534,7 @@ function operations(api) {
       },
       handle: reactivateKey,
     },
-    // Publishing: Mirage applies every write at once, so these mark the published apps only (dataverse-metadata-tables.mjs).
+    // Publishing: the new apps and the changes of apps, views and forms; every other write applies at once (dataverse-metadata-tables.mjs).
     {
       name: 'PublishAllXml',
       kind: 'action',

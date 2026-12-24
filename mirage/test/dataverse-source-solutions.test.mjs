@@ -365,6 +365,7 @@ test('the export of a source solution carries the changes made since, and a remo
     FormatName: { Value: 'Text' },
   });
   await send('PATCH', `savedqueries(${VIEW})`, { name: 'All orders' });
+  await send('POST', 'PublishAllXml', {}); // the export has the published name (recorded 2026-12-24, two runs)
   const expected = await definitionOf(source);
   assert.deepEqual(expected.level, [
     [1, 'Low'],

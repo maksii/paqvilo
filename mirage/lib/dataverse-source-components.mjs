@@ -3,6 +3,7 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { ensureSolutionComponentMapping, withSolutionAppMembers } from './dataverse-solution-components.mjs';
+import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
 
 const lower = (value) =>
@@ -86,6 +87,7 @@ export function createSourceSolutionComponentStorage({ store, components, entity
       const table = before.component.logical;
       if (!staleByTable.has(table)) staleByTable.set(table, new Set());
       staleByTable.get(table).add(lower(before.component.id));
+      dropUnpublished(state, table, before.component.id);
     }
     for (const [table, stale] of staleByTable) {
       const idColumn = idOf(table);
