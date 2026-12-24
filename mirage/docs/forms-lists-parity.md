@@ -136,7 +136,8 @@ takes its marks from the locale data (uncaptured).
     disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
     page sends no `DELETE`. Remove such notes yourself. A file that is refused before it is opened does neither.
   - Without a configured `BlockedAttachments` the upload blocks the default extensions of a Dataverse organization, such as
-    `.bat`, `.js` and `.svg`.
+    `.bat`, `.js` and `.svg`. With `exe` blocked, Mirage also refuses `.exe`, `x.exe.` and `x.exe::$DATA`, here and for
+    every note, because Windows opens the last two as `x.exe`. Not recorded.
   - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
   - Not recorded, and local choices: other failures of an upload show the text of the refused block; two refused files of
     one kind share one dialog text; a file over the size and of another type shows the size dialog; a type outside the

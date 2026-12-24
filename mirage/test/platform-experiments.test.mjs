@@ -241,6 +241,28 @@ async function isolatedRuntimeConfiguration(t) {
   assert.equal(implementationStats, 0, 'configuration, CSRF and revision reads do not need implementation evidence');
 }
 
+// @test-kind security: a safeguard that was not recorded on a live site: a name that Windows opens as a blocked file is refused, and a name that only holds the extension elsewhere is not
+test('a blocked extension is found behind trailing dots, spaces and the default stream', async () => {
+  const state = initial();
+  state.simulator.platformOverrides = { BlockedAttachments: 'exe' };
+  const store = new DataStore({ state });
+  const create = (filename) => store.create('annotation', { filename, documentbody: 'YQ==' });
+  for (const name of [
+    '.exe',
+    'x.EXE',
+    'x.exe.',
+    'x.exe..',
+    'x.exe ',
+    'x.exe. .',
+    'x.exe::$DATA',
+    'x.exe.::$data',
+    'x.exe/',
+  ])
+    await assert.rejects(create(name), (e) => e.code === 'AttachmentTypeBlocked', name);
+  for (const name of ['exe', 'x.exe.txt', 'exe.', 'x.exe/notes', '...', '::$DATA', 'x.txt::$DATA'])
+    assert.equal((await create(name)).filename, name);
+});
+
 test('attachment policy checks plugin mutations and leaves untouched legacy files editable', async () => {
   const state = initial();
   state.simulator.platformOverrides = { BlockedAttachments: 'exe' };

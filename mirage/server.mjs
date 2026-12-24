@@ -217,7 +217,7 @@ import {
   removePortalValue,
   validatePortalOverrides,
 } from './lib/portal-overrides.mjs';
-import { platformSettingEntries, validatePlatformOverrides } from './lib/platform-settings.mjs';
+import { attachmentExtension, platformSettingEntries, validatePlatformOverrides } from './lib/platform-settings.mjs';
 import { configurationPresetDiagnostics, discoverPacks, packModules } from './lib/preset-registry.mjs';
 import {
   experimentPresets,
@@ -2569,7 +2569,7 @@ async function startSimulator(options) {
    */
   const attachmentRefusal = ({ name, type, size }, scope) => {
     if (!size) return { ErrorCode: 'AU00010', ErrorMessage: 'File is missing in the request.' };
-    if (config().mode !== 'live' && blockedExtensions().includes(path.extname(name).slice(1).toLowerCase()))
+    if (config().mode !== 'live' && blockedExtensions().includes(attachmentExtension(name)))
       return { ErrorCode: 'AU00029', ErrorMessage: null };
     const problem = scope && formAttachmentFileProblem(scope.component, { name, type, size });
     if (!problem) return null;

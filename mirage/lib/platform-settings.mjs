@@ -94,15 +94,31 @@ const settingList = (value) =>
     .split(/[;,\s]+/)
     .map((s) => s.toLowerCase().replace(/^\./, ''))
     .filter(Boolean);
+const withoutTrailingDots = (name) => {
+  let end = name.length;
+  while (end > 0 && '. '.includes(name[end - 1])) end -= 1;
+  return name.slice(0, end);
+};
+const DEFAULT_STREAM = '::$data';
+/**
+ * The extension by which the organization blocks a file name, in lower case without the dot; empty when it has none. A
+ * safeguard of Mirage, not recorded: trailing dots and spaces and `::$DATA` do not count, because Windows opens `x.exe.`
+ * and `x.exe::$DATA` as `x.exe`.
+ */
+export function attachmentExtension(filename) {
+  let name = withoutTrailingDots(
+    String(filename ?? '')
+      .toLowerCase()
+      .split(/[\\/]/)
+      .findLast(Boolean) ?? '',
+  );
+  if (name.endsWith(DEFAULT_STREAM)) name = withoutTrailingDots(name.slice(0, -DEFAULT_STREAM.length));
+  const dot = name.lastIndexOf('.');
+  return dot < 0 ? '' : name.slice(dot + 1);
+}
 /** Refuses a file name whose extension, in any case, is in the organization's BlockedAttachments setting. */
 export function assertExtensionAllowed(state, filename) {
-  const extension = String(filename ?? '')
-    .split(/[\\/]/)
-    .pop()
-    .split('.')
-    .slice(1)
-    .pop()
-    ?.toLowerCase();
+  const extension = attachmentExtension(filename);
   if (extension && settingList(platformValues(state).BlockedAttachments).includes(extension)) throw blockedAttachment();
 }
 export function assertAttachmentPolicy(state, entity, row, changes = row) {

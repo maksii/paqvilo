@@ -522,6 +522,18 @@ test('InitializeFileUpload refuses a file over the form size, an empty one and a
   assert.equal((await initialize('small.txt', 3)).status, 200, 'a file within the limit is staged');
 });
 
+// @test-kind security: a safeguard that was not recorded on a live site: a name that Windows opens as a blocked file is refused like the blocked extension itself, before any note is created
+test('InitializeFileUpload refuses names that Windows opens as a blocked file', async (t) => {
+  const { initialize, notes } = await fixture(t);
+  for (const name of ['.exe', 'x.exe.', 'x.exe..', 'x.exe::$DATA']) {
+    const refused = await initialize(name);
+    assert.equal(refused.status, 400, name);
+    assert.equal(await refused.text(), '{"ErrorCode":"AU00029","ErrorMessage":null}', name);
+  }
+  assert.equal(notes().length, 0);
+  assert.equal((await initialize('x.exe.txt')).status, 200);
+});
+
 // @test-kind security: with Restrict Files To Accept, the form's accepted types are enforced on the declared file at InitializeFileUpload, before any note is created or any byte is staged; hosted refuses such files in the browser and its server answer was not captured, so the 400 takes the hosted AU shape with the form service's own code and message (inferred)
 test('InitializeFileUpload refuses a file outside the accepted types of the form and stores nothing', async (t) => {
   const typed = await fixture(t, {
