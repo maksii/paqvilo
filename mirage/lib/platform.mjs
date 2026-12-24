@@ -6624,7 +6624,7 @@ function constantSumMarkup(last, names, group) {
 }
 
 // The served page holds each Delete, Deactivate and Activate button without `hidden`, and the answer of its criterion in the
-// layout configuration of the form (recorded 2026-12-24, two runs; for Activate one run, without its Type).
+// layout configuration of the form (recorded 2026-12-24, two runs; the Type of the Activate link is not recorded).
 // platform-app-compat.js hides the button.
 const SERVICE_ACTION_CODES = { DeleteAction: 4, DeactivateAction: 17, ActivateAction: 18 };
 const serviceActionLink = (action, shown) => ({

@@ -123,7 +123,7 @@ export async function lookupViewContains(view, { entity, idColumn, recordId, web
 
 /**
  * The actions whose button posts to a service of the portal that knows no form: the criterion hides the button and never
- * refuses the request (recorded 2026-12-24, two runs; for Activate one run). Table permissions alone decide who may send it.
+ * refuses the request (recorded 2026-12-24, two runs). Table permissions alone decide who may send it.
  */
 const SERVICE_ACTIONS = new Set(['DeleteAction', 'DeactivateAction', 'ActivateAction']);
 export const isServiceAction = (action) => SERVICE_ACTIONS.has(action.Type);
@@ -195,7 +195,7 @@ function reportRefusedRequest(filter, scope) {
 
 /**
  * Whether the button of an action is shown. Only a criterion that was asked and answered with no row hides it; one that is
- * not asked, or whose query fails, hides nothing (recorded 2026-12-24, two runs; for Activate one run).
+ * not asked, or whose query fails, hides nothing (recorded 2026-12-24, two runs).
  * `scope.report(message)` tells the developer about a criterion without effect.
  */
 export async function nativeFormActionShown(action, scope) {

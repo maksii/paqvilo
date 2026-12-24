@@ -409,11 +409,11 @@ takes its marks from the locale data (uncaptured).
   The page script does that: the served HTML holds the button without them, and `data-form-layout` holds
   `DeleteActionLink` or `DeactivateActionLink` with `"Enabled": false` and the `FilterCriteria` in clear text (recorded
   2026-12-24, two runs). So every visitor of the form can read the criterion: put no secret in it.
-  Activate follows the same rule (recorded 2026-12-24, one run); on an active row its button is hidden whatever the
+  Activate follows the same rule (recorded 2026-12-24, two runs); on an active row its button is hidden whatever the
   criterion answers. The table-specific actions below use the rule too, which is not recorded for them.
 - **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete,
   Deactivate or Activate request for any row in its reach, whether the button is shown or hidden. The request names no
-  form, asks no criterion and answers 204 (recorded 2026-12-24, two runs; for Activate one run). Protect the rows with table permissions. The start reports
+  form, asks no criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports
   such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
 - **Both requests work on every table for which the contact holds Delete (Delete) or Write (Deactivate), also when no
   form or list of the site offers the action.** With these rights on Anonymous Users they work for a visitor who is not

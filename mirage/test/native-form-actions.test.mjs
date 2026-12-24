@@ -26,7 +26,7 @@ const fields = {
   },
 };
 // A button that its criterion hides is in the page all the same (recorded 2026-12-24, two runs). The settings of the
-// form tell the page script to hide it (Activate: one run).
+// form tell the page script to hide it.
 const HIDDEN_DEACTIVATE = /&quot;DeactivateActionLink&quot;:{&quot;Type&quot;:17,&quot;Enabled&quot;:false,/;
 const HIDDEN_ACTIVATE = /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:false,/;
 const ACTIVATE_BUTTON =

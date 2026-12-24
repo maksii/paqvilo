@@ -34,7 +34,7 @@
  *   the listed columns only, so the live answer discloses more than the local one.
  * - FORM_ACTION_CRITERION_NOT_ENFORCED (warning): basic forms whose Delete, Deactivate or Activate action has a
  *   FilterCriteria. It hides a button only; the request runs for every row the table permissions allow (recorded
- *   2026-12-24, two runs; for Activate one run).
+ *   2026-12-24, two runs).
  * - FORM_TIMELINE_KEY_WITHOUT_EFFECT (warning): timeline metadata of basic forms and multistep form steps with a key that a
  *   live site does not read. Without a working accept key every file of a comment is refused (recorded 2026-12-24, two runs).
  * - CMS_CONTENT_EDITOR_REMOVED (info, contract): pages and web templates whose authored Liquid uses the front-side

@@ -445,7 +445,7 @@ test('a page whose second entityform tag is not rendered refuses a postback addr
   );
 });
 
-// @test-kind contract: the form action endpoint, which the buttons of the table-specific actions use, rechecks author-owned FetchXML before a write. The button of Activate posts to its service (recorded 2026-12-24 on a Power Pages site, one run).
+// @test-kind contract: the form action endpoint, which the buttons of the table-specific actions use, rechecks author-owned FetchXML before a write. The button of Activate posts to its service (recorded 2026-12-24 on a Power Pages site, two runs).
 test('a filtered state action refuses a stale button request and updates only the selected eligible record', async (t) => {
   const { app, route } = await fixture(t, {
     actionSettings: {
@@ -496,7 +496,7 @@ test('a filtered state action refuses a stale button request and updates only th
   const stale = await submit();
   assert.equal(stale.status, 403);
   assert.equal((await stale.json()).error.code, 'FormActionNotEnabled');
-  // The button is hidden by the page script, not absent (recorded 2026-12-24, one run).
+  // The button is hidden by the page script, not absent (recorded 2026-12-24, two runs).
   const ineligible = await (await fetch(app.url + route)).text();
   assert.match(ineligible, /<button class="activate-link /);
   assert.match(ineligible, /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:false,/);

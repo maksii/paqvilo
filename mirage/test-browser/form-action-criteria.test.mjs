@@ -45,7 +45,7 @@ test('a criterion hides Delete and Deactivate or leaves them working', async (t)
   assert.deepEqual(rows(), []);
 });
 
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, one run: a criterion without a row hides Activate on an inactive row; with a match it works, and on the active row it is hidden although the criterion matches
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a criterion without a row hides Activate on an inactive row; with a match the button posts the reference of the row without a dialog, and on the active row it is hidden although the criterion matches
 test('a criterion hides Activate, and an active row does too', async (t) => {
   const open = await formPages(t);
   const options = { types: ['ActivateAction'], state: [1, 2] };
@@ -55,7 +55,10 @@ test('a criterion hides Activate, and an active row does too', async (t) => {
   const { app, page } = await open(fetchOf(named('Row%')), options);
   assert.equal(await button(page).isVisible(), true);
   const reloaded = page.waitForEvent('load');
+  const posted = page.waitForRequest((request) => request.url().includes('/_services/action-activate/'));
   await button(page).click();
+  // Sent by the click itself: no dialog asks first.
+  assert.deepEqual((await posted).postDataJSON(), { entityReference: { LogicalName: 'x_order', Id: ORDER } });
   await reloaded;
   assert.deepEqual(
     app.store.tableRows('x_order').map((row) => [row.statecode, row.statuscode]),

@@ -156,19 +156,26 @@ for (const [title, criterion] of [
     assert.deepEqual(queries, []);
   });
 
-for (const [title, criterion, enabled] of [
-  ['a fetch that matches', fetchOf(named('Row%')), true],
-  ['a fetch that does not match', fetchOf(named('Other%')), false],
-  ['a filter that does not match', named('Other%'), true],
-  ['an aggregate that does not match', fetchOf(COUNT + named('Other%'), AGGREGATE), false],
+for (const [title, criterion, enabled, loaded] of [
+  ['a fetch that matches', fetchOf(named('Row%')), true, [sent(named('Row%'))]],
+  ['a fetch that does not match', fetchOf(named('Other%')), false, [sent(named('Other%'))]],
+  ['a filter that does not match', named('Other%'), true, []],
+  [
+    'an aggregate that does not match',
+    fetchOf(COUNT + named('Other%'), AGGREGATE),
+    false,
+    [sent(named('Other%'), AGGREGATE.attributes)],
+  ],
 ])
-  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, one run: the criterion of Activate hides its button as that of Deactivate does, and its request runs whatever the criterion answers. The refusals of the table permission: two runs
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the criterion of Activate hides its button as that of Deactivate does, and its request runs whatever the criterion answers
   test(`Activate, ${title}: the button is ${enabled ? 'shown' : 'hidden'}, the table right decides the request`, async (t) => {
     const options = { types: ['ActivateAction'], state: [1, 2] };
     const { post, queries, rows, button, activate } = await start(t, criterion, options);
     assert.ok(button('activate').includes(` data-url="/_services/action-activate/${SITE}"`));
     assert.doesNotMatch(button('activate'), /hidden|display|data-pp-form-action/);
     assert.deepEqual([activate.Enabled, activate.FilterCriteria], [enabled, criterion]);
+    // A bare filter is not asked.
+    assert.deepEqual(queries, loaded);
     queries.length = 0;
     for (const roles of [['Reader'], ['Owner'], null]) {
       const refused = await post('activate', { roles });
@@ -176,8 +183,20 @@ for (const [title, criterion, enabled] of [
       assert.equal(refused.headers.has('x-responded-json'), !roles);
       assert.deepEqual(rows(), [[1, 2]]);
     }
-    assert.equal((await post('activate')).status, 204);
+    const answer = await post('activate');
+    assert.deepEqual([answer.status, await answer.text()], [204, '']);
     assert.deepEqual(rows(), [[0, 1]]);
     // No query for the criterion goes out.
     assert.deepEqual(queries, []);
   });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: on an active row the settings of the form still say what the criterion of Activate answered
+test('the settings of an active row keep the answer of the criterion of Activate', async (t) => {
+  for (const [criterion, enabled] of [
+    [fetchOf(named('Row%')), true],
+    [fetchOf(named('Other%')), false],
+  ]) {
+    const { activate } = await start(t, criterion, { types: ['ActivateAction'], state: [0, 1] });
+    assert.deepEqual([activate.Enabled, activate.FilterCriteria], [enabled, criterion]);
+  }
+});
