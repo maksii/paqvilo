@@ -265,6 +265,7 @@ with 403 `90040120`.
 - The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
   the list changes neither the rows nor the query.
 - The search looks at columns of the listed table only. A sort by a joined column is accepted, but the query has no order.
+  This also holds for the dialog that associates rows (recorded 2026-12-24, two runs).
   A sort by a column of a join inside a join orders the listed table by its own column of that name. When the listed table
   has no such column, the order of the view stays (recorded 2026-12-24, two runs).
 - When the requested page of a list or a subgrid has no rows but the grid has some, the site asks once for the page before

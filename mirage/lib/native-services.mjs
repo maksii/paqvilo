@@ -779,9 +779,17 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     }
     sendCalendarJson(res, { success: 1, result: events });
   } catch (error) {
-    sendError(res, error);
+    sendCalendarFailure(res, error, { route, context, url });
   }
   return true;
+}
+
+/** The feed answers a field of a joined table with a text of its own, the iCalendar address with 500 (recorded 2026-12-24, two runs). */
+function sendCalendarFailure(res, error, { route, context, url }) {
+  if (error.code !== CALENDAR_JOINED_COLUMN) return sendError(res, error);
+  context.recordDiagnostic?.({ code: error.code, severity: 'warning', message: error.message, path: url.pathname });
+  if (route.kind === 'icalendar') return sendError(res, error);
+  sendCalendarJson(res, { success: 0, error: 'There was a problem loading data for this calendar.' });
 }
 
 /** Records a finding about rows read without a table permission with the address of the service. */
@@ -1116,6 +1124,8 @@ const filterNode = (type, children) => ({
   text: '',
 });
 
+const CALENDAR_JOINED_COLUMN = 'CALENDAR_JOINED_COLUMN';
+
 function applyCalendarWindow(root, calendar, fields, { from, to }) {
   const names = [
     calendar.start,
@@ -1125,6 +1135,14 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
     calendar.location,
     calendar.organizer,
   ];
+  // The portal asks the listed table for a column of this name, and Dataverse refuses it (recorded 2026-12-24, two runs).
+  const joined = names.find((name) => name?.includes('.'));
+  if (joined)
+    fail(
+      `The calendar of the list reads "${joined}", a column of a joined table. A calendar shows columns of the listed table only.`,
+      500,
+      CALENDAR_JOINED_COLUMN,
+    );
   if (!childNodes(root, 'all-attributes').length)
     for (const name of new Set(names.filter(safeName)))
       if (!childNodes(root, 'attribute').some((node) => node.attrs.name === name))
@@ -1153,11 +1171,11 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
 }
 
 /**
- * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23, the lookup dialog 2026-12-24).
- * Associate dialogs, the portal search and the grid of a dataset code component are not recorded.
+ * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23, the lookup and the associate
+ * dialog 2026-12-24). The portal search and the grid of a dataset code component are not recorded.
  */
 const isViewGrid = (model, context) =>
-  ['list', 'subgrid', 'entityview', 'lookup'].includes(model.kind) && !context.secure?.pcf;
+  ['list', 'subgrid', 'entityview', 'lookup', 'associate'].includes(model.kind) && !context.secure?.pcf;
 
 /**
  * What the portal does with the tables that the view of a grid joins: 'unchecked' reads their rows without a table

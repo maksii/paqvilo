@@ -413,8 +413,15 @@ takes its marks from the locale data (uncaptured).
   cell label. Joins without a known lookup label keep the target label alone.
 - A list, a subgrid, an `entityview` and a lookup dialog show the joined columns of a view for rows that the visitor may not read, and the
   finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
-  a sort by a joined column sends no order. See
+  a sort by a joined column sends no order. The dialog that associates rows searches and sorts in the same way, and it
+  offers rows that are associated already. See
   [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).
+- A calendar shows columns of the listed table only. When a calendar field of the list names a joined column, such as
+  `a_case.x_name`, the feed answers `{"success": 0, "error": "There was a problem loading data for this calendar."}` and the
+  iCalendar address 500 (recorded 2026-12-24, two runs). The finding `CALENDAR_JOINED_COLUMN` names the column.
+- A list with its OData feed switched on has no feed: `/_odata`, `/_odata/$metadata` and `/_odata/<entity set>` answer 404 with
+  the page "Page Not Found" (recorded 2026-12-24, two runs). For a site that still serves the feeds, set
+  `observed.listODataFeeds: served`.
 - A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
   order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
   basic-form subgrids did) sets `observed.gridDisableSorting: ignored` with evidence; those headers then sort through

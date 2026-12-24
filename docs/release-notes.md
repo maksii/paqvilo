@@ -397,8 +397,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   in a filter, associate dialogs, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
   these tables. The rows did not change. Check the views it names, and remove a join that shows values that must stay
   hidden.
-- The search of a list, a subgrid, an `entityview` or a lookup dialog looks only at columns of the listed table, and a sort by a joined
-  column is accepted but does not order the rows. Correct tests that search or sort by a joined column.
+- The search of a list, a subgrid, an `entityview`, a lookup dialog or the dialog that associates rows looks only at columns of the
+  listed table, and a sort by a joined column is accepted but does not order the rows. Correct tests that search or sort
+  by a joined column.
+- A calendar list with a field that names a column of a joined table now shows no events, as on a hosted site: its feed
+  answers an error and its iCalendar address 500. Mirage left the field empty. Look for the finding `CALENDAR_JOINED_COLUMN` and
+  choose a column of the listed table.
 - A list or a subgrid that is asked for the page after its last one answers the rows of the last page under the requested
   page number, as on a hosted site; Mirage answered no rows. Any later page has no rows. In a grid record, the columns of joined tables follow all columns of the
   listed table. Read the columns by name, not by position.
