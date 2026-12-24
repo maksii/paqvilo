@@ -929,10 +929,12 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
 - A managed solution is ignored. A name that no solution has refuses every create and update, also of an ordinary row:
   404 `0x80040217` "The given solution unique name (NoSuch) is not valid". Nothing is stored. An ordinary row with the name
   of an existing solution is stored and adds no component.
-- A deleted part leaves every solution, with the parts that are deleted with it. This is recorded for roles; the others
-  follow them.
+- A deleted part leaves every solution at once, without a publish. The setting of an app, the value of an environment
+  variable and the parameters of a custom API go with it. The site map of a deleted app stays, and so does the table that
+  came with a deleted view. A DELETE does not check the solution name in its header.
 - Each part has a `solutioncomponent` row of its own, with `rootcomponentbehavior` 0. An app module also adds one of type
-  `AppSetting`; Mirage has no setting row behind it.
+  `AppSetting`; Mirage has no setting row behind it. A form has no `rootcomponentbehavior`. The Default solution lists all
+  parts but views and the forms of a table.
 - A column of a table that is not in the solution brings that table with only this column (behavior 1). A view brings its
   table too, with behavior 1. When the table is then added with all its parts, it has behavior 0, the row of the view goes,
   and the export has all views of the table. Rows of its forms and columns stay; what Dataverse does with them is not

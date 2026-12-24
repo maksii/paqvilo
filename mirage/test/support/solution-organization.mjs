@@ -16,7 +16,7 @@ const APP = '55555555-5555-4555-8555-555555555555';
 export const IN_CONTOSO = { 'MSCRM.SolutionUniqueName': 'Contoso' };
 export const id = (digits) => `77777777-7777-4777-8777-${digits.padStart(12, '0')}`;
 const PUBLISHER = id('1');
-const SOLUTION = id('2');
+export const SOLUTION = id('2');
 export const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
 export const metadata = (type, body) => ({ '@odata.type': `#Microsoft.Dynamics.CRM.${type}`, ...body });
 export const text = (SchemaName, extra = {}) =>
@@ -110,10 +110,12 @@ export async function withSolution(t, zips, options) {
   return org;
 }
 
-/** Gives the app a site map of its own, which PublishXml asks for. */
-export async function withSiteMap({ call }, app) {
+/** Gives the app a site map of its own, which PublishXml asks for, and answers its id. */
+export async function withSiteMap({ call }, app, headers = {}) {
   const sitemapid = randomUUID();
-  await call('POST', 'sitemaps', { sitemapid, sitemapname: 'Map', sitemapnameunique: `xx_${sitemapid.slice(0, 8)}` });
+  const names = { sitemapname: 'Map', sitemapnameunique: `xx_${sitemapid.slice(0, 8)}` };
+  await call('POST', 'sitemaps', { sitemapid, ...names }, 204, headers);
   const Components = [{ '@odata.type': 'Microsoft.Dynamics.CRM.sitemap', sitemapid }];
   await call('POST', 'AddAppComponents', { AppId: app, Components });
+  return sitemapid;
 }

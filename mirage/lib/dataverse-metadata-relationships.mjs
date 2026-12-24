@@ -29,6 +29,7 @@ import {
   APP_SETTING_TYPE,
   RECORD_COMPONENT_TYPE,
   SOLUTION_COMPONENT_TYPE,
+  FORM_TYPE,
   VIEW_TYPE,
 } from './solution-component-types.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
@@ -259,7 +260,7 @@ export function joinSolution(api, c, table, id) {
   addSolutionComponents(api, name, withViewTables(api, entries));
 }
 
-/** Takes a deleted component row out of every solution, as the deleted roles left theirs (recorded 2026-12-24, two runs). */
+/** Takes a deleted component row out of every solution at once, an app with its setting (recorded 2026-12-24, two runs). */
 export function leaveSolutionsAsRow({ store }, table, id) {
   if (!Object.hasOwn(RECORD_COMPONENT_TYPE, table)) return;
   const gone = new Set([lower(id)]);
@@ -348,8 +349,16 @@ function addSolutionComponentRows(api, solution, entries, { defaultSolution = tr
   for (const name of new Set(defaultSolution ? [solution, DEFAULT_SOLUTION] : [solution])) {
     const row = solutionRowOf(store, name, { create: name === DEFAULT_SOLUTION });
     if (!row) continue; // a header that names no solution row adds the component to the Default solution only
-    for (const entry of entries) addSolutionComponentRow(api, rows, row, entry);
+    for (const entry of entries)
+      if (name !== DEFAULT_SOLUTION || !isTablePart(store, entry)) addSolutionComponentRow(api, rows, row, entry);
   }
+}
+// The Default solution lists the table of a view or form, not the view or form (recorded 2026-12-24, two runs). A dashboard is
+// a form without a table.
+function isTablePart(store, { type, id }) {
+  if (type === VIEW_TYPE) return true;
+  const form = type === FORM_TYPE && store.state.tables.systemform?.find((row) => lower(row.formid) === lower(id));
+  return Boolean(form?.objecttypecode) && lower(form.objecttypecode) !== 'none';
 }
 
 function addSolutionComponentRow(api, rows, solution, entry) {
@@ -373,7 +382,8 @@ function addSolutionComponentRow(api, rows, solution, entry) {
       solutionid: solution.solutionid,
       objectid,
       componenttype,
-      rootcomponentbehavior: behavior,
+      // A form has none (recorded 2026-12-24, two runs).
+      rootcomponentbehavior: componenttype === FORM_TYPE ? null : behavior,
       ismetadata: metadata,
     });
   if (entry.kind === 'entity' && behavior === 0) dropViewMembers(api, rows, solution, entry.logical);

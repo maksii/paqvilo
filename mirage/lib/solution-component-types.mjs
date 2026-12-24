@@ -19,6 +19,7 @@ const ownNumber = (name) => FIRST_OWN_NUMBER + OWN_NUMBERS.indexOf(name);
 
 export const SOLUTION_COMPONENT_TYPE = { entity: 1, attribute: 2, optionset: 9, relationship: 10, key: 14 };
 export const VIEW_TYPE = 26;
+export const FORM_TYPE = 60;
 /** The setting that Dataverse adds beside each app; Mirage has no table for it. */
 export const APP_SETTING_TYPE = ownNumber('AppSetting');
 

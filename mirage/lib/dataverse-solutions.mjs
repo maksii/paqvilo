@@ -83,7 +83,7 @@ import {
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { forgetSourceSecurity, isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
-import { RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
+import { FORM_TYPE, RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
 import { readSolutionSource } from './solution-source-archive.mjs';
 import { zipOf } from './zip-writer.mjs';
@@ -852,7 +852,6 @@ const NAMED_ROOTS = new Map([
   [62, ['sitemap', (row) => row.sitemapnameunique ?? row.appmoduleuniquename]],
   [80, ['appmodule', (row) => row.uniquename]],
 ]);
-const FORM_TYPE = 60;
 const ASSEMBLY_TYPE = 91;
 const rootXml = ({ type, id, schemaName, behavior }) => {
   const idXml = id && !(schemaName && NAMED_ROOTS.has(type)) ? ` id="${esc(id)}"` : '';
