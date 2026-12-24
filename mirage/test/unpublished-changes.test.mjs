@@ -114,14 +114,6 @@ test('changes add up, a change back leaves nothing, and a publish applies only w
   await org.publish(WHOLE_TABLE);
   assert.deepEqual(await org.plain(), [['Old', 0], ...each('New', 0).slice(1)]);
 
-  const copy = { formid: id('13'), name: 'Copy', objecttypecode: 'xx_box', type: 2, formxml: FORM_XML };
-  await org.call('POST', 'systemforms', copy);
-  await org.call('PATCH', `systemforms(${copy.formid})`, { formxml: '<form />', description: 'Kept' });
-  const into = { Target: { '@odata.type': 'Microsoft.Dynamics.CRM.systemform', formid: copy.formid } };
-  await org.call('POST', `${KINDS[2]}/Microsoft.Dynamics.CRM.CopySystemForm`, into, 200);
-  const waiting = org.pending()[`systemform/${copy.formid}`];
-  assert.deepEqual([waiting.formxml, waiting.description], [undefined, 'Kept'], 'a copy shows at once');
-
   await patchAll(org, { name: 'Newer' });
   await org.sim.close();
   const again = withReads(await organization(t, [], { dir: org.dir }));

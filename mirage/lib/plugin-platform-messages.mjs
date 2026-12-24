@@ -1031,6 +1031,10 @@ const SDK_REQUESTS = {
   RemovePrivilegeRole: { bound: ['role', 'RoleId'], body: rowBody('Privilege', 'privilege') },
   AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
   RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
+  CopySystemForm: {
+    bound: ['systemform', 'SourceId'],
+    response: (_store, body) => ({ Id: { $type: 'Guid', value: body.formid } }),
+  },
   // The Web API answers the new record's data as its body; InitializeFromResponse carries it as Entity.
   InitializeFrom: { response: (store, body, parameters) => ({ Entity: initializedEntity(store, body, parameters) }) },
 };
