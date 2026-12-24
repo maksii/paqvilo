@@ -101,7 +101,7 @@ async function securedViews(t) {
 }
 const MINE = `(savedqueryid eq ${VIEW} or savedqueryid eq ${OTHER})`;
 
-test('an order, a FetchXML order and SQL read the published value of a changed row', async (t) => {
+test('an order and a FetchXML order read the published value of a changed row', async (t) => {
   const org = await securedViews(t);
   await org.ok('admin', 'PATCH', `savedqueries(${VIEW})`, { name: 'Z' });
   const names = async (route) => (await org.ok('admin', 'GET', route)).value.map((row) => row.name);
@@ -111,14 +111,25 @@ test('an order, a FetchXML order and SQL read the published value of a changed r
   const values = `<value>${VIEW}</value><value>${OTHER}</value>`;
   const fetch = `<fetch><entity name="savedquery"><attribute name="name" /><order attribute="name" descending="true" /><filter><condition attribute="savedqueryid" operator="in">${values}</condition></filter></entity></fetch>`;
   assert.deepEqual(await names(`savedqueries?fetchXml=${encodeURIComponent(fetch)}`), ['C', 'B']);
+});
 
+// @test-kind observation: a SELECT from savedquery before and after the publish, as recorded 2026-12-24, two runs with the same answers
+test('SQL reads the published value of a changed row until the publish', async (t) => {
+  const org = await securedViews(t);
+  await org.ok('admin', 'PATCH', `savedqueries(${VIEW})`, { name: 'Z' });
   const { client } = await tdsLogin(org.transport.tdsPort, org.tokens.admin, org.tls.cert);
   try {
     const sql = async (where) => {
-      const query = `SELECT name FROM savedquery WHERE savedqueryid IN ('${VIEW}', '${OTHER}')${where} ORDER BY name DESC`;
+      const query = `SELECT name, componentstate FROM savedquery WHERE savedqueryid IN ('${VIEW}', '${OTHER}')${where} ORDER BY name DESC`;
       return readTdsReply(await tdsQuery(client, query))[0].rows;
     };
-    assert.deepEqual([await sql(''), await sql(" AND name = 'Z'")], [[['C'], ['B']], []]);
+    const published = [
+      ['C', 0],
+      ['B', 0],
+    ];
+    assert.deepEqual([await sql(''), await sql(" AND name = 'Z'")], [published, []]);
+    await org.ok('admin', 'POST', 'PublishAllXml', {});
+    assert.deepEqual(await sql(" AND name = 'Z'"), [['Z', 0]]);
   } finally {
     client.close();
   }

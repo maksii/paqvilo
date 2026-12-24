@@ -71,7 +71,7 @@ test('a changed app, view and form stay as they are in plain reads and in the ex
   assert.deepEqual(org.pending(), {});
 });
 
-// @test-kind unproven: the recording has GET by id and RetrieveUnpublished only; the other reads follow them here
+// @test-kind unproven: the recording has GET by id, SOAP, SQL and savedQuery; the other reads follow them here
 test('every read of the published rows leaves a change out, and RetrieveUnpublishedMultiple filters by it', async (t) => {
   const org = await published(t);
   await org.publish(ALL);
@@ -85,15 +85,10 @@ test('every read of the published rows leaves a change out, and RetrieveUnpublis
   assert.deepEqual(await names(`savedqueries?fetchXml=${encodeURIComponent(fetch)}`), ['Old']);
   const counted = await org.call('GET', `savedqueries?${of('New')}&$count=true`, undefined, 200);
   assert.equal(counted['@odata.count'], 0);
-  const answer = await org.soap('Retrieve', {
-    Target: `<b:value i:type="a:EntityReference"><a:Id>${VIEW}</a:Id><a:LogicalName>savedquery</a:LogicalName></b:value>`,
-    ColumnSet: '<b:value i:type="a:ColumnSet"><a:AllColumns>true</a:AllColumns><a:Columns /></b:value>',
-  });
-  assert.ok(answer.includes('>Old<') && !answer.includes('>New<'));
 });
 
 // @test-kind unproven: what a second change, a publish of another table and a restart do is not recorded
-test('changes add up, a change back leaves nothing, and a publish applies only what it names', async (t) => {
+test('changes add up, and a publish applies only what it names', async (t) => {
   const org = await published(t);
   await org.publish(ALL);
   const representation = { Prefer: 'return=representation' };
@@ -104,9 +99,10 @@ test('changes add up, a change back leaves nothing, and a publish applies only w
   );
   await org.call('PATCH', KINDS[1], { description: 'Text' });
   await patchAll(org, { name: 'Old' });
-  assert.deepEqual(Object.keys(org.pending()), [`savedquery/${VIEW}`]);
-  await org.call('PATCH', KINDS[1], { description: null });
-  assert.deepEqual(org.pending(), {});
+  assert.deepEqual([await org.plain(), await org.unpublished()], [each('Old', 0), each('Old', 1)]);
+  assert.equal(org.pending()[`savedquery/${VIEW}`].description, 'Text');
+  await org.call('PATCH', KINDS[1], { statecode: 1, statuscode: 2 });
+  assert.deepEqual(await org.unpublished(), each('Old', 1));
 
   await patchAll(org, { name: 'New' });
   await org.publish('<entities><entity>account</entity></entities>');
@@ -128,7 +124,7 @@ test('changes add up, a change back leaves nothing, and a publish applies only w
   assert.deepEqual(again.pending(), {});
 });
 
-// @test-kind unproven: an import over a component with a change that is not published is not recorded
+// @test-kind unproven: the import is Mirage's own here: online it waits for a publish itself (recorded 2026-12-24 for a view, two runs)
 test('an import writes the columns of its file at once and drops only the changes of those', async (t) => {
   const org = await published(t);
   await org.publish(ALL);
@@ -144,6 +140,24 @@ test('an import writes the columns of its file at once and drops only the change
     ['Old', 0],
   ]);
   assert.equal(org.pending()[`savedquery/${VIEW}`].description, 'Not in the file');
+});
+
+// @test-kind unproven: which version If-Match takes while a change waits is not recorded; both reads are taken here
+test('If-Match takes the version of the plain read and the one that the answer of the change names', async (t) => {
+  const org = await published(t);
+  await org.publish(ALL);
+  const change = (tag, status) => {
+    const headers = { 'If-Match': tag, Prefer: 'return=representation' };
+    return org.call('PATCH', KINDS[1], { name: 'New' }, status, headers);
+  };
+  const plainTag = async () => (await org.call('GET', KINDS[1], undefined, 200))['@odata.etag'];
+  const first = await plainTag();
+  const written = await change(first, 200);
+  assert.notEqual(written['@odata.etag'], await plainTag());
+  const { error } = await change(first, 412);
+  assert.equal(error.code, '0x80060882');
+  await change(written['@odata.etag'], 200);
+  await change(await plainTag(), 200);
 });
 
 // @test-kind contract: a source file is shown at once, and a change that a person made stays through a restart

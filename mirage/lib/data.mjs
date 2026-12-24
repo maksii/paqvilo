@@ -56,6 +56,7 @@ import {
 import { organizationRecord } from './organization-context.mjs';
 import { platformTable } from './dataverse-implicit-relationships.mjs';
 import { assertElasticRecord, isElastic, samePartition, recordKey, sessionToken } from './dataverse-elastic.mjs';
+import { unpublishedRow } from './dataverse-unpublished.mjs';
 import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import {
   customerAddressColumns,
@@ -8819,7 +8820,10 @@ export class DataStore {
         .map((tag) => tag.trim()),
     );
     if (wanted.has('*')) return;
-    if (!wanted.has(this.etag(row)))
+    if (wanted.has(this.etag(row))) return;
+    // A change that is not published has a version of its own, which the answer of its write names.
+    const changed = unpublishedRow(this, mapping.logicalName);
+    if (!changed || !wanted.has(this.etag(changed(row))))
       throw new DataError(
         "The version of the existing record doesn't match the RowVersion property provided.",
         412,

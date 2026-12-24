@@ -790,15 +790,25 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   elastic table has neither.
 - A new app is hidden from a plain read until `PublishXml` or `PublishAllXml` publishes it. `RetrieveUnpublished` and
   `RetrieveUnpublishedMultiple` show it before that, with `componentstate` 1. A GET by id answers 404 `0x80040217`.
-  `PublishXml` refuses a new app without a site map with 400 `0x80050114`: give it one with `AddAppComponents`.
-- A change of a published app, view or form waits for a publish. Until then a plain read, `ExportSolution` and the pages of
-  an app keep the former values. `RetrieveUnpublished`, `RetrieveUnpublishedMultiple` and the answer of the change have the
-  new ones, with `componentstate` 1. `PublishXml` publishes an app and a dashboard by its id, and views and forms by their
-  `<entity>`; `PublishAllXml` publishes all. A change that waits stays through a restart and goes with its row, a reset, or
-  an import that writes the same columns. A changed source file shows at once.
-  Not recorded: other reads than a GET by id, `versionnumber` (moves with the change), `modifiedon` (waits), the images of a
-  step, and an import over a change that waits. `CopySystemForm` into a form and an edit in `/_sim/` show at once and
-  replace what waits for the same columns. Column security hides a value that waits as it hides the stored one.
+  `PublishXml` refuses a new app without a site map with 400 `0x80050114`: give it one with `AddAppComponents`. Not recorded:
+  `PublishAllXml` with such an app. Mirage publishes it. A new view or form is published from the start.
+- A change of a published app, view or form waits for a publish. Until then a plain read, `?savedQuery=`, SOAP, SQL,
+  `ExportSolution` and the pages of an app keep the former values. `RetrieveUnpublished`, `RetrieveUnpublishedMultiple` and
+  the answer of the change have the new ones, with `componentstate` 1. `PublishXml` publishes an app and a dashboard by its
+  id, and views and forms by their `<entity>`; `PublishAllXml` publishes all. A change that waits stays through a restart
+  and goes with its row, a reset, or an import that writes the same columns. A changed source file shows at once, and so
+  does an import. Online an unmanaged import over a view with a pending change waits for a publish itself.
+  - `versionnumber` and `modifiedon` of the plain read move with the change. `RetrieveUnpublished` has the next version and
+    the same time. The publish gives both one new version and keeps `modifiedon`.
+  - `statecode` and `statuscode` count at once, without a publish.
+  - A change back to the published values waits too: `componentstate` stays 1 until the publish.
+  - Not recorded: the images of a step, and the version that `If-Match` takes while a change waits. Mirage takes both.
+  - An edit in `/_sim/` shows at once and replaces what waits for the same columns. Column security hides a value that
+    waits as it hides the stored one.
+- `CopySystemForm` always makes a new form, which is published at once. `Target` gives its `formid` and `name`; other
+  columns of `Target` are not recorded and not read. Without a name the copy is called like its source with a `1` at the
+  end. The `formid` of a form that exists is refused with 412 `0x80040237`, and an `@odata.id` in `Target` is ignored. In
+  SOAP the source is `SourceId`; the refusal is a fault with the same code, but online its text is the one of SQL Server.
 - `PublishXml` and `PublishAllXml` are accepted (other writes already apply) and run the plug-in steps registered on the
   `Publish` and `PublishAll` messages; `PublishAllXmlAsync` is a type 204 system job.
 

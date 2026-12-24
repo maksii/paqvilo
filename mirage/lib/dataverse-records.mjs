@@ -191,7 +191,7 @@ import {
   writtenColumns,
 } from './dataverse-fls.mjs';
 import { changeKey, createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
-import { keepUnpublished, unpublishedRow } from './dataverse-unpublished.mjs';
+import { keepUnpublished, unpublishedRow, unpublishedVersion } from './dataverse-unpublished.mjs';
 import {
   componentDefaults,
   disabledFile,
@@ -3276,6 +3276,8 @@ export function createRecordHandlers({
   }
   function formatRow(c, mapping, row, options) {
     const formatted = c.formatter.formatEntity(row, mapping, options);
+    const pending = c.unpublished ? unpublishedVersion(store, mapping, row[mapping.idColumn]) : null;
+    if (pending && formatted['@odata.etag']) formatted['@odata.etag'] = `W/"${pending}"`;
     dropCurrencyColumns(c, mapping, formatted, options);
     shapeOwnerAnnotations(formatted, mapping.logicalName);
     // Keyed organization-owned reads retain their organization lookup under $select;
@@ -6671,7 +6673,7 @@ export function createRecordHandlers({
       if (operation === 'create') settleOwner(c, mapping, row, ownerChecked);
       stampPersonName(store, mapping, operation, row, target);
       runHooks('mainOperation', c, mapping, { operation, row, previous, target, ...request });
-      keepUnpublished(store, mapping, { operation, row, previous, target, writesPublished: c.writesPublished });
+      keepUnpublished(store, mapping, { operation, row, previous, target });
     };
   // A step on the Create (of the row or of a nested one) may have named another owner: the final one is checked, and the
   // owner columns follow it.

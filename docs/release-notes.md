@@ -603,7 +603,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   form keeps its former values in plain reads, in `ExportSolution` and in the pages of an app. After a create or `PATCH` of
   `appmodules`, `savedqueries` or `systemforms`, send `PublishAllXml`, or `PublishXml` with the `<entity>` of the views and
   forms and the `<appmodule>` of the app. `PublishXml` refuses a new app without a site map with 400 `0x80050114`: add one
-  with `AddAppComponents`.
+  with `AddAppComponents`. A change of `statecode` needs no publish.
+- `CopySystemForm` no longer writes into an existing form, as online: a `Target` with its `formid` answers 412 `0x80040237`.
+  `Target` gives the id and name of the new form. To change an existing form, `PATCH` its `formxml` and publish it.
 - Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or the
   request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
 - Send one `UpdateMultiple` entry per row, with its final `statecode` and `statuscode` together. For repeated rows the
