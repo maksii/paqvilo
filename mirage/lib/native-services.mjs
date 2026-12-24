@@ -4047,7 +4047,13 @@ async function handleAddPortalComment(req, res, context) {
     ),
   );
   for (const file of laterFiles) {
-    if (!fits(file)) return sendCommentRefusal(res, 500, TIMELINE_FAILURE_MESSAGE);
+    if (!fits(file)) {
+      const code = 'TIMELINE_COMMENT_PARTLY_STORED';
+      const message =
+        'A timeline comment and its first files were stored although the answer is an error, as on a live site: a later file is too big. The files from that one on are missing, and sending it again stores the comment twice. Check the size of every file in the page before sending.';
+      reportTimeline(context, code, 'warning', message);
+      return sendCommentRefusal(res, 500, TIMELINE_FAILURE_MESSAGE, { code, message });
+    }
     await context.change(() => addCommentFile(context, created, file, writer));
   }
   if (native) return sendEmpty(res, 201);

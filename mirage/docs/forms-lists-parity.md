@@ -719,17 +719,18 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   button. The page sends every chosen file unchecked and `AddPortalComment` decides. A file passes if its stated type or
   its extension is accepted, and becomes a note on the comment. The recorded answers (2026-12-24, two runs):
 
-  | Files                                   | Answer                                                            | Stored                      |
-  | --------------------------------------- | ----------------------------------------------------------------- | --------------------------- |
-  | none, or all accepted                   | 201, empty body                                                   | the comment and its files   |
-  | one with neither type nor extension     | 400 `The uploaded file does not match the required MIME type(s).` | nothing                     |
-  | one above the limit                     | 400 `The uploaded file size exceeds the maximum allowed size.`    | nothing                     |
-  | a good one and then one above the limit | 500 `We're sorry, but something went wrong. …`                    | the comment and a good file |
+  | Files, in the order of the request                                     | Answer                                                            | Stored                                                   |
+  | ---------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------- |
+  | none, or all accepted                                                  | 201, empty body                                                   | the comment and its files                                |
+  | one with neither type nor extension                                    | 400 `The uploaded file does not match the required MIME type(s).` | nothing                                                  |
+  | the first one above the limit, alone or with others                    | 400 `The uploaded file size exceeds the maximum allowed size.`    | nothing                                                  |
+  | a good one, then one above the limit, with or without another good one | 500 `We're sorry, but something went wrong. …`                    | the comment and the files before the one that is too big |
 
   The form's own messages replace the texts of both 400 answers. The dialog stays open with the text and the chosen files.
   **Two surprises:** settings under other names, such as `AcceptMimeTypes` or `MaximumFileSize`, have no effect and the
   timeline then refuses every file; the start names such a form with `FORM_TIMELINE_KEY_WITHOUT_EFFECT`. And a good file
-  beside one that is too big stores the comment although the answer is 500, so sending it again stores it twice.
+  before one that is too big stores the comment although the answer is 500, so sending it again stores it twice. The finding
+  `TIMELINE_COMMENT_PARTLY_STORED` says so: check the size of every file in the page before sending.
 
   The files need no permission on `annotation`. Without Create on `adx_portalcomment` there is no Add button and the request
   answers 400 `{"Message":null}`.
@@ -749,8 +750,8 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   settings of the one with the wider rules. Give both the same rules, or check the files in a plug-in.
 
   Not recorded: a timeline with metadata of type Notes only (its button follows those settings and its files are not
-  checked), `AttachFileRestrictAccept` false, several files that begin with one that is too big (refused with 400 here),
-  Bootstrap 3, `attachmentSettings` of another record or form, a visitor who is not signed in, and a visitor without Append
+  checked), `AttachFileRestrictAccept` false, a file of a wrong type together with one that is too big (400 with the message
+  about the type here), Bootstrap 3, `attachmentSettings` of another record or form, a visitor who is not signed in, and a visitor without Append
   on the comment or Append to on the record (403 here).
 
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal

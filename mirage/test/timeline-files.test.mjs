@@ -23,6 +23,7 @@ const FAILED = String.raw`{"Message":"We\u0027re sorry, but something went wrong
 const KB = 1024;
 const OK = ['ok.png', 'image/png', 200];
 const TEXT = ['plain.txt', 'text/plain', 200];
+const OK2 = ['ok2.png', 'image/png', 300];
 const BIG = ['big.png', 'image/png', 1100 * KB];
 const NOTHING = { comments: [], onOrder: 0 };
 const stored = (...files) => ({
@@ -59,7 +60,8 @@ async function openTimeline(t, options) {
   return { app, html, settings, comment };
 }
 
-// The two cases with two files and the live site's own messages are from one run; with the form's messages from two.
+// With the live site's own messages the two cases of three files and the one of a good file and a wrong type are from one
+// run; every other case is from two.
 const CASES = [
   ['a file whose type and extension fit', [OK], 201, stored(OK)],
   ['no file', [], 201, stored()],
@@ -72,6 +74,9 @@ const CASES = [
   ['a file that is too big', [BIG], 400, NOTHING, 'size'],
   ['a good file and a wrong type', [OK, TEXT], 400, NOTHING, 'type'],
   ['a good file and one that is too big', [OK, BIG], 500, stored(OK), 'failed'],
+  ['a file that is too big and a good one', [BIG, OK], 400, NOTHING, 'size'],
+  ['a file that is too big and two good ones', [BIG, OK, OK2], 400, NOTHING, 'size'],
+  ['a good file, one that is too big and a good one', [OK, BIG, OK2], 500, stored(OK), 'failed'],
 ];
 for (const [name, timeline, bodies] of [
   ["the live site's messages", PLAIN, { type: TYPE, size: SIZE, failed: FAILED }],
@@ -182,6 +187,18 @@ test('changed file settings answer 500 and store nothing, with or without a file
   assert.deepEqual(storedComments(app), NOTHING);
   const [message, ...more] = await findings(app, 'TIMELINE_ATTACHMENT_SETTINGS_CHANGED');
   assert.match(message, /^The page was opened before Mirage was restarted: load it again\./);
+  assert.deepEqual(more, []);
+});
+
+// @test-kind contract: the live site stores half of such a comment and answers an error; a finding of Mirage's own says so, and only then
+test('a finding names a comment that was stored in part', async (t) => {
+  const { app, comment } = await openTimeline(t);
+  const code = 'TIMELINE_COMMENT_PARTLY_STORED';
+  for (const files of [[], [OK, OK2], [BIG, OK], [OK, TEXT]]) await comment(files);
+  assert.deepEqual(await findings(app, code), []);
+  assert.deepEqual(await comment([OK, BIG, OK2]), [500, FAILED]);
+  const [message, ...more] = await findings(app, code);
+  assert.match(message, /stored although the answer is an error.*Check the size of every file in the page/);
   assert.deepEqual(more, []);
 });
 
