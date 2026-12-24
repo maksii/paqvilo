@@ -83,7 +83,7 @@ async function connector(t) {
 }
 
 const list = ['items', '$select=subject'];
-const filtered = ['items', '?$select=subject&$filter=_projectid_value eq ' + id(3) + ' and category eq 1'];
+const filtered = ['items', '$select=subject&$filter=_projectid_value eq ' + id(3) + ' and category eq 1'];
 const expanded = ['projects', '$select=name&$expand=project_items($select=subject)'];
 const keyed = ['items', '', id(5)];
 const reads = [list, filtered, keyed, expanded, [...expanded, id(3)]];

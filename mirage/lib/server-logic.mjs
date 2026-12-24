@@ -102,7 +102,20 @@ export function hostedDataverseFailure(status, method, target, error) {
     ReasonPhrase: reason,
     ServerError: true,
     ServerErrorMessage: `Error executing ${method} request to '${target}': ${reason}`,
-    Headers: {},
+    Headers: null,
+  };
+}
+
+/** A fault inside the portal: the reason is the status text, and only the message says what failed. */
+export function hostedPortalFault(method, target, message) {
+  return {
+    StatusCode: 500,
+    Body: null,
+    IsSuccessStatusCode: false,
+    ReasonPhrase: 'Internal Server Error',
+    ServerError: true,
+    ServerErrorMessage: `Error executing ${method} request to '${target}': ${message}`,
+    Headers: null,
   };
 }
 
@@ -118,17 +131,7 @@ export function hostedCustomApiFailure(status, verb, url, table) {
       innererror: { ...denial, type: 'EntityPermissionCreateIsMissing' },
     });
   }
-  if (status === 500) {
-    return {
-      StatusCode: 500,
-      Body: null,
-      IsSuccessStatusCode: false,
-      ReasonPhrase: 'Internal Server Error',
-      ServerError: true,
-      ServerErrorMessage: `Error executing ${verb} request to '${url}': Object reference not set to an instance of an object.`,
-      Headers: {},
-    };
-  }
+  if (status === 500) return hostedPortalFault(verb, url, 'Object reference not set to an instance of an object.');
   return hostedDataverseFailure(400, verb, url, {
     ...unexpected,
     innererror: { ...unexpected, type: 'UnexpectedError' },

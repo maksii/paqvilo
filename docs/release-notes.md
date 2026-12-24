@@ -798,6 +798,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Without it the upload answers 400 `0x80040265`, as in Dataverse.
 - A server logic file that uses the `delete` operator no longer runs, as on a hosted site. Look for
   `SERVER_LOGIC_DELETE_REFUSED`, which names the file and the line, and set the property to `undefined` instead.
+- `RetrieveMultipleRecords` of server logic no longer applies `top` of FetchXML and returns all matching rows, as a hosted
+  site does. Use `count`, or OData `$top`. `top` beside `page`, `count` or `returntotalrecordcount` answers 500, not 400,
+  and a query that starts with `?$` answers 400: leave the `?` out. With `serverLogicResponse: hosted`, `Body` and
+  `Headers` of a failure are null, so check `IsSuccessStatusCode` before you
+  [read them](../mirage/docs/operations.md#reproduce-a-hosted-server-logic-call).
 - `HEAD` and `OPTIONS` to `/_api/serverlogics/<name>` answer 406 with no body, as hosted sites do. A caller without the
   web role gets the hosted text `User does not have permissions to invoke Server Logic`. A deactivated server logic stays
   off when a Solution has an active copy. Correct tests that expect the
@@ -1716,7 +1721,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `mirage bootstrap-report` accepts API and model-driven projects, lists plug-in assemblies and steps and sizes the local
   tables.
 - `mirage inspect` warns `PORTAL_FETCHXML_TOP_IGNORED`, with file and line, for FetchXML `top` in a portal's Liquid
-  sources and scripts: the portal never applies it, so use `count`, or OData `$top` on `/_api`. It warns
+  sources, scripts and server logic: the portal never applies it, so use `count`, or OData `$top` on `/_api`. It warns
   `PORTAL_FETCHXML_CHECK_INCOMPLETE` when the site's analysis budget left sources out of that check.
 - `mirage inspect` and `analyze` read a web file whose name has no extension by the type in its metadata. They skipped such
   scripts without a word, so a report can show more findings. Text without any type is named as not read.

@@ -102,11 +102,15 @@ test(
       'portal/web-files/x_odata.js',
       `// ${query('top="1"')}\n/*\n * ${query('top="1"')}\n */\nfetch('/_api/x_rows?$top=5');\n`,
     );
+    // The code of a server logic counts, its comment does not.
     write(
       'portal/server-logic/x_total/x_total.serverlogic.yml',
       'adx_name: x_total\nadx_serverlogicid: 77777777-7777-4777-8777-777777777777\n',
     );
-    write('portal/server-logic/x_total/x_total.js', `const q = '${query('top="1"')}';\n`);
+    write(
+      'portal/server-logic/x_total/x_total.js',
+      `// ${query('top="1"')}\nconst q = '${query('top="1"')}';\nconst p = '${query('top="1" count="2"')}';\n`,
+    );
     write('flows/x_flow.json', { fetchXml: query('top="1"') });
 
     const found = await topWarnings(run, '--source', 'portal');
@@ -114,6 +118,8 @@ test(
       found.map(({ file, line }) => `${file.split(/[\\/]portal[\\/]/)[1].replaceAll('\\', '/')}:${line}`).sort(),
       [
         'content-snippets/x_note/x_note.contentsnippet.value.html:2',
+        'server-logic/x_total/x_total.js:2',
+        'server-logic/x_total/x_total.js:3',
         'web-files/x_app.js:2',
         'web-pages/home/Home.webpage.copy.html:2',
         'web-pages/home/Home.webpage.copy.html:5',
@@ -128,13 +134,17 @@ test(
       'web-files/x_app.js line 2: the portal ignores the top attribute of FetchXML and returns all matching rows. Use count, or OData $top on /_api.',
     );
     assert.match(
+      found.findLast(({ file }) => file.endsWith('x_total.js')).message,
+      /beside count or page, the read of a server logic fails\. Remove top\.$/,
+    );
+    assert.match(
       by('value.html').message,
       /beside count or page, Liquid ignores it and \/_api\?fetchXml= fails\. Remove top\.$/,
     );
 
     // The report of a project lists them with its portal.
     write('mirage.project.yml', { version: 2, portals: [{ id: 'main', path: './portal' }] });
-    assert.equal((await topWarnings(run, '--project', 'mirage.project.yml')).length, 6);
+    assert.equal((await topWarnings(run, '--project', 'mirage.project.yml')).length, 8);
   },
 );
 

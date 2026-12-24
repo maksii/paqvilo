@@ -22,7 +22,7 @@ import { siteSetting } from './redirects.mjs';
 import { portalRecordWrites } from './form-service.mjs';
 import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
 import { hostedMissingRow, hostedCustomApiFailure, serverLogicWriteHeaders } from './server-logic.mjs';
-import { hostedServerLogicRead } from './server-logic-read.mjs';
+import { hostedServerLogicRead, prepareConnectorQuery } from './server-logic-read.mjs';
 import { deleteOperatorLine } from './server-logic-source.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // URL rewrites (longest prefix wins), applied before the loopback check: the connector runtime's one rule.
@@ -666,6 +666,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
             ),
           ),
         );
+        if (message.kind === 'query') prepareConnectorQuery(message, params);
         const parentError = serverLogicParentODataError(store, identity, message, params);
         if (parentError) return reply(message, { value: parentError });
         let data,
@@ -727,15 +728,17 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           answer = { value: envelope(hosted ? 204 : status, hosted ? '' : data, headers) };
         }
       } catch (error) {
+        // A failed hosted read has neither a body nor headers (recorded, two runs).
+        const recorded = hosted ? error.details?.connectorError : null;
         answer = {
-          value: {
+          value: recorded ?? {
             StatusCode: error.status ?? 500,
-            Body: '{}',
+            Body: hosted ? null : '{}',
             IsSuccessStatusCode: false,
             ReasonPhrase: error.message,
             ServerError: true,
             ServerErrorMessage: error.message,
-            Headers: {},
+            Headers: hosted ? null : {},
           },
         };
       }

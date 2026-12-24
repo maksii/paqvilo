@@ -237,7 +237,7 @@ test("InvokeCustomApi runs as the portal application user and needs the caller's
 test('the site application user is provisioned before exported server logic runs', async (t) => {
   const { data } = await serverLogicHost(t, {
     logic:
-      "function get(){ return Server.Connector.Dataverse.RetrieveMultipleRecords('systemusers', '?$select=fullname'); }",
+      "function get(){ return Server.Connector.Dataverse.RetrieveMultipleRecords('systemusers', '$select=fullname'); }",
     permissions: [{ id: 'users', entity: 'systemuser', scope: 'global', roles: ['Member'], operations: ['read'] }],
   });
   assert.equal(data.StatusCode, 200, JSON.stringify(data));

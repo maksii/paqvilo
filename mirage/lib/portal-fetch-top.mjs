@@ -1,5 +1,5 @@
-// The portal never applies `top` of FetchXML, on /_api?fetchXml= and in a Liquid fetchxml block: recorded live, a query
-// with `top` alone returns every matching row. Dataverse itself applies it.
+// The portal never applies `top` of FetchXML, on /_api?fetchXml=, in a Liquid fetchxml block and in the Dataverse connector
+// of server logic: recorded live, a query with `top` alone returns every matching row. Dataverse itself applies it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { collectAnalysisInputs } from '../../lense/analysis/inventory.mjs';
@@ -11,6 +11,9 @@ const IGNORED =
 // Beside count or page the recorded query fails on /_api, so the advice is to take top out.
 const PAGED =
   'the portal never applies the top attribute of FetchXML: beside count or page, Liquid ignores it and /_api?fetchXml= fails. Remove top.';
+
+const PAGED_IN_SERVER_LOGIC =
+  'the portal never applies the top attribute of FetchXML: beside count or page, the read of a server logic fails. Remove top.';
 
 /** The line of each offset of a unit, asked in ascending order: it counts on from the one before. */
 export function lineCounter() {
@@ -58,20 +61,19 @@ function unread(sourceDir, skipped) {
 /** The warnings of `mirage inspect` for the Liquid sources and scripts of an imported portal, within `limits`. */
 export function portalFetchTopFindings({ sourceDir, serverLogics = [] }, limits) {
   const root = fs.realpathSync.native(sourceDir);
-  // Server logic runs on the server with its own connector: no recording tells what it does with top.
   const serverCode = new Set(serverLogics.filter(({ file }) => file).map(({ file }) => fs.realpathSync.native(file)));
   const { units, skipped } = collectAnalysisInputs([{ path: root, id: 'source' }], limits, { platform: false });
-  const scripts = units.filter((unit) => !serverCode.has(path.join(root, unit.file)));
   const lineOf = lineCounter();
-  const found = [...fetchTopQueries(scripts)].map(({ unit, offset, paged }) => {
+  const found = [...fetchTopQueries(units)].map(({ unit, offset, paged }) => {
     // A source held in a record's YAML or XML field is reported at the line of that field.
     const line = unit.exactLocation ? lineOf(unit, offset) : unit.line;
+    const pagedText = serverCode.has(path.join(root, unit.file)) ? PAGED_IN_SERVER_LOGIC : PAGED;
     return {
       code: 'PORTAL_FETCHXML_TOP_IGNORED',
       severity: 'warning',
       file: path.join(root, unit.file),
       line,
-      message: `${unit.file} line ${line}: ${paged ? PAGED : IGNORED}`,
+      message: `${unit.file} line ${line}: ${paged ? pagedText : IGNORED}`,
     };
   });
   return [...unread(root, skipped), ...untyped(root, skipped), ...found];

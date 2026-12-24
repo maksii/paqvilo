@@ -200,10 +200,10 @@ not use customer names as runtime selectors. Inspect `inspect`, `bootstrap-repor
 components, unresolved tables/fields and missing sources.
 
 `mirage inspect` warns `PORTAL_FETCHXML_TOP_IGNORED`, with `file` and `line`, for a `<fetch>` that sets `top` in a
-Liquid source (web template, page, snippet) or a portal script. The portal never applies `top` of portal FetchXML, so a
-Liquid `fetchxml` block and `/_api?fetchXml=` return all matching rows, although Dataverse itself applies it. Use
-`count`, or OData `$top` on `/_api`. Comments, server logic and Solution files (saved views, flows, workflows) are not
-read. The check reads the source folder within the [analysis budget](../../docs/static-analysis.md#bounded-local-inventory)
+Liquid source (web template, page, snippet), a portal script or a server logic. The portal never applies `top` of portal
+FetchXML, so a Liquid `fetchxml` block, `/_api?fetchXml=` and `RetrieveMultipleRecords` of server logic return all
+matching rows, although Dataverse itself applies it. Use `count`, or OData `$top`. Comments and Solution files (saved
+views, flows, workflows) are not read. The check reads the source folder within the [analysis budget](../../docs/static-analysis.md#bounded-local-inventory)
 of the site (`sites.<id>.analysis.limits`); when that leaves sources out, the warning `PORTAL_FETCHXML_CHECK_INCOMPLETE`
 says so. The same warning names a web file of text whose type neither its name nor its metadata tells.
 

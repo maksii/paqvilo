@@ -182,6 +182,13 @@ you enable locally.
 - Check `IsSuccessStatusCode` before parsing a Dataverse response. Hosted reads return a JSON string in `Body`.
   Create and update return 204 with an empty body. Read the ID from `Headers.entityId`, which is also available on
   local creates and updates. Local creates retain their 201 response with a projected row.
+- `RetrieveMultipleRecords` never applies `top` of FetchXML: it returns all matching rows (recorded, two runs, in both
+  modes), and [`mirage inspect`](bootstrap-and-sources.md) names such a query. `top` beside `page`, `count` or
+  `returntotalrecordcount` answers 500. Use `count`, or OData `$top`.
+- Write the query without a leading `?`. `?$select=x_name` answers 400 `The ?$select query parameter is not supported`.
+  A `?` before `fetchXml` or in `RetrieveRecord` was not recorded. Mirage ignores it.
+- On a hosted failure `Body` and `Headers` are null. Read `ReasonPhrase` or `ServerErrorMessage`.
+- The connector needs table permissions, but no `Webapi/<table>` site setting (recorded, two runs).
 - For a Custom API, start with an unbound action. The demo returned 400 for an unknown API, 403 for a bound POST
   without a create grant and 404 for an absent target. One collection-bound action returned 500. To reproduce
   that error, list only affected actions in `observed.serverLogicCollectionActionErrors`. Other registered actions

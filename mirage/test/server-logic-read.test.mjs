@@ -290,6 +290,6 @@ test('Server Logic keeps the addressed key despite list options and refuses cros
     const answer = JSON.parse(other);
     assert.equal(answer.StatusCode, 400);
     assert.equal(answer.IsSuccessStatusCode, false);
-    assert.doesNotMatch(answer.Body, /Café|Invented/);
+    assert.doesNotMatch(other, /Café|Invented/);
   }
 });
