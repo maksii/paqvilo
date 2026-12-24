@@ -418,3 +418,48 @@ test('an emptied display name of a masking rule stays empty, and one that the fi
   assert.deepEqual([rule.displayname, rule.description], [null, null]);
   assert.match(textsOf(again)[RULE_FILE], /<displayname default="">/);
 });
+
+// @test-kind contract: the guide's rule of a start (Solution roles and profiles): a start takes from a source only the parts that the source changed since the last start. Dataverse has no sources
+test('what an import wrote over a source stays at a start, until the source changes that part', async (t) => {
+  const customizations = ({ levels = { Read: 'Global' }, description, update = 4 } = {}) => ({
+    'Other/Customizations.xml': `<ImportExportXml><Roles>${roleXml(levels, { description })}</Roles>${profileXml(update)}</ImportExportXml>`,
+  });
+  const expression = (text, character = '*') => ({
+    [RULE_FILE]: MASKING[RULE_FILE].replace('[0-9]', text).replace('>*<', `>${character}<`),
+  });
+  const org = await organization(t, { Contoso: { ...FOLDER, ...MASKING, ...customizations() } });
+  const { call, importZip, restart, write } = org;
+  const state = async () => {
+    const { regularexpression, maskedcharacter } = await ruleOf(org);
+    const { description } = await call('GET', `roles(${ROLE})`);
+    return { ...(await org.access()), description, rule: [regularexpression, maskedcharacter] };
+  };
+  const source = { role: { Read: 'Global' }, update: 4, description: null, rule: ['[0-9]', '*'] };
+  assert.deepEqual(await state(), source);
+  const role = roleXml({ Read: 'Basic', Write: 'Basic' }, { description: 'Imported' });
+  await importZip(zip('Tools', { role, update: 0, files: { ...MASKING, ...expression('[A-Z]', '#') } }));
+  const imported = {
+    ...{ role: { Read: 'Basic', Write: 'Basic' }, update: 0 },
+    ...{ description: 'Imported', rule: ['[A-Z]', '#'] },
+  };
+  assert.deepEqual(await state(), imported);
+  for (let start = 0; start < 2; start++) {
+    await restart();
+    assert.deepEqual(await state(), imported);
+  }
+  // One part of each.
+  await write('Contoso', { ...customizations({ description: 'Source' }), ...expression('[0-9]', '-') });
+  await restart();
+  const changed = { ...imported, description: 'Source', rule: ['[A-Z]', '-'] };
+  assert.deepEqual(await state(), changed);
+  const all = { levels: { Read: 'Deep' }, description: 'Source', update: 4 };
+  await write('Contoso', { ...customizations(all), ...expression('[a-z]', '-') });
+  await restart();
+  assert.deepEqual(await state(), { ...changed, role: { Read: 'Deep' }, rule: ['[a-z]', '-'] });
+  // The permissions of the profile come back once the source changes them.
+  await write('Contoso', customizations({ ...all, update: 0 }));
+  await restart();
+  await write('Contoso', customizations(all));
+  await restart();
+  assert.equal((await state()).update, 4);
+});

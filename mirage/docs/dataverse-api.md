@@ -256,6 +256,9 @@ A role or profile that you changed (`AddPrivilegesRole`, `ReplacePrivilegesRole`
 another name, description or `isinherited`) is treated differently by a start and by an import:
 
 - **At a start or a reload of a Solution source** it stays as a whole. This is a rule of Mirage: Dataverse has no sources.
+  One that you did not change takes from the source only the parts that the source changed since the last start: the
+  privileges or permissions, the name, the description, `isinherited`, or a column of a masking rule. So what
+  `ImportSolution` wrote over a source stays after a restart, until the source itself changes that part.
 - **`ImportSolution` of an unmanaged role** takes back what its ZIP names: the privileges with their depths, the name and
   a description. `isinherited`, and a description that the ZIP does not hold, stay as you changed them.
   `OverwriteUnmanagedCustomizations` makes no difference. This is recorded, except for the name, which was not tried.

@@ -963,8 +963,21 @@ const rowSecurity = (table, columns) => ({
     Object.assign(rowOfId(store, table, id), body);
     return this.signature(store, id);
   },
+  // What a definition says of each part, to compare it with the one of the next start.
+  parts: (id, body) => Object.fromEntries(columns.map((name) => [name, refId(body[name]) ?? null])),
+  only: (body, isChanged) => Object.fromEntries(Object.entries(body).filter(([name]) => isChanged(name))),
   remove: (store, id) => removeWhere(rowsOf(store, table), (row) => sameId(row[`${table}id`], id)),
 });
+// A short mark of a list of privileges or permissions in any order, without the ones that the platform adds to an import.
+const grantsMark = (id, grants) =>
+  uuidV5(
+    key(id),
+    grants
+      .filter((grant) => !grant.ofPlatform)
+      .map((grant) => JSON.stringify(grant))
+      .sort()
+      .join('|'),
+  );
 // A role or profile: its own row and the rows of what it gives. A body is { row, grants }; an older state file holds the grants
 // alone, which say nothing of a row that was deleted.
 const grantingSecurity = (table, columns, { apply, remove, signature }) => {
@@ -976,9 +989,14 @@ const grantingSecurity = (table, columns, { apply, remove, signature }) => {
     apply(store, id, body) {
       const { row, grants } = Array.isArray(body) ? { grants: body } : body;
       if (row) own.apply(store, id, row);
-      if (rowOfId(store, table, id)) apply(store, id, grants);
+      if (grants && rowOfId(store, table, id)) apply(store, id, grants);
       return this.signature(store, id);
     },
+    parts: (id, { row, grants }) => ({ ...own.parts(id, row), grants: grantsMark(id, grants) }),
+    only: ({ row, grants }, isChanged) => ({
+      row: own.only(row, isChanged),
+      ...(isChanged('grants') ? { grants } : {}),
+    }),
     remove,
   };
 };
@@ -1036,12 +1054,24 @@ function applyStated(store, kind, id, { applied, body, unstated }) {
   return JSON.stringify(mark);
 }
 
+// Applies the definition of a source to a present component that no person changed: only the parts that the source says
+// otherwise than at the last start (`defined`), so what an import wrote over the others stays. A state file of an earlier
+// version has no `defined`, and one that never had a column has it undefined: the source gives these.
+function applyChanged(store, { kind, applied, defined }, id, body) {
+  const security = SECURITY_LAYERS[kind];
+  const said = security.parts(id, body);
+  const row = security.row(store, id);
+  const isChanged = (name) =>
+    Object.hasOwn(said, name) && (said[name] !== defined?.[name] || (name !== 'grants' && row[name] === undefined));
+  return Object.keys(said).some(isChanged) ? security.apply(store, id, security.only(body, isChanged)) : applied;
+}
+
 // A managed definition is a layer on the component's stack; it is applied unless the component was changed after its last
 // import (an unmanaged layer on top, activeOnTop), which stays. A component whose row is gone comes back whole: a role without
 // its privileges, or a column without its mask, is not what the Solution defines. An unmanaged definition is applied the same
 // way but adds no layer. `unstated` (the columns that the definition does not name) marks one that wins over a change: what it
 // names is applied, and the rest stays.
-function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body, unstated = null }) {
+function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body, imported, unstated = null }) {
   const security = SECURITY_LAYERS[kind];
   let dataverse = store.state.dataverse;
   if (dataverse == null) {
@@ -1064,7 +1094,9 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
   const present = Boolean(rowOfId(store, securityTableOf(kind), id));
   const customized = record.applied != null && present && !isUnchanged(record.applied, security.signature(store, id));
   if (present && unstated) record.applied = applyStated(store, kind, id, { applied: record.applied, body, unstated });
-  else if (!customized) record.applied = security.apply(store, id, body);
+  else if (!customized)
+    record.applied = present && !imported ? applyChanged(store, record, id, body) : security.apply(store, id, body);
+  if (!imported) record.defined = security.parts(id, body);
   record.activeOnTop = customized && !(managed && unstated); // a managed definition that won over the change has none on top
   const entry = { solutionid, version: null, body, seq: 0 };
   const at = record.stack.findIndex((item) => sameId(item.solutionid, solutionid));
@@ -1124,6 +1156,7 @@ function importMaskingRule(store, org, solutionId, rule) {
   const id = importedMaskingId(store, org, 'maskingrule', rule.name, solutionId);
   pushSecurityLayer(store, org, 'maskingrule', id, rule.name, rule.managed === true, {
     solutionid: solutionId ?? rule.solution ?? null,
+    imported: Boolean(solutionId),
     body: {
       name: rule.name,
       displayname: rule.displayName === undefined ? rule.name : rule.displayName, // null: the file has an emptied one
@@ -1142,6 +1175,7 @@ function importMaskingRuleLink(store, org, solutionId, link) {
   const id = importedMaskingId(store, org, 'attributemaskingrule', link.name, solutionId);
   pushSecurityLayer(store, org, 'attributemaskingrule', id, link.name, link.managed === true, {
     solutionid: solutionId ?? link.solution ?? null,
+    imported: Boolean(solutionId),
     body: {
       uniquename: link.name,
       entityname: link.entity,
@@ -1173,6 +1207,7 @@ function importGranting(store, org, kind, id, definition, solutionId, { row, gra
   const owner = ownerOf(store, org, kind, id, definition, solutionId);
   pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
     solutionid: solutionId ?? definition.solution ?? null,
+    imported: Boolean(solutionId),
     body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
     unstated,
   });
@@ -1183,7 +1218,7 @@ function addSharePointGrants(grants, privileges) {
   for (const name of SHAREPOINT_PRIVILEGES) {
     const found = privileges.get(key(name));
     if (found && !grants.some((grant) => sameId(grant.privilegeid, found.privilegeid)))
-      grants.push({ privilegeid: found.privilegeid, mask: DEPTH.Global });
+      grants.push({ privilegeid: found.privilegeid, mask: DEPTH.Global, ofPlatform: true });
   }
 }
 function importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics) {
