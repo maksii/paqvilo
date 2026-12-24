@@ -2044,6 +2044,8 @@ function unboundParentCreate(store, operation, row, rule, identity) {
   const { scope, levels } = permissionChainTop(store, rule);
   if (scope === 'inactive') {
     if (!rule.observedOrphanAncestor) return null;
+    // Opened by observed.tablePermissionOrphans: unrestricted, for every visitor and at any level.
+    if (!rule.observedOrphanAncestor.recorded) return true;
   } else if (mode === 'global-chain') return scope === 'global' || null;
   // Recorded under standard authorization only.
   else if (store.enhancedAuthorization()) return null;

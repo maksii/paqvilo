@@ -91,8 +91,11 @@ test('by default a Parent-scope create grant admits a new row that names no pare
   }
 });
 
-/** `levels` permissions of the Parent scope below a root of `scope`; the last one is on note, whose rows name no parent. */
-const chain = (scope, levels) => {
+/**
+ * `levels` permissions of the Parent scope below a root of `scope`; the last one is on note, whose rows name no parent.
+ * `opened`: a permission below an inactive one is open by observed.tablePermissionOrphans, not by a recording.
+ */
+const chain = (scope, levels, opened) => {
   const below = (parent) => ({
     scope: 'parent',
     parentPermissionId: `${parent}-leaf`,
@@ -115,8 +118,11 @@ const chain = (scope, levels) => {
       0,
       permissions.length,
       { ...grant('folder'), scope: 'contact', field: 'owner', enabled: false },
-      { ...permissions[1], observedOrphanParent: { field: 'folderref' } },
-      ...permissions.slice(2).map((rule) => ({ ...rule, observedOrphanAncestor: { field: rule.relationship.from } })),
+      { ...permissions[1], observedOrphanParent: { field: 'folderref', ...(!opened && { recorded: 'everyone' }) } },
+      ...permissions.slice(2).map((rule) => ({
+        ...rule,
+        observedOrphanAncestor: { field: rule.relationship.from, ...(!opened && { recorded: 'signed in' }) },
+      })),
     );
   return {
     settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
@@ -126,8 +132,8 @@ const chain = (scope, levels) => {
   };
 };
 /** The rows of note after a create without a parent. */
-const created = async (scope, levels, identity, observed = null) => {
-  const store = new DataStore({ state: chain(scope, levels) });
+const created = async (scope, levels, identity, observed = null, opened = false) => {
+  const store = new DataStore({ state: chain(scope, levels, opened) });
   store.setObserved(observed);
   await store.init();
   await store.create('note', { title: 'unbound' }, identity).catch((error) => {
@@ -155,6 +161,19 @@ test('a create that names no parent is refused in a longer chain and without a s
   // The setting keeps what it did: a Global root at any level, for every visitor.
   assert.equal(await created('global', 3, member, chainAdmits), 1);
   assert.equal(await created('global', 1, visitor, chainAdmits), 1);
+});
+
+// @test-kind contract: observed.tablePermissionOrphans unrestricted opens a chain below an inactive permission that is not recorded; a create without a parent follows it, and parent-required still refuses it
+test('a create that names no parent follows the setting that opens a chain below an inactive permission', async () => {
+  const required = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
+  for (const [levels, identity] of [
+    [3, member],
+    [1, visitor],
+    [2, visitor],
+  ]) {
+    assert.equal(await created('inactive', levels, identity, null, true), 1, `${levels} levels`);
+    assert.equal(await created('inactive', levels, identity, required, true), 0, `${levels} levels`);
+  }
 });
 
 // @test-kind observation: one hosted capture, signed-in contact: a portal Web API POST of a child row carrying only a text column and a staging key, with no parent lookup bound, answered 204 where the only active create grants were Parent-scope children of a Global root permission; reproduced only with observed.parentScopeUnboundCreate global-chain

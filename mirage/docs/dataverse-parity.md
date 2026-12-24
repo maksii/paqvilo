@@ -1073,9 +1073,10 @@ reads and writes, so the visitor may not be able to read the new row back. This 
 - One and two levels below an Account or a Self permission, and below an inactive permission of a [recorded chain](#inactive-parents).
 - One level below a Contact or a Global permission.
 
-Directly below an inactive Parent permission it was recorded for a visitor who is not signed in too. Mirage refuses the create where
-it is not recorded: in a longer chain, for a visitor who is not signed in, under a Custom Access root and with enhanced
-authorization. The row must name a parent there.
+Directly below an inactive Parent permission it was recorded for a visitor who is not signed in too. Mirage refuses the
+create where it is not recorded: in a longer chain, for a visitor who is not signed in, under a Custom Access root and with
+enhanced authorization. The row must name a parent there. A permission that `observed.tablePermissionOrphans: unrestricted`
+opens admits the create in every chain below an inactive permission and for every visitor.
 
 An insert form follows the same rule (recorded 2026-12-24, two runs, with a Contact, an Account, a Self and a Global root and
 below an inactive permission): a save with an empty parent lookup creates the row, and a save that names a parent out of
