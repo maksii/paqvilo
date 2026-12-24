@@ -362,8 +362,8 @@ async function dropUpload(deps, id, session, storage = session.storage) {
   }
 }
 
-// x-ms-file-name: the base name as sent, or percent-encoded with x-ms-file-name-encoding uri-component (Mirage's
-// attach-file shim marker). A control character, a dot name or a name over 255 UTF-16 code units is refused.
+// x-ms-file-name: the base name as sent, or percent-encoded with x-ms-file-name-encoding uri-component (a
+// marker of Mirage). A control character, a dot name or a name over 255 UTF-16 code units is refused.
 function fileName(headers) {
   const raw = headers['x-ms-file-name'];
   if (raw == null || text(raw) === '') throw fu('FU00008');

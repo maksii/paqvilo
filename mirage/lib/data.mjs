@@ -107,6 +107,7 @@ import {
   stampActivityUpdate,
   stampActivityCreate,
   stampAttachmentSize,
+  storeNoteName,
 } from './platform-settings.mjs';
 import { platformConfig, applyPlatformConfig } from './platform-config.mjs';
 import { validateExperimentPresets } from './experiment-presets.mjs';
@@ -9217,6 +9218,7 @@ export class DataStore {
       () => this.ids.uuid(),
     );
     stampActivityCreate(m.logicalName, row, platformActivity(m));
+    storeNoteName(m.logicalName, row);
     assertAttachmentPolicy(this.state, m.logicalName, row);
     stampAttachmentSize(m.logicalName, row);
     assertUniqueIdentity();
@@ -9646,6 +9648,7 @@ export class DataStore {
       derivedTarget.exchangerate = clone(row.exchangerate);
     Object.assign(target, derivedTarget);
     const effects = this.applyPlugins(mapping.logicalName, 'update', row, rows[index], identity);
+    storeNoteName(mapping.logicalName, row, previous);
     // Declarative plugins mutate the row directly, independently of Target. Only changed columns reach the
     // attachment policy, so files already stored are not revalidated.
     const effectiveChanges = Object.fromEntries(

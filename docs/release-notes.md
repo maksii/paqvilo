@@ -314,6 +314,8 @@ Then check the lists below for what your project uses.
   is loaded again, and an empty note on the record; Mirage deleted the note and gave Submit back. Uploads of an empty file
   answer 400 `AU00010`, of a file over the form's size `AU00038` (before `FormAttachmentTooLarge`), and of an extension
   that the organization blocks `AU00029`. Another continuation token on an own upload answers 400 `AU00036`, before 404.
+  The page sends each file name percent-encoded, and the server decodes `x-ms-file-name` without a marker header: encode
+  the name in your own script, too. A note loses the colons of its file name, as in Dataverse.
   Correct tests that expect the old codes or texts. Without a configured `BlockedAttachments`, the default list of a
   Dataverse organization applies; set the list your organization has. See
   [Attachments](../mirage/docs/forms-lists-parity.md#submission).

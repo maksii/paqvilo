@@ -64,13 +64,6 @@
       request.onerror = () => reject(request); // NOSONAR: rejection value is part of the contract
       request.send(body);
     });
-  // A header value must be a ByteString, so a name outside printable ASCII is sent percent-encoded
-  // (UTF-8) and marked; the server decodes a name only when the marker is present.
-  const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-  const fileNameHeaders = (name) =>
-    PRINTABLE_ASCII.test(name)
-      ? { 'x-ms-file-name': name }
-      : { 'x-ms-file-name': encodeURIComponent(name), 'x-ms-file-name-encoding': 'uri-component' };
   // The form that holds the control, and its settings for page scripts.
   const formOf = () =>
     byId('AttachFile')?.closest?.('div:has(> script[data-paqvilo-mirage-form-config])') ?? document.body;
@@ -99,7 +92,8 @@
     const headers = {
       __RequestVerificationToken: verification,
       'Content-Type': file.type || 'application/octet-stream',
-      ...fileNameHeaders(file.name),
+      // Percent-encoded for every name (recorded 2026-12-24, two runs).
+      'x-ms-file-name': encodeURIComponent(file.name),
       'x-ms-file-type': file.type,
       'x-ms-form-session-id': value('_HiddenField_InstanceId'),
       'X-Requested-With': 'XMLHttpRequest',
@@ -197,7 +191,8 @@
     },
   };
   // FormAttachmentType is the local answer for a type outside the form's; the hosted one was not recorded.
-  const REFUSALS = { AU00010: 'empty', AU00029: 'type', AU00038: 'size', FormAttachmentType: 'type' };
+  // An invalid name (AU0009) shows the text of an empty file (recorded 2026-12-24, two runs).
+  const REFUSALS = { AU0009: 'empty', AU00010: 'empty', AU00029: 'type', AU00038: 'size', FormAttachmentType: 'type' };
   const refusalOf = (failure) => {
     if (typeof failure === 'string') return failure;
     try {

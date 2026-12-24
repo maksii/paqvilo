@@ -835,6 +835,10 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   type or none. The row takes a new version even when it had no image. Check in your code that there are bytes before you
   send them. One byte that is no image answers 400 `0x80072553`, `{"value":""}` answers 400 `0x80040216`, and both keep
   the image (recorded 2026-12-24, two runs).
+- A note whose `filename` has a blocked extension answers 400 `0x80043e09`, also as `.exe`, `x.exe.`, `x.exe..` or with
+  a blank at the end. The note `x.exe::$DATA` is accepted and **stored as `x.exe$DATA`** (recorded 2026-12-24, two runs).
+  Mirage removes the colons of every note name; only this name was recorded. It refuses `x.exe::$DATA` for a file column
+  and for the attachment of an activity, which was not recorded.
 - `<column>_name` of an elastic row is null, although the row has a file. Mirage still names the file in
   a download; that was not recorded.
 - [The name of a file in a read](dataverse-parity.md#file-names-in-the-dataverse-web-api) depends on the first row.

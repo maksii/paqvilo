@@ -141,8 +141,12 @@ takes its marks from the locale data (uncaptured).
     disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
     page sends no `DELETE`. Remove such notes yourself. A file that is refused before it is opened does neither.
   - Without a configured `BlockedAttachments` the upload blocks the default extensions of a Dataverse organization, such as
-    `.bat`, `.js` and `.svg`. With `exe` blocked, Mirage also refuses `.exe`, `x.exe.` and `x.exe::$DATA`, here and for
-    every note, because Windows opens the last two as `x.exe`. Not recorded.
+    `.bat`, `.js` and `.svg`. With `exe` blocked, Mirage also refuses `.exe` and `x.exe.` here. Not recorded for the
+    portal; [Dataverse refuses such notes](dataverse-api.md#files-and-images).
+  - The page sends the file name percent-encoded in `x-ms-file-name`. The name `x.exe::$DATA` answers 400 `AU0009`
+    ("… x-ms-file-name contains an invalid file name"), and the page shows the text of an empty file (recorded 2026-12-24,
+    two runs). Mirage refuses every name that ends with `::$DATA`; which other names the portal calls invalid is not
+    recorded.
   - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
   - Not recorded, and local choices: other failures of an upload show the text of the refused block; two refused files of
     one kind share one dialog text; a file over the size and of another type shows the size dialog; a type outside the

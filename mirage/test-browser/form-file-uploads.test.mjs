@@ -342,6 +342,13 @@ const CASES = {
     line: 'empty.png could not be uploaded because it has null size.',
     refused: 'POST empty.png 400 {"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}',
   },
+  'a file name that the server calls invalid': {
+    form: ANY,
+    files: [GOOD, text('x.exe::$DATA')],
+    line: 'x.exe::$DATA could not be uploaded because it has null size.',
+    refused:
+      'POST x.exe%3A%3A%24DATA 400 {"ErrorCode":"AU0009","ErrorMessage":"Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name"}',
+  },
   'a file with a blocked extension': {
     form: ANY,
     files: [GOOD, text('words.bat')],

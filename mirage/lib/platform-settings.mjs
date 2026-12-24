@@ -100,10 +100,23 @@ const withoutTrailingDots = (name) => {
   return name.slice(0, end);
 };
 const DEFAULT_STREAM = '::$data';
+/** Whether a file name ends with the name of the default stream of Windows, which opens `x.exe::$DATA` as `x.exe`. */
+export const namesDefaultStream = (filename) =>
+  String(filename ?? '')
+    .toLowerCase()
+    .endsWith(DEFAULT_STREAM);
 /**
- * The extension by which the organization blocks a file name, in lower case without the dot; empty when it has none. A
- * safeguard of Mirage, not recorded: trailing dots and spaces and `::$DATA` do not count, because Windows opens `x.exe.`
- * and `x.exe::$DATA` as `x.exe`.
+ * Stores a new name of a note without its colons: Dataverse takes the note `x.exe::$DATA` and keeps `x.exe$DATA`
+ * (recorded 2026-12-24, two runs, with this one name).
+ */
+export function storeNoteName(entity, row, previous = null) {
+  if (entity !== 'annotation' || typeof row.filename !== 'string' || row.filename === previous?.filename) return;
+  row.filename = row.filename.replaceAll(':', '');
+}
+/**
+ * The extension by which the organization blocks a file name, in lower case without the dot; empty when it has none.
+ * Trailing dots and spaces do not count (recorded 2026-12-24 for a note, two runs). Nor does `::$DATA`, a safeguard of
+ * Mirage for file columns and the attachments of activities, not recorded.
  */
 export function attachmentExtension(filename) {
   let name = withoutTrailingDots(
@@ -112,7 +125,7 @@ export function attachmentExtension(filename) {
       .split(/[\\/]/)
       .findLast(Boolean) ?? '',
   );
-  if (name.endsWith(DEFAULT_STREAM)) name = withoutTrailingDots(name.slice(0, -DEFAULT_STREAM.length));
+  if (namesDefaultStream(name)) name = withoutTrailingDots(name.slice(0, -DEFAULT_STREAM.length));
   const dot = name.lastIndexOf('.');
   return dot < 0 ? '' : name.slice(dot + 1);
 }

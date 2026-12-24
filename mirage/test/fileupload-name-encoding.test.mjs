@@ -60,34 +60,36 @@ async function uploadFile(file) {
 
 const isAscii = (text) => [...text].every((char) => char.codePointAt(0) < 0x80);
 
-test('a plain ASCII file name is sent in the header unchanged', async () => {
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the page sends x-ms-file-name as encodeURIComponent(name)
+test('the header carries the file name percent-encoded', async () => {
   const [initialize] = await uploadFile({ name: 'plain name.pdf', type: 'application/pdf', size: 3 });
   assert.equal(initialize.method, 'POST');
   assert.deepEqual(initialize.headers, {
     __RequestVerificationToken: '',
     'Content-Type': 'application/pdf',
-    'x-ms-file-name': 'plain name.pdf',
+    'x-ms-file-name': 'plain%20name.pdf',
     'x-ms-file-type': 'application/pdf',
     'x-ms-form-session-id': '',
     'X-Requested-With': 'XMLHttpRequest',
     'x-ms-file-size': '3',
   });
+  const [stream] = await uploadFile({ name: 'x.exe::$DATA', type: '', size: 3 });
+  assert.equal(stream.headers['x-ms-file-name'], 'x.exe%3A%3A%24DATA');
 });
 
-test('an ASCII file name with percent signs is not decoded by the server: it is sent literally, unmarked', async () => {
+test('a percent sign of a file name is encoded too, and no header marks the encoding', async () => {
   const [initialize] = await uploadFile({ name: '100%.pdf', type: 'application/pdf', size: 3 });
-  assert.equal(initialize.headers['x-ms-file-name'], '100%.pdf');
+  assert.equal(initialize.headers['x-ms-file-name'], '100%25.pdf');
   assert.equal(initialize.headers['x-ms-file-name-encoding'], undefined);
 });
 
-test('a file name outside printable ASCII is percent-encoded as UTF-8 and marked, and decodes to the original', async () => {
+test('a file name outside printable ASCII is percent-encoded as UTF-8 and decodes to the original', async () => {
   const name = 'отчёт 測試.pdf';
   const [initialize] = await uploadFile({ name, type: 'application/pdf', size: 3 });
   const header = initialize.headers['x-ms-file-name'];
   assert.equal(typeof header, 'string');
   assert.equal(isAscii(header), true);
   assert.equal(decodeURIComponent(header), name);
-  assert.equal(initialize.headers['x-ms-file-name-encoding'], 'uri-component');
 });
 
 test('a Latin-1 file name outside ASCII is encoded too, so no header carries a non-ASCII byte', async () => {

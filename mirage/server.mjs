@@ -218,7 +218,12 @@ import {
   removePortalValue,
   validatePortalOverrides,
 } from './lib/portal-overrides.mjs';
-import { attachmentExtension, platformSettingEntries, validatePlatformOverrides } from './lib/platform-settings.mjs';
+import {
+  attachmentExtension,
+  namesDefaultStream,
+  platformSettingEntries,
+  validatePlatformOverrides,
+} from './lib/platform-settings.mjs';
 import { configurationPresetDiagnostics, discoverPacks, packModules } from './lib/preset-registry.mjs';
 import {
   experimentPresets,
@@ -817,22 +822,23 @@ function applyContactRoleChange(portal, state, edit) {
 // A persona whose context is in the catalogue launches that context's runtime, so the picker links it to the administration.
 const personaNeedsAdministration = (persona, contexts = []) =>
   Boolean(persona.context) && contexts.some((context) => context.id === persona.context);
-// The attach-file shim percent-encodes a name outside printable ASCII and sends the uri-component marker; without the marker
-// the header is the name as sent. The stored name is the base name: a control character, a dot name or a name over 255
+// The attach-file page sends the name percent-encoded (recorded 2026-12-24, two runs). A header that is no valid
+// percent-encoding is the name as sent, unless the uri-component marker says that it is encoded. The stored name is the base name: a control character, a dot name or a name over 255
 // UTF-16 code units is refused, and a directory part before the last slash or backslash is removed.
 function uploadedFileName(headers) {
   const raw = String(headers['x-ms-file-name'] ?? '');
-  const name = (headers['x-ms-file-name-encoding'] === 'uri-component' ? decodeFileName(raw) : raw).trim();
+  const name = decodeFileName(raw, headers['x-ms-file-name-encoding'] === 'uri-component').trim();
   if ([...name].some(isControlCharacter)) throw error('The file name contains a control character.', 400);
   const base = name.split(/[\\/]/).at(-1).trim();
   if (!base || base === '.' || base === '..' || base.length > 255)
     throw error('The file name is not a valid base name.', 400);
   return base;
 }
-function decodeFileName(raw) {
+function decodeFileName(raw, encoded) {
   try {
     return decodeURIComponent(raw);
   } catch {
+    if (!encoded) return raw;
     throw error('The file name is not a valid percent-encoded value.', 400);
   }
 }
@@ -2581,10 +2587,17 @@ async function startSimulator(options) {
   };
   /**
    * The body of the refusal of a declared attach-file upload, null for a file the form and the organization take. Recorded
-   * 2026-12-24, two runs: an empty file, a blocked extension and a file over the form's size. Assumed: their order, and the
-   * answer for a type outside the form's, which the hosted page refuses itself.
+   * 2026-12-24, two runs: the name `x.exe::$DATA`, an empty file, a blocked extension and a file over the form's size.
+   * Assumed: their order, the same answer for another name that ends with `::$DATA`, and the answer for a type outside the
+   * form's, which the hosted page refuses itself.
    */
   const attachmentRefusal = ({ name, type, size }, scope) => {
+    if (namesDefaultStream(name))
+      return {
+        ErrorCode: 'AU0009',
+        ErrorMessage:
+          'Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name',
+      };
     if (!size) return { ErrorCode: 'AU00010', ErrorMessage: 'File is missing in the request.' };
     if (config().mode !== 'live' && blockedExtensions().includes(attachmentExtension(name)))
       return { ErrorCode: 'AU00029', ErrorMessage: null };

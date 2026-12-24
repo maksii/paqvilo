@@ -525,13 +525,30 @@ test('InitializeFileUpload refuses a file over the form size, an empty one and a
 // @test-kind security: a safeguard that was not recorded on a live site: a name that Windows opens as a blocked file is refused like the blocked extension itself, before any note is created
 test('InitializeFileUpload refuses names that Windows opens as a blocked file', async (t) => {
   const { initialize, notes } = await fixture(t);
-  for (const name of ['.exe', 'x.exe.', 'x.exe..', 'x.exe::$DATA']) {
+  for (const name of ['.exe', 'x.exe.', 'x.exe..']) {
     const refused = await initialize(name);
     assert.equal(refused.status, 400, name);
     assert.equal(await refused.text(), '{"ErrorCode":"AU00029","ErrorMessage":null}', name);
   }
   assert.equal(notes().length, 0);
   assert.equal((await initialize('x.exe.txt')).status, 200);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the percent-encoded name x.exe::$DATA is refused with this answer and stores no note; the other forms of the name are safeguards of Mirage
+test('InitializeFileUpload never stores the default stream of a blocked file', async (t) => {
+  const { initialize, notes } = await fixture(t);
+  const refusal =
+    '{"ErrorCode":"AU0009","ErrorMessage":"Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name"}';
+  for (const name of ['x.exe%3A%3A%24DATA', 'x.exe::$DATA', 'x.exe%3A%3A%24data', 'x.exe.%3A%3A%24DATA']) {
+    const refused = await initialize(name);
+    assert.equal(refused.status, 400, name);
+    assert.match(refused.headers.get('content-type'), /^application\/json/);
+    assert.equal(await refused.text(), refusal, name);
+    assert.equal(notes().length, 0, name);
+  }
+  const blocked = await initialize('x%2Eexe');
+  assert.deepEqual([blocked.status, await blocked.text()], [400, '{"ErrorCode":"AU00029","ErrorMessage":null}']);
+  assert.equal(notes().length, 0);
 });
 
 // @test-kind security: with Restrict Files To Accept, the form's accepted types are enforced on the declared file at InitializeFileUpload, before any note is created or any byte is staged; hosted refuses such files in the browser and its server answer was not captured, so the 400 takes the hosted AU shape with the form service's own code and message (inferred)
