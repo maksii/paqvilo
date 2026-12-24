@@ -54,7 +54,9 @@ export function releaseOutputAtExit(child, { endMark = '' } = {}) {
  * with `stdout` and `stderr`. Where no temporary file can be made the call gets pipes, as `options` say.
  */
 export function withOutputFiles(options, start) {
-  const { input, encoding, maxBuffer: _unlimited, ...rest } = options;
+  const { input, encoding } = options;
+  const rest = { ...options };
+  for (const name of ['input', 'encoding', 'maxBuffer']) delete rest[name];
   const descriptors = [];
   let folder;
   const open = (name, flags) => {
