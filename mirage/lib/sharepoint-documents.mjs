@@ -840,6 +840,8 @@ const message = (res, status, text, code = 'SharePointDocuments') => {
 const NOT_ENABLED = 'SharePoint integration is not enabled. Please contact your system administrator for more details.';
 const WRITE_DENIED = 'Permission denied. You do not have the appropriate table permissions to write SharePoint files.';
 const DELETE_DENIED = 'Permission denied. You do not have the appropriate table permissions to delete this record.';
+const NO_ELEMENTS = 'Sequence contains no elements';
+const NO_PRIMARY_ID = 'PrimaryIdAttribute can not be null.';
 const NO_LOGICAL_NAME = 'LogicalName is required when entity id is not specified';
 // F7 recorded only this page's title: a write without its anti-forgery token, or Add files without a file.
 const ERROR_PAGE_TITLE = "We're sorry, but something went wrong (500)";
@@ -959,14 +961,19 @@ function assertUploadable(files, limits, blocked) {
  * Services (POST; any other method answers 404 empty), in the order hosted session F7 recorded:
  *   sharepoint-data.json  { regarding, sortExpression, page, pageSize, folderPath } -> { SharePointItems, PageSize,
  *     PageNumber, PagingInfo, TotalCount, AccessDenied, ConfigError }: admission (X-Requested-With and the token header,
- *     else the sign-in challenge), regarding (500 without one), the record and its Read permission (else AccessDenied),
- *     the integration (500), then Mirage's child Read rule (AccessDenied) and the folder listing.
+ *     else the sign-in challenge), regarding (500 without one), the record and its Read permission (else AccessDenied;
+ *     a missing record can answer 500, see below), the integration (500), then Mirage's child Read rule (AccessDenied)
+ *     and the folder listing.
  *   sharepoint-addfolder  { regarding, name, folderPath }, sharepoint-deleteitem { regarding, id, folderPath },
  *   sharepoint-addfiles   multipart regardingEntityLogicalName, regardingEntityId, files (one per file), overwrite,
  *     __RequestVerificationToken [, folderPath (local)]:
- *     the token (header or field, else the 500 page), Add files' file (else the 500 page), the record (500 "Sequence
- *     contains no elements"), the write or delete permission (400), New folder's empty name (204), the integration (500),
- *     then the operation (204; failures as { Message } with the module's status).
+ *     the token (header or field, else the 500 page), Add files' file (else the 500 page), the record (500), the write or
+ *     delete permission (400), New folder's empty name (204), the integration (500), then the operation (204; failures as
+ *     { Message } with the module's status).
+ * Recorded with the integration off for a Contact scope permission (two runs), used for every visitor whose permission
+ * reads only some rows: a missing record answers 500 on each service, also on the list, and a delete for an existing
+ * record that the visitor cannot read answers "not enabled". With the integration on neither is recorded: the answer
+ * stays the refusal, before anything is read or stored.
  * Local route: GET PORTAL_DOCUMENTS_ROUTE<table>/<id>/<name>[?folder=a/b] answers a listed file's bytes; any other member
  * of it answers 501 PortalDocumentMemberUnsupported.
  */
@@ -1030,6 +1037,15 @@ function assertUploadable(files, limits, blocked) {
     }
     return Boolean(store.allowed?.(mapping.logicalName, 'read', { [mapping.idColumn]: null }, identity));
   };
+  // Whether the answers recorded with the integration off for a visitor who reads only some rows of the table apply.
+  const offForPartialReader = (logicalName, identity) => {
+    if (integrationOn() || tableReadable(logicalName, identity)) return false;
+    try {
+      return store.rules(store.resolveMapping(lower(logicalName)).logicalName, 'read', identity).length > 0;
+    } catch {
+      return false;
+    }
+  };
   const span = (target, facts) => {
     const current = store.traces?.enabled ? store.traces.current() : null;
     if (!current) return;
@@ -1059,6 +1075,8 @@ function assertUploadable(files, limits, blocked) {
     });
     const target = recordOf(regarding.LogicalName, regarding.Id);
     span(target, { transfer: 'list' });
+    if (!target && offForPartialReader(regarding.LogicalName, identity))
+      return message(res, 500, NO_ELEMENTS, 'NotFound');
     if (!target || !store.allowed(target.logical, 'read', target.row, identity))
       return send(res, 200, envelope([], 0, true));
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
@@ -1110,12 +1128,11 @@ function assertUploadable(files, limits, blocked) {
     span(target, { transfer: { addfiles: 'upload', addfolder: 'create-folder', deleteitem: 'delete' }[action] });
     const deleting = action === 'deleteitem';
     const denied = () => message(res, 400, deleting ? DELETE_DENIED : WRITE_DENIED, 'PermissionDenied');
-    // F7 recorded the missing record's 500 for a visitor who reads the whole table. Inferred (an existing record the
-    // visitor cannot read was not recorded): any other visitor gets the permission answer for a missing record too, so
-    // the answer never tells whether a record exists.
-    if (!target) return missingRecord(res, regarding.LogicalName, identity, denied);
+    if (!target) return missingRecord(res, action, { fields, logicalName: regarding.LogicalName, identity, denied });
     let location = locationOf(target.logical, target.id);
     const allowed = access(store, { entity: target.logical, row: target.row, location }, identity);
+    if (deleting && !allowed.delete && deleteReachesIntegration(target, identity))
+      return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
     if (!(deleting ? allowed.delete : allowed.upload)) return denied();
     if (action === 'addfolder' && !String(fields.name ?? '')) return send(res, 204, null);
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
@@ -1129,8 +1146,24 @@ function assertUploadable(files, limits, blocked) {
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  const missingRecord = (res, logicalName, identity, denied) =>
-    tableReadable(logicalName, identity) ? message(res, 500, 'Sequence contains no elements', 'NotFound') : denied();
+  // A write for a missing record. Recorded: the 500 of New folder for a visitor who reads the whole table, and all four
+  // answers with the integration off for one who reads some rows. Assumed: with the integration off both visitors get the
+  // same answers. Any other visitor gets the permission answer, which does not tell whether a record exists.
+  function missingRecord(res, action, { fields, logicalName, identity, denied }) {
+    if (!tableReadable(logicalName, identity) && !offForPartialReader(logicalName, identity)) return denied();
+    if (!integrationOn()) {
+      if (action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
+      if (action === 'addfolder' && !String(fields.name ?? '')) return errorPage(res, 'NotFound');
+    }
+    return message(res, 500, NO_ELEMENTS, 'NotFound');
+  }
+
+  // Recorded with the integration off: a delete for a record that the visitor cannot read answers "not enabled" and not
+  // the refusal. The visitor had Delete on Document Location; without it the refusal stays (not recorded).
+  const deleteReachesIntegration = (target, identity) =>
+    !store.allowed(target.logical, 'read', target.row, identity) &&
+    offForPartialReader(target.logical, identity) &&
+    store.rules(LOCATION, 'delete', identity).length > 0;
 
   // New folder: the name and the depth limit, then the folder under the record location (created on first use).
   async function addFolder(res, fields, path, ensure) {

@@ -122,19 +122,38 @@ Errors use the platform's `{ "Message": … }` body. The checks run in the order
 | a list without `X-Requested-With`                                          | 302 to `/SignIn?ReturnUrl=…`                                                                            |
 | a write without its token (header or form field), Add files without a file | 500 HTML page "We're sorry, but something went wrong (500)"                                             |
 | no regarding record                                                        | 500 "LogicalName is required when entity id is not specified"                                           |
-| a list for a missing record, or one the visitor cannot read                | 200 with `AccessDenied: true`                                                                           |
-| a write for a missing record, by a visitor who reads the whole table       | 500 "Sequence contains no elements"                                                                     |
+| a list for a record the visitor cannot read                                | 200 with `AccessDenied: true`                                                                           |
+| any request for a missing record                                           | see the next table                                                                                      |
 | Add files or New folder without the upload permission                      | 400 "Permission denied. You do not have the appropriate table permissions to write SharePoint files."   |
 | Delete without the delete permission                                       | 400 "Permission denied. You do not have the appropriate table permissions to delete this record."       |
 | New folder with an empty name                                              | 204 with no body                                                                                        |
 | the integration off                                                        | 500 "SharePoint integration is not enabled. Please contact your system administrator for more details." |
 
 A write's token header is checked before its body is read, and a declared length over the limit answers 413 before
-any read; Add files without the header is read within that bound before its form field is checked. A hosted site
-answered a missing record with 500 for a visitor who reads the whole table; for any other visitor a missing record gets
-the permission answer (inferred: an existing record the visitor cannot read was not recorded), so the answers never tell
-whether a record exists. An unexpected failure answers "Error completing request." and its detail goes to the local
-diagnostics (`SHAREPOINT_SERVICE_FAILED`).
+any read; Add files without the header is read within that bound before its form field is checked. An unexpected failure
+answers "Error completing request." and its detail goes to the local diagnostics (`SHAREPOINT_SERVICE_FAILED`).
+
+With the integration off, the record and the permission are checked before the integration. A visitor with a Contact
+scope permission on the table and all rights on document locations was recorded in two runs:
+
+| Request                       | Record the visitor reads | Existing record the visitor cannot read | Missing record                            |
+| ----------------------------- | ------------------------ | --------------------------------------- | ----------------------------------------- |
+| list                          | 500 not enabled          | 200 with `AccessDenied: true`           | 500 "Sequence contains no elements"       |
+| New folder                    | 500 not enabled          | 400 no write permission                 | 500 "Sequence contains no elements"       |
+| New folder with an empty name | 204 with no body         | 400 no write permission                 | 500 HTML page                             |
+| Add files                     | 500 not enabled          | 400 no write permission                 | 500 "PrimaryIdAttribute can not be null." |
+| Delete                        | 500 not enabled          | 500 not enabled                         | 500 "Sequence contains no elements"       |
+
+So with the integration off these answers tell whether a record exists, as on the hosted site. Mirage gives them to every
+visitor whose permission reads only some rows (only Contact scope was recorded). With a Global scope permission a list
+for a missing record answers 200 with `AccessDenied: true` (recorded). New folder answers the 500 of the table
+(recorded), and the other three writes for a missing record are assumed to answer as in the table. A visitor without a
+read permission on the table gets the permission answer for every record. Delete for a record the visitor cannot read
+also needs Delete on document locations to answer "not enabled"; without it the refusal stays (not recorded).
+
+With the integration on none of this is recorded. A record the visitor cannot read is refused before anything is read or
+stored. A missing record gets the same refusal, or, on a write by a visitor who reads the whole table, 500 "Sequence
+contains no elements".
 
 With the integration on, a list without the Document Location Read permission answers `AccessDenied: true`, and the
 services serve the record's folders:

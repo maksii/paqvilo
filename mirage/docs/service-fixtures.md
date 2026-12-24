@@ -76,9 +76,9 @@ No remote report request is made.
   (`<iframe class="powerbi" title="Power BI report" src="…" frameborder="0" allowfullscreen="true">`). The browser loads
   the public report from Power BI; Mirage makes no request. Learn says that an anonymous report does not support
   filtering, so `filter`, `roles` and `tileid` are not applied. The info diagnostic `LIQUID_POWERBI_ANONYMOUS_EMBED`
-  reports it. The markup that hosted Power Pages writes around the report is not recorded. A site whose
-  `frame-src`, or the loopback confinement policy, does not allow `https://app.powerbi.com` blocks the frame in the
-  browser.
+  reports it. The markup is not confirmed: nothing was printed on a site of ours, and whether Power BI is switched on
+  there is not known. A site whose `frame-src`, or the loopback confinement policy, does not allow
+  `https://app.powerbi.com` blocks the frame in the browser.
 - Any other tag renders a labelled `.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder` container (its inputs
   as `data-powerbi-*` attributes, with URL user names,
   passwords and query values redacted) and reports `LIQUID_POWERBI_PLACEHOLDER`. This covers an anonymous path in another shape (another scheme, host, port
