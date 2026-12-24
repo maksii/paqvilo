@@ -266,15 +266,15 @@ export function assertServerLogicEnabled(portal, diagnostic = () => {}) {
 }
 
 /**
- * Whether the site lets HttpClient call `host` (the original host, before any local rewrite; null for a text that is no URL,
- * which is refused). ServerLogic/AllowedDomains counts only with ServerLogic/AllowNetworkingToAllDomains false: alone it
- * restricts nothing. A listed domain allows its subdomains in any letter case, and no list refuses every host (list-zt-other
- * section 5, two runs per combination with one listed domain). More than one domain, with a comma or semicolon between
- * them, was not recorded.
+ * Why the site does not let HttpClient call `host` (the original host, before any local rewrite; null for a text that is no
+ * URL), or null when it does. Recorded with one listed domain and GetAsync (list-zt-other section 5, two runs per
+ * combination): with ServerLogic/AllowNetworkingToAllDomains false only a listed domain and its subdomains are allowed, in
+ * any letter case, and none without a list; without that setting ServerLogic/AllowedDomains restricts nothing. A list beside
+ * the value true, and a list alone for another method, were not recorded: the list keeps restricting them.
  */
-function serverLogicDomainAllowed(portal, host) {
-  if (host === null) return false;
-  if (settingFlag(settingOf(portal, 'ServerLogic/AllowNetworkingToAllDomains'), true)) return true;
+function serverLogicDomainRefusal(portal, host, method) {
+  if (host === null) return 'The HttpClient target is no URL with a host.';
+  const all = settingOf(portal, 'ServerLogic/AllowNetworkingToAllDomains');
   const domains = String(settingOf(portal, 'ServerLogic/AllowedDomains') ?? '')
     .split(/[;,\s]+/)
     .map((item) =>
@@ -285,7 +285,12 @@ function serverLogicDomainAllowed(portal, host) {
     )
     .filter(Boolean);
   const name = host.toLowerCase();
-  return domains.some((domain) => name === domain || name.endsWith(`.${domain}`));
+  if (domains.some((domain) => name === domain || name.endsWith(`.${domain}`))) return null;
+  if (!settingFlag(all, true))
+    return 'ServerLogic/AllowNetworkingToAllDomains is false and ServerLogic/AllowedDomains does not list the HttpClient target.';
+  const unset = String(all ?? '').trim() === '';
+  if (!domains.length || (unset && method === 'GET')) return null;
+  return `ServerLogic/AllowedDomains does not list the HttpClient target. A hosted site may allow the call: that was recorded only for GetAsync without ServerLogic/AllowNetworkingToAllDomains, not for ${unset ? method : 'the value true'}.`;
 }
 
 /** Capability record of the server-logic bridges (runExportedServerLogic `services`). */
@@ -538,15 +543,13 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
       // The local response mode keeps its own status and text for a call without an answer.
       const unanswered = (reason, status, text) =>
         hosted ? hostedHttpFailure(message, reason) : httpEnvelope(status, '', {}, text);
-      if (!serverLogicDomainAllowed(portal, original)) {
+      const refusal = serverLogicDomainRefusal(portal, original, message.method);
+      if (refusal) {
         note({
           code: 'SERVER_LOGIC_HTTP_DOMAIN_BLOCKED',
           severity: 'warning',
           host: original,
-          message:
-            original === null
-              ? 'The HttpClient target is no URL with a host.'
-              : 'ServerLogic/AllowNetworkingToAllDomains is false and ServerLogic/AllowedDomains does not list the HttpClient target.',
+          message: refusal,
         });
         return unanswered(
           `Request to URL '${message.url}' is not allowed`,

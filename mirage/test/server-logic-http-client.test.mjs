@@ -45,7 +45,7 @@ async function client(t) {
   const file = path.join(dir, 'logic.js');
   await fs.writeFile(
     file,
-    'async function get(){const texts=[];for(const url of JSON.parse(Server.Context.Input))texts.push(await Server.Connector.HttpClient.GetAsync(url));return JSON.stringify(texts);}',
+    'async function get(){const {method,urls}=JSON.parse(Server.Context.Input);const texts=[];for(const url of urls)texts.push(await Server.Connector.HttpClient[method](url));return JSON.stringify(texts);}',
   );
   const received = [];
   const server = http.createServer((req, res) => {
@@ -57,14 +57,14 @@ async function client(t) {
   ownedFixture(t).add(() => new Promise((resolve) => server.close(resolve)));
   const local = `http://127.0.0.1:${server.address().port}/`;
   const hosts = Object.fromEntries([...ORG, ...OTHERS].map((url) => [url, local]));
-  return async (urls, { settings = {}, httpRewrites = hosts, hosted } = {}) => {
+  return async (urls, { settings = {}, httpRewrites = hosts, hosted, method = 'GetAsync' } = {}) => {
     const findings = [];
     received.length = 0;
     const raw = await runExportedServerLogic({
       record: { name: 'x_logic', file: await fs.realpath(file) },
       portal: { settings },
       store: { state: emptyState() },
-      input: JSON.stringify(urls),
+      input: JSON.stringify({ method, urls }),
       timeout: 120_000,
       hosted,
       services: { httpRewrites, diagnostic: (entry) => findings.push(entry) },
@@ -100,6 +100,27 @@ test('a domain list restricts only together with AllowNetworkingToAllDomains fal
       );
       if (hosted) for (const url of refused) assert.equal(texts[urls.indexOf(url)], notAllowed(url));
     }
+});
+
+// @test-kind unproven: a list beside the value true, and a list alone for a method other than GetAsync, were not recorded and keep the stricter answer
+test('a domain list keeps restricting where its effect was not recorded, and the finding says so', async (t) => {
+  const get = await client(t);
+  const urls = [...ORG, ...OTHERS];
+  const list = { 'ServerLogic/AllowedDomains': 'example.org' };
+  for (const [method, settings] of [
+    ['GetAsync', { ...list, 'ServerLogic/AllowNetworkingToAllDomains': 'true' }],
+    ...['PostAsync', 'PutAsync', 'PatchAsync', 'DeleteAsync'].map((name) => [name, list]),
+  ]) {
+    const { texts, findings, received } = await get(urls, { settings, method });
+    assert.deepEqual(
+      urls.filter((_, index) => JSON.parse(texts[index]).StatusCode === 200),
+      ORG,
+      method,
+    );
+    assert.equal(received.length, ORG.length, method);
+    assert.equal(findings.length, OTHERS.length, method);
+    for (const { message } of findings) assert.match(message, /A hosted site may allow the call/);
+  }
 });
 
 test('a path that names a listed domain does not make its host an allowed one', async (t) => {

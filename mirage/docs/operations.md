@@ -298,8 +298,8 @@ Our demo returned successful reads, so this model is opt-in. See Olashyn's
 
 ### Outbound calls of server logic
 
-The two site settings are checked against the host in the code, before any local rewrite (recorded, two runs for each
-row):
+The two site settings are checked against the host in the code, before any local rewrite (recorded for `GetAsync`, two
+runs for each row):
 
 | Site settings                                                      | Allowed hosts                          |
 | ------------------------------------------------------------------ | -------------------------------------- |
@@ -307,6 +307,9 @@ row):
 | `ServerLogic/AllowedDomains` alone                                 | **Every host: the list has no effect** |
 | The list and `ServerLogic/AllowNetworkingToAllDomains` = `false`   | The listed domain and its subdomains   |
 | `ServerLogic/AllowNetworkingToAllDomains` = `false` without a list | None                                   |
+
+Not recorded, so Mirage lets the list restrict them: a list beside `ServerLogic/AllowNetworkingToAllDomains` = `true`, and
+a list alone for `PostAsync`, `PutAsync`, `PatchAsync` and `DeleteAsync`. A hosted site may allow these calls.
 
 To restrict the calls of your site, set both. The letter case of the host does not matter. One listed domain was
 recorded. Mirage separates several with a comma or a semicolon.
@@ -326,11 +329,11 @@ methods into the same sentence. `IsBinaryBody` is always false in Mirage. Its va
 rewrite names. Any other host answers as a target that cannot be reached, although a hosted site would call it. The
 findings tell the cases apart and name the server logic and the host:
 
-| Finding                            | Reason                                                                            |
-| ---------------------------------- | --------------------------------------------------------------------------------- |
-| `SERVER_LOGIC_HTTP_DOMAIN_BLOCKED` | The site settings refuse the host, or the text is no URL. Your site does the same |
-| `SERVER_LOGIC_HTTP_REFUSED`        | Only Mirage refuses the host: declare a rewrite to a local service                |
-| `SERVER_LOGIC_HTTP_FAILED`         | The declared local service did not answer                                         |
+| Finding                            | Reason                                                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `SERVER_LOGIC_HTTP_DOMAIN_BLOCKED` | The site settings refuse the host, or the text is no URL. The message says when that was not recorded |
+| `SERVER_LOGIC_HTTP_REFUSED`        | Only Mirage refuses the host: declare a rewrite to a local service                                    |
+| `SERVER_LOGIC_HTTP_FAILED`         | The declared local service did not answer                                                             |
 
 With `observed.serverLogicResponse: local` the three answer with status 403, 502 and 500 (or the status of the local
 error) and a text of Mirage.

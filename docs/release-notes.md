@@ -878,8 +878,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   name of the server logic. To keep the earlier envelope, set `observed.serverLogicResponse: local` with an `evidence`
   text.
 
-- `ServerLogic/AllowedDomains` alone no longer restricts `HttpClient` of server logic, because it restricts nothing on a
-  hosted site. If your site relies on the list, also set `ServerLogic/AllowNetworkingToAllDomains` to `false`, here and
+- `ServerLogic/AllowedDomains` alone no longer restricts `HttpClient.GetAsync` of server logic, because it restricts
+  nothing on a hosted site. If your site relies on the list, also set `ServerLogic/AllowNetworkingToAllDomains` to `false`, here and
   online. A refused or unreachable call answers `StatusCode` 0, not 403 or 502, with null `Headers` and `Body`, and every
   envelope has `IsBinaryBody`. See [outbound calls](../mirage/docs/operations.md#outbound-calls-of-server-logic).
 - `HEAD` and `OPTIONS` to `/_api/serverlogics/<name>` answer 406 with no body, as hosted sites do. A caller without the
