@@ -1,7 +1,8 @@
 // What the Dataverse SQL (TDS) endpoint answers to a statement it refuses and to a query that fails, as recorded against a
 // live organization (two agreeing runs). The evaluator raises SQL Server's own numbers, which the recorded SQL Server
 // cases check; endpointError turns them into the endpoint's two: 40000 for a statement that cannot run, with the reason in
-// a JSON object, and 40001 for an error of a running query, as plain text.
+// a JSON object, and 40001 for an error of a running query, as plain text. Both end with a line that names the request and
+// one with the time, and so does a refused login (18456).
 
 // The endpoint writes a zero-width space (U+200B) after the word "statement".
 export const unsupportedStatement = (name) => `'${name}' statement\u200B is not supported.`;
@@ -26,13 +27,20 @@ function conversionText(message) {
 }
 
 /**
- * The endpoint's answer to an error of a batch. An error's `endpoint` is the endpoint's own text where it differs from SQL
- * Server's message. request: { id, sequence, time } names the request in a refusal.
+ * A message with the lines that name its request: { id, sequence, time }. id is one for the connection; sequence counts its
+ * requests, the login first; time is a Date, written with seven digits of a second.
  */
-export function endpointError(error, { id, sequence, time }) {
+export const withRequest = (message, { id, sequence, time }) =>
+  `${message}\nRequestId: TDS;${id};${sequence}\nTime: ${time.toISOString().replace('Z', '0000Z')}`;
+
+/**
+ * The endpoint's answer to an error of a batch. An error's `endpoint` is the endpoint's own text where it differs from SQL
+ * Server's message. `text` is the answer without the JSON and the lines of the request (see withRequest).
+ */
+export function endpointError(error, request) {
   if (!Number.isInteger(error?.number) || OWN_NUMBERS.has(error.number)) return error;
   const text = error.endpoint ?? conversionText(error.message);
-  if (RUNTIME_ERRORS.has(error.number)) return { number: FAILED, message: text, state: 1, class: 16, text };
-  const message = `${JSON.stringify({ Message: text })}\nRequestId: TDS;${id};${sequence}\nTime: ${time}`;
-  return { number: REFUSED, message, state: 1, class: 16, text };
+  const failed = RUNTIME_ERRORS.has(error.number);
+  const message = withRequest(failed ? text : JSON.stringify({ Message: text }), request);
+  return { number: failed ? FAILED : REFUSED, message, state: 1, class: 16, text };
 }

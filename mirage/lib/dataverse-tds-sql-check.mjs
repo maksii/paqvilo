@@ -2,7 +2,7 @@
 // and tables, the number of a function's arguments, and derived tables whose columns have no name or one name twice. An
 // empty table or a branch of IF that does not run therefore hides none of them.
 import { scalarFunction } from './dataverse-tds-sql-functions.mjs';
-import { fail, placedText, queryNames, TABLE_FUNCTIONS, tableOf } from './dataverse-tds-sql-sources.mjs';
+import { fail, placedText, queryNames, sourceNames, TABLE_FUNCTIONS, tableOf } from './dataverse-tds-sql-sources.mjs';
 import { WINDOW_FUNCTIONS } from './dataverse-tds-sql-window.mjs';
 
 const lower = (value) => String(value).toLowerCase();
@@ -22,6 +22,7 @@ export function checkBatch(statements, st, { known, variableTable }) {
     if (node.type === 'DeclareTable') declareTable(scope, node, variableTable(node));
     Object.values(node).forEach(visit);
     if (node.type === 'Derived') checkDerivedNames(queryNames(node.query, scope), node.alias);
+    if (node.type === 'Unpivot') checkDerivedNames(sourceNames(node, scope), node.alias);
   };
   statements.forEach(visit);
   return scope.tableVariables;
@@ -40,12 +41,24 @@ function checkFunction(node, known) {
   if (WINDOW_FUNCTIONS.has(node.name.toUpperCase()) && !node.over)
     fail(10753, `The function '${node.name.toUpperCase()}' must have an OVER clause.`);
   if (node.schema === undefined && known.has(node.name.toUpperCase())) return;
+  checkChecksum(node);
   try {
-    scalarFunction(node.schema === undefined ? node.name : `${node.schema}.${node.name}`, node.args.length);
+    scalarFunction(
+      node.schema === undefined ? node.name : `${node.schema}.${node.name}`,
+      node.star ? 1 : node.args.length,
+    );
   } catch (error) {
     if (error.number !== 195) throw error;
     fail(195, error.message, placedText(`Unsupported sql function ${node.name}.`, node));
   }
+}
+
+// A checksum takes no bare NULL. BINARY_CHECKSUM is not recorded with one.
+function checkChecksum({ name, args }) {
+  if (!['CHECKSUM', 'BINARY_CHECKSUM'].includes(name.toUpperCase())) return;
+  const index = args.findIndex((arg) => arg.type === 'Literal' && arg.kind === 'null');
+  if (index >= 0)
+    fail(8116, `Argument data type NULL is invalid for argument ${index + 1} of ${lower(name)} function.`);
 }
 
 // ISNULL with a wrong number of arguments and an alias after AS answers a second error, for the keyword (recorded; LEFT

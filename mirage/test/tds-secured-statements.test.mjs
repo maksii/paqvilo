@@ -38,6 +38,7 @@ before(async () => {
           x_name: { dataverseType: 'nvarchar' },
           x_secret: secured,
           x_hidden: secured,
+          x_person: { dataverseType: 'lookup', targets: ['systemuser'], columnMetadata: { isSecured: true } },
           ownerid: { dataverseType: 'lookup' },
         },
       },
@@ -52,7 +53,8 @@ before(async () => {
     const { tables } = harness.store.state;
     for (const row of tables.x_item) {
       const { secret, hidden } = row.x_name === OWN.name ? OWN : OTHER;
-      Object.assign(row, { x_secret: secret, x_hidden: hidden });
+      const x_person = { id: userOf(tables, APPS.admin), logical_name: 'systemuser' };
+      Object.assign(row, { x_secret: secret, x_hidden: hidden, x_person });
     }
     const profile = { id: id('a1') };
     (tables.fieldsecurityprofile ??= []).push({ fieldsecurityprofileid: profile.id, name: 'Invented' });
@@ -156,6 +158,41 @@ const ROW_FORMS = [
     [[['Own']]],
     [[['Other'], ['Own']]],
   ],
+  ['SELECT COUNT(*) OVER () FROM x_item', [[[1]]], [[[2], [2]]]],
+  ['SELECT MAX(x_name) OVER () FROM x_item', [[['Own']]], [[['Own'], ['Own']]]],
+  ['SELECT CHECKSUM_AGG(LEN(x_name)) OVER () FROM x_item', [[[3]]], [[[6], [6]]]],
+  ['SELECT SUM(COUNT(*)) OVER () FROM x_item GROUP BY x_name', [[[1]]], [[[2], [2]]]],
+  ['SELECT CUME_DIST() OVER (ORDER BY x_name) FROM x_item', [[[1]]], [[[0.5], [1]]]],
+  ['SELECT PERCENT_RANK() OVER (ORDER BY x_name) FROM x_item', [[[0]]], [[[0], [1]]]],
+  ['SELECT FIRST_VALUE(x_name) OVER (ORDER BY x_name) FROM x_item', [[['Own']]], [[['Other'], ['Other']]]],
+  [
+    'SELECT LAST_VALUE(x_name) OVER (ORDER BY x_name ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) FROM x_item',
+    [[['Own']]],
+    [[['Own'], ['Own']]],
+  ],
+  ['SELECT q.v FROM x_item UNPIVOT (v FOR k IN (x_name)) AS q', [[['Own']]], [[['Other'], ['Own']]]],
+  ['SELECT CHECKSUM(LEN(x_name)) FROM x_item', [[[3]]], [[[3], [5]]]],
+  ['SELECT x_name FROM x_item (NOLOCK)', [[['Own']]], [[['Other'], ['Own']]]],
+  [
+    "SELECT x_name FROM x_item WITH (READUNCOMMITTED, INDEX(1), FORCESEEK) OPTION (RECOMPILE, LABEL = 'x')",
+    [[['Own']]],
+    [[['Other'], ['Own']]],
+  ],
+  [
+    'SELECT a.x_name FROM x_item AS a INNER HASH JOIN x_item AS b ON a.x_itemid = b.x_itemid',
+    [[['Own']]],
+    [[['Other'], ['Own']]],
+  ],
+  ...[
+    'TRANSACTION ISOLATION LEVEL READ UNCOMMITTED',
+    'ANSI_NULLS OFF',
+    'LANGUAGE German',
+    'ROWCOUNT 5',
+    'SHOWPLAN_ALL ON',
+    'STATISTICS IO ON',
+  ].map((option) => [`SET ${option}; SELECT x_name FROM x_item`, [[['Own']]], [[['Other'], ['Own']]]]),
+  ['SET FMTONLY ON; SELECT x_name FROM x_item', [[]], [[]]],
+  ['SET NOEXEC ON; SELECT x_name FROM x_item', [], []],
 ];
 // The rows of a form without ORDER BY have no order of their own.
 const sorted = (sets) => sets.map((set) => set.toSorted((a, b) => (String(a) < String(b) ? -1 : 1)));
@@ -186,9 +223,26 @@ const SHOWN_FORMS = [
     [OWN.shown, null],
   ],
   ["SELECT q.v FROM x_item i CROSS APPLY (SELECT value AS v FROM STRING_SPLIT(i.x_secret, '#')) AS q", [OWN.shown]],
+  ...['FIRST_VALUE', 'LAST_VALUE'].map((name) => [
+    `SELECT ${name}(x_secret) OVER (ORDER BY x_name), ${name}(x_hidden) OVER (ORDER BY x_name) FROM x_item`,
+    [OWN.shown, null],
+  ]),
+  ['SELECT COUNT(x_secret) OVER (), COUNT(x_hidden) OVER () FROM x_item', [1, 0]],
+  ['SELECT q.v, q.k FROM x_item UNPIVOT (v FOR k IN (x_secret, x_hidden)) AS q', [OWN.shown, 'x_secret']],
+  ['SELECT q.x_secret, q.x_hidden FROM x_item UNPIVOT (v FOR k IN (x_name)) AS q', [OWN.shown, null]],
+  ['SET ANSI_WARNINGS OFF; SELECT x_secret, x_hidden FROM x_item (NOLOCK)', [OWN.shown, null]],
 ];
 test('each form shows a masked column masked and a hidden column empty', async () => {
   for (const [sql, row] of SHOWN_FORMS) assert.deepEqual((await rows('basic', sql)).at(-1), [row], sql);
+});
+
+test('the columns beside a hidden lookup are empty with it', async () => {
+  const names = ['x_person', 'x_personname', 'x_personyominame'];
+  assert.deepEqual(await rows('basic', `SELECT ${names} FROM x_item`), [[[null, null, null]]]);
+  assert.deepEqual(await rows('basic', `SELECT k FROM x_item UNPIVOT (v FOR k IN (${names.slice(1)})) AS q`), [[]]);
+  assert.deepEqual(await rows('basic', 'SELECT COUNT(x_personyominame) OVER () FROM x_item'), [[[0]]]);
+  const [[person]] = await rows('admin', `SELECT ${names} FROM x_item`);
+  assert.ok(person.every(Boolean), 'the administrator reads all three');
 });
 
 // Each operand position of the forms.
@@ -203,8 +257,34 @@ const OPERANDS = [
   (c) => `SELECT ${c} FROM x_item EXCEPT SELECT 'OWN-SECRET-123'`,
   (c) => `SELECT 'OWN-SECRET-123' AS a EXCEPT SELECT ${c} FROM x_item`,
   (c) => `SELECT ROW_NUMBER() OVER (ORDER BY ${c}) FROM x_item`,
-  (c) => `SELECT RANK() OVER (PARTITION BY ${c} ORDER BY x_name) FROM x_item`,
-  (c) => `SELECT x_name FROM x_item ORDER BY DENSE_RANK() OVER (ORDER BY ${c})`,
+  (c) => `SELECT ROW_NUMBER() OVER (PARTITION BY ${c} ORDER BY x_name) FROM x_item`,
+  (c) => `SELECT x_name FROM x_item ORDER BY PERCENT_RANK() OVER (ORDER BY ${c})`,
+  (c) => `SELECT CUME_DIST() OVER (ORDER BY ${c}) FROM x_item`,
+  (c) => `SELECT FIRST_VALUE(x_name) OVER (ORDER BY ${c}) FROM x_item`,
+  (c) => `SELECT LAST_VALUE(x_name) OVER (PARTITION BY ${c} ORDER BY x_name) FROM x_item`,
+  (c) => `SELECT x_name FROM x_item ORDER BY FIRST_VALUE(${c}) OVER (ORDER BY x_name)`,
+  (c) => `SELECT MIN(${c}) OVER () FROM x_item`,
+  (c) => `SELECT MAX(${c}) OVER (ORDER BY x_name ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM x_item`,
+  (c) => `SELECT SUM(LEN(${c})) OVER () FROM x_item`,
+  (c) => `SELECT CHECKSUM_AGG(CHECKSUM(${c})) OVER () FROM x_item`,
+  (c) => `SELECT COUNT(*) OVER (PARTITION BY ${c}) FROM x_item`,
+  (c) => `SELECT COUNT(x_name) OVER (ORDER BY ${c}) FROM x_item`,
+  (c) => `SELECT x_name FROM x_item WHERE CHECKSUM(${c}) = CHECKSUM('OWN-SECRET-123')`,
+  (c) => `SELECT x_name FROM x_item WHERE BINARY_CHECKSUM(x_name, ${c}) = 1`,
+  (c) => `SELECT x_name FROM x_item ORDER BY CHECKSUM(${c})`,
+  (c) => `SELECT COUNT(*) FROM x_item GROUP BY CHECKSUM(${c})`,
+  (c) => `SELECT x_name FROM (SELECT x_name, CHECKSUM(${c}) AS v FROM x_item) AS q WHERE q.v = 1`,
+  (c) =>
+    `SELECT x_name FROM (SELECT x_name, CHECKSUM(*) AS v FROM (SELECT x_name, ${c} FROM x_item) AS p) AS q WHERE q.v = 1`,
+  (c) =>
+    `SELECT x_name FROM (SELECT x_name, LAG(${c}, 0) OVER (ORDER BY x_name) AS v FROM x_item) AS q WHERE q.v = 'x'`,
+  (c) => `SELECT q.k FROM x_item UNPIVOT (v FOR k IN (${c})) AS q WHERE q.v = 'OWN-SECRET-123'`,
+  (c) => `SELECT q.k FROM x_item UNPIVOT (v FOR k IN (x_name, ${c})) AS q ORDER BY q.v`,
+  (c) => `SELECT q.k FROM x_item UNPIVOT (v FOR k IN (x_name)) AS q WHERE q.${c} = 'x'`,
+  (c) => `SELECT a.x_name FROM x_item AS a INNER HASH JOIN x_item AS b ON a.${c} = b.${c}`,
+  (c) => `SELECT x_name FROM x_item WITH (NOLOCK) WHERE ${c} = 'x' OPTION (RECOMPILE)`,
+  (c) => `SET ANSI_NULLS OFF; SELECT x_name FROM x_item WHERE ${c} = 'x'`,
+  (c) => `SET ROWCOUNT 1; SELECT x_name FROM x_item ORDER BY ${c}`,
   (c) => `SELECT LEAD(x_name) OVER (ORDER BY x_name, ${c}) FROM x_item`,
   (c) => `SELECT CHECKSUM_AGG(CHECKSUM(${c})) FROM x_item`,
   (c) => `SELECT APPROX_COUNT_DISTINCT(${c}) FROM x_item`,
@@ -227,20 +307,56 @@ test('each form refuses a masked column as an operand', async () => {
   }
 });
 
-test('no form answers differently for another value of a hidden column', async () => {
-  const answers = async () => {
-    const replies = [];
-    for (const form of OPERANDS) replies.push((await tdsQuery(clients.basic, form('x_hidden'))).toString('hex'));
-    return replies;
-  };
-  const before = await answers();
+// The answers of the limited user to the statements while its row holds the values, and after that its row as it was.
+async function answersWith(values, statements) {
   const row = harness.store.state.tables.x_item.find((item) => item.x_name === OWN.name);
-  await harness.store.transact(() => Object.assign(row, { x_hidden: 'OWN-SECRET-123' })); // what the operands compare with
+  await harness.store.transact(() => Object.assign(row, values));
   try {
-    assert.deepEqual(await answers(), before);
+    const replies = [];
+    for (const sql of statements) {
+      const reply = await tdsQuery(clients.basic, sql);
+      // An error ends with the request and the time, which are never the same: its number and text count.
+      const text = () => reply.toString('utf16le', 11, 11 + reply.readUInt16LE(9) * 2).split('\nRequestId: ')[0];
+      const answer = reply[0] === ERROR ? [reply.readInt32LE(3), text()] : reply.toString('hex');
+      replies.push(answer);
+    }
+    return replies;
   } finally {
-    await harness.store.transact(() => Object.assign(row, { x_hidden: OWN.hidden }));
+    await harness.store.transact(() => Object.assign(row, { x_secret: OWN.secret, x_hidden: OWN.hidden }));
   }
+}
+
+// Forms that are not refused for a masked column, as they work on what the caller reads.
+const COMPUTED = [
+  (c) => `SELECT CASE WHEN CHECKSUM(${c}) = CHECKSUM('OWN-SECRET-123') THEN 1 ELSE 0 END FROM x_item`,
+  (c) => `SELECT COUNT(CASE WHEN ${c} = 'OWN-SECRET-123' THEN 1 END) OVER () FROM x_item`,
+  (c) => `SELECT CHECKSUM(${c}) FROM x_item`,
+  (c) => `SELECT BINARY_CHECKSUM(x_name, ${c}) FROM x_item`,
+  (c) => `SELECT CHECKSUM(*) FROM (SELECT ${c} FROM x_item) AS q`,
+  (c) => `SELECT CHECKSUM(LAG(${c}, 0) OVER (ORDER BY x_name)) FROM x_item`,
+  () => 'SELECT CHECKSUM(*), BINARY_CHECKSUM(*) FROM x_item',
+];
+
+test('no form answers differently for another value of a hidden column', async () => {
+  const statements = [...OPERANDS, ...COMPUTED].map((form) => form('x_hidden'));
+  const before = await answersWith({}, statements);
+  // What the operands compare with, and no value at all.
+  for (const value of ['OWN-SECRET-123', null])
+    assert.deepEqual(await answersWith({ x_hidden: value }, statements), before);
+});
+
+test('no form tells two values with the same mask apart', async () => {
+  const statements = [
+    ...COMPUTED.map((form) => form('x_secret')),
+    ...SHOWN_FORMS.map(([sql]) => sql),
+    'SELECT DATALENGTH(v), k FROM x_item UNPIVOT (v FOR k IN (x_name, x_secret)) AS q',
+  ];
+  const before = await answersWith({}, statements);
+  assert.deepEqual(await answersWith({ x_secret: 'XYZ-ANOTHE-123' }, statements), before);
+  assert.notDeepEqual(await answersWith({ x_secret: 'OWN-SECRET-124' }, statements), before);
+  assert.deepEqual(await rows('basic', 'SELECT CHECKSUM(x_secret) FROM x_item'), [
+    (await rows('basic', `SELECT CHECKSUM('${OWN.shown}')`))[0],
+  ]);
 });
 
 test('PIVOT groups by the columns it does not name, so a masked one among them is refused', async () => {

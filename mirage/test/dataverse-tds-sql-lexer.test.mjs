@@ -307,10 +307,21 @@ test('function calls: COUNT(*), DISTINCT on aggregates, zero-argument and keywor
   assertSyntaxError(() => expr('SUM(*)'), 102, /Incorrect syntax near '\*'/);
 });
 
-test('OVER takes PARTITION BY and ORDER BY; a frame is a syntax error', () => {
+test('OVER takes PARTITION BY, ORDER BY and a frame', () => {
   const { over } = expr('LAG(a) OVER (PARTITION BY b, c ORDER BY d DESC)');
   assert.deepEqual([over.partitionBy.length, over.orderBy.length, over.orderBy[0].direction], [2, 1, 'DESC']);
-  assertSyntaxError(() => expr('SUM(a) OVER (ORDER BY b ROWS UNBOUNDED PRECEDING)'), 102, /near 'ROWS'/);
+  const frame = (text) => expr(`SUM(a) OVER (ORDER BY b ${text})`).over.frame;
+  const [before, after] = [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY];
+  assert.deepEqual(frame('ROWS UNBOUNDED PRECEDING'), { unit: 'ROWS', start: before, end: 0 });
+  assert.deepEqual(frame('ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING'), { unit: 'ROWS', start: -2, end: 1 });
+  assert.deepEqual(frame('RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING'), { unit: 'RANGE', start: 0, end: after });
+  for (const text of [
+    'ROWS 1 FOLLOWING',
+    'ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW',
+    'ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING',
+    'ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED PRECEDING',
+  ])
+    assertSyntaxError(() => frame(text), 102, /near 'ROWS'/);
 });
 
 test('subqueries go through the injected parseSubquery hook', () => {

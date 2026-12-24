@@ -8,15 +8,43 @@ import { decimalParts, decimalText, isExactNumeric, roundNumeric } from './exact
 // Text without a maxLength and the name columns are nvarchar(4000); a longer result value widens its column.
 const TEXT_LENGTH = 4000;
 const LOOKUP_NAME_LENGTH = 4000;
-const TYPE_LENGTH = 64;
 const CHOICE_NAME_LENGTH = 4000;
 const MAX = -1; // nvarchar(max): multi-line text.
 const TEXT_TYPES = new Set(['nvarchar', 'string', 'text', 'textarea', 'email', 'entityname']);
 const MEMO_TYPES = new Set(['memo', 'ntext']);
 const CHOICE_TYPES = new Set(['picklist', 'state', 'status']);
-// customer and owner are polymorphic: the docs do not list the `<x>type` column; it is emitted as a guess.
+// customer and owner are polymorphic: they have a `<x>type` column with the type code of the table (recorded for ownerid).
 const POLYMORPHIC = new Set(['customer', 'owner']);
 const LOOKUP_TYPES = new Set(['lookup', ...POLYMORPHIC]);
+
+// The columns the endpoint adds to a lookup follow a live organization (recorded for account and an own table):
+// `<x>name`; `<x>yominame` for one that names a person or an organization; `<x>dsc`, on the owner of every table and on
+// these lookups of the standard tables.
+const YOMI_TARGETS = new Set(['systemuser', 'team', 'account', 'contact', 'externalparty']);
+const DSC_TARGETS = new Set(['systemuser', 'team', 'account', 'contact', 'transactioncurrency']);
+// A table without a Yomi name of its own kind takes the name; the text of the column is not recorded.
+const NAMED_YOMI_TARGETS = new Set(['systemuser', 'team', 'contact', 'externalparty']);
+const NO_NAME_COLUMNS = new Set(['owninguser', 'owningteam']);
+const PREFIXED = /^[a-z][a-z0-9]{0,7}_/;
+// Targets of the lookups every table has, for a definition that does not name them.
+const TARGETS = {
+  ownerid: ['systemuser', 'team'],
+  createdby: ['systemuser'],
+  createdonbehalfby: ['systemuser'],
+  modifiedby: ['systemuser'],
+  modifiedonbehalfby: ['systemuser'],
+  createdbyexternalparty: ['externalparty'],
+  modifiedbyexternalparty: ['externalparty'],
+};
+// The added columns of these are not named after their column.
+const NAME_BASES = {
+  slaid: 'sla',
+  donotsendmm: 'donotsendmarketingmaterial',
+  'account.masterid': 'masteraccountid',
+  'contact.masterid': 'mastercontactid',
+};
+// At the end of every table, after the columns in the order of their names. Their texts are not recorded, so they are NULL.
+const LAST_COLUMNS = ['crm_moneyformatstring', 'crm_priceformatstring'];
 // [sqlType, precision, scale]. Money is decimal(19,4); datetime is UTC.
 const SCALAR = {
   int: ['int'],
@@ -32,7 +60,12 @@ const SCALAR = {
   primarykey: ['uniqueidentifier'],
 };
 
-const column = (name, sqlType, source, { length = null, precision = null, scale = null, nullable = true } = {}) => ({
+const column = (
+  name,
+  sqlType,
+  source,
+  { length = null, precision = null, scale = null, nullable = true, kind } = {},
+) => ({
   name,
   sqlType,
   length,
@@ -40,67 +73,119 @@ const column = (name, sqlType, source, { length = null, precision = null, scale 
   scale,
   nullable,
   source,
+  ...(kind && { kind }),
 });
 
+const namesOf = (base, kind, attribute) =>
+  column(`${base}name`, 'nvarchar', { kind, attribute }, { length: LOOKUP_NAME_LENGTH });
+
+// ownerid is polymorphic also where the definition calls it a plain lookup.
+function lookupColumns(name, base, targets, { polymorphic, standard }) {
+  const attribute = `_${name}_value`;
+  const columns = [column(name, 'uniqueidentifier', { kind: 'attribute', attribute })];
+  if (NO_NAME_COLUMNS.has(name)) return columns;
+  columns.push(namesOf(base, 'lookupName', attribute));
+  if (targets.some((target) => YOMI_TARGETS.has(target)))
+    columns.push(
+      column(`${base}yominame`, 'nvarchar', { kind: 'lookupYomiName', attribute }, { length: LOOKUP_NAME_LENGTH }),
+    );
+  if (polymorphic) columns.push(column(`${base}type`, 'int', { kind: 'lookupType', attribute }));
+  const described = standard && !PREFIXED.test(name) && targets.some((target) => DSC_TARGETS.has(target));
+  if (name === 'ownerid' || described) columns.push(column(`${base}dsc`, 'int', { kind: 'unrecorded', attribute }));
+  return columns;
+}
+
 // SQL columns for one Dataverse column; [] when the endpoint does not expose it (file, image, multi-select, partylist, virtual, ...).
-function columnsOf(name, def) {
+function columnsOf(name, def, logical, related) {
+  const base = NAME_BASES[`${logical}.${name}`] ?? NAME_BASES[name] ?? name;
   const raw = String(def?.dataverseType ?? def?.type ?? 'nvarchar').toLowerCase();
   const plain = { kind: 'attribute', attribute: name };
   if (LOOKUP_TYPES.has(raw)) {
-    const attribute = `_${name}_value`;
-    const columns = [
-      column(name, 'uniqueidentifier', { kind: 'attribute', attribute }),
-      column(`${name}name`, 'nvarchar', { kind: 'lookupName', attribute }, { length: LOOKUP_NAME_LENGTH }),
-    ];
-    if (POLYMORPHIC.has(raw))
-      columns.push(column(`${name}type`, 'nvarchar', { kind: 'lookupType', attribute }, { length: TYPE_LENGTH }));
-    return columns;
+    const targets = [...(def?.targets ?? []), ...(related ?? []), ...(TARGETS[name] ?? [])];
+    const polymorphic = POLYMORPHIC.has(raw) || name === 'ownerid';
+    return lookupColumns(name, base, targets, { polymorphic, standard: !PREFIXED.test(logical) });
   }
   const choice = CHOICE_TYPES.has(raw) || (Array.isArray(def?.options) && (raw === 'int' || raw === 'integer'));
   if (choice) {
     return [
       column(name, 'int', plain),
-      column(`${name}name`, 'nvarchar', { kind: 'choiceName', attribute: name }, { length: CHOICE_NAME_LENGTH }),
+      column(`${base}name`, 'nvarchar', { kind: 'choiceName', attribute: name }, { length: CHOICE_NAME_LENGTH }),
     ];
   }
+  if (SCALAR[raw]?.[0] === 'bit') {
+    const label = column(
+      `${base}name`,
+      'nvarchar',
+      { kind: 'choiceName', attribute: name },
+      { length: CHOICE_NAME_LENGTH },
+    );
+    return def?.validForRead === false ? [label] : [column(name, 'bit', plain), label];
+  }
   if (TEXT_TYPES.has(raw)) return [column(name, 'nvarchar', plain, { length: def?.maxLength ?? TEXT_LENGTH })];
+  if (raw === 'image') return [column(name, 'nvarchar', { kind: 'unrecorded', attribute: name }, { length: MAX })];
   if (MEMO_TYPES.has(raw)) return [column(name, 'nvarchar', plain, { length: MAX })];
   if (raw === 'decimal' || raw === 'numeric')
     return [column(name, 'decimal', plain, { precision: 38, scale: def?.precision ?? 2 })];
   const scalar = SCALAR[raw];
   if (!scalar) return [];
   const [sqlType, precision = null, scale = null] = scalar;
-  return [column(name, sqlType, plain, { precision, scale })];
+  const kind = name === 'versionnumber' ? 'rowversion' : undefined;
+  return [column(name, sqlType, plain, { precision, scale, kind })];
+}
+
+// The columns in the endpoint's order: by name, ordinal and in upper case, so `_` follows the letters. A name that a
+// lookup or choice adds wins over a definition of the same name.
+function inOrder(columns) {
+  const byName = new Map();
+  for (const item of columns)
+    if (!byName.has(item.name) || item.source.kind !== 'attribute') byName.set(item.name, item);
+  const keyed = [...byName.values()].map((item) => ({ item, key: item.name.toUpperCase() }));
+  keyed.sort((a, b) => (a.key < b.key ? -1 : 1));
+  return [
+    ...keyed.map(({ item }) => item),
+    ...LAST_COLUMNS.map((name) =>
+      column(name, 'nvarchar', { kind: 'unrecorded', attribute: null }, { length: TEXT_LENGTH }),
+    ),
+  ];
+}
+
+// Lookups the relationships of a table name, with their targets.
+function lookupTargets(store, logical, relationships) {
+  const related = new Map();
+  for (const rel of Object.values(relationshipsOf(store, logical, relationships))) {
+    const name = String(rel?.from ?? '').toLowerCase();
+    if (rel?.many !== false || !name || name.includes('@')) continue;
+    related.set(name, [...(related.get(name) ?? []), String(rel.entity ?? '').toLowerCase()]);
+  }
+  return related;
 }
 
 /**
  * Catalog of the store's tables the SQL endpoint exposes. Tables are keyed by lowercase logical name.
  * Virtual tables (isVirtual or dataSourceId) and private mappings without a routable entity set are skipped.
  * metadataFields(logical) and metadata(logical) are optional field-definition sources, merged over the mapping's fields.
+ * typeCode(logical) is the object type code of a table, for `owneridtype`.
  */
-export function buildCatalog({ store, metadataFields, metadata }) {
+export function buildCatalog({ store, metadataFields, metadata, typeCode = () => null }) {
   const tables = new Map();
   for (const [logical, mapping] of Object.entries(store.state.mappings ?? {})) {
     if (!mapping.entitySet || mapping.isVirtual || mapping.dataSourceId) continue;
     const fields = { ...store.fieldDefinitions(logical, metadataFields), ...metadata?.(logical) };
     const idColumn = mapping.idColumn;
+    const key = logical.toLowerCase();
+    const related = lookupTargets(store, logical, mapping.relationships);
     const columns = [
       column(idColumn, 'uniqueidentifier', { kind: 'attribute', attribute: idColumn }, { nullable: false }),
     ];
     for (const [name, def] of Object.entries(fields)) {
       if (name === idColumn || name.includes('@')) continue;
-      columns.push(...columnsOf(name.toLowerCase(), def));
+      columns.push(...columnsOf(name.toLowerCase(), def, key, related.get(name.toLowerCase())));
     }
-    // Lookups the relationships name but the field definitions don't (a standard table's lookup) get their columns too.
+    // Those the field definitions don't have (a standard table's lookup) get their columns too.
     const named = new Set(columns.map((c) => c.name));
-    for (const rel of Object.values(relationshipsOf(store, logical, mapping.relationships))) {
-      const name = String(rel?.from ?? '').toLowerCase();
-      if (rel?.many !== false || !name || named.has(name) || name.includes('@')) continue;
-      named.add(name);
-      columns.push(...columnsOf(name, { dataverseType: 'lookup' }));
-    }
-    const key = logical.toLowerCase();
-    tables.set(key, { logicalName: key, entitySet: mapping.entitySet, idColumn, columns });
+    for (const [name, targets] of related)
+      if (!named.has(name)) columns.push(...columnsOf(name, { dataverseType: 'lookup' }, key, targets));
+    tables.set(key, { logicalName: key, entitySet: mapping.entitySet, idColumn, typeCode, columns: inOrder(columns) });
   }
   return { tables };
 }
@@ -108,14 +193,18 @@ export function buildCatalog({ store, metadataFields, metadata }) {
 /**
  * One store row as SQL columns, from its Web API formatted row. Lookup and choice names come from the
  * FormattedValue annotations; a polymorphic type from the lookuplogicalname annotation. A plain column the
- * formatted row omits falls back to the store row.
+ * formatted row omits falls back to the store row. A column of kind `unrecorded` is NULL.
  */
 export function projectRow(table, storeRow, formatted) {
   const row = {};
   for (const { name, source } of table.columns) {
     const { kind, attribute } = source;
-    if (kind === 'lookupName' || kind === 'choiceName') row[name] = formatted[`${attribute}${FORMATTED}`] ?? null;
-    else if (kind === 'lookupType') row[name] = formatted[`${attribute}${LOOKUP_LOGICAL}`] ?? null;
+    const target = formatted[`${attribute}${LOOKUP_LOGICAL}`];
+    if (kind === 'unrecorded') row[name] = null;
+    else if (kind === 'lookupName' || kind === 'choiceName') row[name] = formatted[`${attribute}${FORMATTED}`] ?? null;
+    else if (kind === 'lookupYomiName')
+      row[name] = NAMED_YOMI_TARGETS.has(target) ? (formatted[`${attribute}${FORMATTED}`] ?? null) : null;
+    else if (kind === 'lookupType') row[name] = target ? table.typeCode(target) : null;
     else if (Object.hasOwn(formatted, attribute)) row[name] = formatted[attribute] ?? null;
     else row[name] = storeRow?.[attribute.replace(/^_(.+)_value$/, '$1')] ?? null;
   }

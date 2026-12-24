@@ -9,7 +9,6 @@
 //   doneToken / doneProc / doneInProc({ more, error, attn, rowCount, curCmd }) -> 13-byte Buffer (0xFD / 0xFE / 0xFF)
 //   returnStatus(value = 0) -> Buffer (RETURNSTATUS 0x79)
 //   errorToken({ number, message, state, class, server, procName, line }) -> Buffer (ERROR 0xAA; alias of login's error())
-//   readOnlyError() -> ERROR + DONE(ERROR) for a write statement; READ_ONLY_ERROR holds the number and text
 //   attentionAck() -> DONE with DONE_ATTN, the reply a client ATTENTION (0x06) requires
 // DONE, ERROR and DONE status bits are encoded by dataverse-tds-login.mjs and shared here.
 // Malformed or truncated input throws TdsProtocolError; nothing is read past the payload.
@@ -22,9 +21,6 @@ const TOKEN = { DONEPROC: 0xfe, DONEINPROC: 0xff, RETURNSTATUS: 0x79 };
 const HEADER_TRANSACTION_DESCRIPTOR = 0x0002;
 const PROC_ID_SWITCH = 0xffff;
 const SP_EXECUTESQL = 10;
-
-// Error number and text for a write statement: no native number is documented, so both are guesses.
-export const READ_ONLY_ERROR = { number: 40000, message: 'The request is read-only.' };
 
 class Reader {
   constructor(buf) {
@@ -182,9 +178,5 @@ export function returnStatus(value = 0) {
 const ERROR_TEXT_MAX = 4000;
 export const errorToken = ({ server = '', message = '', ...rest }) =>
   error({ ...rest, message: String(message).slice(0, ERROR_TEXT_MAX), serverName: server });
-
-export function readOnlyError() {
-  return Buffer.concat([errorToken(READ_ONLY_ERROR), doneToken({ error: true })]);
-}
 
 export const attentionAck = () => doneToken({ attn: true });

@@ -78,6 +78,14 @@ const names = async (where) => (await rows(`SELECT x_name FROM x_order WHERE ${w
 const withParameter = async (sql, value, column) =>
   readTdsReply(await tdsRpc(client, sql, [{ name: '@p', value, ...column }])).at(-1);
 
+// Expected values as they arrive: an exact number has 17 places, a date and time 7 (recorded against a live organization).
+const onWire = (value) => {
+  if (Array.isArray(value)) return value.map(onWire);
+  if (typeof value !== 'string') return value;
+  if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}$/.test(value)) return `${value}0000`;
+  return /^-?\d+\.\d+$/.test(value) ? value.padEnd(value.indexOf('.') + 18, '0') : value;
+};
+
 test('money, decimal and bigint columns compare as numbers', async () => {
   for (const [where, expected] of [
     ['x_total > 9.5', ['Bolt', 'Nut']],
@@ -113,14 +121,15 @@ test('datetime columns compare as points in time, whatever form the text has', a
 
 test('arithmetic, functions and conversions read the typed values', async () => {
   const only = (list) => rows(`SELECT ${list} FROM x_order WHERE x_name = 'Bolt'`);
-  assert.deepEqual(await only('x_total / 3 AS a, x_qty * x_price AS b, CAST(x_total AS int) AS c'), [
-    ['3.5000', '5.50', 10],
-  ]);
+  assert.deepEqual(
+    await only('x_total / 3 AS a, x_qty * x_price AS b, CAST(x_total AS int) AS c'),
+    onWire([['3.5000', '5.50', 10]]),
+  );
   assert.deepEqual(
     await only(
       'YEAR(x_on) AS y, MONTH(x_day) AS m, DATEADD(month, 1, x_on) AS d, CONVERT(varchar(10), x_on, 120) AS t',
     ),
-    [[2024, 1, '2024-02-29 23:30:00.000', '2024-01-31']],
+    onWire([[2024, 1, '2024-02-29 23:30:00.000', '2024-01-31']]),
   );
 });
 
@@ -153,9 +162,10 @@ test('order, groups and aggregates use the typed values', async () => {
   const totals = await rows(
     'SELECT SUM(x_total) AS s, AVG(x_total) AS a, MIN(x_total) AS n, MAX(x_total) AS m, SUM(x_price) AS p, AVG(x_price) AS q, MAX(x_on) AS o FROM x_order',
   );
-  assert.deepEqual(totals, [
-    ['119.5000', '39.8333', '9.0000', '100.0000', '6.35', '2.116666', '2024-02-29 12:00:00.0000000'],
-  ]);
+  assert.deepEqual(
+    totals,
+    onWire([['119.5000', '39.8333', '9.0000', '100.0000', '6.35', '2.116666', '2024-02-29 12:00:00.0000000']]),
+  );
   assert.deepEqual(await rows('SELECT MONTH(x_on) AS m, COUNT(*) AS n FROM x_order GROUP BY MONTH(x_on) ORDER BY m'), [
     [null, 1],
     [1, 1],
@@ -165,13 +175,11 @@ test('order, groups and aggregates use the typed values', async () => {
 
 test('an expression that takes one of several operands has their common type', async () => {
   const list = (expression) => rows(`SELECT ${expression} AS v FROM x_order`).then((all) => all.flat());
-  assert.deepEqual(await list('COALESCE(x_total, 0)'), ['10.5000', '9.0000', '0.0000', '100.0000']);
-  assert.deepEqual(await list('CASE WHEN x_total > 10 THEN x_total ELSE 0 END'), [
-    '10.5000',
-    '0.0000',
-    '0.0000',
-    '100.0000',
-  ]);
+  assert.deepEqual(await list('COALESCE(x_total, 0)'), onWire(['10.5000', '9.0000', '0.0000', '100.0000']));
+  assert.deepEqual(
+    await list('CASE WHEN x_total > 10 THEN x_total ELSE 0 END'),
+    onWire(['10.5000', '0.0000', '0.0000', '100.0000']),
+  );
   assert.deepEqual(await list('CASE WHEN x_qty > 4 THEN x_total ELSE CAST(x_qty AS float) END'), [10.5, 3, null, 100]);
   assert.deepEqual(await list("ISNULL(x_on, '')"), [
     '2024-01-31 23:30:00.0000000',
@@ -179,7 +187,7 @@ test('an expression that takes one of several operands has their common type', a
     '1900-01-01 00:00:00.0000000',
     '2024-02-29 12:00:00.0000000',
   ]);
-  assert.deepEqual(await list('ISNULL(x_total, 0) + 1'), ['11.5000', '10.0000', '1.0000', '101.0000']);
+  assert.deepEqual(await list('ISNULL(x_total, 0) + 1'), onWire(['11.5000', '10.0000', '1.0000', '101.0000']));
 });
 
 test('a set operation gives each column one type that holds both sides', async () => {
@@ -199,16 +207,16 @@ test('a set operation gives each column one type that holds both sides', async (
     ['SELECT CAST(1.5 AS decimal(5, 2)) AS v UNION ALL SELECT 1000000', ['1.50', '1000000.00']],
     [`SELECT x_orderid AS v FROM x_order WHERE x_qty = 5 UNION ALL SELECT NULL`, [id(1), null]],
   ])
-    assert.deepEqual((await rows(sql)).flat(), expected, sql);
+    assert.deepEqual((await rows(sql)).flat(), onWire(expected), sql);
   await assert.rejects(rows("SELECT 1 AS v UNION ALL SELECT 'abc'"), { number: 40001 });
 });
 
-test('a text column of any character type reaches the client as nvarchar', async () => {
-  for (const [sql, expected, max = false] of [
+test('a text column of any character type reaches the client as nvarchar(max)', async () => {
+  for (const [sql, expected] of [
     ["SELECT CAST('abc' AS varchar(10)) AS v", ['abc']],
     ["SELECT CAST('ab' AS char(4)) AS v", ['ab']],
-    ["SELECT CAST('abc' AS varchar(max)) AS v", ['abc'], true],
-    ["SELECT CAST('abc' AS varchar(8000)) AS v", ['abc'], true],
+    ["SELECT CAST('abc' AS varchar(max)) AS v", ['abc']],
+    ["SELECT CAST('abc' AS varchar(8000)) AS v", ['abc']],
     ['SELECT CAST(NULL AS varchar(10)) AS v', [null]],
     ["SELECT CAST(x_name AS varchar(20)) AS v FROM x_order WHERE x_name = 'none'", []],
     ["DECLARE @v varchar(10) = 'abc'\nSELECT @v AS v", ['abc']],
@@ -218,7 +226,7 @@ test('a text column of any character type reaches the client as nvarchar', async
   ]) {
     const set = await query(sql);
     assert.deepEqual(set.rows.flat(), expected, sql);
-    assert.deepEqual([set.columns[0].id, set.columns[0].max], [0xe7, max], sql);
+    assert.deepEqual([set.columns[0].id, set.columns[0].max], [0xe7, true], sql);
   }
 });
 
@@ -247,11 +255,11 @@ test('decimal, money and date parameters compare as their types', async () => {
 test('a parameter keeps the type it was sent as in the select list and in arithmetic', async () => {
   const value = async (expression, input, column) =>
     (await withParameter(`SELECT ${expression} AS v`, input, column)).rows[0][0];
-  assert.equal(await value('@p', '-2.50', { type: 'decimal', precision: 10, scale: 2 }), '-2.50');
-  assert.equal(await value('@p * 2', '1.25', { type: 'decimal', precision: 10, scale: 2 }), '2.50');
-  assert.equal(await value('@p', '2024-01-31', { type: 'date' }), '2024-01-31 00:00:00.000');
-  assert.equal(await value('DATEADD(day, 1, @p)', '2024-01-31', { type: 'date' }), '2024-02-01 00:00:00.000');
+  assert.equal(await value('@p', '-2.50', { type: 'decimal', precision: 10, scale: 2 }), onWire('-2.50'));
+  assert.equal(await value('@p * 2', '1.25', { type: 'decimal', precision: 10, scale: 2 }), onWire('2.50'));
+  assert.equal(await value('@p', '2024-01-31', { type: 'date' }), onWire('2024-01-31 00:00:00.000'));
+  assert.equal(await value('DATEADD(day, 1, @p)', '2024-01-31', { type: 'date' }), onWire('2024-02-01 00:00:00.000'));
   assert.equal(await value('@p / 2', 5, { type: 'float' }), 2.5);
   const missing = await withParameter('SELECT @p AS v', null, { type: 'datetime' });
-  assert.deepEqual([missing.columns[0].id, missing.rows], [0x6f, [[null]]]);
+  assert.deepEqual([missing.columns[0].id, missing.rows], [0x2a, [[null]]]);
 });

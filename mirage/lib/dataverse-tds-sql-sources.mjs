@@ -106,7 +106,15 @@ export function sourceNames(source, st) {
   if (source.type === 'Values') return source.columns;
   if (source.type === 'TableFunction') return TABLE_FUNCTIONS.get(source.name).names;
   if (source.type === 'Pivot') return [...pivotKept(source, sourceNames(source.source, st)), ...source.values];
+  if (source.type === 'Unpivot')
+    return [...unpivotKept(source, sourceNames(source.source, st)), source.value, source.name];
   return tableOf(source, st).columns.map((column) => column.name);
+}
+
+// The columns of an UNPIVOT's source that stay: all but the ones that become rows.
+export function unpivotKept({ columns }, names) {
+  const used = new Set(columns.map(lower));
+  return names.filter((name) => !used.has(lower(name)));
 }
 
 // The columns of a PIVOT's source that stay: all but the aggregated one and the one whose values become columns.

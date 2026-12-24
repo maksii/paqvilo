@@ -26,13 +26,14 @@
  *                | Values { rows: Expr[][], alias, columns: string[] }             (VALUES (1), (2)) AS q(a)
  *                | TableFunction { name, args, alias }                             OPENJSON(...), STRING_SPLIT(...)
  *                | Pivot { source, aggregate, column: ColumnRef, values: string[], alias }
+ *                | Unpivot { source, value, name, columns: string[], alias }   UNPIVOT (value FOR name IN (columns))
  *   Join         { kind: "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS", source, on: Expr | null }
  *   Apply        { kind: "CROSS" | "OUTER", source: Derived }
  *   OrderItem    { expr, direction: "ASC" | "DESC" | null, ordinal: number | null }
  *   Declare      { variables: [{ name: "@v", dataType, value: Expr | null }] }
  *                dataType { name (upper), length: number | "MAX" | null, scale: number | null }
  *   Set          { name: "@v", value: Expr }   SET @variable = expression
- *   Option       {}                            SET NOCOUNT ON | OFF, without effect
+ *   Option       { settings: [{ name, value }] }   SET NOCOUNT ON, SET DATEFIRST 1 (dataverse-tds-sql-options.mjs)
  *   DeclareTable { name: "@t", columns: [{ name, dataType }] }   a table variable, always empty: INSERT is refused
  *   DeclareCursor { query }                    DECLARE name CURSOR FOR SELECT, without effect
  *   If           { condition, consequent, alternate: Statement | null }
@@ -49,8 +50,8 @@
  *   line and position included, as recorded: every write, DDL, EXEC (also a misspelt first word), WITH, SELECT INTO,
  *   SELECT FOR, GROUP BY ROLLUP, CUBE and GROUPING SETS, transactions, USE, PRINT, WAITFOR, WHILE, THROW, MERGE, GRANT,
  *   TABLESAMPLE, other databases and schemas. The other statement words follow the same pattern (not recorded).
- *   Refused here with a local text, not recorded: UNPIVOT, FREETEXT, AT TIME ZONE, OUTPUT, APPLY over anything but a derived
- *   table, SET options but NOCOUNT, table hints but NOLOCK, query hints but MAXDOP.
+ *   Refused here with a local text, not recorded: FREETEXT, AT TIME ZONE, OUTPUT, APPLY over anything but a derived
+ *   table, and the SET options, table hints and query hints the recording does not have.
  *   The Web API's sql option (unnamedColumns) reads less: it takes only the position of these errors.
  */
 
@@ -67,6 +68,30 @@ import {
 } from './dataverse-tds-sql-lexer.mjs';
 import { unsupportedStatement } from './dataverse-tds-refusals.mjs';
 import { TABLE_FUNCTIONS } from './dataverse-tds-sql-sources.mjs';
+import {
+  eatJoinHint,
+  eatQueryHints,
+  parseSetOption,
+  parseTableHints,
+  unmodelled,
+} from './dataverse-tds-sql-options.mjs';
+import {
+  advance,
+  eatKeyword,
+  eatPunct,
+  eatWord,
+  expectKeyword,
+  expectPunct,
+  expectWord,
+  integerToken,
+  isKeyword,
+  isName,
+  isOperator,
+  isPunct,
+  isWord,
+  peek,
+  wordOf,
+} from './dataverse-tds-sql-stream.mjs';
 
 // Data types the Dataverse SQL docs list as supported.
 const SUPPORTED_TYPES = new Set([
@@ -137,7 +162,7 @@ const COMPARISONS = new Set(['=', '<>', '!=', '<', '>', '<=', '>=', '!<', '!>'])
 // Identifiers that end a table or column alias when written without AS.
 const ALIAS_STOP = new Set(['ON', 'EXCEPT', 'INTERSECT']);
 // Words that are a clause, not an alias, when "(" follows them.
-const SOURCE_CLAUSES = new Set(['PIVOT', 'TABLESAMPLE']);
+const SOURCE_CLAUSES = new Set(['PIVOT', 'TABLESAMPLE', 'UNPIVOT']);
 const SCHEMAS = new Set(['dbo', 'sys', 'information_schema']);
 
 // unnamedColumns: the statement of the Web API's sql option, which reads a smaller grammar and names its columns itself.
@@ -234,18 +259,15 @@ function refusedBySqlOption(tokens, index) {
   const word = wordOf(tok);
   if (word === 'OFFSET') return next?.type === 'number' || next?.type === 'variable';
   if (word === 'FETCH') return isWord(next, 'NEXT') || isWord(next, 'FIRST');
-  return (word === 'PIVOT' && isPunct(next, '(')) || unmodelledClause(tokens, index);
+  return (['PIVOT', 'UNPIVOT'].includes(word) && isPunct(next, '(')) || unmodelledClause(tokens, index);
 }
 
-// A clause this parser does not read, by its first token: UNPIVOT, FREETEXT, FREETEXTTABLE and AT TIME ZONE.
+// A clause this parser does not read, by its first token: FREETEXT, FREETEXTTABLE and AT TIME ZONE.
 function unmodelledClause(tokens, index) {
   const [word, next] = [wordOf(tokens[index]), tokens[index + 1]];
   if (word === 'AT') return isWord(next, 'TIME') && isWord(tokens[index + 2], 'ZONE');
-  return ['UNPIVOT', 'FREETEXT', 'FREETEXTTABLE'].includes(word) && isPunct(next, '(');
+  return ['FREETEXT', 'FREETEXTTABLE'].includes(word) && isPunct(next, '(');
 }
-
-const unmodelled = (tok, what) =>
-  refusal(tok, `${what} is not supported by the local Dataverse SQL endpoint.`, { placed: false });
 
 function assertModelled({ tokens, pos }) {
   for (let i = pos; i < tokens.length; i++)
@@ -321,15 +343,9 @@ function refusedGrant(s, tok) {
   );
 }
 
-// SELECT with the query hint the endpoint accepts; it changes nothing here.
 function parseSelectStatement(s) {
   const query = parseQuery(s);
-  if (!isKeyword(peek(s), 'OPTION')) return query;
-  advance(s);
-  expectPunct(s, '(');
-  if (!eatWord(s, 'MAXDOP')) throw unmodelled(peek(s), `The query hint ${peek(s)?.raw ?? ''}`);
-  integerToken(s);
-  expectPunct(s, ')');
+  eatQueryHints(s);
   return query;
 }
 
@@ -454,31 +470,19 @@ function parseDataType(s) {
   return { type: 'DataType', name, length, scale };
 }
 
-function integerToken(s) {
-  const tok = peek(s);
-  if (tok?.type !== 'number' || !/^\d+$/.test(tok.value)) throw syntaxError(tok);
-  advance(s);
-  return Number(tok.value);
-}
-
-// SET NOCOUNT is read and ignored; compound assignment (+=) is a syntax error here.
+// SET of a variable or of options; compound assignment (+=) is a syntax error here.
 function parseSet(s) {
   const kw = advance(s);
   const tok = peek(s);
   if (!tok) throw syntaxError(s.unnamedColumns ? kw : null);
-  if (tok.type !== 'variable') return parseSetOption(s, tok);
+  if (tok.type !== 'variable') {
+    if (s.unnamedColumns) throw syntaxError(tok);
+    return parseSetOption(s);
+  }
   advance(s);
   if (!isOperator(peek(s), '=')) throw syntaxError(peek(s));
   advance(s);
   return { type: 'Set', name: tok.value, value: expr(s) };
-}
-
-function parseSetOption(s, tok) {
-  if (s.unnamedColumns) throw syntaxError(tok);
-  if (!isWord(tok, 'NOCOUNT')) throw unmodelled(tok, `The SET option ${tok.raw}`);
-  advance(s);
-  if (!eatWord(s, 'ON') && !eatWord(s, 'OFF')) throw syntaxError(peek(s));
-  return { type: 'Option' };
 }
 
 // ---- queries
@@ -691,8 +695,12 @@ function missingDerivedAlias(next) {
 function parseTableSource(s) {
   const source = parseSource(s);
   if (s.unnamedColumns) return source;
-  parseTableHint(s);
-  return isWord(peek(s), 'PIVOT') && isPunct(peek(s, 1), '(') ? parsePivot(s, source) : source;
+  if (isWord(peek(s), 'TABLESAMPLE') && isPunct(peek(s, 1), '('))
+    throw refusal(peek(s), "Incorrect syntax near the keyword 'TABLESAMPLE'.", { placed: false });
+  parseTableHints(s);
+  if (!isPunct(peek(s, 1), '(')) return source;
+  if (isWord(peek(s), 'PIVOT')) return parsePivot(s, source);
+  return isWord(peek(s), 'UNPIVOT') ? parseUnpivot(s, source) : source;
 }
 
 function parseSource(s) {
@@ -778,23 +786,29 @@ function parseTableFunction(s) {
   return withPlace({ type: 'TableFunction', name: tok.value.toUpperCase(), args, alias: parseAlias(s) }, s, tok);
 }
 
-// The hint the endpoint accepts, WITH (NOLOCK), changes nothing here.
-function parseTableHint(s) {
-  if (isWord(peek(s), 'TABLESAMPLE') && isPunct(peek(s, 1), '('))
-    throw refusal(peek(s), "Incorrect syntax near the keyword 'TABLESAMPLE'.", { placed: false });
-  if (!isKeyword(peek(s), 'WITH') || !isPunct(peek(s, 1), '(')) return;
-  advance(s);
-  advance(s);
-  if (!eatWord(s, 'NOLOCK')) throw unmodelled(peek(s), `The table hint ${peek(s)?.raw ?? ''}`);
-  expectPunct(s, ')');
-}
-
 // PIVOT (aggregate(column) FOR column IN ([a], [b])) AS alias
 function parsePivot(s, source) {
   advance(s);
   advance(s);
   const aggregate = expr(s);
   if (aggregate.type !== 'FunctionCall') throw syntaxError(peek(s));
+  const { column, names, alias } = parsePivotList(s);
+  return { type: 'Pivot', source, aggregate, column, values: names, alias };
+}
+
+// UNPIVOT (value FOR name IN ([a], [b])) AS alias
+function parseUnpivot(s, source) {
+  advance(s);
+  advance(s);
+  if (!isName(peek(s))) throw syntaxError(peek(s));
+  const value = advance(s).value;
+  const { column, names, alias } = parsePivotList(s);
+  if (column.parts.length > 1) throw syntaxError(peek(s));
+  return { type: 'Unpivot', source, value, name: column.parts[0], columns: names, alias };
+}
+
+// FOR column IN ([a], [b])) AS alias
+function parsePivotList(s) {
   expectKeyword(s, 'FOR');
   const column = expr(s);
   // IN is an operator of the expression that starts with the column: its list holds the names.
@@ -803,7 +817,7 @@ function parsePivot(s, source) {
   expectPunct(s, ')');
   const alias = parseAlias(s);
   if (alias === null) throw missingDerivedAlias(peek(s));
-  return { type: 'Pivot', source, aggregate, column: column.operand, values: names, alias };
+  return { column: column.operand, names, alias };
 }
 
 function pivotNames({ type, operand, negated, list }) {
@@ -839,6 +853,7 @@ function parseJoin(s) {
   } else {
     return null;
   }
+  if (!s.unnamedColumns && !isKeyword(tok, 'JOIN')) eatJoinHint(s);
   expectKeyword(s, 'JOIN');
   const source = parseTableSource(s);
   if (!eatWord(s, 'ON')) throw syntaxError(peek(s));
@@ -940,53 +955,4 @@ function attachQuantifiers(node, quantified) {
     return result;
   }
   return node;
-}
-
-// ---- stream helpers
-
-const peek = (s, k = 0) => s.tokens[s.pos + k];
-const advance = (s) => s.tokens[s.pos++];
-const isName = (tok) => tok?.type === 'identifier';
-const isKeyword = (tok, value) => tok?.type === 'keyword' && tok.value === value;
-const isPunct = (tok, value) => tok?.type === 'punct' && tok.value === value;
-const isOperator = (tok, value) => tok?.type === 'operator' && tok.value === value;
-// Upper-case keyword value, or upper-case unquoted identifier. Null for anything else.
-const wordOf = (tok) => {
-  if (tok?.type === 'keyword') return tok.value;
-  if (tok?.type === 'identifier' && tok.quoting === 'none') return tok.value.toUpperCase();
-  return null;
-};
-const isWord = (tok, value) => wordOf(tok) === value;
-
-function eatKeyword(s, value) {
-  if (!isKeyword(peek(s), value)) return false;
-  advance(s);
-  return true;
-}
-
-function eatWord(s, value) {
-  if (!isWord(peek(s), value)) return false;
-  advance(s);
-  return true;
-}
-
-function eatPunct(s, value) {
-  if (!isPunct(peek(s), value)) return false;
-  advance(s);
-  return true;
-}
-
-function expectWord(s, value) {
-  if (!isWord(peek(s), value)) throw syntaxError(peek(s));
-  return advance(s);
-}
-
-function expectKeyword(s, value) {
-  if (!isKeyword(peek(s), value)) throw syntaxError(peek(s));
-  return advance(s);
-}
-
-function expectPunct(s, value) {
-  if (!isPunct(peek(s), value)) throw syntaxError(peek(s));
-  return advance(s);
 }

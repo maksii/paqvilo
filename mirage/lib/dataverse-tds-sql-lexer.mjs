@@ -50,9 +50,11 @@
  *   Case           { operand: Expr | null, whens: [{ when, then }], elseExpr: Expr | null }
  *   Cast           { operand, targetType, tryCast }
  *   Convert        { targetType, operand, style: Expr | null, tryConvert }
- *   FunctionCall   { name, distinct, star, args: Expr[], withinGroup }   COUNT(*) and COUNT_BIG(*) set star;
+ *   FunctionCall   { name, distinct, star, args: Expr[], withinGroup }   COUNT(*), COUNT_BIG(*) and CHECKSUM(*) set star;
  *                  withinGroup: [{ expr, direction }] | undefined, from STRING_AGG(...) WITHIN GROUP (ORDER BY ...)
- *                  over: { partitionBy: Expr[], orderBy: [{ expr, direction }] } | undefined, from OVER (...)
+ *                  over: { partitionBy: Expr[], orderBy: [{ expr, direction }], frame } | undefined, from OVER (...)
+ *                  frame: { unit: "ROWS" | "RANGE", start, end } | undefined; the bounds count rows from the current one:
+ *                  -1 is 1 PRECEDING, 0 CURRENT ROW, an infinity UNBOUNDED
  *                  schema: string | undefined, from dbo.name(...); CURRENT_USER is a call without arguments
  *   targetType     { name, length: number | "MAX" | null, scale: number | null }
  */
@@ -180,7 +182,10 @@ const PUNCTUATION = new Set('(),.;');
 
 // Keywords that are also built-in functions and so may start a call.
 const FUNCTION_KEYWORDS = new Set(['LEFT', 'RIGHT']);
+// The functions that take DISTINCT, and those that take a star. CHECKSUM_AGG and the two checksums only over TDS.
 const AGGREGATES = new Set(['COUNT', 'COUNT_BIG', 'SUM', 'AVG', 'MIN', 'MAX', 'STDEV', 'STDEVP', 'VAR', 'VARP']);
+const STAR_FUNCTIONS = new Set(['COUNT', 'COUNT_BIG', 'CHECKSUM', 'BINARY_CHECKSUM']);
+const PERCENTILES = new Set(['PERCENTILE_CONT', 'PERCENTILE_DISC']);
 const TYPE_NAMES = new Set([
   'BIGINT',
   'BINARY',
@@ -864,23 +869,8 @@ function parseDatepart(s) {
   return { type: 'Literal', kind: 'string', value: tok.value, national: false };
 }
 
-// Name already consumed; the next token is "(".
-function parseCall(s, ctx, name) {
-  expectPunct(s, '(');
-  const upper = name.toUpperCase();
-  if (isOperator(peek(s), '*')) {
-    // The Web API's sql option reads the star of any function and refuses it when it names the columns.
-    if (upper !== 'COUNT' && upper !== 'COUNT_BIG' && !s.unnamedColumns) throw syntaxError(peek(s));
-    advance(s);
-    expectPunct(s, ')');
-    return finishCall(s, ctx, { type: 'FunctionCall', name, distinct: false, star: true, args: [] });
-  }
-  let distinct = false;
-  if (isKeyword(peek(s), 'DISTINCT')) {
-    if (!AGGREGATES.has(upper)) throw syntaxError(peek(s));
-    advance(s);
-    distinct = true;
-  }
+// The arguments of a call and its ")".
+function parseArguments(s, ctx, upper) {
   const args = [];
   if (!isPunct(peek(s), ')')) {
     const part = DATEPART_FUNCTIONS.has(upper) && !s.unnamedColumns ? parseDatepart(s) : null;
@@ -890,7 +880,29 @@ function parseCall(s, ctx, name) {
     } while (eatPunct(s, ','));
   }
   expectPunct(s, ')');
-  return finishCall(s, ctx, { type: 'FunctionCall', name, distinct, star: false, args });
+  return args;
+}
+
+// Name already consumed; the next token is "(".
+function parseCall(s, ctx, name) {
+  expectPunct(s, '(');
+  const upper = name.toUpperCase();
+  if (isOperator(peek(s), '*')) {
+    // The Web API's sql option reads the star of any function and refuses it when it names the columns.
+    if (!STAR_FUNCTIONS.has(upper) && !s.unnamedColumns) throw syntaxError(peek(s));
+    advance(s);
+    expectPunct(s, ')');
+    return finishCall(s, ctx, { type: 'FunctionCall', name, distinct: false, star: true, args: [] });
+  }
+  let distinct = null;
+  if (isKeyword(peek(s), 'DISTINCT')) {
+    if (!AGGREGATES.has(upper) && (upper !== 'CHECKSUM_AGG' || s.unnamedColumns)) throw syntaxError(peek(s));
+    distinct = advance(s);
+  }
+  const args = parseArguments(s, ctx, upper);
+  const call = finishCall(s, ctx, { type: 'FunctionCall', name, distinct: distinct !== null, star: false, args });
+  if (call.over && distinct) throw refusal(distinct, 'DISTINCT is not allowed for windowed aggregate functions.');
+  return call;
 }
 
 // What may follow a call: OVER (...) of a window function, or STRING_AGG(expr, sep) WITHIN GROUP (ORDER BY ...).
@@ -898,14 +910,16 @@ function finishCall(s, ctx, node) {
   const tok = peek(s);
   if (isKeyword(tok, 'OVER')) return parseOver(s, ctx, node);
   if (!isWord(tok, 'WITHIN') || !isKeyword(peek(s, 1), 'GROUP')) return node;
-  if (node.name.toUpperCase() !== 'STRING_AGG') throw syntaxError(tok);
+  const percentile = PERCENTILES.has(node.name.toUpperCase()) && !s.unnamedColumns;
+  if (node.name.toUpperCase() !== 'STRING_AGG' && !percentile) throw syntaxError(tok);
   advance(s);
   advance(s);
   expectPunct(s, '(');
   node.withinGroup = parseOrderTerms(s, ctx);
   expectPunct(s, ')');
-  if (isKeyword(peek(s), 'OVER')) throw syntaxError(peek(s));
-  return node;
+  if (!isKeyword(peek(s), 'OVER')) return node;
+  if (!percentile) throw syntaxError(peek(s));
+  return parseOver(s, ctx, node, { ordered: false });
 }
 
 // ORDER BY and its terms: [{ expr, direction }].
@@ -921,12 +935,13 @@ function parseOrderTerms(s, ctx) {
   return terms;
 }
 
-// OVER ([PARTITION BY ...] [ORDER BY ...]). A frame (ROWS, RANGE) is a syntax error here. The Web API's sql option reads
-// no OVER.
-function parseOver(s, ctx, node) {
-  if (s.unnamedColumns) throw syntaxError(peek(s));
+// OVER ([PARTITION BY ...] [ORDER BY ... [ROWS | RANGE ...]]). ordered: whether ORDER BY may stand in it. A named window
+// is refused at OVER. The Web API's sql option reads no OVER.
+function parseOver(s, ctx, node, { ordered = true } = {}) {
+  if (s.unnamedColumns || !isPunct(peek(s, 1), '(')) throw syntaxError(peek(s));
   advance(s);
-  expectPunct(s, '(');
+  advance(s);
+  if (isFrame(peek(s))) throw refusal(peek(s), `Expected PARTITION but encountered ${peek(s).raw} instead.`);
   const partitionBy = [];
   if (isWord(peek(s), 'PARTITION')) {
     advance(s);
@@ -935,8 +950,43 @@ function parseOver(s, ctx, node) {
       partitionBy.push(parseBinding(s, 0, ctx));
     } while (eatPunct(s, ','));
   }
-  const orderBy = isKeyword(peek(s), 'ORDER') ? parseOrderTerms(s, ctx) : [];
+  const orderBy = ordered && isKeyword(peek(s), 'ORDER') ? parseOrderTerms(s, ctx) : [];
+  const frame = isFrame(peek(s)) ? parseFrame(s) : null;
   expectPunct(s, ')');
-  node.over = { partitionBy, orderBy };
+  node.over = { partitionBy, orderBy, ...(frame && { frame }) };
   return node;
+}
+
+const isFrame = (tok) => isWord(tok, 'ROWS') || isWord(tok, 'RANGE');
+
+// ROWS | RANGE bound, or BETWEEN bound AND bound. A frame of one bound ends at the current row.
+function parseFrame(s) {
+  const tok = advance(s);
+  const unit = tok.value.toUpperCase();
+  const between = isKeyword(peek(s), 'BETWEEN');
+  if (between) advance(s);
+  const start = parseBound(s);
+  if (between) expectKeyword(s, 'AND');
+  const end = between ? parseBound(s) : { side: 0, rows: 0 };
+  if (unit === 'RANGE' && [start, end].some(({ side, rows }) => side !== 0 && rows !== Number.POSITIVE_INFINITY))
+    throw refusal(tok, 'RANGE in OVER clause is only supported with UNBOUNDED and CURRENT ROW frame delimiters.');
+  // `|| 0` for the current row, which is no -0.
+  const [first, last] = [start, end].map(({ side, rows }) => (side === 0 ? 0 : side * rows || 0));
+  const reversed = start.side > end.side || (!between && start.side > 0);
+  if (reversed || first === Number.POSITIVE_INFINITY || last === Number.NEGATIVE_INFINITY) throw syntaxError(tok);
+  return { unit, start: first, end: last };
+}
+
+// CURRENT ROW, UNBOUNDED PRECEDING | FOLLOWING or n PRECEDING | FOLLOWING: the side of the current row and the distance.
+function parseBound(s) {
+  const tok = advance(s);
+  if (isWord(tok, 'CURRENT') && isWord(peek(s), 'ROW')) {
+    advance(s);
+    return { side: 0, rows: 0 };
+  }
+  const rows = isWord(tok, 'UNBOUNDED') ? Number.POSITIVE_INFINITY : intLiteral(tok);
+  const side = advance(s);
+  if (isWord(side, 'PRECEDING')) return { side: -1, rows };
+  if (isWord(side, 'FOLLOWING')) return { side: 1, rows };
+  throw syntaxError(side);
 }

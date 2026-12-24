@@ -553,14 +553,14 @@ test('rejected constructs raise unsupported errors at their own line', () => {
     ['SELECT a.x AS x FROM account a TABLESAMPLE (10 PERCENT)', /^Incorrect syntax near the keyword 'TABLESAMPLE'\.$/],
     ['SELECT a.x AS x FROM sales.account a', /^Invalid schema sales\. Line:1, Position:22$/],
     ['SELECT a.x AS x FROM master.dbo.account a', /^Invalid database name “master”\. Line:1, Position:22$/],
-    ['SELECT a.x AS x FROM account a OPTION (RECOMPILE)', /query hint RECOMPILE/],
-    ['SELECT a.x AS x FROM account a WITH (TABLOCK)', /table hint TABLOCK/],
-    ['SELECT p.x AS x FROM account UNPIVOT (v FOR y IN (z)) p', /^UNPIVOT is not supported/],
+    ['SELECT a.x AS x FROM account a OPTION (KEEP PLAN)', /query hint KEEP/],
+    ['SELECT a.x AS x FROM account a WITH (XLOCK)', /table hint XLOCK/],
     ["SELECT a.x AS x FROM account a WHERE FREETEXT(a.name, 'x')", /^FREETEXT is not supported/],
     ["SELECT a.x AT TIME ZONE 'UTC' AS x FROM account a", /^AT TIME ZONE is not supported/],
     ['SELECT a.x AS x FROM account a OUTPUT a.x', /^OUTPUT is not supported/],
     ['SELECT a.x AS x FROM account a CROSS APPLY contact c', /^APPLY over anything but a derived table/],
-    ['SET ANSI_NULLS ON', /SET option ANSI_NULLS/],
+    ['SET ARITHIGNORE ON', /SET option ARITHIGNORE/],
+    ['SET STATISTICS XML ON', /SET option STATISTICS XML/],
   ];
   for (const [sql, message] of worded) assertRejected(sql, { line: 1, message });
 });
@@ -574,6 +574,8 @@ test('constructs the endpoint accepts parse to their AST nodes', () => {
       (s) => s.type === 'Try' && s.handler.length === 1,
     ],
     ['SET NOCOUNT ON', (s) => s.type === 'Option'],
+    ['SET ANSI_NULLS, QUOTED_IDENTIFIER OFF', (s) => s.settings.every(({ value }) => value === false)],
+    ['SET LOCK_TIMEOUT -1', (s) => s.settings[0].value.text === '-1'],
     ['DECLARE @t TABLE (a int NOT NULL, b nvarchar(5))', (s) => s.type === 'DeclareTable' && s.columns.length === 2],
     ['DECLARE c CURSOR FOR SELECT 1', (s) => s.type === 'DeclareCursor'],
     [
@@ -582,6 +584,13 @@ test('constructs the endpoint accepts parse to their AST nodes', () => {
     ],
     ['SELECT a.x FROM account a OPTION (MAXDOP 1)', (s) => s.type === 'Select'],
     ['SELECT a.x FROM account a WITH (NOLOCK)', (s) => s.from[0].source.alias === 'a'],
+    ['SELECT a.x FROM account a (NOLOCK)', (s) => s.from[0].source.alias === 'a'],
+    ['SELECT a.x FROM account a WITH (INDEX(1), INDEX = 1, ROWLOCK)', (s) => s.from[0].source.alias === 'a'],
+    ['SELECT a.x FROM account a LEFT HASH JOIN contact b ON a.x = b.x', (s) => s.from[0].joins[0].kind === 'LEFT'],
+    [
+      'SELECT p.v FROM account UNPIVOT (v FOR y IN (z, w)) p',
+      ({ from: [{ source }] }) => source.type === 'Unpivot' && source.columns.length === 2,
+    ],
     ['SELECT p.z FROM account PIVOT (COUNT(x) FOR y IN (z)) p', (s) => s.from[0].source.type === 'Pivot'],
     ['SELECT d.x AS x FROM (VALUES (1)) AS d(x)', (s) => s.from[0].source.type === 'Values'],
     ["SELECT value FROM STRING_SPLIT('a,b', ',')", (s) => s.from[0].source.type === 'TableFunction'],

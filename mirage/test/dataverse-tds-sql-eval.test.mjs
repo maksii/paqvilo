@@ -1554,15 +1554,20 @@ test('pushdown: joins and derived tables keep the outer scan whole', async () =>
 const Q = "(VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 20), (4, NULL, NULL)) AS q(id, g, v)";
 const endpointCases = [
   [
-    'ROW_NUMBER, RANK and DENSE_RANK',
-    `SELECT q.id, ROW_NUMBER() OVER (ORDER BY q.v DESC, q.id), RANK() OVER (ORDER BY q.v DESC), DENSE_RANK() OVER (ORDER BY q.v DESC) FROM ${Q} ORDER BY q.id`,
+    'ROW_NUMBER, PERCENT_RANK and CUME_DIST',
+    `SELECT q.id, ROW_NUMBER() OVER (ORDER BY q.v DESC, q.id), PERCENT_RANK() OVER (ORDER BY q.v DESC), CUME_DIST() OVER (ORDER BY q.v DESC) FROM ${Q} ORDER BY q.id`,
     [
-      [1, '3n', '3n', '2n'],
-      [2, '1n', '1n', '1n'],
-      [3, '2n', '1n', '1n'],
-      [4, '4n', '4n', '3n'],
+      [1, '3n', 2 / 3, 0.75],
+      [2, '1n', 0, 0.5],
+      [3, '2n', 0, 0.5],
+      [4, '4n', 1, 1],
     ],
   ],
+  ...['RANK()', 'DENSE_RANK()', 'NTILE(2)'].map((call) => [
+    `${call} is an unknown function`,
+    `SELECT ${call} OVER (ORDER BY q.v) FROM ${Q}`,
+    { error: 195 },
+  ]),
   [
     'PARTITION BY restarts the count, and NULL is a partition',
     `SELECT q.id, ROW_NUMBER() OVER (PARTITION BY q.g ORDER BY q.id DESC) FROM ${Q} ORDER BY 1`,
@@ -1595,7 +1600,91 @@ const endpointCases = [
   ],
   ['ROW_NUMBER without ORDER BY is 4112', `SELECT ROW_NUMBER() OVER (PARTITION BY q.g) FROM ${Q}`, { error: 4112 }],
   ['ROW_NUMBER without OVER is 10753', `SELECT ROW_NUMBER() FROM ${Q}`, { error: 10753 }],
-  ['an aggregate with OVER is refused', `SELECT SUM(q.v) OVER (PARTITION BY q.g) FROM ${Q}`, { error: 40000 }],
+  [
+    'an aggregate with OVER, over its partition',
+    `SELECT q.id, SUM(q.v) OVER (PARTITION BY q.g), COUNT(*) OVER (PARTITION BY q.g) FROM ${Q} ORDER BY q.id`,
+    [
+      [1, 30, 2],
+      [2, 30, 2],
+      [3, 20, 1],
+      [4, null, 1],
+    ],
+  ],
+  [
+    'an ordered aggregate runs up to the rows that order alike, and with ROWS up to its own',
+    `SELECT q.id, SUM(q.v) OVER (ORDER BY q.v), COUNT(q.v) OVER (ORDER BY q.v, q.id ROWS UNBOUNDED PRECEDING) FROM ${Q} ORDER BY q.id`,
+    [
+      [1, 10, 1],
+      [2, 50, 2],
+      [3, 50, 3],
+      [4, null, 0],
+    ],
+  ],
+  [
+    'FIRST_VALUE and LAST_VALUE read the ends of the frame, and an empty frame is NULL',
+    `SELECT q.id, FIRST_VALUE(q.id) OVER (ORDER BY q.id), LAST_VALUE(q.id) OVER (ORDER BY q.id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), SUM(q.id) OVER (ORDER BY q.id ROWS BETWEEN 3 FOLLOWING AND 4 FOLLOWING) FROM ${Q} WHERE q.id > 1 ORDER BY q.id`,
+    [
+      [2, 2, 4, null],
+      [3, 2, 4, null],
+      [4, 2, 4, null],
+    ],
+  ],
+  [
+    'an aggregate of the groups with OVER',
+    `SELECT q.g, COUNT(*), SUM(COUNT(*)) OVER () FROM ${Q} WHERE q.v > 0 GROUP BY q.g ORDER BY q.g`,
+    [
+      ['a', 2, 3],
+      ['b', 1, 3],
+    ],
+  ],
+  ['a column outside the groups with OVER is 8120', `SELECT SUM(q.v) OVER () FROM ${Q} GROUP BY q.g`, { error: 8120 }],
+  [
+    'ROW_NUMBER with a frame is 10752',
+    `SELECT ROW_NUMBER() OVER (ORDER BY q.v ROWS 1 PRECEDING) FROM ${Q}`,
+    { error: 10752 },
+  ],
+  [
+    'a frame after PARTITION BY alone is 10756',
+    `SELECT SUM(q.v) OVER (PARTITION BY q.g ROWS 1 PRECEDING) FROM ${Q}`,
+    { error: 10756 },
+  ],
+  [
+    'UNPIVOT gives a row per column that is not NULL',
+    `SELECT u.id, u.k, u.n FROM (SELECT q.id, q.v, q.id * 10 AS w FROM ${Q} WHERE q.id > 2) AS s UNPIVOT (n FOR k IN (v, w)) AS u ORDER BY u.id, u.k`,
+    [
+      [3, 'v', 20],
+      [3, 'w', 30],
+      [4, 'w', 40],
+    ],
+  ],
+  ['UNPIVOT of two types is 8167', `SELECT * FROM ${Q} UNPIVOT (n FOR k IN (g, v)) AS u`, { error: 8167 }],
+  ['UNPIVOT of an unknown column is 207', `SELECT * FROM ${Q} UNPIVOT (n FOR k IN (none)) AS u`, { error: 207 }],
+  [
+    'CHECKSUM(*) is the checksum of every column of the row',
+    `SELECT q.id FROM ${Q} WHERE CHECKSUM(*) = CHECKSUM(q.id, q.g, q.v) ORDER BY q.id`,
+    [[1], [2], [3], [4]],
+  ],
+  ['FMTONLY gives no row, not of an aggregate either', `SET FMTONLY ON; SELECT COUNT(*) FROM ${Q}`, []],
+  [
+    'ROWCOUNT limits the result, not the rows a subquery reads',
+    `SET ROWCOUNT 1; SELECT (SELECT COUNT(*) FROM ${Q}) FROM ${Q}`,
+    [[4]],
+  ],
+  [
+    'the week and the weekday follow DATEFIRST',
+    "SET DATEFIRST 1; SELECT DATEPART(weekday, '2026-01-04'), DATEPART(week, '2026-01-05'), DATEPART(week, '2026-01-04')",
+    [[7, 2, 1]],
+  ],
+  [
+    'text with slashes follows DATEFORMAT',
+    "SET DATEFORMAT dmy; SELECT MONTH('03/04/2026'), MONTH(CAST('03/04/2026' AS datetime))",
+    [[4, 4]],
+  ],
+  [
+    'a date, a time and a datetime2 have their own texts',
+    "SELECT CAST(CAST('2026-01-02 10:11:12' AS date) AS nvarchar(40)), CAST(CAST('10:11' AS time) AS nvarchar(40)), CAST(CAST('2026-01-02 10:11:12.6' AS datetime2(0)) AS nvarchar(40))",
+    [['2026-01-02', '10:11:00.0000000', '2026-01-02 10:11:13.0000000']],
+  ],
   ['INTERSECT keeps distinct common rows', `SELECT q.v FROM ${Q} INTERSECT SELECT 20`, [[20]]],
   [
     'EXCEPT keeps distinct other rows, NULL included',

@@ -1324,8 +1324,10 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,
     `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`, `UNION` without `ALL`,
     `INTERSECT`, `EXCEPT`, `OVER (...)`, `PIVOT` (which groups by every column it does not name), or as an aggregate
-    argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not). A scalar subquery that returns a masked
-    column compares the masked text, so a guess of the clear value matches no row.
+    argument, with or without `OVER` (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not). A scalar subquery
+    that returns a masked column compares the masked text, so a guess of the clear value matches no row. `FIRST_VALUE`,
+    `LAST_VALUE`, `LAG`, `LEAD`, `UNPIVOT` and a checksum in the select list work on the masked text, so they tell no
+    more than it does; the column they give counts as masked too.
   - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
     columns as null and masked columns masked.
 
@@ -1401,18 +1403,17 @@ federation or token issuance.
 
 The read-only SQL endpoint ("Enable TDS endpoint") listens on loopback, on an ephemeral port unless `tds.port` is set,
 reported as `tdsPort` in the API status and `/_sim/`. Its refusals and accepted forms follow a live organization,
-recorded as an administrator over an empty table (two agreeing runs). What is not recorded is marked below.
+recorded as an administrator (two agreeing runs). What is not recorded is marked below.
 
 - **Switched off.** `tds.enabled: false`, `tdsEnabled: false` at runtime, or
   `<EnableTDSEndpoint>false</EnableTDSEndpoint>` in `orgdborgsettings` of the organization row each switch the endpoint
   off. A login still succeeds. Every query answers 40000 "TDS protocol endpoint is disabled for this organization. For
   more information, please visit http://aka.ms/EnableSQLForCDS", also on a connection that is already open. That
-  connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out (seen
-  once).
+  connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out.
 - **Login** takes an Entra access token (FEDAUTH). A SQL login answers 18456 "Login failed: Request is not
-  authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". The answers to
-  other bad tokens, a user outside the organization and a disabled user are not recorded: they are 18456 with a local
-  text.
+  authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". Both end with
+  the two lines shown below. The answers to other bad tokens, a user outside the organization and a disabled user are
+  not recorded: they are 18456 with a local text.
 - **Permissions.** Each table read runs as the caller through the record handlers, so table, field and row security
   apply to every statement form. How Dataverse answers a limited user over SQL is not recorded. Each query reads the
   user anew: on an open connection a move to another business unit takes effect, and a user who is disabled meanwhile
@@ -1429,28 +1430,40 @@ recorded as an administrator over an empty table (two agreeing runs). What is no
 
   An unknown function answers "Unsupported sql function x_none.", an unknown table "Invalid table name x_none.", both
   with the line and position. The whole batch is checked first, so an unknown name is refused also in a branch that does
-  not run. What `<n>` counts is not recorded; here it is the number of the query on the connection.
+  not run. `<guid>` stands for the connection. `<n>` counts its requests: the login is 1, the first batch 2, and each
+  batch adds 1, also one that succeeds.
 
-- **An error of a running query**, such as a division by zero, a failed conversion or an overflow, answers 40001 with
-  plain text. Whether live adds the two lines there is not recorded.
+- **An error of a running query**, such as a division by zero, a failed conversion or an overflow, answers 40001. The
+  first line is plain text, not JSON, and the same two lines follow.
 - Query time limit: 2 minutes when the batch has a JOIN or APPLY, a nested FROM or a `*` column, else 5 minutes; it also
   applies between `GO <count>` repeats (at most 1,000).
 - Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE` and
   `SET`, separated by `;` or a line break; `GO` on its own line ends a batch. `IF ... ELSE`, `BEGIN ... END`,
-  `BEGIN TRY ... BEGIN CATCH` (an error 40001 runs the `CATCH` block, not recorded), `SET NOCOUNT`,
+  `BEGIN TRY ... BEGIN CATCH` (an error 40001 runs the `CATCH` block, not recorded),
   `DECLARE @t TABLE (...)` (always empty, because `INSERT` is refused) and `DECLARE c CURSOR FOR ...` (no effect).
   Output columns may repeat a name or have none, except in a derived table (40000). Parameterized client queries arrive
   as `sp_executesql` RPC calls, the only procedure accepted; `EXEC` in batch text is refused. A parameter keeps the type
   it was sent as, so a decimal compares as a number and a date as a point in time.
 - `SELECT @v = expr` follows `ORDER BY` and `TOP`: the last of the ordered and limited rows decides the value, and each
   row reads what the row before it assigned.
+- `SET` options hold until the end of the batch; the next batch of the connection starts with the defaults. `DATEFIRST`,
+  `DATEFORMAT`, `LANGUAGE`, `ROWCOUNT`, `FMTONLY` (columns without rows), `NOEXEC` and `PARSEONLY` (no result set) have
+  an effect. The others are accepted without one: `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`,
+  `DEADLOCK_PRIORITY`, `LOCK_TIMEOUT`, `NOCOUNT`, `QUOTED_IDENTIFIER`, `SHOWPLAN_ALL`, `STATISTICS IO`, `TEXTSIZE`,
+  `TRANSACTION ISOLATION LEVEL`, `XACT_ABORT` and the like. `CONTEXT_INFO`, `IDENTITY_INSERT` and unknown names are
+  refused. `LANGUAGE` knows nine languages; German is recorded.
 - Types: column values, literals and parameters convert by T-SQL data type precedence, so text beside a number, date or
   bit converts to that type (error 40001 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type for
-  all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`. `char`,
-  `varchar` and `nchar` columns reach the client as `nvarchar`, date and time columns and `GETDATE()` as `datetime2`.
+  all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`.
+- Types on the wire: every column is nullable. A text of any type arrives as `nvarchar(max)`, a date or date and time as
+  `datetime2(7)`, also after `CAST(... AS date)`, and a money or decimal as `decimal(38,17)`. A `datetimeoffset` arrives
+  as text (`1/2/2026 12:00:00 AM +00:00`), a `time` as `bigint` ticks and `versionnumber` as text. A number with 22 or
+  more digits before the point keeps its own precision (not recorded).
 - Sources: `dbo` tables, derived tables (alias required), `(VALUES ...) AS q(a)`, `OPENJSON(text)`,
-  `STRING_SPLIT(text, separator)`, `PIVOT`, and the names in `sys.databases` (`name`), `sys.tables` (`name`) and
-  `INFORMATION_SCHEMA.TABLES` (`TABLE_NAME`). `WITH (NOLOCK)` and `OPTION (MAXDOP n)` are read and ignored. Joins:
+  `STRING_SPLIT(text, separator)`, `PIVOT`, `UNPIVOT`, and the names in `sys.databases` (`name`), `sys.tables` (`name`) and
+  `INFORMATION_SCHEMA.TABLES` (`TABLE_NAME`). Table hints (`NOLOCK`, `READPAST`, `INDEX(1)`, `FORCESEEK` and others),
+  join hints (`INNER HASH JOIN`) and `OPTION (...)` (`MAXDOP 1`, `RECOMPILE`, `USE HINT (...)` and others) are read and
+  ignored; an unknown hint is refused. Joins:
   `INNER`, `LEFT`, `RIGHT`, `FULL` (optional `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived
   table. One statement may build 1,000,000 intermediate rows (error 40000 past that, a local limit): a join whose `ON`
   clause compares columns for equality counts only the pairs that are equal, any other join every pair. A subquery that
@@ -1459,24 +1472,33 @@ recorded as an administrator over an empty table (two agreeing runs). What is no
   `OFFSET ... FETCH`, `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`. Predicates: comparisons, `LIKE` (see [Dataverse
   queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`, scalar and derived subqueries, `ANY`,
   `SOME`, `ALL`.
-- Window functions: `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG` and `LEAD` with `OVER ([PARTITION BY ...] ORDER BY ...)`.
-  `ROW_NUMBER` and `LAG` are recorded.
+- Window functions: `ROW_NUMBER`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE` and the
+  aggregates with `OVER ([PARTITION BY ...] [ORDER BY ...])`, with a frame in `ROWS`, or in `RANGE` between `UNBOUNDED`
+  and `CURRENT ROW`. Refused, as recorded: `RANK`, `DENSE_RANK`, `NTILE`, `COUNT(DISTINCT ...) OVER`, a frame without
+  `ORDER BY`, `RANGE` with a number, a named window (`WINDOW w AS`) and `PERCENTILE_CONT`.
 - Aggregates: `APPROX_COUNT_DISTINCT`, `AVG`, `CHECKSUM_AGG`, `COUNT`, `COUNT_BIG`, `GROUPING`, `MAX`, `MIN`,
   `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`. `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the
   datepart as a bare name or an abbreviation (`day`, `dd`). Scalar functions model T-SQL semantics (string, date, math,
   null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the `tds-sql` parity cases compare their results with Microsoft SQL
   Server.
-- `CHECKSUM` of a text is a local value. `CURRENT_USER` is the user ID in braces, `DB_NAME()` the organization's unique
+- `CHECKSUM`, `CHECKSUM(*)`, `CHECKSUM_AGG` and `BINARY_CHECKSUM` give the recorded values for texts of letters, digits,
+  spaces, points and hyphens, for whole numbers and for lists. The checksum of other characters and types is local.
+  `CHECKSUM(NULL)` is refused; how `BINARY_CHECKSUM(NULL)` answers is not recorded. `CURRENT_USER` is the user ID in braces, `DB_NAME()` the organization's unique
   name and `OBJECT_ID(...)` NULL.
 - Refused, as recorded: DML, `MERGE`, DDL, `TRUNCATE`, `GRANT`, `EXEC` (also a misspelt first word), `WITH`,
   `SELECT INTO`, `FOR XML` and `FOR JSON`, `GROUP BY ROLLUP(...)`, `CUBE(...)` and `GROUPING SETS`, `BEGIN TRANSACTION`,
   `USE`, `PRINT`, `RAISERROR`, `THROW`, `WAITFOR`, `WHILE`, `TABLESAMPLE`, other databases and schemas. `COMMIT` and the
   other statement words follow the same pattern (not recorded).
-- Refused here with a local text, because how live answers is not recorded: an aggregate with `OVER`, window frames, the
-  other window functions, `UNPIVOT`, `FREETEXT`, `AT TIME ZONE`, `OUTPUT`, `APPLY` over anything but a derived table,
-  and other `SET` options, table hints and query hints.
-- `SELECT *` returns the columns Mirage knows in their own order. Live returns all columns by name, with
-  `<lookup>yominame` columns.
+- Refused here with a local text, because how live answers is not recorded: `FREETEXT`, `AT TIME ZONE`, `OUTPUT`, `APPLY`
+  over anything but a derived table, and the `SET` options, table hints and query hints of SQL Server that are not
+  recorded.
+- `SELECT *` returns the columns Mirage knows by logical name, compared in upper case, so `_` follows the letters. The
+  primary key stands in its alphabetical place, `crm_moneyformatstring` and `crm_priceformatstring` at the very end. A
+  choice, yes/no or state column has a `<column>name`, a lookup a `<lookup>name`. A lookup to a user, a team, an account
+  or a contact also has a `<lookup>yominame`, `ownerid` an `owneridtype` (the object type code) and an `owneriddsc`, and
+  the lookups of the standard tables a `<lookup>dsc`.
+- The names, order and types of these columns are recorded, their values are not. Here a `<lookup>yominame` repeats the
+  name (NULL for an account), and the `dsc`, the two format strings and `entityimage` are NULL.
 
 ## Administration
 

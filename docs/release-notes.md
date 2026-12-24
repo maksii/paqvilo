@@ -555,10 +555,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   in a JSON message; tests that expect 241, 242, 245, 8114, 8115 or 8134 get 40001. A zero-width space follows the word
   "statement" in the text, so compare the number or a part of the text.
 - `CHECKSUM_AGG`, `GROUPING`, repeated column names, columns without an alias, `ROW_NUMBER`, `INTERSECT`, `EXCEPT`,
-  `OFFSET ... FETCH` and `IF` are accepted now. Remove tests that expect them to be refused.
+  `OFFSET ... FETCH`, `UNPIVOT`, aggregates with `OVER`, `SET` options, hints and `IF` are accepted now. Remove tests that
+  expect them to be refused.
+- Every error text ends with a line `RequestId: TDS;<guid>;<n>` and a line with the time. Compare the first line.
+- `SELECT *` returns the columns in the order of their names, with `<lookup>yominame`, `<column>name` of yes/no columns and
+  other columns that Dataverse adds. Read a column by its name, not by its position. `owneridtype` is a number (8 for a
+  user), and `owningusername` and `owningteamname` do not exist.
+- Money and decimal columns arrive as `decimal(38,17)`, texts as `nvarchar(max)`, `versionnumber` as text. Check code that
+  reads the type or the number of decimal places.
+- `CHECKSUM` gives the values of Dataverse. Replace checksums you stored from an earlier version.
 - With the endpoint switched off a login succeeds and the query is refused with 40000. Check the first query, not the
   login (18456).
-- Date and time columns reach the client as `datetime2`, not `datetime`. Check code that reads the column type.
+- Date and time columns reach the client as `datetime2(7)`, not `datetime`. Check code that reads the column type.
 - A refused login says "Login failed: ...", not "Sign-in failed: ...".
 
 #### Plug-ins, flows and companions
@@ -936,9 +944,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   disabled.
 - Refused statements, errors of running queries and refused logins answer as Dataverse does: 40000 with a JSON message,
   40001 and 18456. The connection stays usable.
-- New: `IF`, `BEGIN ... END`, `TRY ... CATCH`, `INTERSECT`, `EXCEPT`, `OFFSET ... FETCH`, `ROW_NUMBER`, `RANK`,
-  `DENSE_RANK`, `LAG`, `LEAD`, `CHECKSUM_AGG`, `GROUPING`, `APPROX_COUNT_DISTINCT`, `WITH ROLLUP`, `PIVOT`, `VALUES`,
-  `OPENJSON`, `STRING_SPLIT`, `sys.tables` and `INFORMATION_SCHEMA.TABLES`. Row and column security apply to each.
+- New: `IF`, `BEGIN ... END`, `TRY ... CATCH`, `INTERSECT`, `EXCEPT`, `OFFSET ... FETCH`, `CHECKSUM(*)`, `CHECKSUM_AGG`,
+  `BINARY_CHECKSUM`, `GROUPING`, `APPROX_COUNT_DISTINCT`, `WITH ROLLUP`, `PIVOT`, `UNPIVOT`, `VALUES`, `OPENJSON`,
+  `STRING_SPLIT`, `sys.tables` and `INFORMATION_SCHEMA.TABLES`. Row and column security apply to each.
+- New: window functions (`ROW_NUMBER`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`) and
+  aggregates with `OVER`, partitions and frames. `RANK`, `DENSE_RANK` and `NTILE` are refused, as in Dataverse.
+- New: `SET` options, which hold until the end of the batch, and table, join and query hints, which are ignored.
 - `EnableTDSEndpoint` in `orgdborgsettings` of the organization row switches the endpoint off and on. A `PATCH` of
   `orgdborgsettings` keeps the elements it leaves out.
 

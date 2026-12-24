@@ -12,6 +12,9 @@ const ERROR = 0xaa;
 const certificate = createSelfSignedCertificate();
 const statement = (name, position = 1) => `'${name}' statement\u200B is not supported. Line:1, Position:${position}`;
 const unknown = (name) => `Unsupported sql function ${name}. Line:1, Position:8`;
+// The two lines at the end of every error: the connection, its request (the login is 1) and the time.
+const REQUEST =
+  /\nRequestId: TDS;([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12});(\d+)\nTime: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/;
 let harness;
 let client;
 
@@ -52,6 +55,15 @@ function errorOf(reply) {
     message: reply.toString('utf16le', 11, 11 + length),
   };
 }
+// The same with the text before the two lines, and the connection and number they name.
+function requestErrorOf(reply) {
+  const { message, ...error } = errorOf(reply);
+  const [lines, connection, request] = REQUEST.exec(message) ?? assert.fail(message);
+  return { ...error, text: message.slice(0, -lines.length), connection, request: Number(request) };
+}
+// Rows of a table with a name, a group and a number, as the windows were recorded over.
+const PARTS =
+  "(VALUES ('P1', 'A', 1234), ('P2', 'A', 99), ('P3', 'B', 7), ('P4', 'A', NULL), ('P5', NULL, -12), ('P6', 'B', 99), ('P7', 'A', 45)) AS q(x_name, x_box, x_whole)";
 
 const REFUSED = [
   ["INSERT INTO x_box (x_name) VALUES ('x')", statement('INSERT')],
@@ -140,17 +152,54 @@ const REFUSED = [
     "The isnull function requires 2 argument(s).\r\nIncorrect syntax near the keyword 'AS'.",
   ],
   ["SELECT LEFT('abc') AS a", 'The left function requires 2 argument(s).'],
+  ...['RANK()', 'DENSE_RANK()', 'NTILE(2)'].map((call) => [
+    `SELECT x_name AS n, ${call} OVER (ORDER BY x_name) AS a FROM x_box`,
+    `Unsupported sql function ${call.split('(')[0]}. Line:1, Position:21`,
+  ]),
+  [
+    'SELECT COUNT(DISTINCT x_count) OVER () AS a FROM x_box',
+    'DISTINCT is not allowed for windowed aggregate functions. Line:1, Position:14',
+  ],
+  [
+    'SELECT SUM(x_count) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS a FROM x_box',
+    'Expected PARTITION but encountered ROWS instead. Line:1, Position:27',
+  ],
+  [
+    'SELECT SUM(x_count) OVER (ORDER BY x_name RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS a FROM x_box',
+    'RANGE in OVER clause is only supported with UNBOUNDED and CURRENT ROW frame delimiters. Line:1, Position:43',
+  ],
+  [
+    'SELECT x_name FROM x_box WHERE ROW_NUMBER() OVER (ORDER BY x_name) = 1',
+    'Windowed functions can only appear in the SELECT or ORDER BY clauses.',
+  ],
+  [
+    'SELECT SUM(x_count) OVER w AS a FROM x_box WINDOW w AS (ORDER BY x_name)',
+    'Incorrect syntax near OVER. Line:1, Position:21',
+  ],
+  [
+    'SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x_count) OVER (ORDER BY x_name) AS a FROM x_box',
+    'Incorrect syntax near ORDER. Line:1, Position:67',
+  ],
+  ['SELECT CHECKSUM(NULL) AS a', 'Argument data type NULL is invalid for argument 1 of checksum function.'],
+  ['SELECT CHECKSUM_AGG(x_name) AS a FROM x_box', 'Operand data type nvarchar is invalid for checksum_agg operator.'],
+  ['SELECT x_name FROM x_box OPTION (NONSENSE)', 'Incorrect syntax near NONSENSE. Line:1, Position:34'],
+  [
+    'SELECT x_name FROM x_box WITH (NONSENSE)',
+    'NONSENSE is not a recognized table or a view hint. Line:1, Position:32',
+  ],
+  ['SET CONTEXT_INFO 0x01', 'Unsupported sql statement. Line:1, Position:18'],
+  [
+    'SET IDENTITY_INSERT x_box ON',
+    'Cannot find the object "x_box" because it does not exist or you do not have permissions.',
+  ],
+  ['SET NONSENSE ON', 'Incorrect syntax near NONSENSE. Line:1, Position:5'],
 ];
 
 test('a refused statement answers 40000 with a JSON message, and the connection stays usable', async () => {
   for (const [sql, text] of REFUSED) {
-    const error = errorOf(await tdsQuery(client, sql));
+    const error = requestErrorOf(await tdsQuery(client, sql));
     assert.deepEqual([error.number, error.class, error.state], [40000, 16, 1], sql);
-    const [json, request, time, ...rest] = error.message.split('\n');
-    assert.deepEqual(JSON.parse(json), { Message: text }, sql);
-    assert.match(request, /^RequestId: TDS;[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12};\d+$/, sql);
-    assert.match(time, /^Time: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/, sql);
-    assert.deepEqual(rest, []);
+    assert.deepEqual(JSON.parse(error.text), { Message: text }, sql);
     assert.deepEqual(readTdsReply(await tdsQuery(client, 'SELECT 1 AS a'))[0].rows, [[1]], `after ${sql}`);
   }
 });
@@ -158,7 +207,7 @@ test('a refused statement answers 40000 with a JSON message, and the connection 
 const CONVERSION =
   "Database type value conversion failed; Database exception details: The value '[REDACTED]' of type 'varchar' cannot be converted to type 'int'..";
 test('an error of a running query answers 40001 with plain text', async () => {
-  for (const [sql, message] of [
+  for (const [sql, text] of [
     ['SELECT 1 / 0 AS a', 'Divide by zero error encountered.'],
     ["SELECT CAST('x' AS int) AS a", CONVERSION],
     ["SELECT CONVERT(int, 'x') AS a", CONVERSION],
@@ -167,8 +216,28 @@ test('an error of a running query answers 40001 with plain text', async () => {
       "SELECT CAST('2026-13-45' AS datetime) AS a",
       'The conversion of a varchar data type to a datetime data type resulted in an out-of-range value.',
     ],
-  ])
-    assert.deepEqual(errorOf(await tdsQuery(client, sql)), { number: 40001, state: 1, class: 16, message }, sql);
+  ]) {
+    const { connection, request, ...error } = requestErrorOf(await tdsQuery(client, sql));
+    assert.ok(connection && request > 1);
+    assert.deepEqual(error, { number: 40001, state: 1, class: 16, text }, sql);
+  }
+});
+
+test('an error names its connection and the request on it: the login is 1, and each batch adds 1', async () => {
+  const { client: fresh } = await tdsLogin(harness.transport.tdsPort, harness.tokens.admin, certificate.cert);
+  try {
+    const failing = async (sql) => {
+      const { connection, request } = requestErrorOf(await tdsQuery(fresh, sql));
+      return [connection, request];
+    };
+    const [connection, first] = await failing('SELECT 1 / 0 AS a');
+    assert.equal(first, 2);
+    readTdsReply(await tdsQuery(fresh, 'SELECT 1 AS a; SELECT 2 AS b')); // one batch, and it succeeds
+    assert.deepEqual(await failing('USE master'), [connection, 4]);
+    assert.notEqual(requestErrorOf(await tdsQuery(client, 'USE master')).connection, connection);
+  } finally {
+    fresh.close();
+  }
 });
 
 // Wire types by TYPE_INFO: [name, type of each column], then the rows. The table is empty, as it was when recorded.
@@ -215,7 +284,97 @@ const ACCEPTED = [
   ['SELECT * FROM (VALUES (1), (2)) AS q(a)', [['a int'], [[1], [2]]]],
   [
     'SELECT * FROM x_box PIVOT (COUNT(x_boxid) FOR x_name IN ([a])) AS q',
-    [['x_count int', 'createdon datetime2', 'a int'], []],
+    [
+      [
+        'createdon datetime2',
+        'x_count int',
+        'crm_moneyformatstring nvarchar',
+        'crm_priceformatstring nvarchar',
+        'a int',
+      ],
+      [],
+    ],
+  ],
+  [
+    'SELECT u.k, u.v FROM (SELECT 1 AS a, 2 AS b) AS s UNPIVOT (v FOR k IN (a, b)) AS u',
+    [
+      ['k nvarchar', 'v int'],
+      [
+        ['a', 1],
+        ['b', 2],
+      ],
+    ],
+  ],
+  ...['PERCENT_RANK()', 'CUME_DIST()'].map((call) => [
+    `SELECT ${call} OVER (ORDER BY x_name) AS a FROM x_box`,
+    [['a float'], []],
+  ]),
+  ...['FIRST_VALUE', 'LAST_VALUE', 'LEAD', 'MAX', 'MIN'].map((name) => [
+    `SELECT ${name}(x_name) OVER (ORDER BY x_name) AS a FROM x_box`,
+    [['a nvarchar'], []],
+  ]),
+  ...['SUM', 'AVG', 'COUNT', 'CHECKSUM_AGG'].map((name) => [
+    `SELECT ${name}(x_count) OVER (PARTITION BY x_name) AS a FROM x_box`,
+    [['a int'], []],
+  ]),
+  ['SELECT STDEV(x_count) OVER () AS a FROM x_box', [['a float'], []]],
+  ['SELECT SUM(COUNT(*)) OVER () AS a FROM x_box GROUP BY x_name', [['a int'], []]],
+  ...[
+    'MAXDOP 1',
+    'RECOMPILE',
+    'HASH JOIN, LOOP JOIN',
+    'FORCE ORDER',
+    'FAST 1',
+    'OPTIMIZE FOR UNKNOWN',
+    'MAXRECURSION 5',
+    "LABEL = 'x'",
+    "USE HINT ('DISABLE_OPTIMIZER_ROWGOAL')",
+  ].map((hint) => [`SELECT x_name FROM x_box OPTION (${hint})`, [['x_name nvarchar'], []]]),
+  ...[
+    'WITH (READUNCOMMITTED)',
+    'WITH (READCOMMITTED)',
+    'WITH (READPAST)',
+    'WITH (UPDLOCK)',
+    'WITH (TABLOCK)',
+    'WITH (TABLOCKX)',
+    'WITH (HOLDLOCK)',
+    'WITH (SERIALIZABLE)',
+    'WITH (ROWLOCK)',
+    'WITH (NOLOCK, ROWLOCK)',
+    'WITH (INDEX(1))',
+    'WITH (FORCESEEK)',
+    'WITH (NOEXPAND)',
+    '(NOLOCK)',
+    'AS a INNER HASH JOIN (SELECT 1 AS n) AS b ON a.x_count = b.n',
+  ].map((hint) => [`SELECT x_name FROM x_box ${hint}`, [['x_name nvarchar'], []]]),
+  ...[
+    ...['NOCOUNT', 'ANSI_NULLS', 'ANSI_WARNINGS', 'ANSI_PADDING', 'ANSI_NULL_DFLT_ON', 'QUOTED_IDENTIFIER'],
+    ...['CONCAT_NULL_YIELDS_NULL', 'ARITHABORT', 'NUMERIC_ROUNDABORT', 'XACT_ABORT', 'IMPLICIT_TRANSACTIONS'],
+    ...['CURSOR_CLOSE_ON_COMMIT', 'SHOWPLAN_ALL', 'SHOWPLAN_TEXT', 'STATISTICS IO', 'STATISTICS TIME'],
+    ...['FMTONLY', 'NOEXEC', 'PARSEONLY'],
+  ].map((name) => [`SET ${name} ON`]),
+  ...[
+    'DATEFIRST 1',
+    'DATEFORMAT dmy',
+    'LANGUAGE German',
+    'LOCK_TIMEOUT 100',
+    'TEXTSIZE 100',
+    'ROWCOUNT 1',
+    'TRANSACTION ISOLATION LEVEL READ UNCOMMITTED',
+    'TRANSACTION ISOLATION LEVEL SNAPSHOT',
+    'DEADLOCK_PRIORITY LOW',
+  ].map((text) => [`SET ${text}`]),
+  ['SET DATEFIRST 1; SELECT @@DATEFIRST AS a', [['a tinyint'], [[1]]]],
+  ["SET LANGUAGE German; SELECT DATENAME(month, '2026-01-02') AS a", [['a nvarchar'], [['Januar']]]],
+  ['SET ROWCOUNT 1; SELECT * FROM (VALUES (1), (2)) AS q(a)', [['a int'], [[1]]]],
+  ['SET FMTONLY ON; SELECT 1 AS a', [['a int'], []]],
+  ['SET NOEXEC ON; SELECT 1 AS a'],
+  ['SET PARSEONLY ON; SELECT 1 AS a'],
+  // Nothing of it is left in the next batch.
+  ['SELECT @@DATEFIRST AS a, @@LANGUAGE AS b', [['a tinyint', 'b nvarchar'], [[7, 'us_english']]]],
+  [
+    "SELECT DATENAME(month, '2026-01-02') AS a FROM (VALUES (1), (2)) AS q(a)",
+    [['a nvarchar'], [['January'], ['January']]],
   ],
   [
     'SELECT COUNT(DISTINCT x_name) AS n, VAR(x_count) AS v, STDEVP(x_count) AS s FROM x_box',
@@ -229,6 +388,83 @@ test('the endpoint accepts these forms, with these columns and rows', async () =
       rows,
     ]);
     assert.deepEqual(answered, sets, sql);
+  }
+});
+
+const values = async (sql) => readTdsReply(await tdsQuery(client, sql))[0].rows.map(([value]) => value);
+
+test('a checksum has the recorded value', async () => {
+  for (const [sql, expected] of [
+    ["CHECKSUM('Alpha')", 530292585],
+    ["CHECKSUM(N'Alpha')", 530292585],
+    ["CHECKSUM('alpha')", 530292585],
+    ["CHECKSUM('Beta')", 176083327],
+    ["CHECKSUM('Contoso Ltd.')", -2074766513],
+    ["CHECKSUM('')", 0],
+    ['CHECKSUM(1)', 1],
+    ["CHECKSUM('Alpha', 1)", -105253232],
+    ["BINARY_CHECKSUM('Alpha')", 4699873],
+    ["BINARY_CHECKSUM(N'Alpha')", 4699873],
+    ["BINARY_CHECKSUM('alpha')", 6797025],
+  ])
+    assert.deepEqual(await values(`SELECT ${sql} AS a`), [expected], sql);
+  for (const [sql, expected] of [
+    ["SELECT CHECKSUM(*) AS a FROM (SELECT 'Alpha' AS x, 1 AS y) AS q", [-105253232]],
+    [
+      "SELECT CHECKSUM(q.x) AS a FROM (VALUES ('a-B1'), ('a-B2'), ('a-B3')) AS q(x)",
+      [1132495811, 1132495825, 1132495780],
+    ],
+    ["SELECT CHECKSUM_AGG(CHECKSUM(q.x)) AS a FROM (VALUES ('a-B1'), ('a-B2'), ('a-B3')) AS q(x)", [1132495798]],
+    [
+      "SELECT CHECKSUM_AGG(DISTINCT CHECKSUM(q.x)) AS a FROM (VALUES ('a-B1'), ('a-B2'), ('a-B3')) AS q(x)",
+      [1132495798],
+    ],
+    ["SELECT CHECKSUM_AGG(CHECKSUM(q.x)) AS a FROM (VALUES ('Alpha'), ('Beta')) AS q(x)", [367349270]],
+    ['SELECT CHECKSUM_AGG(q.x) AS a FROM (VALUES (500), (20), (30)) AS q(x)', [510]],
+  ])
+    assert.deepEqual(await values(sql), expected, sql);
+});
+
+test('an aggregate with OVER runs over its partition and frame', async () => {
+  for (const [over, expected] of [
+    ['', [1472, 1472, 1472]],
+    ['PARTITION BY x_box', [1378, 1378, 106]],
+    ['ORDER BY x_name', [1234, 1333, 1340]],
+    ['ORDER BY x_name ROWS UNBOUNDED PRECEDING', [1234, 1333, 1340]],
+    ['ORDER BY x_name RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW', [1234, 1333, 1340]],
+    ['ORDER BY x_name ROWS BETWEEN 1 PRECEDING AND CURRENT ROW', [1234, 1333, 106]],
+    ['ORDER BY x_name ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING', [1333, 1340, 106]],
+    ['ORDER BY x_name ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING', [1472, 238, 139]],
+  ])
+    assert.deepEqual(
+      await values(`SELECT TOP 3 SUM(x_whole) OVER (${over}) AS a FROM ${PARTS} ORDER BY x_name`),
+      expected,
+      over,
+    );
+});
+
+test('a date, a number and a text have one type each on the wire, and every column takes NULL', async () => {
+  const DATE = [0x2a, 7];
+  const [TEXT, NUMBER] = [
+    [0xe7, 0xff, 0xff],
+    [0x6a, 17, 38, 17],
+  ];
+  for (const [expression, info, value] of [
+    ['GETDATE()', DATE],
+    ['SYSUTCDATETIME()', DATE],
+    ["CAST('2026-01-02' AS datetime2(3))", DATE, '2026-01-02 00:00:00.0000000'],
+    ["CAST('2026-01-02' AS datetime)", DATE, '2026-01-02 00:00:00.0000000'],
+    ["CAST('2026-01-02' AS date)", DATE, '2026-01-02 00:00:00.0000000'],
+    ["CAST('2026-01-02' AS datetimeoffset)", TEXT, '1/2/2026 12:00:00 AM +00:00'],
+    ["CAST('10:00' AS time)", [0x26, 8], 360000000000n],
+    ['CAST(1.5 AS decimal(5,2))', NUMBER, '1.50000000000000000'],
+    ["CAST('abc' AS nvarchar(5))", TEXT, 'abc'],
+    ['1', [0x26, 4], 1],
+  ]) {
+    const [{ columns, rows }] = readTdsReply(await tdsQuery(client, `SELECT ${expression} AS a`));
+    const label = `${expression}: ${JSON.stringify(columns[0])}`;
+    assert.deepEqual([...columns[0].info].slice(0, info.length), info, label);
+    if (value !== undefined) assert.deepEqual(rows, [[value]], label);
   }
 });
 
@@ -250,16 +486,20 @@ test('a SQL login and a token that cannot be decoded answer 18456, class 14', as
     const body = login7({ token: 'unused' });
     body.writeUInt8(0, 27); // no FeatureExt, so no token: a user name and a password
     sqlLogin.send(TDS.LOGIN7, body);
-    const message = 'Login failed: Request is not authenticated.';
-    assert.deepEqual(errorOf(await sqlLogin.next()), { number: 18456, state: 1, class: 14, message });
+    const { connection, ...error } = requestErrorOf(await sqlLogin.next());
+    assert.ok(connection);
+    const text = 'Login failed: Request is not authenticated.';
+    assert.deepEqual(error, { number: 18456, state: 1, class: 14, text, request: 1 });
   } finally {
     sqlLogin.close();
   }
   const login = await tdsLogin(harness.transport.tdsPort, 'not-a-token', certificate.cert);
   login.client.close();
-  const { message, ...error } = errorOf(login.reply);
-  assert.deepEqual(error, { number: 18456, state: 1, class: 14 });
-  assert.match(message, /^Login failed: IDX12729: Unable to decode the header /);
+  const { connection, ...error } = requestErrorOf(login.reply);
+  assert.ok(connection);
+  const text =
+    "Login failed: IDX12729: Unable to decode the header '[PII of type 'System.String' is hidden. For more details, see https://aka.ms/IdentityModel/PII.]' as Base64Url encoded string.";
+  assert.deepEqual(error, { number: 18456, state: 1, class: 14, text, request: 1 });
 });
 
 test('EnableTDSEndpoint false on the organization row refuses queries, not logins, until it is on again', async () => {
@@ -274,16 +514,15 @@ test('EnableTDSEndpoint false on the organization row refuses queries, not login
   const DISABLED =
     '{"Message":"TDS protocol endpoint is disabled for this organization. For more information, please visit http://aka.ms/EnableSQLForCDS"}';
   const refused = async (connection) => {
-    const { message, ...error } = errorOf(await tdsQuery(connection, 'SELECT 1 AS a'));
-    assert.deepEqual(error, { number: 40000, state: 1, class: 16 });
-    assert.match(message, /\nRequestId: TDS;\S+;\d+\nTime: \S+$/);
-    assert.equal(message.split('\n')[0], DISABLED);
+    const { number, state, class: level, text, request } = requestErrorOf(await tdsQuery(connection, 'SELECT 1 AS a'));
+    assert.deepEqual([number, state, level, text], [40000, 1, 16, DISABLED]);
+    return request;
   };
   await switchTo(false);
   const { client: fresh, reply } = await tdsLogin(harness.transport.tdsPort, harness.tokens.admin, certificate.cert);
   try {
     assert.notEqual(reply[0], ERROR, 'the login succeeds');
-    await refused(fresh);
+    assert.equal(await refused(fresh), 2);
     await refused(client); // open since before the switch
     await switchTo(true);
     for (const connection of [fresh, client])
@@ -293,7 +532,7 @@ test('EnableTDSEndpoint false on the organization row refuses queries, not login
   }
 });
 
-// @test-kind observation: recorded 2026-12, seen once beside the endpoint switch
+// @test-kind observation: recorded 2026-12, about 20 writes in one window
 test('a write of orgdborgsettings keeps the elements it leaves out', async () => {
   const [{ organizationid }] = (await harness.call('admin', 'GET', 'organizations?$select=organizationid')).body.value;
   const route = `organizations(${organizationid})`;

@@ -17,9 +17,11 @@ import { DataError } from './data-error.mjs';
 import { createSelfSignedCertificate } from './dataverse-tls.mjs';
 import { createTdsServer } from './dataverse-tds-protocol.mjs';
 import { buildCatalog, projectRow, sqlRow } from './dataverse-tds-catalog.mjs';
-import { endpointError } from './dataverse-tds-refusals.mjs';
+import { endpointError, withRequest } from './dataverse-tds-refusals.mjs';
+import { wireResultSet } from './dataverse-tds-wire-columns.mjs';
 import { executeBatch } from './dataverse-tds-sql-eval.mjs';
 import { parseBatch } from './dataverse-tds-sql-parser.mjs';
+import { objectTypeCode } from './dataverse-metadata.mjs';
 import { dataverseIdentity } from './dataverse-security.mjs';
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 
@@ -47,7 +49,7 @@ const sqlError = (number, message, cls = 16) => ({ number, message, state: 1, cl
 // handlers' own error.
 function sqlFailure(error) {
   if (error?.number == null) return error;
-  const { number, text, message } = endpointError(error, {});
+  const { number, text, message } = endpointError(error, { id: '', sequence: 0, time: new Date(0) });
   return { code: String(number), message: text ?? message };
 }
 // Whether the header of a token, the text before its first point, is JSON in Base64Url.
@@ -61,6 +63,7 @@ function hasReadableHeader(token) {
 const refOf = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 // The Web API attribute behind a catalog column: lookup columns read `_name_value`, so the select names the lookup.
 const attributeOf = (column) => column.source.attribute.replace(/^_(.+)_value$/, '$1');
+const hasAttribute = (column) => column.source.kind !== 'unrecorded'; // those are always NULL
 
 const ODATA_OPS = { '=': 'eq', '<>': 'ne', '<': 'lt', '<=': 'le', '>': 'gt', '>=': 'ge' };
 
@@ -149,7 +152,7 @@ async function scanTdsTable(catalog, logical, { columns, pushdown } = {}, contex
   const table = catalog.tables.get(logical);
   const url = new URL(`/api/data/${context.apiVersion}/${table.entitySet}`, context.origin);
   const wanted = columns ? table.columns.filter((c) => columns.includes(c.name)) : table.columns;
-  url.searchParams.set('$select', [...new Set(wanted.map(attributeOf))].join(','));
+  url.searchParams.set('$select', [...new Set(wanted.filter(hasAttribute).map(attributeOf))].join(','));
   if (pushdown) applyPushdown(url, table, pushdown);
   const rows = [];
   for (let next = url; next;) {
@@ -172,8 +175,8 @@ function maskedColumnsOf(catalog, fieldSecurity, user) {
     if (!fieldSecurity?.maskedFor) return null;
     if (!cache.has(logical)) {
       const table = catalog.tables.get(logical);
-      const masked = table.columns.filter((c) =>
-        fieldSecurity.maskedFor(user, table.logicalName, attributeOf(c), view),
+      const masked = table.columns.filter(
+        (c) => hasAttribute(c) && fieldSecurity.maskedFor(user, table.logicalName, attributeOf(c), view),
       );
       cache.set(logical, new Set(masked.map((c) => c.name)));
     }
@@ -274,19 +277,23 @@ export async function startDataverseTds({
     if (verdict.ok || tlsOrigin == null) return verdict;
     return authority.verifyBearer(`Bearer ${token}`, { origin: tlsOrigin, tenantId });
   }
+  // The login is the first request of its connection.
+  function refusedLogin(text) {
+    const request = { id: randomUUID(), sequence: 1, time: new Date(clock()) };
+    return { ok: false, error: sqlError(18456, withRequest(text, request), 14) };
+  }
   function login({ fedAuth }) {
-    if (!fedAuth) return { ok: false, error: sqlError(18456, SIGN_IN_FAILED, 14) };
+    if (!fedAuth) return refusedLogin(SIGN_IN_FAILED);
     if (!fedAuth.token) return { fedAuthInfo: { stsUrl, spn } };
     const verdict = verifyToken(fedAuth.token);
     if (!verdict.ok) {
-      const text = hasReadableHeader(fedAuth.token) ? SIGN_IN_FAILED : UNDECODABLE_TOKEN;
-      return { ok: false, error: sqlError(18456, text, 14) };
+      return refusedLogin(hasReadableHeader(fedAuth.token) ? SIGN_IN_FAILED : UNDECODABLE_TOKEN);
     }
     const resolved = principals.resolve(verdict.claims);
     const refused = signInRefusal(resolved.user);
-    if (refused) return { ok: false, error: refused };
-    // A refusal names its connection and the request on it. What the live number counts is not recorded.
-    const connection = { id: randomUUID(), requests: 0 };
+    if (refused) return refusedLogin(refused.message);
+    // An error names its connection and the request on it: the login is 1, each batch adds 1, also one that succeeds.
+    const connection = { id: randomUUID(), requests: 1 };
     return { ok: true, principal: { user: resolved.user, appId: verdict.claims.appid ?? null, connection } };
   }
 
@@ -314,7 +321,7 @@ export async function startDataverseTds({
     const sequence = connection.requests;
     const refused = signInRefusal(user);
     if (refused) throw refused;
-    const request = () => ({ id: connection.id, sequence, time: new Date(clock()).toISOString() });
+    const request = () => ({ id: connection.id, sequence, time: new Date(clock()) });
     if (!isEnabled()) throw endpointError(sqlError(40000, DISABLED), request());
     // Service protection admits the query as one request for the caller (the HTTP path admits each request).
     const admission = limits.admit(user.systemuserid);
@@ -358,8 +365,10 @@ export async function startDataverseTds({
     const statement = createTdsStatementRunner(tracing, statementState, root, traces, params, () => timedOut);
 
     try {
-      const catalog = buildCatalog({ store, metadataFields });
-      return await executeBatch(sql, {
+      const typeCode = (logical) =>
+        store.state.mappings[logical]?.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(logical);
+      const catalog = buildCatalog({ store, metadataFields, typeCode });
+      const result = await executeBatch(sql, {
         catalog,
         maskedColumns: maskedColumnsOf(catalog, fieldSecurity?.(), user),
         scan: (logical, request) => scanTdsTable(catalog, logical, request, { ...readContext, catalog }),
@@ -373,6 +382,7 @@ export async function startDataverseTds({
         userId: user.systemuserid,
         organizationName,
       });
+      return { ...result, resultSets: result.resultSets.map(wireResultSet) };
     } catch (error) {
       // A batch that failed before any statement ran (a syntax error) is one root with the batch text at full only.
       rethrowTdsQueryError(error, {
