@@ -218,6 +218,13 @@ test('a paging token with a guess of a masked value answers alike for every gues
   assert.deepEqual(pages, [['B'], ['B'], ['B']]);
 });
 
+/** An answer without the port, the row versions and the metadata version, whose digits can match a stored value by chance. */
+const withoutVaryingNumbers = (text) =>
+  text
+    .replaceAll(/(http:\/\/127\.0\.0\.1):\d+/g, '$1')
+    .replaceAll(/"@odata\.etag":"W\/\\"\d+\\""/g, '"@odata.etag":""')
+    .replace(/("@Microsoft\.Dynamics\.CRM\.globalmetadataversion":)"\d+"/, '$1""');
+
 // @test-kind security: the paging cookie of FetchXML ordered by $orderby names no stored value; the live cookie is not recorded
 test('the pages of FetchXML ordered by a masked column carry no stored value', async () => {
   for (const [column, order, names] of [
@@ -230,8 +237,8 @@ test('the pages of FetchXML ordered by a masked column carry no stored value', a
       const path = `x_items?fetchXml=${encodeURIComponent(xml)}&$orderby=${column} ${order}`;
       const { status, text, body } = await get('none', path);
       assert.equal(status, 200, text);
-      const plain = decodeURIComponent(decodeURIComponent(text));
-      for (const row of ROWS) if (row[column] !== null) assert.equal(plain.includes(`"${row[column]}`), false, plain);
+      const plain = decodeURIComponent(decodeURIComponent(withoutVaryingNumbers(text)));
+      for (const row of ROWS) if (row[column] !== null) assert.equal(plain.includes(`"${row[column]}`), false, text);
       if (page < 3) assert.match(body['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'], /pagingcookie=""/);
       seen.push(...body.value.map((row) => row.x_name));
     }
@@ -281,13 +288,6 @@ test('$orderby sorts by stored values for every caller', async () => {
       assert.equal(value.find((row) => row.x_name === 'A').x_qty, '****');
     }
 });
-
-/** An answer without the port, the row versions and the metadata version, whose digits can match a stored value by chance. */
-const withoutVaryingNumbers = (text) =>
-  text
-    .replaceAll(/(http:\/\/127\.0\.0\.1):\d+/g, '$1')
-    .replaceAll(/"@odata\.etag":"W\/\\"\d+\\""/g, '"@odata.etag":""')
-    .replace(/("@Microsoft\.Dynamics\.CRM\.globalmetadataversion":)"\d+"/, '$1""');
 
 // @test-kind security: the paging link of an order on a masked column names no stored value; the live cookie is not recorded
 test('the pages of an order on a masked column carry no stored value', async () => {
