@@ -186,6 +186,7 @@ import {
   isSystemAdministrator,
   maskedOperand,
   unknownPropertyError,
+  LOOKUP_KINDS,
   writtenColumns,
 } from './dataverse-fls.mjs';
 import { changeKey, createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
@@ -6321,15 +6322,29 @@ export function createRecordHandlers({
     }
     return nested;
   }
+  // The caller's column security on the columns of a write that the beforeWrite hook does not see.
+  function assertWrittenColumns(c, mapping, operation, data, { linkedKeys, recordId, lookupsOnly = false } = {}) {
+    if (!c.user || !security()) return;
+    const kindOf = (column) => fieldKind(readDefinition(mapping, column));
+    for (const column of writtenColumns(store, mapping, data, { create: operation === 'create', linkedKeys, kindOf })) {
+      if (lookupsOnly && !LOOKUP_KINDS.has(kindOf(column))) continue;
+      if (!security().canWrite(c.user, mapping.logicalName, column, operation, recordId))
+        throw denied(operation, c.user, column, mapping.logicalName);
+    }
+  }
+  // The columns a PreValidation or PreOperation step set in the Target are the caller's to write, as if the request had sent
+  // them (recorded 2026-12-24, two runs, for a lookup; another column is inferred). A portal write asks for the lookups only:
+  // neither is recorded there.
+  const authorizeStepColumns = (c) => (mapping, operation, data, previous) =>
+    assertWrittenColumns(c, mapping, operation, data, {
+      recordId: previous?.[mapping.idColumn],
+      lookupsOnly: Boolean(c.portal),
+    });
   function assertNestedRows(c, parent, children) {
     const target = store.resolveMapping(parent.rel.entity);
     for (const child of children) {
       if (!child || typeof child !== 'object') continue;
-      const keys = assertNestedCreates(c, target, child);
-      const kindOf = (column) => fieldKind(readDefinition(target, column));
-      for (const column of writtenColumns(store, target, child, { create: true, linkedKeys: keys, kindOf }))
-        if (!security().canWrite(c.user, target.logicalName, column, 'create'))
-          throw denied('create', c.user, column, target.logicalName);
+      assertWrittenColumns(c, target, 'create', child, { linkedKeys: assertNestedCreates(c, target, child) });
       assertNestedLink(c, parent, child[target.idColumn]);
     }
   }
@@ -6634,6 +6649,7 @@ export function createRecordHandlers({
       sqlParameter: sqlParameter(c, 12),
       ...extra,
       mainOperation: mainOperation(c, createOwnerChecks.has(data)),
+      authorizeStepColumns: authorizeStepColumns(c),
       pluginAcceptLanguage: c.headers?.get?.('accept-language') ?? c.headers?.['accept-language'] ?? '',
       derivedCreateColumns: derivedCreateColumns.get(data),
       derivedChildColumns: (child) => derivedCreateColumns.get(child),
@@ -6662,6 +6678,7 @@ export function createRecordHandlers({
       partitionId: c.partitionId,
       ...extra,
       mainOperation: mainOperation(c),
+      authorizeStepColumns: authorizeStepColumns(c),
       afterPreValidation: phaseValidation(c, extra),
       sdkResponseToken: extra.sdkResponseToken ?? c.sdkResponseToken,
       dataverseHttpReader: c.dataverseHttpReader,
@@ -7038,8 +7055,14 @@ export function createRecordHandlers({
       const link = async () => {
         const created = await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
         const id = /\(([^)]+)\)$/.exec(created.headers['OData-EntityId'])[1]; // NOSONAR: the short entity URL createEntity wrote; a key may hold '(', so [^()] would differ
-        if (rel.many === false) await setLookupRef(c, { set: mapping.entitySet, id });
-        else await addCollectionRef(c, mapping, id);
+        if (rel.many === false) {
+          assertNestedLink(
+            c,
+            { mapping: c.mapping, navigation: c.route.segment, rel, id: parent.row[c.mapping.idColumn] },
+            id,
+          );
+          await setLookupRef(c, { set: mapping.entitySet, id });
+        } else await addCollectionRef(c, mapping, id);
       };
       await change(() => runAtomic({ store, changes }, link, { pluginVisible: false }));
       return relatedAnswer(c);
@@ -8436,7 +8459,8 @@ export function createRecordHandlers({
       throw unsupportedEntityMethod(update ? 'UpdateMultiple' : 'CreateMultiple', mapping.logicalName);
     const targets = [],
       stamps = [],
-      derived = [];
+      derived = [],
+      sent = [];
     const columns = stampColumns();
     // Whole seconds, as a single write stamps them (touchRow, createdon ??= in data.mjs).
     const now = store.recordStamp();
@@ -8488,6 +8512,7 @@ export function createRecordHandlers({
       });
       derived.push(created);
       stamps.push(bulkStamp(c, mapping, data, { update, now, created, columns }));
+      sent.push(new Set([...Object.keys(input), ...Object.keys(stamps.at(-1)), mapping.idColumn]));
     }
     return executeBulkRecordsAsync({
       store,
@@ -8514,6 +8539,9 @@ export function createRecordHandlers({
         authorizeLookups(c, mapping, written);
       },
       write: async (_update, id, data, options) => {
+        const added = Object.entries(data).filter(([name]) => !sent[options.targetIndex].has(name));
+        const operation = update ? 'update' : 'create';
+        assertWrittenColumns(c, mapping, operation, Object.fromEntries(added), { recordId: id });
         if (!update) {
           const defaults = derived[options.targetIndex] ?? {};
           for (const [name, value] of Object.entries(defaults)) if (!Object.hasOwn(data, name)) data[name] = value;

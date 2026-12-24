@@ -40,6 +40,7 @@ const mappings = {
       ...byLookup((name) => [name, secured('lookup', ['x_box'])]),
       x_cust: secured('customer', ['account', 'contact']),
       x_open: { dataverseType: 'lookup', targets: ['account'] },
+      x_note: secured('nvarchar'),
     },
     {
       ...byLookup((name) => [

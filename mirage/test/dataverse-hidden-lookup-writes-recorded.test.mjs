@@ -234,7 +234,7 @@ test('deleting the parent empties the hidden lookup for every caller', async () 
   }
 });
 
-// @test-kind security: the recorded rule (every write of the link is an update of the child's secured lookup) on the ways that are not recorded: a new parent that binds stored children, a navigation property with another name than its column, and the SDK
+// @test-kind security: the recorded rule (every write of the link is an update of the child's secured lookup) on more ways: a new parent that binds a stored child (recorded with the tests below), a navigation property with another name than its column, and the SDK
 test('no other way writes a hidden link', async () => {
   for (const lookup of LOOKUPS) {
     const update = RIGHTS[lookup][1] === 4;
@@ -283,7 +283,6 @@ test('no other way writes a hidden link', async () => {
   assert.equal(stored().child.x_cust ?? null, null);
 });
 
-// @test-kind security: a new parent posted under a stored child follows the recorded rule of every other link write; the request itself is not recorded
 test('a new parent posted to a stored child needs the update permission and stays only with its link', async () => {
   for (const lookup of LOOKUPS)
     for (const parent of [null, A, X]) {
@@ -292,7 +291,11 @@ test('a new parent posted to a stored child needs the update permission and stay
       const label = `${lookup}, linked to ${parent}`;
       const { boxes, child } = stored();
       const allowed = RIGHTS[lookup][1] !== 0;
-      assert.deepEqual(answer, allowed ? { status: 204 } : noUpdate(lookup), label);
+      assert.deepEqual(
+        answer,
+        allowed ? { status: 204 } : missing(lookup, ['x_box', NEW_BOX], 'Referencing', ['x_part', K]),
+        label,
+      );
       assert.equal(linkOf(child, lookup), allowed ? NEW_BOX : parent, label);
       assert.equal(child.versionnumber === 9, !allowed, `${label}: a refused write leaves the child as it was`);
       assert.deepEqual(
@@ -301,4 +304,42 @@ test('a new parent posted to a stored child needs the update permission and stay
         `${label}: the new parent of a refused link is taken back`,
       );
     }
+});
+
+test('a new parent takes stored children only with the update permission, all or none of them', async () => {
+  const SECOND = NEW_PART;
+  const post = (lookup, ids) =>
+    web('POST', 'x_boxes', {
+      x_boxid: NEW_BOX,
+      x_name: 'New',
+      [`${lookup}_parts@odata.bind`]: ids.map((child) => `/x_parts(${child})`),
+    })();
+  for (const lookup of LOOKUPS)
+    for (const [ids, parent] of [
+      [[K], null],
+      [[K], X],
+      [[SECOND, K], X],
+    ]) {
+      await reset(lookup, parent);
+      await organization.store.transact(() => {
+        organization.store.state.tables.x_part.push({ x_partid: SECOND, x_name: 'S', [lookup]: null });
+      });
+      const allowed = RIGHTS[lookup][1] !== 0;
+      const label = `${lookup}, ${ids.length} children, linked to ${parent}`;
+      assert.deepEqual(await post(lookup, ids), allowed ? { status: 204 } : noUpdate(lookup), label);
+      const { boxes, children } = stored();
+      const links = children.map((row) => linkOf(row, lookup));
+      assert.deepEqual(links, allowed ? [NEW_BOX, ids.length > 1 ? NEW_BOX : null] : [parent, null], label);
+      assert.equal(boxes.length, allowed ? 3 : 2, label);
+    }
+  for (const lookup of LOOKUPS) {
+    await reset(lookup, null);
+    const { status, code, message } = await post(lookup, []);
+    assert.deepEqual([status, code], [400, '0x80048d19'], lookup);
+    assert.match(
+      message,
+      /^Error identified in Payload provided by the user for Entity :'x_boxes', For more information on this error please follow this help link https:\/\/go\.microsoft\.com\/fwlink\/\?linkid=2195293 {2}----> {2}InnerException : Microsoft\.OData\.ODataException: The value of 'odata\.bind' property annotation is an empty array\. The 'odata\.bind' property annotation must have a non-empty array as its value\./,
+    );
+    assert.equal(stored().boxes.length, 2);
+  }
 });

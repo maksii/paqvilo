@@ -292,3 +292,26 @@ test('a column permission of the site refuses the Web API requests that name the
     else assertWritten(result, way[3], what);
   }
 });
+
+// @test-kind unproven: the rule recorded for a Dataverse caller; a step under enhanced authorization is not recorded
+test('a lookup that a step adds to a portal write needs the permission of the mapped user', async (t) => {
+  for (const state of [0, 3]) {
+    const portal = await site(t, state);
+    portal.app.store.setPluginPipeline(({ stage, entity, operation, target }) => {
+      if (entity === 'x_ticket' && stage === 20 && operation !== 'delete')
+        target.x_customerref = { id: OTHER, logical_name: 'x_customer' };
+    });
+    for (const [name, rights] of Object.entries(state ? RIGHTS : { none: null })) {
+      if (rights) await portal.grant(...rights);
+      for (const [needed, send, id] of [
+        ['update', api('PATCH', `x_tickets(${TICKET})`, { x_name: 'Saved' }), TICKET],
+        ['create', api('POST', 'x_tickets', child), NEW],
+      ]) {
+        const result = await run(portal, [send, needed, id]);
+        const label = `${needed}, permission ${name}, model ${state}`;
+        if (!state || name === needed || name === 'both') assertWritten(result, OTHER, label);
+        else assertKept(result, ['', '', id], label);
+      }
+    }
+  }
+});

@@ -301,6 +301,13 @@ class PayloadReader {
       this.annotated(name, position);
     }
     if (node.type === 'array' && navigation.many) {
+      // Recorded 2026-12-24, two runs, for every caller.
+      if (!node.items.length)
+        throw this.fail(
+          "The value of 'odata.bind' property annotation is an empty array. The 'odata.bind' property annotation must have a non-empty array as its value.",
+          position,
+          'bind-empty',
+        );
       for (const item of node.items) this.textAnnotation(item, 'odata.bind', position, 'bind-text');
       return;
     }

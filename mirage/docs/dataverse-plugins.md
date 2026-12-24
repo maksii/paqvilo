@@ -254,6 +254,14 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   lookups the request sends: a lookup that only a server-side step sets or changes is not checked against the
   visitor's table permissions, as natively (observed for Create and Update: the portal checks the request
   before Dataverse runs the pipeline; the same lookup sent by the client is refused with 403 `90040106`).
+  This is about table permissions. Column security does check what a step adds, see the next point.
+- **Column security of a step's columns.** A secured lookup that a stage 10 or 20 step adds to the Target, or sets to null
+  there, is checked after stage 20, as if the caller had sent it. Without the update permission a `PATCH` answers 403
+  `0x8004f507` and writes nothing. Without the create permission a `POST` answers 403 `0x8004f502` (recorded 2026-12-24, two
+  runs). To write such a column for every caller, use the system service (`CreateOrganizationService(null)`). Mirage
+  applies the same rule to other secured columns and to the rows of `CreateMultiple` and `UpdateMultiple`. Both are
+  inferred. In a portal with enhanced authorization Mirage checks only the lookups that a step adds. That is not
+  recorded. A column the caller sends is checked before the steps run, also when a step removes it.
 - **Transactions.** Top-level PreValidation runs outside the transaction (`IsInTransaction` false), and its SDK writes
   commit independently and survive a later rejection. Nested PreValidation and stages 20 and 40 join the caller's
   transaction. An SDK write that fails inside a synchronous plug-in invalidates the enclosing transaction; catching the

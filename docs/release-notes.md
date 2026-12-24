@@ -937,7 +937,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   related rows, or binds stored children to a new parent, now needs the column permissions of the visitor's mapped user
   on those rows. Before, only the columns of the first row were checked. If such a request now fails, give the mapped user
   or its team the permission in a column security profile.
-- A `POST` to `child(id)/parent` or to a many-to-many collection leaves no new row when the link is refused.
+- A `POST` to `child(id)/parent` or to a many-to-many collection leaves no new row when the link is refused. Without the
+  update permission on a secured lookup, `POST child(id)/parent` now answers 404 `0x80040217`.
+- **A secured column that a plug-in step adds is checked.** When a stage 10 or 20 step adds a secured column to the Target,
+  the caller now needs the permission on it. Before, Mirage stored it for every caller. If a write now fails with 403
+  `0x8004f507` or `0x8004f502`, give the caller the permission, or write the column with the system service. See
+  [plug-ins](../mirage/docs/dataverse-plugins.md).
+- An empty `children@odata.bind` list answers 400 `0x80048d19`.
 - The text of a refused write of a secured column starts with "Caller user with Id" instead of "SystemUser user with Id".
 - A `POST` that sets a secured lookup to null needs no create permission on it.
 - `Disassociate` empties the lookup of a one-to-many relationship also when it names another row.

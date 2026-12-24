@@ -168,7 +168,7 @@ export function denied(operation, user, name, entity) {
   );
 }
 
-const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
+export const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
 /**
  * The columns a write names: a bind by the lookup its navigation property sets, whatever that property is called. A create
  * that names a lookup as null sets nothing. linkedKeys: the keys that link the row to one the same request creates.

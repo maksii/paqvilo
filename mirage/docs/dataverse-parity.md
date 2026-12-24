@@ -1018,19 +1018,30 @@ message. Only a lookup in the body of the child's own `POST` needs the create pe
 | `Associate` and `Disassociate` over SOAP, from either side                                | HTTP 500 with the same code and text   |
 | `POST` of the child with the lookup                                                       | 403 `0x8004f502` (create permission)   |
 | A new child in a new parent or in `POST parent(id)/children`, a new parent in a new child | 404 `0x80040217`, no row is created    |
+| `POST` of `child(id)/parent`, a new parent for a stored child                             | 404 `0x80040217`, no row is created    |
+| `POST` of a new parent with `children@odata.bind`                                         | 403 `0x8004f507`, no row is created    |
+| `Update` and `Associate` by a plug-in, as the calling user                                | 403 `0x8004f507`                       |
+| `Create` with the lookup by a plug-in, as the calling user                                | 403 `0x8004f502` (create permission)   |
+| A `PATCH` or `POST` to which a step adds the lookup                                       | as if the caller had sent it           |
 
 - A refusal is the same whether the link exists or not, so it says nothing about the hidden value.
 - A `POST` of the child with the lookup set to null, or without it, needs no permission on the lookup.
 - A new child inside a new parent that also binds the lookup needs both permissions. It is linked to its new parent.
 - `DELETE` of `parent(id)/children(id)/$ref` and `Disassociate` empty the lookup also when it names another parent.
 - Deleting the parent empties the lookup for every caller.
+- A new parent takes a child of another parent with `children@odata.bind`. With several children it takes all or none. An
+  empty list answers 400 `0x80048d19` for every caller.
+- The system service of a plug-in (`CreateOrganizationService(null)`) needs no permission.
+- A refusal that leaves the plug-in reaches the caller with the same status, code and text. A plug-in that catches it and
+  goes on ends the write with 400 `0x8009000c`.
+- The text of the 403 names the column by its logical name. The recording does not show whether it names the table by its
+  logical name or its display name. Mirage uses the logical name.
 
 Not recorded:
 
 - Reads by plug-ins and flows, SOAP, TDS and portals with enhanced authorization. Mirage applies the same rule there.
-- Writes by plug-ins and flows, and a new parent that binds stored children. Mirage asks for the update permission.
-- `POST` of `child(id)/parent`, a new parent for a stored child. Mirage asks for the update permission. When it refuses, it
-  creates no parent.
+- Writes by the Dataverse actions of a flow. Recording them needs a connection signed in as the limited user. Mirage asks
+  for the same permissions of the user of the connection.
 - Writes by bulk messages, `Merge` and imports. Mirage asks for the permission of the create or update they hold.
 - Writes by a portal with [enhanced authorization](#enhanced-authorization). Mirage applies the same rules to the mapped
   user: in forms, in subgrid actions and in the portal Web API. A portal without it writes as its application user, so

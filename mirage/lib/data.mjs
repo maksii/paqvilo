@@ -5128,6 +5128,12 @@ export class DataStore {
       targetPrimary = target?.[mapping.idColumn];
     if (operation === 'update' && options.preValidationSourceOperation === 'upsert' && !options.frameworkInputTarget)
       options.frameworkInputTarget = clone(target);
+    const checked = this.pluginPipeline && options.authorizeStepColumns && stage !== 40 && operation !== 'delete';
+    const before = checked ? clone(target) : null;
+    const finish = (answer) => {
+      this.afterPluginPhase(mapping, operation, stage, target, row, options, id, answer, targetPrimary);
+      if (before) this.noteStepColumns(target, before);
+    };
     const frame = this.pluginPipeline?.({
       entity: mapping.logicalName,
       operation,
@@ -5156,11 +5162,30 @@ export class DataStore {
       systemParameters: options.systemParameters,
       ...(awaitIo ? { awaitIo: true } : {}),
     });
-    if (typeof frame?.then === 'function')
-      return frame.then((answer) =>
-        this.afterPluginPhase(mapping, operation, stage, target, row, options, id, answer, targetPrimary),
+    if (typeof frame?.then === 'function') return frame.then(finish);
+    finish(frame);
+  }
+  /** Keeps the columns that the steps of a stage added to the Target or changed in it. */
+  noteStepColumns(target, before) {
+    this.pluginStepColumns ??= new WeakMap();
+    const columns = this.pluginStepColumns.get(target) ?? new Set();
+    for (const [name, value] of Object.entries(target))
+      if (!own(before, name) || !isDeepStrictEqual(value, before[name])) columns.add(name);
+    this.pluginStepColumns.set(target, columns);
+  }
+  /**
+   * The caller's column security on the columns that PreValidation and PreOperation steps set, after both stages (recorded
+   * 2026-12-24, two runs, for a lookup: the step's column is checked as one the caller sent).
+   */
+  authorizeStepColumns(mapping, operation, target, previous, options) {
+    const columns = [...(this.pluginStepColumns?.get(target) ?? [])].filter((name) => own(target, name));
+    if (columns.length)
+      options.authorizeStepColumns?.(
+        mapping,
+        operation,
+        Object.fromEntries(columns.map((name) => [name, target[name]])),
+        previous,
       );
-    this.afterPluginPhase(mapping, operation, stage, target, row, options, id, frame, targetPrimary);
   }
   skipExportedPluginPhase(mapping, operation, stage, options, stepsRun) {
     if (
@@ -8890,6 +8915,7 @@ export class DataStore {
       };
     }
     yield [m, 'create', 20, pluginTarget, row, null, identity, changedAttributes, options];
+    this.authorizeStepColumns(m, 'create', pluginTarget, null, options);
     this.orderChoices(m, options, row);
     options.mainOperation?.(m, 'create', row, null, pluginTarget, { identity, options });
     // The platform's customer address rows of an account or contact: their ids are on the row, never in a Create
@@ -9279,6 +9305,7 @@ export class DataStore {
     )
       target.timezoneruleversionnumber = clone(row.timezoneruleversionnumber);
     yield [mapping, 'update', 20, target, row, previous, identity, changedAttributes, options];
+    this.authorizeStepColumns(mapping, 'update', target, previous, options);
     this.orderChoices(mapping, options, row);
     // A nested SDK request may patch or delete this row, or shift its position.
     // The outer update owns its current Target and staged system/default values;
@@ -9557,6 +9584,7 @@ export class DataStore {
       attributes = Object.keys(values);
     yield [mapping, 'upsert', 10, target, row, previous, identity, attributes, options];
     yield [mapping, 'upsert', 20, target, row, previous, identity, attributes, options];
+    this.authorizeStepColumns(mapping, previous ? 'update' : 'create', target, previous, options);
     this.validateBindings(mapping, data, row, identity, previous);
     this.assertAlternateKeys(mapping, row, rows, index);
     if (index < 0) this.insertRow(mapping.logicalName, rows, row);
