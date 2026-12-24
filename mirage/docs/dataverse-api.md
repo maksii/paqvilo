@@ -911,7 +911,13 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
   decides whether such a customization is replaced. A component that no managed solution has yet is
-  [taken over](#uninstalling-a-managed-solution) without that option. An unmanaged import always overwrites the definitions it brings,
+  [taken over](#uninstalling-a-managed-solution) without that option. What a request changed in a
+  view, form, app, web resource, process, site map, connection reference, environment variable or its value counts as such a
+  customization, published or not: an update leaves all columns of that component as they are, and a component that
+  nobody changed gets the new version. Learn describes this
+  [for solution components](https://learn.microsoft.com/troubleshoot/power-platform/dataverse/working-with-solutions/changes-not-effective-solution-import);
+  it is recorded only for a plug-in step.
+  Switching a process on or off does not count (a local choice). An unmanaged import always overwrites the definitions it brings,
   the names, collection name and description of a table included ([documented](https://learn.microsoft.com/power-apps/maker/data-platform/import-update-export-solutions),
   not recorded). A name, description or language that the archive leaves out stays (a local choice).
   Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed
@@ -940,8 +946,9 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
   with `0x80048538`, and the message names the ids of the patches.
 - An import adds the environment variable definitions and values of the zip as rows. A definition that the organization
   has under the same schema name keeps its row and id, and has one value. An import with
-  `OverwriteUnmanagedCustomizations` replaces what such a row holds; without it, a row that no import brought stays, as
-  for forms and apps; a managed solution [takes it over](#uninstalling-a-managed-solution). An uninstall removes the rows
+  `OverwriteUnmanagedCustomizations` replaces what such a row holds; without it, a definition or value that you changed
+  since the last import stays, as for forms and apps; the first managed solution
+  [takes it over](#uninstalling-a-managed-solution). An uninstall removes the rows
   the solution brought or took over. A
   Secret variable with a plain value is refused. The id of a new definition is a local one, because its file has none.
   What an unmanaged import does in Dataverse with a value that is already there is not recorded.

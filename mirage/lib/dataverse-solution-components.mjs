@@ -2,6 +2,7 @@
 // executable application code. Component codes follow the solutioncomponent table:
 // https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/solutioncomponent
 import { randomUUID, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   parseSolutionXml,
   child,
@@ -12,7 +13,7 @@ import {
   pickLabel,
   serializeXml,
 } from './solution-xml.mjs';
-import { dropUnpublished } from './dataverse-unpublished.mjs';
+import { dropUnpublished, unpublishedVersion } from './dataverse-unpublished.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import {
@@ -366,21 +367,46 @@ function addPayloadMember(membership, solutionId, { id, type }) {
   });
 }
 
+const isChangePending = (state, logicalName, id) => unpublishedVersion({ state }, { logicalName }, id) !== undefined;
+// Switching a process on or off is no change of its definition, and neither is another owner.
+const NO_DEFINITION =
+  /^(?:__sim|ismanaged$|componentstate$|publishedon$|versionnumber$|statecode$|statuscode$|activeworkflowid$|owner|owning|(?:created|modified)(?:on|by|onbehalfby)$)/;
+
+// Whether an unmanaged change is on top of what the layers of a component wrote into its row: one of a request, waiting for its
+// publish or not, or the definition of an unmanaged solution. A row that no layer wrote belongs to the organization itself.
+function isCustomized(state, record, { id, row, managed }) {
+  const top = record.layers.at(-1);
+  if (!top) return Boolean(record.baseRow);
+  if (!top.active || !managed.has(lower(top.solutionId)) || isChangePending(state, record.component.logical, id))
+    return true;
+  if (top.row.versionnumber === row.versionnumber) return false;
+  return Object.keys({ ...top.row, ...row }).some(
+    (name) => !NO_DEFINITION.test(name) && !isDeepStrictEqual(row[name] ?? null, top.row[name] ?? null),
+  );
+}
+
 // Puts what a solution says of a component on top of the layers of its row, and answers that layer.
-function pushPayloadLayer(bag, solutionId, { component, id, row, mapping, taken, managed, overwrite }) {
+function pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping, taken, managed, overwrite }) {
   const record = (bag[id] ??= {
     component: { ...component, row: undefined },
     baseRow: row ? cloneStateData(row) : null,
     layers: [],
   });
   if (taken === 'unmanaged') record.baseRow = null;
+  // An update leaves an unmanaged change on top, as Dataverse does without `overwrite`.
+  const active =
+    !row ||
+    overwrite ||
+    component.given === true ||
+    Boolean(taken) ||
+    !isCustomized(state, record, { id, row, managed });
   record.layers = record.layers.filter((layer) => lower(layer.solutionId) !== lower(solutionId));
   // A component that a managed solution has stays managed.
   const ismanaged = [{ solutionId }, ...record.layers].some((layer) => managed.has(lower(layer.solutionId)));
   const layer = {
     solutionId,
     row: { ...component.row, [mapping.idColumn]: id, ...(mapping.fields?.ismanaged ? { ismanaged } : {}) },
-    active: !row || overwrite || component.given === true || !record.baseRow || taken === 'source',
+    active,
   };
   record.layers.push(layer);
   return layer;
@@ -417,7 +443,7 @@ export function applySolutionPayloads(
       continue;
     }
     const taken = row ? takes(component) : '';
-    const layer = pushPayloadLayer(bag, solutionId, { component, id, row, mapping, taken, managed, overwrite });
+    const layer = pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping, taken, managed, overwrite });
     if (layer.active) {
       writeComponentRow(rows, row, layer.row, { stamp, mapping });
       dropUnpublished(state, table, id, component.row);
