@@ -135,13 +135,22 @@ export function addonLevel(api, name) {
   };
 }
 
+// The answer to a call on a bound row that does not exist.
+function answerAbsent(c, name, absentTarget) {
+  const answer = absentTarget(c);
+  if (answer instanceof Error) throw answer;
+  return answer && respond(c, name, answer);
+}
+
 // spec: { name, kind ("function" | "action"), binding ("unbound" | "entity" | "collection"), entity, signature, csdl?, handle?, fallback }.
 // signature is { params: [[name, type]], response: [[property, type]] } or { params, returns }, as in dataverse-operations.mjs.
 // fallback(c) answers when neither a pack handler nor handle does: an Error to throw, or the result of a service in its unconfigured
-// state. absentTarget(c), on an entity-bound message, is the error for a bound row that does not exist; it is thrown before any
-// handler, so pack handlers still always receive an existing row.
+// state. absentTarget(c), on an entity-bound message, answers a bound row that does not exist: an Error to throw, a response
+// body, or undefined for 204. It runs before any handler, so pack handlers still always receive an existing row.
+// absent(), when given, is true while the organization does not have the message; a pack handler makes it exist.
 export function registerAddon(api, spec) {
   const { name, kind, binding, entity, signature, csdl, handle: own, fallback, absentTarget, collectionContext } = spec;
+  const { absent } = spec;
   if (!addonOwnHandlers.has(api)) addonOwnHandlers.set(api, new Map());
   addonOwnHandlers.get(api).set(name, Boolean(own));
   api.registry.register({
@@ -152,8 +161,9 @@ export function registerAddon(api, spec) {
     signature,
     csdl,
     ...(absentTarget || spec.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
+    ...(absent ? { absent: () => !api.addonHandlers?.has(name) && absent() } : {}),
     handle: async (c) => {
-      if (absentTarget && c.target && !c.target.row) throw absentTarget(c);
+      if (absentTarget && c.target && 'row' in c.target && !c.target.row) return answerAbsent(c, name, absentTarget);
       const packed = api.addonHandlers?.get(name);
       let result;
       if (packed) {
@@ -224,6 +234,26 @@ export function aiUnavailable() {
     { innerCode: '0x80048d06' },
   );
 }
+
+// The 404 of a Power Automate message on a bound row that does not exist.
+export const recordNotFound = (c) =>
+  serviceError(
+    404,
+    '0x80048d02',
+    'RecordNotFound',
+    `${c.target.mapping.logicalName} with ID '${c.target.id}' does not exist.`,
+  );
+
+// A service that reads the caller's user token refuses an application user, which has none; null for a user.
+export const userTokenMissing = (c) =>
+  c.user?.applicationid
+    ? new DataError(
+        'AccessToken not found. Please make sure plugin is registered as synchronous and not called with app credentials.',
+        400,
+        'InvalidRequest',
+        { innerCode: '0x80040216' },
+      )
+    : null;
 
 // The JSON error body of the Power Automate and Copilot services: { errorCode, message, correlationId }, the correlationId
 // the request's own id (live operations-functions ListFlowsInFlowGroup.flowgroup.empty.absent: x-ms-service-request-id).

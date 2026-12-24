@@ -2797,10 +2797,20 @@ function assertSimulated(d, route, { url, method }) {
   if (message) throw new DataError(message, 501, 'LocalOperationNotSimulated');
 }
 
+// A message of an application the organization does not have names nothing, at the service root and on a row (recorded
+// 2026-12-23, two runs, at the root).
+function assertPresent(d, route, { url }) {
+  const name = calledOperation(d, route, url);
+  if (!name || !d.operations.absent?.(name)) return;
+  if (route.kind !== 'boundAction' && route.kind !== 'boundFunction') throw segmentNotFound(name);
+  throw unknownSegment(decodeURIComponent(url.pathname.split('/').at(-1)));
+}
+
 export async function operationCall(d, route, common) {
   const ops = d.operations;
   assertUnqualifiedUnbound(route);
   assertSimulated(d, route, common);
+  assertPresent(d, route, common);
   assertActionCall(d, route, common.method);
   assertBoundName(d, route, common);
   assertPlatformCall(d, route, common);

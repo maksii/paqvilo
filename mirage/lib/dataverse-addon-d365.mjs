@@ -69,6 +69,9 @@ function authorizeGoals(api, c, plan) {
 
 function operations(api) {
   const { store } = api;
+  // A sales message comes with the sales tables: without its table the organization does not have the message (recorded
+  // 2026-12-23, two runs).
+  const without = (table) => () => !store.state.mappings[table];
   const rowsOf = (logical) => store.state.tables[logical] ?? [];
   const mappingOf = (logical) => {
     try {
@@ -700,6 +703,7 @@ function operations(api) {
     // the written actualvalue.
     {
       name: 'WinQuote',
+      absent: without('quote'),
       kind: 'action',
       binding: 'unbound',
       signature: {
@@ -712,6 +716,7 @@ function operations(api) {
     },
     {
       name: 'ConvertQuoteToSalesOrder',
+      absent: without('quote'),
       kind: 'function',
       binding: 'unbound',
       signature: {
@@ -725,6 +730,7 @@ function operations(api) {
     },
     {
       name: 'ConvertSalesOrderToInvoice',
+      absent: without('salesorder'),
       kind: 'function',
       binding: 'unbound',
       signature: {
@@ -738,6 +744,7 @@ function operations(api) {
     },
     {
       name: 'GenerateQuoteFromOpportunity',
+      absent: without('opportunity'),
       kind: 'function',
       binding: 'unbound',
       signature: {
@@ -751,6 +758,7 @@ function operations(api) {
     },
     {
       name: 'QualifyLead',
+      absent: () => store.state.mappings.lead?.standIn === true && !store.state.tables.lead?.length,
       kind: 'action',
       binding: 'entity',
       entity: 'lead',
@@ -772,6 +780,7 @@ function operations(api) {
     },
     {
       name: 'CalculateActualValueOpportunity',
+      absent: without('opportunity'),
       kind: 'function',
       binding: 'unbound',
       signature: { params: [['OpportunityId', 'Edm.Guid']], response: [['Value', 'Edm.Decimal']] },
@@ -801,6 +810,7 @@ const leadStandIn = () => ({
   nameColumn: 'fullname',
   userConfigured: true,
   dataverseOnly: true,
+  standIn: true,
   tableType: 'Standard',
   fields: {
     leadid: { dataverseType: 'uniqueidentifier' },

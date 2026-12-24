@@ -880,13 +880,45 @@ A lone entity follows the same rule, but was recorded only beside other outputs.
 
 Messages of other Power Platform services are registered with their platform signatures and are stand-ins: a trusted
 pack's `dataverseMessages` handler for the message name wins, then a local store-backed behaviour where one exists,
-else the default refusal. Several response shapes and error codes are local choices, not captured native answers.
+else the default refusal.
+
+These answers are as recorded on 2026-12-23 (two runs) in an organization without the sales apps:
+
+- A missing required parameter is refused before the message runs, with 400 `0x80048d19` and one text for all messages.
+- A bound message on a row that does not exist answers in one of these ways:
+
+  | Message                                                                                                                                                                                                          | Answer                                                        |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+  | AI models, bots, `GetPublicKey`, `LeaveGroup`, `InitializeModernFlowFromAsyncWorkflow` and others                                                                                                                | 404 `0x80040217`                                              |
+  | `CancelAllCloudFlowRuns`, `CancelDesktopFlowRun`, `DeleteFlowMachineGroup`, `Dequeue`, `RestartHostedMachine`, `TriggerDesktopFlowRunCallback`, `AddRequiredUIElementCollectionComponentsToSolutions` and others | 404 `0x80048d02`, a JSON text with `RecordNotFound`           |
+  | `UpdateFlowMachineNetwork`                                                                                                                                                                                       | 404 `0x80048d02`, the same JSON with the text of `0x80040217` |
+  | `RotateGroupKey`                                                                                                                                                                                                 | 500 `0x80048d0a`, a JSON text with `CdsError`                 |
+  | `ClearWorkQueue`                                                                                                                                                                                                 | 200 with `isDeletionGoingAsync` false                         |
+  | `ComputeSlaWorkQueueItem`, `AddRequiredDesktopFlowComponentsToSolutions`                                                                                                                                         | 204                                                           |
+
+- `WinQuote`, `ConvertQuoteToSalesOrder`, `ConvertSalesOrderToInvoice`, `GenerateQuoteFromOpportunity`,
+  `CalculateActualValueOpportunity` and `QualifyLead` answer 404 `0x80060888` "Resource not found for the segment
+  '<name>'." when the project has no table for them and no pack handler. `CreateProcessWithWfomJson`,
+  `RetrieveProcessWithWfomJson` and `UpdateProcessWithWfomJson` always do, unless a pack handler answers.
+- Blank and unknown values get the refusal of the message itself, such as "Text can not be empty".
+
+Not recorded, so a local choice: calls that would create, start or change something in a connected service, and calls on
+rows that exist. They keep the answers below. A feature that Mirage does not have answers 400 `0x80061113`, and a message
+for internal use 501. The live organization gave neither answer. `CardGetFullJson` was recorded only for a card that does
+not exist: 400 `0x80040224`, because the service cannot load its library. The end of that text and the stack trace in the
+text of `AISummarizeRecord` are left out.
 
 - AI Builder, AI functions and Copilot (`Predict` and others): no model runs. A call that needs none answers as recorded,
   any other is refused with 403 `0x80048d06` unless a pack handler answers; see [service fixtures](service-fixtures.md).
-- Power Automate work queues (`EnqueueWorkQueueItem`, `Dequeue`, `ClearWorkQueue` and others): store-backed.
+- Power Automate work queues (`EnqueueWorkQueueItem`, `Dequeue`, `ClearWorkQueue` and others): store-backed. `Dequeue`
+  serves the lowest `priority` number first, 200 for an item without one, and answers 204 for an empty queue.
+  `EnqueueWorkQueueItem` answers `workQueueItemRecord` null unless `returnCreated` is true. An `expando` as the item of
+  `AddWorkQueueItemProcessingHistoryEntry` answers 400 `0x80040224`; send a `workqueueitem`.
 - Git source control (`ConnectToGit`, `CommitToGit`, `PullChangesFromGit` and others): against the local directory in
   `gitRemoteDirectory`, without network or a git binary.
+  A solution that does not exist answers 404 `0x80040217` "The given solution unique name (<name>) is not valid"; only
+  `ExportSolutionFromGit` and `ExportSolutionFromGitAsync` answer 400 `0x80040216`. `ValidateSourceControlConnection`
+  answers `IsValid` true without a connection.
 - `RunDesktopFlow` stores the handler's outputs as the file of `flowsession.outputs`; read them with
   `flowsessions(<id>)/outputs/$value`, as
   [Learn](https://learn.microsoft.com/power-automate/developer/desktop-flow-public-apis) describes. A run whose outputs
@@ -915,8 +947,10 @@ else the default refusal. Several response shapes and error codes are local choi
   `qualifyingopportunityid`. The answer is the created records' references as a
   `Collection(Microsoft.Dynamics.CRM.crmbaseentity)`. A closed lead is refused. Local choices: the copied columns
   (every column the new table also has, the account name from `companyname`, the opportunity name from `subject`), no
-  account for a lead without a company name, no duplicate detection and the refusal texts. An organization without a lead table gets an insert-only stand-in (entity set `leads`, key `leadid`, the columns
-  QualifyLead uses and the documented lead states and status reasons), so `$metadata` declares the bound type.
+  account for a lead without a company name, no duplicate detection and the refusal texts. An organization without a
+  lead table gets an insert-only stand-in (entity set `leads`, key `leadid`, the columns QualifyLead uses and the
+  documented lead states and status reasons), so `$metadata` declares the bound type. The message exists there once the
+  stand-in has a row.
 
 ### Scheduling
 

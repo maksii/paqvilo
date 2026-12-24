@@ -11,7 +11,13 @@
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { DataError } from './data-error.mjs';
 import { organizationRecord } from './organization-context.mjs';
-import { aiUnavailable, argsOf, registerAddon, registerInternalMessage } from './dataverse-addon-common.mjs';
+import {
+  aiUnavailable,
+  argsOf,
+  registerAddon,
+  registerInternalMessage,
+  userTokenMissing,
+} from './dataverse-addon-common.mjs';
 
 // Documented as "This public message is for internal use only."
 const INTERNAL = new Set(['AIModelPublish']);
@@ -33,6 +39,7 @@ const PROBES = {
   copilottextdatastatus: async () => ({ response: null }),
 };
 
+const sameId = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const failure = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
 // The JSON text of a refusal by AI Builder.
@@ -63,6 +70,15 @@ const noActiveConfiguration = unpublished((id) =>
     '0x80048d0b',
   ),
 );
+const rowStored = ({ api: { store } }, table, id) => {
+  const { idColumn } = store.resolveMapping(table);
+  return (store.state.tables[table] ?? []).some((row) => sameId(row[idColumn], id));
+};
+// The refusal of a record summary whose record does not exist; null for a stored one.
+const unreadRecord =
+  (refusal) =>
+  (c, { EntityLogicalName: table, Id: id }) =>
+    rowStored(c, table, id) ? null : refusal(`Unable to fetch ${table} record ${id}`);
 // An AI function answers an empty text without a model; the text functions of AI Builder refuse it.
 const forEmptyText = (answer) => (c, args) => (args.Text === '' ? answer(args) : null);
 const emptyTextRefused = (c, { text }) => (text === '' ? invalidArgument('Text can not be empty') : null);
@@ -100,17 +116,74 @@ const RECORDED = {
   DetectLanguage: emptyTextRefused,
   ExtractKeyPhrases: emptyTextRefused,
   ExtractTextEntities: emptyTextRefused,
+  RecognizeText: (c, { base64encoded }) =>
+    base64encoded === '' ? invalidArgument('image string can not be empty') : null,
+  SummarizeRecord: unreadRecord(
+    (text) =>
+      new DataError(`Unable to create entity record for summarize: ${text}`, 500, 'ServiceError', {
+        innerCode: '0x80048d0a',
+      }),
+  ),
+  // The service adds the stack trace of its plug-in to this text.
+  AISummarizeRecord: unreadRecord((text) => {
+    const cause = JSON.stringify(aiError('OperationNotSupported', text));
+    const message = `Unable to create entity record for summarize Microsoft.Xrm.Sdk.InvalidPluginExecutionException: ${cause}`;
+    return failure(
+      JSON.stringify({ operationStatus: 'Error', error: { type: 'Error', code: 'InternalServerError', message } }),
+      '0x80040265',
+    );
+  }),
+  ValidateAIConfiguration: (c, { aiconfigurationId: id }) =>
+    rowStored(c, 'msdyn_aiconfiguration', id)
+      ? null
+      : {
+          result: JSON.stringify({
+            overallError: {
+              dateTime: new Date(c.api.clock()).toISOString(),
+              type: 'Error',
+              code: 'InternalError',
+              message: JSON.stringify(
+                aiError('BadRequest', `Entity 'msdyn_aiconfiguration' With Id = ${id} Does Not Exist`),
+              ),
+              properties: null,
+              innerErrors: null,
+            },
+          }),
+        },
 };
 
 // The answers of the AI services before they are reached, with or without AI Builder: rejected input, and the failed call of a
 // service the organization does not run.
+const taskStatus =
+  (name) =>
+  (c, { workspaceId }) =>
+    failure(
+      workspaceId ? `${name} failed` : `The 'workspaceId' parameter is required. CorrelationId: ${c.requestId}`,
+      '0x80040265',
+    );
 const DEFAULTS = {
   GetJobStatus: (c, { correlationid }) =>
-    GUID.test(String(correlationid ?? '')) ? null : invalidArgument(`Failed to parse GUID: ${correlationid ?? ''}`),
-  GetWorkIQTaskStatus: () => failure('GetWorkIQTaskStatus failed', '0x80040265'),
-  McpGetWorkIQTaskStatus: () => failure('McpGetWorkIQTaskStatus failed', '0x80040265'),
-  QuestionAnalytics: (c, { botId }) =>
-    GUID.test(String(botId ?? '')) ? null : failure('`botId` input is empty or an invalid Guid.', '0x80048d0b'),
+    GUID.test(String(correlationid ?? ''))
+      ? failure(
+          JSON.stringify(aiError('BadRequest', `Unable to find job for correlationId ${correlationid}`)),
+          '0x80040265',
+        )
+      : invalidArgument(`Failed to parse GUID: ${correlationid ?? ''}`),
+  GetWorkIQTaskStatus: taskStatus('GetWorkIQTaskStatus'),
+  McpGetWorkIQTaskStatus: taskStatus('McpGetWorkIQTaskStatus'),
+  DiscoverFabricAISkills: (c, { workspaceId }) =>
+    GUID.test(String(workspaceId ?? ''))
+      ? null
+      : failure('Need workspaceid key case-sensitive and value has to be guid.', '0x80048d0b'),
+  DiscoverFabricWorkspaces: userTokenMissing,
+  copilotquerytextcontext: (c, { searchText }) =>
+    searchText ? null : failure('Invalid request parameters. Search text can not be null.', '0x80048d0b'),
+  QuestionAnalytics: (c, { botId, startDateTime }) => {
+    if (!GUID.test(String(botId ?? ''))) return failure('`botId` input is empty or an invalid Guid.', '0x80048d0b');
+    return Number.isNaN(Date.parse(startDateTime))
+      ? failure('`startDateTime` input is empty or an invalid DateTime.', '0x80048d0b')
+      : null;
+  },
 };
 // The answer a message gives without a model, or null.
 const answerWithoutModel = (api, name) => (c) => {

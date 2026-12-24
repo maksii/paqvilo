@@ -194,7 +194,7 @@ describe('dataverse work-queue messages over HTTP', () => {
     assert.equal(wallNow, wallBefore - MINUTE, 'the controlled wall-clock rollback occurred');
     assert.equal(result.status, 200);
     assert.match(result.body.workQueueItemId, /^[0-9a-f-]{36}$/);
-    assert.equal(result.body.workQueueItemRecord, undefined);
+    assert.equal(result.body.workQueueItemRecord, null);
     const row = rowOf('workqueueitem', 'workqueueitemid', result.body.workQueueItemId);
     assert.equal(row.workqueueid, Q.main);
     assert.equal(row.statecode, 0);
@@ -402,7 +402,7 @@ describe('dataverse work-queue messages over HTTP', () => {
   });
 
   it('processing history appends each entry to executioncontext', async () => {
-    const entry = { '@odata.type': '#Microsoft.Dynamics.CRM.expando', name: 'attempt', processingresult: 'ok' };
+    const entry = { ...ITEM_TYPE, name: 'attempt', processingresult: 'ok' };
     assert.equal((await itemCall(I.x, 'AddWorkQueueItemProcessingHistoryEntry', { item: entry })).status, 204);
     assert.equal(
       (await itemCall(I.x, 'AddWorkQueueItemProcessingHistoryEntry', { item: { ...entry, name: 'retry' } })).status,
@@ -640,7 +640,7 @@ describe('work-queue messages check the row privileges of each item', () => {
     const own = (await enqueue(basicToken, shared, { name: 'own', expirydate: PAST })).body.workQueueItemId;
     assert.equal((await bound(basicToken, 'workqueues', shared, 'ComputeSlaWorkQueueItem')).status, 204);
     assert.equal(itemRow(own).slastatus, 3);
-    const entry = { item: { '@odata.type': '#Microsoft.Dynamics.CRM.expando', name: 'attempt' } };
+    const entry = { item: { ...ITEM_TYPE, name: 'attempt' } };
     const noted = await bound(basicToken, 'workqueueitems', own, 'AddWorkQueueItemProcessingHistoryEntry', entry);
     assert.equal(noted.status, 204);
     const later = (await enqueue(basicToken, shared, { name: 'own later', expirydate: PAST })).body.workQueueItemId;

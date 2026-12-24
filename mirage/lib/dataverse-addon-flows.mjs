@@ -11,11 +11,13 @@ import { stampMs } from './runtime-clock.mjs';
 import {
   argsOf,
   featureNotEnabled,
+  recordNotFound,
   registerAddon,
   registerInternalMessage,
   respond,
   serviceError,
   STAMPED_COLUMNS,
+  userTokenMissing,
 } from './dataverse-addon-common.mjs';
 import { idKey as key } from './dataverse-message-context.mjs';
 import { defaultSchedule, runJob, stageJob } from './dataverse-async.mjs';
@@ -353,16 +355,12 @@ const MESSAGES = [
 ];
 
 const INTERNAL = new Set(['InitializeModernFlowFromAsyncWorkflow']);
+// Declared in $metadata, yet the service has no resource of these names (recorded 2026-12-23, two runs).
+const PRIVATE = new Set(['CreateProcessWithWfomJson', 'RetrieveProcessWithWfomJson', 'UpdateProcessWithWfomJson']);
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const failure = (message, innerCode) => new DataError(message, 400, 'InvalidRequest', { innerCode });
-const recordNotFound = (c) =>
-  serviceError(
-    404,
-    '0x80048d02',
-    'RecordNotFound',
-    `${c.target.mapping.logicalName} with ID '${c.target.id}' does not exist.`,
-  );
+const doesNotExist = (c) => `Entity '${c.target.mapping.logicalName}' With Id = ${c.target.id} Does Not Exist`;
 const typeOf = (reference) => String(reference?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
 const stringList = (value) => {
   try {
@@ -377,6 +375,18 @@ const unconfigured = (check) => (c) => check(c, argsOf(c)) ?? featureNotEnabled(
 // The answers of the flow service before it reaches a machine or a connector: an absent bound row, rejected input, and the
 // empty results of an organization without scheduled triggers.
 const DEFAULTS = {
+  // Adds nothing to no flow, and says so with a 204.
+  AddRequiredDesktopFlowComponentsToSolutions: { absentTarget: () => undefined },
+  AddRequiredUIElementCollectionComponentsToSolutions: { absentTarget: recordNotFound },
+  CancelAllCloudFlowRuns: { absentTarget: recordNotFound },
+  CancelDesktopFlowRun: { absentTarget: recordNotFound },
+  DeleteFlowMachineGroup: { absentTarget: recordNotFound },
+  RestartHostedMachine: { absentTarget: recordNotFound },
+  TriggerDesktopFlowRunCallback: { absentTarget: recordNotFound },
+  UpdateFlowMachineNetwork: { absentTarget: (c) => serviceError(404, '0x80048d02', 'RecordNotFound', doesNotExist(c)) },
+  RotateGroupKey: {
+    absentTarget: (c) => serviceError(500, '0x80048d0a', 'CdsError', `${doesNotExist(c)} Cds Error code: -2147220969`),
+  },
   GetNextRunsForFlowTrigger: { absentTarget: recordNotFound },
   GetRunMap: { absentTarget: recordNotFound },
   ListConnectionReferences: { absentTarget: recordNotFound },
@@ -425,8 +435,40 @@ const DEFAULTS = {
     ),
   },
   RetrieveFlowUpdates: {
-    fallback: unconfigured((c, { ObjectId }) =>
-      GUID.test(String(ObjectId ?? '')) ? null : failure(`Invalid objectId: ${ObjectId ?? ''}`, '0x80040265'),
+    // An object without updates answers 204.
+    fallback: (c) => {
+      const { ObjectId } = argsOf(c);
+      return GUID.test(String(ObjectId ?? ''))
+        ? undefined
+        : failure(`Invalid objectId: ${ObjectId ?? ''}`, '0x80040265');
+    },
+  },
+  CreateVirtualConnectorTable: {
+    fallback: unconfigured((c, { CreateVirtualConnectorTableMetadata: given }) =>
+      given
+        ? null
+        : failure(
+            "Required field 'CreateVirtualConnectorTableMetadata' is missing for RequestName='CreateVirtualConnectorTable'",
+            '0x80040203',
+          ),
+    ),
+  },
+  // The plug-in of this message is missing from its assembly on the service.
+  DeleteAutomatedPlugin: {
+    fallback: () =>
+      failure(
+        'The plug-in type could not be found in the plug-in assembly: Microsoft.PowerFx.AutomatedPluginDeleter',
+        '0x80040224',
+      ),
+  },
+  DeleteInstantPlugin: {
+    fallback: unconfigured((c, { FxExpressionUniqueName: name }) =>
+      (c.api.store.state.tables.fxexpression ?? []).some((row) => key(row.uniquename) === key(name))
+        ? null
+        : failure(
+            `An unexpected error occurred while deleting customapi corresponding to ${name}: FxExpression with uniqueName ${name} not found`,
+            '0x80040265',
+          ),
     ),
   },
   RetrieveConnectorActions: {
@@ -441,14 +483,7 @@ const DEFAULTS = {
 // The Power Apps connection messages read the caller's user token, which an application user does not have.
 for (const name of ['RetrievePowerAppsConnections', 'RetrievePowerAppsConnectorApis']) {
   DEFAULTS[name] = {
-    fallback: unconfigured((c) =>
-      c.user?.applicationid
-        ? failure(
-            'AccessToken not found. Please make sure plugin is registered as synchronous and not called with app credentials.',
-            '0x80040216',
-          )
-        : null,
-    ),
+    fallback: unconfigured(userTokenMissing),
   };
 }
 
@@ -727,6 +762,7 @@ export function install(api) {
     }
     const handle = ops.handlers[spec.name];
     if (INTERNAL.has(spec.name)) registerInternalMessage(api, { ...spec, handle });
+    else if (PRIVATE.has(spec.name)) registerAddon(api, { ...spec, fallback: featureNotEnabled, absent: () => true });
     else registerAddon(api, { ...spec, handle, fallback: featureNotEnabled, ...DEFAULTS[spec.name] });
   }
 }

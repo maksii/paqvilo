@@ -130,6 +130,7 @@ export function createOperationRegistry({ store } = {}) {
       ...(op.soapResult ? { soapResult: op.soapResult } : {}),
       ...(op.ownPipeline ? { ownPipeline: true } : {}),
       ...(op.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
+      ...(op.absent ? { absent: op.absent } : {}),
       // Validates a call before it is queued in the background (dataverse-customapi.mjs operationOf).
       ...(op.prepare ? { prepare: op.prepare } : {}),
     };
@@ -206,6 +207,8 @@ export function createOperationRegistry({ store } = {}) {
         .sort(actionsFirst),
     // True for a name registered under any kind, binding or entity.
     has: (name) => current().some((op) => op.name === name),
+    // True for a registered name the organization does not have now: an application's message without its tables.
+    absent: (name) => current().some((op) => op.name === name && op.absent?.()),
     // Every distinct registered name (plug-in registration seeds one sdkmessage row per name).
     names: () => [...new Set(current().map((op) => op.name))],
     csdlFragments: () =>

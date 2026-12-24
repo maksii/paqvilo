@@ -508,6 +508,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   of `0x80060914`.
 - Send `scheduledstart` and `scheduledend` with each appointment in `Validate`; it no longer reads the stored times.
 - `Reschedule` of an appointment to an end before its start answers `0x80040203` instead of `0x80060914`.
+- The [add-on messages](../mirage/docs/dataverse-api.md#add-on-messages) answer missing rows, missing solutions and blank
+  values as Dataverse does. For example, `Dequeue` on a missing queue answers `0x80048d02`, and `ClearWorkQueue` there
+  answers 200. Sales messages such as `WinQuote` answer 404 `0x80060888` when the project has no sales tables.
+- A work queue item without a `priority` now gets 200, where it got 1, so an item with a lower number is served first.
+  `EnqueueWorkQueueItem` always answers `workQueueItemRecord`, and `Dequeue` answers lookups as `_<name>_value`.
+  `AddWorkQueueItemProcessingHistoryEntry` refuses an `expando`; send a `workqueueitem`.
 - `Now` in a calculated column is cut to whole seconds and is the same for every row of an answer.
 - On a table with enforced status transitions, only an update that names `statecode` and `statuscode` is checked. A status
   that is not allowed, also the current one, answers `0x8004f00e` with the text of Dataverse. `statuscode` alone is stored,
