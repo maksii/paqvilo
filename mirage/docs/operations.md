@@ -576,7 +576,8 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
 - **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
   `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped, `error`.
   `clientTrackingId` is the run's id (`workflow().run.name`). Hosted flows answer so (recorded 2026-12-22 and 2026-12-23):
-  - A succeeded action has the code `OK`; a succeeded `Until` has neither a code nor `outputs`.
+  - A succeeded action has the code `OK`; a succeeded `Until` has neither a code nor `outputs`. A child flow that answered 201
+    or 202 has `Created` or `Accepted` (recorded 2026-12-24).
   - An action whose expression failed has the code `BadRequest`, a `Select` or `Filter array` with a failing item
     `InvalidTemplate`. Its error is described under [failed actions](#failed-actions-and-expressions).
   - An `Http` action or a child flow that answered an error status has the reason phrase as its code (`NotFound`,
@@ -641,6 +642,9 @@ column '0': '<reason>'.` An `Until` names line `1` and, on the service, a column
   (`BadRequest`, recorded), have their `error` and no `outputs` too. Only a `ParseJson` that does not match its schema
   (`ValidationFailed`) has the errors in its `outputs`.
 - **A skipped action** has its reason as `error`, and no `outputs`.
+- **The code of an action.** `actions('<action>')?['code']` is the code that `result('<scope>')` reports for it: `OK`,
+  `ActionSkipped`, or the code of the failure. A condition, `Switch`, loop or `Scope` that succeeded has none (recorded
+  2026-12-24, two runs). The rule was recorded with calls, `Compose` and these groups; Mirage follows it for every other action.
 - **An `Http` action without an answer** has an `error` and no `outputs` (recorded 2026-12-23). A host under `.invalid` fails with
   `UnresolvableHostName`; text that is no URL, a TLS call to a plain port and a service that does not answer in time fail with
   `BadRequest` and the message of the service. The status is then `Failed`, not `TimedOut`. The service refuses loopback URLs;
@@ -1049,8 +1053,8 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   above fails the parent action. So does a child that ends without its Response, because none was taken, an action before it
   failed or `Terminate` ended the run: the action has the code `BadGateway`, the status 502 and the body error `NoResponse` with
   the child's run id, and the run of the child keeps the reason. Online, the default retry policy calls such a child again
-  until the action times out; Mirage calls it again only for an explicit `retryPolicy`. Turning on a flow through the
-  Dataverse API is refused with 400 `0x80060467` (`ChildFlowMissingResponseOperation`) while a child that it calls has no
+  until the action times out; Mirage calls it again only for an explicit `retryPolicy`,
+  because a local development tool has no use for the repeated calls. Turning on a flow through the Dataverse API is refused with 400 `0x80060467` (`ChildFlowMissingResponseOperation`) while a child that it calls has no
   Response action at all. A child that answered before waiting answers its
   parent at once and keeps running. A child that waits first suspends its parent (wait kind `child`, `id` the child
   run); when it completes, a still-waiting parent resumes with its Response (400 and above, or a failed, cancelled or

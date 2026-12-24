@@ -23,6 +23,7 @@ const inX = (reason) =>
 test('an expression that fails in the inputs of an action is its error, without outputs', () => {
   assert.deepEqual(compose("@base64ToString(triggerBody()?['x_note']?['$content'])", { input: { x_note: 'text' } }), {
     status: 'Failed',
+    code: 'BadRequest',
     error: {
       code: 'InvalidTemplate',
       message: inX(
@@ -83,6 +84,7 @@ test('an expression of a condition or a loop fails its action with a local reaso
       failed(action),
       {
         status: 'Failed',
+        code: 'BadRequest',
         error: {
           code: 'InvalidTemplate',
           message: `Unable to process template language expressions for action 'X' at line '${line}' and column '0': 'Division by zero.'.`,

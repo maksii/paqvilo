@@ -175,6 +175,7 @@ test('the actions of a failed condition name its status and code', async () => {
     });
     assert.deepEqual(actions.Read.outputs, {
       status: 'Skipped',
+      code: 'ActionSkipped',
       error: {
         code: 'ActionDependencyFailed',
         message: `The execution of template action 'A' is skipped: dependant action 'C' completed with status 'Failed' and code '${code}'.`,

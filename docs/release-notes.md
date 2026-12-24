@@ -937,6 +937,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A connector action that is refused has no `error` any more. Read the reason from `body('<action>')?['error']` and the kind from
   `actions('<action>')?['code']` (`BadRequest`, `Forbidden`, `NotFound`). `actions('<action>')['error']['code']` without `?` now
   fails, as it does in Power Automate. For a refusal of Dataverse, `outputs('<action>')?['error']` is gone too.
+- `actions('<action>')?['code']` now has a value for every ended action, as in Power Automate: `OK`, `ActionSkipped` or the code
+  of the failure. A condition, `Switch`, loop or `Scope` that succeeded has none. Check a condition that reads an empty `code` as
+  success, and update tests that compare whole results.
 - A connector action without an answer in 120 seconds is `Failed` with `BadRequest`, not `TimedOut`, and has no `outputs`. Change
   a branch that runs after `TimedOut` only. `limit.timeout` on a connector action is accepted and does not end the call.
 - A flow that reads Service Bus `ContentData` as plain text needs `base64ToString()`. Text that is itself valid base64

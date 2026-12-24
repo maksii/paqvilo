@@ -2052,11 +2052,17 @@ const answerCodeName = (action, status) =>
 // The code of a failed action whose expression failed: a Select and a Filter array report the error code itself.
 const templateCode = (action, code) =>
   TEMPLATE_CODES.has(code) && !['Select', 'Query'].includes(action.type) ? 'BadRequest' : code;
+// A child flow that answered 201 or 202 has the reason phrase (recorded 2026-12-24, two runs).
+const succeededCode = (action, { outputs }) =>
+  action.type === 'Workflow' && Number.isInteger(outputs?.statusCode)
+    ? answerCodeName(action, outputs.statusCode)
+    : 'OK';
 // { outputs?, code?, error? } of one action result as result() reports it (recorded 2026-12-22 and 2026-12-23, two runs).
 function reported(action, entry) {
   if (entry.status === 'Skipped') return { code: 'ActionSkipped', error: entry.error };
   // A succeeded Until has neither a code nor outputs.
-  if (entry.status === 'Succeeded') return action.type === 'Until' ? {} : { outputs: entry.outputs, code: 'OK' };
+  if (entry.status === 'Succeeded')
+    return action.type === 'Until' ? {} : { outputs: entry.outputs, code: succeededCode(action, entry) };
   const status = entry.outputs?.statusCode;
   if (Number.isInteger(status) && status >= 400)
     return { outputs: entry.outputs, code: answerCodeName(action, status) };
@@ -2070,6 +2076,14 @@ function reported(action, entry) {
   // Recorded for a Scope with a failed action; a condition and a loop follow it.
   if (['Scope', 'If', 'Switch', 'Foreach', 'Until'].includes(action.type)) return failedInside();
   return { outputs: entry.outputs, code: entry.status };
+}
+// The result that actions() answers, with the code that result() reports (recorded 2026-12-24, two runs). A succeeded condition,
+// switch, loop or scope has none. No expression reads a cancelled action: only the end of the run cancels one.
+const GROUPS_WITHOUT_CODE = new Set(['Scope', 'If', 'Switch', 'Foreach', 'Until']);
+function withCode(action, result) {
+  if (result.status === 'Cancelled') return result;
+  if (result.status === 'Succeeded' && GROUPS_WITHOUT_CODE.has(action.type)) return result;
+  return { ...result, code: reported(action, result).code };
 }
 // result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
 // { name, outputs?, startTime, endTime, clientTrackingId, code, status, error? }. clientTrackingId is the run's id
@@ -2760,7 +2774,8 @@ export function executeFlowDefinition({
     }
   };
   const skipOne = (name, action, key, frame, error, local) => {
-    record(frame, name, { status: 'Skipped', ...(error ? { error } : {}) }, local, atOf(key, frame));
+    const result = withCode(action, { status: 'Skipped', ...(error ? { error } : {}) });
+    record(frame, name, result, local, atOf(key, frame));
     trace(key, action, 'Skipped');
   };
   // The actions inside a skipped action, or inside a condition or a loop whose own expression failed.
@@ -2825,12 +2840,15 @@ export function executeFlowDefinition({
       record(
         frame,
         name,
-        answer
-          ? { status: 'Succeeded', outputs: { statusCode: answer.statusCode, body: answer.body } }
-          : {
-              status: status === 'Skipped' ? 'Skipped' : 'Failed',
-              outputs: { error: { code: 'ChangeSetRolledBack', message: 'The changeset did not commit.' } },
-            },
+        withCode(
+          child,
+          answer
+            ? { status: 'Succeeded', outputs: { statusCode: answer.statusCode, body: answer.body } }
+            : {
+                status: status === 'Skipped' ? 'Skipped' : 'Failed',
+                outputs: { error: { code: 'ChangeSetRolledBack', message: 'The changeset did not commit.' } },
+              },
+        ),
       );
       trace(key + '/' + name, child, frame.results[name].status, undefined, span);
     }
@@ -2863,17 +2881,13 @@ export function executeFlowDefinition({
     // Recorded for a Scope (2026-12-24, two runs): it has a code and an error, and no outputs.
     const failedScope = action.type === 'Scope' && status === 'Failed' && !error && !failure;
     const answer = outputs === undefined || unanswered || failedScope ? { status } : { status, outputs },
-      result = {
+      result = withCode(action, {
         ...answer,
         // Recorded for a succeeded loop only.
         ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
         ...(connectorFailure(action, outputs, failure) ?? actionError(called && !unanswered, error, failure)),
         ...(failedScope ? failedInside() : {}),
-        // Recorded for a child flow without a Response (2026-12-24, two runs).
-        ...(action.type === 'Workflow' && status === 'Failed' && outputs?.statusCode >= 400
-          ? { code: answerCodeName(action, outputs.statusCode) }
-          : {}),
-      };
+      });
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);
     trace(key, action, status, error, span);
