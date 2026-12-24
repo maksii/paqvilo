@@ -849,8 +849,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 #### Components that a request adds
 
 A create or update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds what it writes to that solution,
-and `ExportSolution` then writes it. The Organization Service takes the same name as the `SolutionUniqueName` parameter of `Create`, `Update`, `Upsert`,
-the table, column, relationship and choice requests, `CopySystemForm` and the role privilege requests.
+and `ExportSolution` then writes it. The Organization Service takes the same name as the `SolutionUniqueName` parameter
+of `Create`, `Update`, `Upsert`, the table, column, relationship and choice requests, `CopySystemForm` and the role
+privilege requests. The service of a .NET plug-in takes it on `Create` and `Update`.
 `InsertOptionValue`, `UpdateOptionValue`, `InsertStatusValue` and `OrderOption` take it as their own parameter.
 
 - These join: tables, columns, choices, relationships, web resources, forms, views, workflows and cloud flows, app
@@ -861,6 +862,12 @@ the table, column, relationship and choice requests, `CopySystemForm` and the ro
   for the other components; Microsoft documents only that it is an error.
 - A column of a table that is not in the solution is written as that table with only this column (root component
   behaviour 1).
+- `solution.xml` names a web resource by its schema name, a plug-in assembly by its id and full name, and forms, flows,
+  column security profiles and steps by their id, as in Dataverse exports. An app and an environment variable definition
+  are named by their schema name too, but no export of them is recorded. Any other row is named by its id. An import
+  reads both forms. A root component that names an environment variable definition by id is kept as it is stated,
+  because the file of the variable holds no id.
+- A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
 - Custom APIs with their parts, connection references and masking rules get no `solutioncomponent` row, because their
   component type is not recorded.
 - The layout of forms, views, cloud flows, plug-in assemblies and steps follows recorded exports, and that of a custom
@@ -1709,6 +1716,8 @@ generated from a pinned revision of its source into `mirage/lib/dataverse-standa
 labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](../../NOTICE)). Seven are elastic
 (`backgroundoperation`, `appnotification`, `flowrun` and the four `sourcecontrol*` tables). Columns prefixed `adx_`,
 `msa_`, `msdyn_`, `mspp_`, `msdynce_`, `msft_` or `msfp_` are left out, except in six allow-listed `msdyn_` tables.
+The [site map table](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/sitemap)
+is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator does not write that file.
 
 - They are seeded when the API starts, as empty `dataverseOnly` stand-ins. A Solution table with the same name replaces
   the stand-in; nothing writes into a Solution mapping.

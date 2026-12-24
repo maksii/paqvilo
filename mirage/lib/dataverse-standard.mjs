@@ -1,7 +1,8 @@
 // Runtime view of the Microsoft Learn standard table reference (lib/dataverse-standard-tables.json, built by
 // scripts/dataverse-standard-tables.mjs). The file holds facts only: names, types, option labels, ownership and
 // relationships. The Dataverse layer reads it under Solution metadata, and seed() adds insert-only, dataverseOnly
-// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping.
+// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping. dataverse-standard-sitemap.json
+// holds the site map table in the same layout, read from its own Learn page.
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
 import { builtInKey } from './dataverse-elastic.mjs';
@@ -9,6 +10,7 @@ import { untrackedMember } from './state-tracking.mjs';
 
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
+const SITE_MAP_FILE = new URL('./dataverse-standard-sitemap.json', import.meta.url);
 const SET_TYPE = { bit: 'boolean', picklist: 'picklist', state: 'state', status: 'status' };
 // Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical).
 const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
@@ -169,7 +171,11 @@ export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
 
 /** The parsed standard file (commit, licence, source, tables, relationships, optionSets), read once and frozen. */
 function loadStandard() {
-  file ??= deepFreeze(JSON.parse(fs.readFileSync(FILE, 'utf8')));
+  if (file) return file;
+  const [standard, siteMap] = [FILE, SITE_MAP_FILE].map((url) => JSON.parse(fs.readFileSync(url, 'utf8')));
+  Object.assign(standard.tables, siteMap.tables);
+  Object.assign(standard.relationships, siteMap.relationships);
+  file = deepFreeze(standard);
   return file;
 }
 

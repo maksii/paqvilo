@@ -2131,7 +2131,11 @@ function independentSdkRequest(store, message, call) {
         awaitIo,
         service: localOrganizationService(store, profile, undefined, {
           diagnostic,
-          requestOptions: { ...bypass, sdkFromSandbox },
+          requestOptions: {
+            ...bypass,
+            sdkFromSandbox,
+            headers: { 'mscrm.solutionuniquename': parameters.SolutionUniqueName },
+          },
         }),
         message: {
           ...message,

@@ -14,6 +14,8 @@ import { childText, descendants, parseSolutionXml } from '../lib/solution-xml.mj
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { assemblyBase64, fakePublicKey } from './clr-assembly-fixture.mjs';
 import { envelope } from '../lib/dataverse-soap-xml.mjs';
+import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
+import { clrSolution } from './support/clr-solution.mjs';
 import { clientCredentialsCall, clientCredentialsSoap } from './support/web-api.mjs';
 
 const APP = '55555555-5555-4555-8555-555555555555';
@@ -237,6 +239,19 @@ const TYPED = [
   ...[`380 ${ID.variable}`, `381 ${ID.value}`, `80 ${ID.app}`],
 ];
 
+/** The root components of an export: the type with the id, the name or both, as they are written. */
+const rootsOf = (xml) =>
+  descendants(xml('solution.xml'), 'RootComponent')
+    .map(({ attrs }) => [attrs.type, attrs.id, attrs.schemaName].filter(Boolean).join(' '))
+    .sort();
+// A web resource by its name, an assembly by its id and full name, other rows by their id: as Dataverse exports have them. No
+// export with an app or an environment variable is on record.
+const ROOTS = [
+  ...['61 xx_/run.js', '80 xx_boxes', '380 xx_Limit', `381 {${ID.value}}`],
+  ...[`26 {${ID.view}}`, `29 {${ID.flow}}`, `60 {${ID.form}}`, `92 {${ID.step}}`],
+  `91 {${ID.assembly}} Contoso.Rules, Version=1.0.0.0, Culture=neutral, PublicKeyToken=TOKEN`,
+].sort();
+
 test('each component row created with the header joins the Solution, and another organization gets it from the export', async (t) => {
   const org = await withSolution(t);
   await org.call('POST', 'EntityDefinitions', TABLE);
@@ -245,8 +260,15 @@ test('each component row created with the header joins the Solution, and another
   assert.deepEqual((await org.members()).sort(), [...TYPED].sort());
 
   const { zip, files, xml } = await org.exported();
-  const roots = descendants(xml('solution.xml'), 'RootComponent').map(({ attrs }) => `${attrs.type} ${attrs.id}`);
-  assert.deepEqual(roots.sort(), TYPED.map((item) => item.replace(/ (.*)/, ' {$1}')).sort());
+  assert.deepEqual(
+    rootsOf(xml).map((root) => root.replace(/(PublicKeyToken=)[0-9a-f]{16}$/, '$1TOKEN')),
+    ROOTS,
+  );
+  const forms = descendants(xml('solution.xml'), 'RootComponent').filter(({ attrs }) => attrs.type === '60');
+  assert.deepEqual(
+    forms.map(({ attrs }) => Object.keys(attrs)),
+    [['type', 'id']],
+  );
   // A ZIP keeps the definition of a flow in customizations.xml and its content in a file of its own.
   const [flow] = descendants(xml('customizations.xml'), 'Workflow');
   assert.deepEqual([flow.attrs.WorkflowId, flow.attrs.Name], [`{${ID.flow}}`, 'Box flow']);
@@ -331,7 +353,7 @@ test('an updated site map joins the Solution, and the export holds its present a
     { name: 'customizations.xml', data: Buffer.from(customizations) },
     { name: '[Content_Types].xml', data: Buffer.from('<Types />') },
   ]);
-  // The site map table comes with the first source that has one; its privileges are seeded at the next start.
+  // Started twice: the site map of a source stays the same row at the next start.
   const first = await organization(t, [archive]);
   await first.sim.close();
   const org = await withSolution(t, [archive], { dir: first.dir });
@@ -345,6 +367,62 @@ test('an updated site map joins the Solution, and the export holds its present a
     descendants(node, 'Area').map(({ attrs }) => attrs.Id),
     ['second'],
   );
+});
+
+test('a site map is created without a source that has one, and another organization gets it from the export', async (t) => {
+  const org = await withSolution(t);
+  const map = { sitemapid: id('40'), sitemapname: 'Boxes', sitemapnameunique: 'xx_boxes' };
+  const sitemapxml = '<SiteMap><Area Id="first" /></SiteMap>';
+  await org.call('POST', 'sitemaps', { ...map, sitemapxml }, 204, IN_CONTOSO);
+  const read = (host) => host.call('GET', "sitemaps?$filter=sitemapnameunique eq 'xx_boxes'", undefined, 200);
+  const [row] = (await read(org)).value;
+  assert.deepEqual([row.sitemapname, row.showhome, row.isappaware], ['Boxes', true, false]);
+  assert.deepEqual(await org.members(), [`62 ${map.sitemapid}`]);
+  const { zip, xml } = await org.exported();
+  assert.deepEqual(rootsOf(xml), [`62 {${map.sitemapid}}`]);
+  const [copy] = (await read(await organization(t, [zip]))).value;
+  assert.deepEqual([copy.sitemapid, copy.sitemapname], [map.sitemapid, 'Boxes']);
+  assert.match(copy.sitemapxml, /<Area Id="first"/);
+});
+
+test('an import reads a root component by its id and by its name, and the next export writes each once', async (t) => {
+  const org = await withSolution(t);
+  for (const [set, body] of rows(messageOf(org)))
+    if (['webresourceset', 'appmodules', 'environmentvariabledefinitions'].includes(set))
+      await org.call('POST', set, body, 204, IN_CONTOSO);
+  const { files } = await org.exported();
+  const named = ['380 xx_Limit', '61 xx_/run.js', '80 xx_boxes'];
+  const byId = { 380: ID.variable, 61: ID.script, 80: ID.app };
+  const manifest = files['solution.xml'].toString('utf8');
+  const withIds = manifest.replace(
+    /(<RootComponent type="(\d+)") schemaName="[^"]*"/g,
+    (_all, start, type) => `${start} id="{${byId[type]}}"`,
+  );
+  assert.equal(withIds.match(/<RootComponent type="\d+" id=/g).length, 3);
+  // The file of a variable has no id: a root that names it by an id of another organization stays as it is stated.
+  const kept = [`380 {${ID.variable}}`, ...named.slice(1)];
+  for (const [text, expected] of [
+    [manifest, named],
+    [withIds, kept],
+  ]) {
+    const zip = zipOf(
+      Object.entries(files).map(([name, data]) => ({ name, data: name === 'solution.xml' ? Buffer.from(text) : data })),
+    );
+    const target = await organization(t);
+    await target.call('POST', 'ImportSolution', {
+      ...{ OverwriteUnmanagedCustomizations: false, PublishWorkflows: false, ImportJobId: id('41') },
+      CustomizationFile: zip.toString('base64'),
+    });
+    assert.deepEqual(rootsOf((await target.exported()).xml), expected, 'imported');
+    // A source is exported with the root components that its own file states.
+    const source = await organization(t, [zip]);
+    assert.deepEqual(
+      rootsOf((await source.exported()).xml),
+      rootsOf(() => parseSolutionXml(text)),
+      'a source',
+    );
+    assert.ok(source.sim.store.tableRows('environmentvariabledefinition').some((row) => row.schemaname === 'xx_Limit'));
+  }
 });
 
 test('a deleted component leaves the export', async (t) => {
@@ -440,3 +518,55 @@ test('an Organization Service request that names no Solution of the organization
     false,
   );
 });
+
+test(
+  'SolutionUniqueName of a Create or an Update that a plug-in sends joins the row',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const { app, call } = await clrSolution(t, {
+      source: `
+  public class Write : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
+    var account = (Entity)ctx.InputParameters["Target"];
+    var words = account.GetAttributeValue<string>("description").Split(' ');
+    var script = new Entity("webresource", new Guid("${ID.script}"));
+    script["displayname"] = words[0];
+    if (words[0] == "Create") { script["name"] = "xx_/plugin.js"; script["webresourcetype"] = new OptionSetValue(3); }
+    var request = new OrganizationRequest(words[0]);
+    request["Target"] = script;
+    if (words.Length > 1) request["SolutionUniqueName"] = words[1];
+    try { svc.Execute(request); } catch (Exception error) { account["description"] = error.Message; }
+  } }`,
+      types: ['Write'],
+      steps: [{ n: 50, type: 'Write', message: 'Create', entity: 'account', stage: 20 }],
+    });
+    await call('POST', 'publishers', { publisherid: ID.publisher, uniquename: 'fabrikam', friendlyname: 'Fabrikam' });
+    for (const [solutionid, uniquename] of [
+      [ID.solution, 'Fabrikam'],
+      [id('20'), 'Litware'],
+    ])
+      await call('POST', 'solutions', {
+        ...{ solutionid, uniquename, friendlyname: uniquename, version: '1.0.0.0' },
+        'publisherid@odata.bind': `/publishers(${ID.publisher})`,
+      });
+    const run = async (description) => {
+      const answer = await call('POST', 'accounts?$select=description', { name: 'Contoso', description });
+      assert.equal(answer.status, 204, await answer.text());
+      return app.store.tableRows('account').at(-1).description;
+    };
+    const script = () => app.store.tableRows('webresource').find((row) => row.webresourceid === ID.script);
+    const solutions = () =>
+      app.store
+        .tableRows('solutioncomponent')
+        .filter((row) => row.objectid === ID.script && [ID.solution, id('20')].includes(row.solutionid))
+        .map((row) => row.solutionid);
+    assert.match(await run('Create Missing'), /The given solution unique name \(Missing\) is not valid/);
+    assert.equal(script(), undefined);
+    await run('Create Fabrikam');
+    assert.deepEqual([script().name, solutions()], ['xx_/plugin.js', [ID.solution]]);
+    await run('Update');
+    assert.deepEqual([script().displayname, solutions()], ['Update', [ID.solution]]);
+    assert.match(await run('Update Missing'), /\(Missing\) is not valid/);
+    await run('Update Litware');
+    assert.deepEqual(solutions(), [ID.solution, id('20')]);
+  },
+);

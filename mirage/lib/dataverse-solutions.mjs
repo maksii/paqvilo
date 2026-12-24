@@ -47,7 +47,7 @@ import {
   mergeSolutionCustomizationEntries,
 } from './dataverse-solution-components.mjs';
 import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
-import { isDeletedRecord, writeJoinedRecords } from './solution-record-export.mjs';
+import { assemblyFullName, isDeletedRecord, writeJoinedRecords } from './solution-record-export.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
@@ -88,6 +88,7 @@ import {
   requireMetadataPrivilege,
   addSolutionComponents,
   joinSolution,
+  namedSolution,
   assertUnpatched,
   componentObjectId,
   lastMetadataSeq,
@@ -773,41 +774,62 @@ function sourceTableChangesXml(state, mapping, logical, entity, members, formula
     .join('')}</attributes></entity></EntityInfo></Entity>`;
 }
 
-// The root components a source or an imported solution.xml states (with their behaviour), then the ones added since.
+// The component types whose root component is named by its schema name alone, with the table and column that hold the name. A
+// Dataverse export writes a web resource so; for an app and an environment variable definition no export is on record. A
+// plug-in assembly has its full name beside its id, and every other row its id only, as exports of 29, 60, 70 and 92 show.
+const NAMED_ROOTS = new Map([
+  [61, ['webresource', 'name']],
+  [80, ['appmodule', 'uniquename']],
+  [380, ['environmentvariabledefinition', 'schemaname']],
+]);
+const FORM_TYPE = 60;
+const ASSEMBLY_TYPE = 91;
+const rootXml = ({ type, id, schemaName, behavior }) => {
+  const idXml = id && !(schemaName && NAMED_ROOTS.has(type)) ? ` id="${esc(id)}"` : '';
+  const nameXml = schemaName ? ` schemaName="${esc(schemaName)}"` : '';
+  // Dataverse writes a form without a behaviour.
+  const behaviorXml = type === FORM_TYPE && behavior == null ? '' : ` behavior="${behavior ?? 0}"`;
+  return `<RootComponent type="${type}"${idXml}${nameXml}${behaviorXml} />`;
+};
+// A root component is stated by its id, by its name or by both: either one tells that two are the same.
+const rootKeys = (item) =>
+  [item.schemaName, item.id].filter(Boolean).map((name) => `${item.type}|${lower(name).replace(/[{}]/g, '')}`);
+const rootsByKey = (roots) => new Map(roots.flatMap((root) => rootKeys(root).map((key) => [key, root])));
+const sameRoot = (byKey, item) =>
+  rootKeys(item)
+    .map((key) => byKey.get(key))
+    .find(Boolean);
+
+// The root components a source or an imported solution.xml states (with their behaviour), then the ones added since. A stated
+// one takes the id and the present name of the member it is.
 function withStatedRoots(stated, roots) {
-  const keysOf = (item) =>
-    [item.schemaName, item.id].filter(Boolean).map((name) => `${item.type}|${lower(name).replace(/[{}]/g, '')}`);
+  const members = rootsByKey(roots);
+  const present = stated.map((item) => {
+    const member = sameRoot(members, item);
+    if (!member) return item;
+    const renamed = member.schemaName && lower(member.schemaName) !== lower(item.schemaName);
+    return { ...item, id: item.id ?? member.id, schemaName: renamed ? member.schemaName : item.schemaName };
+  });
   const seen = new Set();
   const first = (item) => {
-    const keys = keysOf(item);
+    const keys = rootKeys(item);
     const known = keys.some((key) => seen.has(key));
     for (const key of keys) seen.add(key);
     return !known;
   };
-  const statedXml = ({ type, id, schemaName, behavior }) => {
-    const idXml = id ? ` id="${esc(id)}"` : '';
-    const nameXml = schemaName ? ` schemaName="${esc(schemaName)}"` : '';
-    return `<RootComponent type="${type}"${idXml}${nameXml} behavior="${behavior ?? 0}" />`;
-  };
-  return [...stated.filter(first).map(statedXml), ...roots.filter((root) => first(parseSolutionXml(root).attrs))];
+  return [...present, ...roots].filter(first).map(rootXml);
 }
 
 // The root components of the imports a solution came with. The types a solution's membership has are listed from it; what an
 // import stated of them is used for the ones that are still members.
 function importedRoots(entries, roots) {
-  const members = roots.map((root) => parseSolutionXml(root).attrs);
-  const isMember = ({ type, schemaName, id }) =>
-    members.some(
-      (item) =>
-        Number(item.type) === type &&
-        (schemaName ? lower(item.schemaName) === lower(schemaName) : lower(item.id) === lower(id)),
-    );
+  const members = rootsByKey(roots);
   return entries
     .filter(({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name))
     .flatMap(
       ({ data }) => parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents,
     )
-    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || isMember(item)));
+    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || sameRoot(members, item)));
 }
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
@@ -835,7 +857,7 @@ function addColumnsOfOtherTables(state, attributes, tables, { roots, entities, s
       `<Entity><Name LocalizedName="${esc(label)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}"><attributes>${nodes.join('')}</attributes></entity></EntityInfo></Entity>`,
     );
     imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
-    roots.push(`<RootComponent type="1" schemaName="${esc(logical)}" behavior="1" />`);
+    roots.push({ type: 1, schemaName: logical, behavior: 1 });
   }
 }
 
@@ -852,7 +874,7 @@ function addArchiveTable(state, logical, intersect, attributes, { roots, entitie
       : entityXml(mapping, logical, columns, formulas),
   );
   imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
-  roots.push(`<RootComponent type="1" schemaName="${esc(logical)}" behavior="0" />`);
+  roots.push({ type: 1, schemaName: logical });
 }
 
 function addSolutionArchiveComponent(state, entry, intersect, attributes, parts) {
@@ -865,25 +887,43 @@ function addSolutionArchiveComponent(state, entry, intersect, attributes, parts)
     const sides = relationshipSides(state, entry.name);
     if (!sides.length || source?.relationships.has(lower(entry.name))) return;
     relationships.push(relationshipXml(state, entry.name, sides));
-    roots.push(`<RootComponent type="10" schemaName="${esc(entry.name)}" behavior="0" />`);
+    roots.push({ type: 10, schemaName: entry.name });
   } else if (entry.kind === 'optionset') {
     const set = state.dataverse?.globalOptionSets?.[entry.logical] ?? declared.get(lower(entry.logical));
     if (!set) return;
     if (!source?.choices.has(lower(set.name))) optionSets.push(optionSetXml(set));
-    roots.push(`<RootComponent type="9" schemaName="${esc(set.name)}" behavior="0" />`);
+    roots.push({ type: 9, schemaName: set.name });
   }
 }
 
 const ROW_ROOT_TYPES = new Set([20, 26, 29, 60, 61, 62, 70, 80, 91, 92, 380, 381]);
+// The names in the root components of member rows, for the types that have one: (type, id) -> name.
+function rootNames(rowsOf) {
+  const names = new Map();
+  const namesOf = (table, nameOf) => new Map(rowsOf(table).map((row) => [lower(row[`${table}id`]), nameOf(row)]));
+  return (type, id) => {
+    if (type !== ASSEMBLY_TYPE && !NAMED_ROOTS.has(type)) return undefined;
+    if (!names.has(type)) {
+      const [table, column] = NAMED_ROOTS.get(type) ?? ['pluginassembly'];
+      names.set(type, namesOf(table, column ? (row) => row[column] : assemblyFullName));
+    }
+    return names.get(type).get(lower(id));
+  };
+}
 const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 26, 29, 60, 61, 62, 80]);
 function addSolutionMemberRoots(store, solutionId, roots) {
   const { state } = store,
-    rowsOf = (table) => store.tableRows(table, { readOnly: true });
+    rowsOf = (table) => store.tableRows(table, { readOnly: true }),
+    nameOf = rootNames(rowsOf);
   for (const member of state.tables.solutioncomponent ?? []) {
     if (!sameGuid(member.solutionid, solutionId) || !ROW_ROOT_TYPES.has(member.componenttype)) continue;
     if (isDeletedSecurity(state, member.componenttype, member.objectid)) continue;
     if (isDeletedRecord({ state, rowsOf }, member.componenttype, member.objectid)) continue;
-    roots.push(`<RootComponent type="${member.componenttype}" id="{${esc(member.objectid)}}" behavior="0" />`);
+    roots.push({
+      type: member.componenttype,
+      id: `{${member.objectid}}`,
+      schemaName: nameOf(member.componenttype, member.objectid),
+    });
   }
 }
 
@@ -2078,6 +2118,10 @@ export function install(api) {
     const removed = new Set([lower(id)]);
     if (store.inTransaction()) store.onCommit(() => dropHoldingMarkers(store, removed));
     else dropHoldingMarkers(store, removed);
+  });
+  // A plug-in can catch the refusal of an unknown Solution and go on: it comes before the row is written.
+  api.recordHooks.add('beforeWrite', (c) => {
+    if (c?.method === 'SDK') namedSolution(api, c.headers);
   });
   api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
     if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);

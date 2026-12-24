@@ -514,7 +514,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     method: 'SDK',
     // SYSTEM and an explicit local grant are not limited by the security roles of the user the write names.
     rolesApply: Boolean(profile.dataverseSecurity) && profile.dataverseSecurity !== 'system',
-    headers: {},
+    headers: { ...requestOptions.headers },
     bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
     bypassCustomAsync: requestOptions.bypassCustomAsync === true,
     bypassStepIds: requestOptions.bypassStepIds,

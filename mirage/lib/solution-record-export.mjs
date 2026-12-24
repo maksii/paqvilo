@@ -198,7 +198,7 @@ function writeAssembly({ put, rowsOf }, node, row) {
     const name = type.typename ?? type.name;
     let item = list.children.find((entry) => guid(read(entry, 'PluginTypeId')) === guid(type.plugintypeid));
     if (!item) {
-      const AssemblyQualifiedName = `${name}, ${fullNameOf(row)}`;
+      const AssemblyQualifiedName = `${name}, ${assemblyFullName(row)}`;
       item = element('PluginType', { AssemblyQualifiedName, PluginTypeId: guid(type.plugintypeid), Name: name });
       list.children.push(item);
     }
@@ -208,7 +208,8 @@ function writeAssembly({ put, rowsOf }, node, row) {
     ]);
   }
 }
-const fullNameOf = (row) =>
+/** The full name of a plug-in assembly row. */
+export const assemblyFullName = (row) =>
   `${row.name}, Version=${row.version}, Culture=${row.culture ?? 'neutral'}, PublicKeyToken=${row.publickeytoken ?? 'null'}`;
 
 // The secure configuration of a step is no part of an export (recorded: an imported step has none).
@@ -220,7 +221,7 @@ function writeStep({ rowById }, node, row) {
   writeValues(node, [
     ['Name', row.name],
     ['SdkMessageId', guid(refId(row.sdkmessageid))],
-    ['PluginTypeName', assembly ? `${type.typename ?? type.name}, ${fullNameOf(assembly)}` : null],
+    ['PluginTypeName', assembly ? `${type.typename ?? type.name}, ${assemblyFullName(assembly)}` : null],
     [type ? 'PluginTypeId' : 'EventHandler', handler],
     ['PrimaryEntity', filter?.primaryobjecttypecode ?? 'none'],
     ['AsyncAutoDelete', flag(row.asyncautodelete ?? false)],
@@ -283,7 +284,7 @@ const IN_DOCUMENT = {
     list: 'SolutionPluginAssemblies',
     node: 'PluginAssembly',
     id: 'PluginAssemblyId',
-    attributes: (row) => ({ FullName: fullNameOf(row), CustomizationLevel: '1' }),
+    attributes: (row) => ({ FullName: assemblyFullName(row), CustomizationLevel: '1' }),
     write: writeAssembly,
   },
   sdkmessageprocessingstep: {

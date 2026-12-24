@@ -34,18 +34,9 @@ export const PAYLOAD_COMPONENTS = Object.freeze({
   webresource: 61,
   key: 14,
 });
-// SiteMap is not in the pinned standard catalogue. Public table identity:
-// https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/sitemap
-const SITEMAP = {
-  entitySet: 'sitemaps',
-  primaryIdAttribute: 'sitemapid',
-  ownershipType: 'OrganizationOwned',
-  tableType: 'Standard',
-};
-
 export function ensureSolutionComponentMapping(state, component, definitionOf) {
   const table = component.logical,
-    definition = definitionOf?.(table) ?? (table === 'sitemap' ? SITEMAP : null);
+    definition = definitionOf?.(table);
   const existing = state.mappings[table];
   if (!definition && !existing) throw new Error(`A public table definition is required for ${table}.`);
   const idColumn = definition?.primaryIdAttribute ?? existing.idColumn;
@@ -123,6 +114,8 @@ function appendSiteMaps(root, add, title) {
         appmoduleuniquename: mapName,
         appmoduleid: guid(value(node, 'AppModuleId')),
         name: title(node),
+        sitemapname: title(node),
+        sitemapnameunique: mapName,
       },
       undefined,
       labelsOf(child(node, 'LocalizedNames')),

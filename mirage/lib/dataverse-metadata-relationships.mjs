@@ -359,7 +359,7 @@ export function assertUnpatched(store, row) {
 
 // The solution a write names in its header, or null. A name of no solution refuses the write (live cov4-operations 1797644103755
 // r4-solution-header-unknown-solution), as does a base solution that has patches.
-function namedSolution(api, headers) {
+export function namedSolution(api, headers) {
   const solution = solutionHeaderOf(headers);
   if (!solution) return null;
   const solutions = api.store.state.tables.solution ?? [];
