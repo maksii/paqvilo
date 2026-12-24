@@ -975,3 +975,72 @@ test('a changed view and a changed app of a Solution go into the export instead 
     await check('');
   }
 });
+
+// The descriptions that TEXTS has of the components whose rows a Solution source defines.
+const DESCRIBED = new Set([
+  ...['webresourceset', 'systemforms', 'savedqueries', 'pluginassemblies', 'sdkmessageprocessingsteps'],
+  ...['connectionreferences', 'appmodules'],
+]);
+const descriptionsOf = async (org) =>
+  Object.fromEntries(
+    (await rowsOfTexts(org)).filter(({ set }) => DESCRIBED.has(set)).map(({ set, row }) => [set, row.description]),
+  );
+const eachDescribed = (value) => Object.fromEntries([...DESCRIBED].map((set) => [set, value]));
+
+test('a description of a Solution source is read, and the one that a person gave stays after a restart', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  for (const [set, body] of rows(messageOf(org))) await org.call('POST', set, body, 204, IN_CONTOSO);
+  await org.call('POST', 'PublishAllXml', {}, 204);
+  await patchTexts(org, everyText(WORDS));
+  const { zip } = await org.exported();
+
+  const second = await organization(t, [zip]);
+  assert.deepEqual(await descriptionsOf(second), eachDescribed(WORDS));
+  const reopened = async (from) => {
+    await from.sim.close();
+    return organization(t, [zip], { dir: from.dir });
+  };
+  const unchanged = await reopened(second);
+  assert.deepEqual(await descriptionsOf(unchanged), eachDescribed(WORDS));
+  const describe = async (from, description) => {
+    for (const { set, key, row } of await rowsOfTexts(from))
+      if (DESCRIBED.has(set)) await from.call('PATCH', `${set}(${row[key]})`, { description });
+  };
+  await describe(unchanged, 'Own words');
+  const changed = await reopened(unchanged);
+  assert.deepEqual(await descriptionsOf(changed), eachDescribed('Own words'));
+  // The form, the view and the app are exported as they are now without a request that names the Solution.
+  assert.equal(countOf(await changed.exported(), /Own words/g), 3);
+  await describe(changed, null);
+  const emptied = await reopened(await reopened(changed));
+  assert.deepEqual(await descriptionsOf(emptied), eachDescribed(null));
+});
+
+test('ImportSolution reads the description of a web resource, form, view and app', async (t) => {
+  const org = await withSolution(t);
+  await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  const kinds = ['webresourceset', 'systemforms', 'savedqueries', 'appmodules'];
+  for (const [set, body] of rows(messageOf(org)).filter(([name]) => kinds.includes(name)))
+    await org.call('POST', set, { ...body, description: WORDS }, 204, IN_CONTOSO);
+  await org.call('POST', 'PublishAllXml', {}, 204);
+  const { zip } = await org.exported();
+  const target = await organization(t);
+  const importFile = () =>
+    target.call('POST', 'ImportSolution', {
+      ...{ CustomizationFile: zip.toString('base64'), ImportJobId: randomUUID() },
+      ...{ OverwriteUnmanagedCustomizations: true, PublishWorkflows: false },
+    });
+  await importFile();
+  const described = async () => {
+    const found = [];
+    for (const [set, , filter] of TEXTS.filter(([name]) => kinds.includes(name)))
+      found.push((await target.call('GET', `${set}?$filter=${filter}`, undefined, 200)).value[0].description);
+    return found;
+  };
+  assert.deepEqual(
+    await described(),
+    kinds.map(() => WORDS),
+  );
+  assert.equal(countOf(await target.exported(), new RegExp(WORDS, 'g')), kinds.length);
+});

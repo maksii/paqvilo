@@ -917,8 +917,11 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
 - A description, label or other text that you empty is written empty, so an import does not bring the former text back.
   A text that was never set adds no element. Where an app, form, view or workflow has its description in an export is
   not recorded: Mirage writes `<Descriptions>`.
-- Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are exported,
-  but not read from a Solution yet. The rows show none, and the export keeps the one of the file until you change it.
+- Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are read from a
+  Solution source at each start. One that you changed stays, also when the source changes. `ImportSolution` reads the
+  ones of web resources, forms, views and apps. An unmanaged ZIP wins over a change; a ZIP without the element leaves
+  the description as it is. An import makes no rows of plug-in assemblies, steps or connection references: use a
+  source for these. A process is exported with its description, but the description is not read yet.
 - A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
 - Component types above 10000 differ between organizations: custom APIs with their parts, connection references and app
   settings. `solutioncomponentdefinitions` gives the `solutioncomponenttype` for each `name`. The numbers in Mirage are its

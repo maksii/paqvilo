@@ -22,7 +22,7 @@ import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { uploadedClrRuntime } from './plugin-uploaded.mjs';
 import { conditionsOf, publishedRules } from './dataverse-duplicate-rules.mjs';
-import { parseSolutionXml } from './solution-xml.mjs';
+import { describedIn, parseSolutionXml } from './solution-xml.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { PLATFORM_SDK_MESSAGES, requestMessage } from './dataverse-sdk-message-catalogue.mjs';
 import {
@@ -248,6 +248,7 @@ function pluginStepFact(step) {
     {
       id,
       name: value(step, 'Name') || id,
+      ...describedIn(step),
       typeId: lookupId(step, 'PluginTypeId') || (serviceEndpointId ? null : handlerId),
       serviceEndpointId,
       eventHandlerOnly: pluginStepEventHandlerOnly(step, serviceEndpointId, handlerType, handlerId),
@@ -327,6 +328,7 @@ function pluginAssemblyFacts(root) {
       isolationMode: numeric(value(assembly, 'IsolationMode')),
       sourceType: numeric(value(assembly, 'SourceType')),
       binaryPath: value(assembly, 'FileName') ?? null,
+      ...describedIn(assembly),
     });
     for (const type of nodes(assembly, 'PluginType')) {
       const typeId = canonical(value(type, 'PluginTypeId'));

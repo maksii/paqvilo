@@ -1054,6 +1054,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An emptied description, label or other text of a component that joined a Solution is exported empty. Before, the
   [export](../mirage/docs/dataverse-api.md#components-that-a-request-adds) kept the former text and an import brought it
   back. Changed descriptions of apps, forms, views and workflows are exported too.
+- Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are read from a
+  Solution source, and the ones of web resources, forms, views and apps also by `ImportSolution`. Before, they were empty.
+  A description that you change stays after a restart.
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection

@@ -224,6 +224,27 @@ export const pickLabel = (labels, lcid = 1033) => labels?.[String(lcid)] ?? Obje
 export const translatedLabel = (label, translations, lcid = 1033) =>
   translations?.[String(lcid)] ?? label ?? pickLabel(translations, lcid);
 
+/** <Descriptions><Description description=".." languagecode=".."/></Descriptions> keyed by LCID. */
+export function descriptionsOf(node) {
+  const labels = {};
+  for (const row of child(node, 'Descriptions')?.children ?? [])
+    if (row.name === 'Description' && row.attrs.description != null)
+      labels[String(row.attrs.languagecode ?? '')] ??= row.attrs.description;
+  return Object.keys(labels).length ? labels : undefined;
+}
+/**
+ * The description column of a component, as { description }: a list with a text for each language, or an element or
+ * attribute of its own. An empty text is null. A file without one says nothing of it: {}.
+ */
+export function describedIn(node, lcid = 1033) {
+  const text =
+    pickLabel(descriptionsOf(node), lcid) ??
+    ['Description', 'description']
+      .map((name) => childText(node, name) ?? node.attrs[name])
+      .find((v) => v !== undefined);
+  return text === undefined ? {} : { description: text || null };
+}
+
 const attributeText = (attrs) =>
   Object.entries(attrs)
     .map(

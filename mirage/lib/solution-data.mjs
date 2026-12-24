@@ -19,6 +19,7 @@ import {
 } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import { forgetClosing, isSwitchedOff, resolveScopedRelationship } from './permissions.mjs';
+import { withKeptDescription } from './source-description.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
@@ -32,6 +33,7 @@ const id = (value) =>
 const SCOPED = new Set(['contact', 'account', 'parent']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
 const ENV_VALUE = 'environmentvariablevalue';
+const CONNECTION_REFERENCE = 'connectionreference';
 
 function mappingFor(schema, name) {
   const table = schema.tables[name];
@@ -370,6 +372,7 @@ export function solutionSeedRows(
           connectionreferenceid: sourceRecordId('connectionreference', name),
           connectionreferencelogicalname: profile?.logicalName ?? solution.logicalName,
           connectionreferencedisplayname: solution?.displayName,
+          description: solution?.description,
           connectionid: profile?.connectionId ?? null,
           connectorid: profile?.connectorId ?? solution?.connectorId,
           statecode: 0,
@@ -701,13 +704,15 @@ function removeDepartedSeedRows(table, key, before, current) {
 // while ownership, version stamps and other Dataverse-managed columns survive.
 const OPTIONAL_SEED_FIELDS = {
   [ENV_DEFINITION]: ['displayname', 'description', 'type', 'defaultvalue', 'isrequired', 'secretstore', 'valueschema'],
-  connectionreference: ['connectionreferencedisplayname', 'connectorid'],
+  [CONNECTION_REFERENCE]: ['connectionreferencedisplayname', 'connectorid'],
 };
 
 function refreshedSeedRow(previous, row, entity) {
   const merged = { ...previous, ...row };
   for (const field of OPTIONAL_SEED_FIELDS[entity] ?? []) if (!Object.hasOwn(row, field)) delete merged[field];
-  return merged;
+  return entity === CONNECTION_REFERENCE
+    ? withKeptDescription({ ...merged, description: row.description }, previous)
+    : merged;
 }
 
 function upsertSeedRows(table, rows, key, entity) {
@@ -722,7 +727,7 @@ function upsertSeedRows(table, rows, key, entity) {
     if (index >= 0) table[index] = refreshedSeedRow(table[index], row, entity);
     else {
       positions.set(rowId, table.length);
-      table.push(row);
+      table.push(entity === CONNECTION_REFERENCE ? withKeptDescription(row) : row);
     }
   }
 }

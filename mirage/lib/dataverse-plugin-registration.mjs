@@ -22,6 +22,7 @@ import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertifi
 import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { withKeptDescription } from './source-description.mjs';
 import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 
 const NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // same as dataverse-api.mjs DATAVERSE_NAMESPACE
@@ -506,11 +507,14 @@ export function solutionPluginRows(plugins, { organizationId } = {}) {
   return rows;
 }
 
+const describedBy = ({ description }) => (description === undefined ? {} : { description });
+
 function solutionAssemblyRow(assembly, org) {
   const facts = assemblyFacts(assembly);
   return {
     pluginassemblyid: assembly.id,
     name: assembly.name,
+    ...describedBy(assembly),
     version: assembly.version ?? null,
     ...facts,
     isolationmode: assembly.isolationMode ?? 2,
@@ -556,6 +560,7 @@ function solutionStepRow(step, org) {
 function solutionStepMetadata(step) {
   return {
     name: step.name ?? step.id,
+    ...describedBy(step),
     stage: step.stage ?? null,
     mode: step.mode ?? 0,
     rank: step.rank ?? 1,
@@ -747,8 +752,10 @@ export function overlayRegisteredSteps(plugins, store) {
   );
   const norm = (value) => (value == null ? '' : String(value).toLowerCase());
   const sameFields = (row, expected) =>
-    Object.keys(expected).every((key) =>
-      key === 'configuration' ? row[key] === expected[key] : norm(row[key]) === norm(expected[key]),
+    Object.keys(expected).every(
+      (key) =>
+        key === 'description' || // it changes nothing of what runs
+        (key === 'configuration' ? row[key] === expected[key] : norm(row[key]) === norm(expected[key])),
     );
   // A Solution step whose bare EventHandler named no exported plug-in type (eventHandlerId) resolves against the organization's
   // rows: a serviceendpoint row makes it a service endpoint step, a plugintype row of a registered assembly a plug-in step;
@@ -859,6 +866,17 @@ function replaceMessages(store) {
   }
 }
 
+// The Solution's rows as a start writes them: an assembly and a step keep the description that a person gave them.
+function sourcePluginRows(store, plugins, org) {
+  const rows = solutionPluginRows(plugins, { organizationId: org });
+  for (const logical of ['pluginassembly', 'sdkmessageprocessingstep']) {
+    const idOf = (row) => String(row[`${logical}id`]).toLowerCase();
+    const stored = new Map(store.tableRows(logical).map((row) => [idOf(row), row]));
+    rows[logical] = rows[logical].map((row) => withKeptDescription(row, stored.get(idOf(row))));
+  }
+  return rows;
+}
+
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.
 const seed = (api, plugins = null) => withUnchangedMetadata(api, () => seedRegistrations(api, plugins));
 function seedRegistrations(api, plugins) {
@@ -884,7 +902,7 @@ function seedRegistrations(api, plugins) {
   store.state.dataverse ??= {};
   store.state.dataverse.customApiMessages = rememberedApiNames(store);
   if (plugins)
-    for (const [logical, rows] of Object.entries(solutionPluginRows(plugins, { organizationId: org })))
+    for (const [logical, rows] of Object.entries(sourcePluginRows(store, plugins, org)))
       upsert(store, logical, `${logical}id`, rows);
   addTypeExportKeys(store);
 }
@@ -1879,7 +1897,7 @@ export function solutionPluginExtension(plugins) {
     store.state.dataverse.sourceSeeded ??= {};
     const seeded = store.state.dataverse.sourceSeeded;
     const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
-    const rows = current ? solutionPluginRows(current, { organizationId: org }) : {};
+    const rows = current ? sourcePluginRows(store, current, org) : {};
     const changes = {};
     // Images before steps before types before assemblies, so no removed row is left pointing at a removed parent.
     for (const logical of [

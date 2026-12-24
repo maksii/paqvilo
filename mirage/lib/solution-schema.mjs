@@ -17,7 +17,16 @@ import {
   validateSolutionZipDirectory,
 } from './dataverse-solution-assets.mjs';
 import { metadataNumeric } from './exact-numeric.mjs';
-import { parseSolutionXml, descendants, child, childText, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
+import {
+  parseSolutionXml,
+  descendants,
+  child,
+  childText,
+  descriptionsOf,
+  labelsOf,
+  pickLabel,
+  serializeXml,
+} from './solution-xml.mjs';
 import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROOTS } from './solution-yaml.mjs';
 import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
 import { EncodingError, savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
@@ -58,7 +67,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@34';
+export const SCHEMA_PARSER_ID = 'schema@35';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -606,15 +615,6 @@ async function walkFiles(dir, accept = () => true, failures = []) {
 }
 
 // ---- Parsing (pure; results are JSON-serializable and cached per file)
-
-// <Descriptions><Description description=".." languagecode=".."/></Descriptions> keyed by LCID.
-function descriptionsOf(node) {
-  const labels = {};
-  for (const row of child(node, 'Descriptions')?.children ?? [])
-    if (row.name === 'Description' && row.attrs.description != null)
-      labels[String(row.attrs.languagecode ?? '')] ??= row.attrs.description;
-  return Object.keys(labels).length ? labels : undefined;
-}
 
 function optionSetFacts(node) {
   return compact({

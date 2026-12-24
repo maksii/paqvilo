@@ -310,7 +310,8 @@ export function writeLocalized(node, listName, name, value) {
   const text = presentText(value);
   const labels = childNamed(node, listName)?.children ?? [];
   const label = labels.find((entry) => String(entry.attrs.languagecode) === LANGUAGE);
-  if (text === undefined || (label?.attrs.description ?? '') === text) return;
+  // A row has the text of another language when the file has none of this one (describedIn).
+  if (text === undefined || ((label ?? labels[0])?.attrs.description ?? '') === text) return;
   if (label) label.attrs.description = text;
   else listOf(node, listName).children.push(element(name, { description: text, languagecode: LANGUAGE }));
 }

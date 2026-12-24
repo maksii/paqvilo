@@ -2,10 +2,24 @@
 // executable application code. Component codes follow the solutioncomponent table:
 // https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/solutioncomponent
 import { randomUUID, createHash } from 'node:crypto';
-import { parseSolutionXml, child, childText, descendants, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
+import {
+  parseSolutionXml,
+  child,
+  childText,
+  describedIn,
+  descendants,
+  labelsOf,
+  pickLabel,
+  serializeXml,
+} from './solution-xml.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
-import { presentMaskingFiles, securityDocument, writePresentSecurity } from './solution-security-export.mjs';
+import {
+  presentMaskingFiles,
+  securityDocument,
+  writeLocalized,
+  writePresentSecurity,
+} from './solution-security-export.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const guid = (value) => lower(value).replace(/[{}]/g, '');
@@ -73,7 +87,7 @@ function appModuleId(node) {
   return guid(value(node, 'AppModuleId', 'appmoduleid')) || (name ? sourceRecordId('appmodule', name) : '');
 }
 
-function appendAppModules(root, out, add, title) {
+function appendAppModules(root, out, add, title, described) {
   for (const node of [...nodes(root, 'AppModule'), ...nodes(root, 'appmodule')]) {
     const appId = appModuleId(node);
     add(
@@ -82,6 +96,7 @@ function appendAppModules(root, out, add, title) {
       {
         uniquename: value(node, 'UniqueName', 'uniquename'),
         name: title(node),
+        ...described(node),
         appmodulexml: serializeXml(node),
         ...(validId(guid(value(node, 'AppModuleIdUnique', 'appmoduleidunique')))
           ? { appmoduleidunique: guid(value(node, 'AppModuleIdUnique', 'appmoduleidunique')) }
@@ -139,7 +154,7 @@ function solutionEntityContainers(root, name, entityDir, enclosingEntity) {
 
 const viewRoleConditions = (node) => child(node, 'roledisplayconditionsxml') ?? child(node, 'RoleDisplayConditionsXml');
 
-function appendEntityComponents(containers, add, title) {
+function appendEntityComponents(containers, add, title, described) {
   for (const { node: container, entity } of containers) {
     for (const node of nodes(container, 'systemform'))
       add(
@@ -148,6 +163,7 @@ function appendEntityComponents(containers, add, title) {
         {
           formid: guid(value(node, 'formid', 'FormId')),
           name: title(node),
+          ...described(node),
           objecttypecode: entity,
           formxml: child(node, 'form') ? serializeXml(child(node, 'form')) : childText(node, 'formxml'),
           type: Number(value(node, 'type') ?? 2),
@@ -164,6 +180,7 @@ function appendEntityComponents(containers, add, title) {
         value(node, 'savedqueryid'),
         {
           name: title(node),
+          ...described(node),
           returnedtypecode: entity,
           fetchxml: xmlOf(child(node, 'fetchxml')),
           layoutxml: xmlOf(child(node, 'layoutxml')),
@@ -200,11 +217,12 @@ function appendWorkflowComponents(root, add, title) {
     );
 }
 
-function appendWebResources(root, add) {
+function appendWebResources(root, add, described) {
   for (const node of [...nodes(root, 'WebResource'), ...nodes(root, 'webresource')])
     add('webresource', value(node, 'WebResourceId', 'webresourceid'), {
       name: value(node, 'Name', 'name'),
       displayname: value(node, 'DisplayName', 'displayname'),
+      ...described(node),
       webresourcetype: Number(value(node, 'WebResourceType', 'webresourcetype') ?? 0),
       ...managedFlags(node, { hidden: true }),
     });
@@ -229,11 +247,12 @@ export function solutionDocumentComponents(xml, { name = '', entityDir, entity: 
     });
   };
   const title = (node) => pickLabel(labelsOf(child(node, 'LocalizedNames')), lcid) ?? value(node, 'Name', 'name') ?? '';
-  appendAppModules(root, out, add, title);
+  const described = (node) => describedIn(node, lcid);
+  appendAppModules(root, out, add, title, described);
   appendSiteMaps(root, add, title);
-  appendEntityComponents(solutionEntityContainers(root, name, entityDir, enclosingEntity), add, title);
+  appendEntityComponents(solutionEntityContainers(root, name, entityDir, enclosingEntity), add, title, described);
   appendWorkflowComponents(root, add, title);
-  appendWebResources(root, add);
+  appendWebResources(root, add, described);
   return out;
 }
 
@@ -614,6 +633,7 @@ function reflectPayloadRow(node, table, row, state) {
   if (table === 'appmodule') reflectAppMembers(node, row, state);
   if (table === 'sitemap' && row.sitemapxml) node = siteMapElement(node, row.sitemapxml);
   reflectPayloadName(node, row);
+  writeLocalized(node, 'Descriptions', 'Description', row.description);
   reflectPayloadFields(node, table, row);
   return node;
 }

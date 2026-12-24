@@ -14,7 +14,7 @@
 // listed by name and size only unless a local analysis budget opts into larger archives.
 import YAML from 'yaml';
 import { CANVAS_ASSETS } from './canvas-assets.mjs';
-import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
+import { describedIn, parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { yamlNode } from './solution-yaml.mjs';
 import { readCanvasSource, canvasInventoryRecord } from './canvas-source.mjs';
 import { compileOpenApi, compileConnector } from './custom-connector.mjs';
@@ -474,6 +474,7 @@ const ELEMENTS = {
         id: value(node, 'connectionreferenceid'),
         name: value(node, 'connectionreferencelogicalname'),
         displayName: value(node, 'connectionreferencedisplayname'),
+        ...describedIn(node),
         connectorId: connectorId ?? null,
         dependencies: connectorId ? [{ component: 'connector', name: connectorName(connectorId) }] : [],
       });
@@ -912,6 +913,7 @@ function dataFacts(text, file) {
           'connectorid',
           'connectionreferencedisplayname',
           'connectionreferenceid',
+          'description',
         ].includes(lower)
       )
         fields[lower] ??= entry;
@@ -973,6 +975,17 @@ function parsedInventoryEntry(file, text, component, name, size) {
   return records.length ? records : [inventoryRecord({ component, name })];
 }
 
+function connectionReferenceFields(fields) {
+  const connectorId = fields.connectorid ?? null;
+  return {
+    id: fields.connectionreferenceid,
+    displayName: fields.connectionreferencedisplayname,
+    ...(fields.description === undefined ? {} : { description: fields.description || null }),
+    connectorId,
+    dependencies: connectorId ? [{ component: 'connector', name: connectorName(connectorId) }] : [],
+  };
+}
+
 function populateDataEntryFacts(extra, text, file, component, name, size, textLimit) {
   if (text == null || !(size <= textLimit)) return null; // NOSONAR: the negated comparison preserves NaN behavior
   // UTF-16 parses to nothing: a file that is read is refused by name, not listed without its content.
@@ -993,13 +1006,7 @@ function populateDataEntryFacts(extra, text, file, component, name, size, textLi
     if (facts.invalid) extra.diagnostics = [facts.invalid];
   }
   if (component !== 'connectionreference') return null;
-  const connectorId = fields.connectorid ?? null;
-  Object.assign(extra, {
-    id: fields.connectionreferenceid,
-    displayName: fields.connectionreferencedisplayname,
-    connectorId,
-    dependencies: connectorId ? [{ component: 'connector', name: connectorName(connectorId) }] : [],
-  });
+  Object.assign(extra, connectionReferenceFields(fields));
   return [inventoryRecord({ component, name: fields.connectionreferencelogicalname ?? name, ...extra })];
 }
 
@@ -1025,8 +1032,8 @@ export function inventoryEntry(
 export const connectionReferenceFacts = (records) =>
   records
     .filter((record) => record.component === 'connectionreference' && record.name)
-    .map((record) =>
-      Object.fromEntries(
+    .map((record) => ({
+      ...Object.fromEntries(
         Object.entries({
           logicalName: record.name,
           displayName: record.displayName,
@@ -1034,7 +1041,8 @@ export const connectionReferenceFacts = (records) =>
           id: record.id,
         }).filter(([, entry]) => entry != null),
       ),
-    );
+      ...(record.description === undefined ? {} : { description: record.description }),
+    }));
 
 /**
  * One record per component and name in a layer: later facts fill fields earlier ones left empty, dependencies are

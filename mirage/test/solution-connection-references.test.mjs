@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { connectionReferenceFacts, inventoryEntry } from '../lib/solution-inventory.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,4 +102,17 @@ test('profile-only references keep their seeded shape', () => {
     ).connectionreference.map((item) => [item.connectionid, item.connectorid]),
     [['c', 'k']],
   );
+});
+
+test('the description of a connection reference is read from a YAML file, and an empty one is none', () => {
+  const described = (description) =>
+    connectionReferenceFacts(
+      inventoryEntry('connectionreferences/x_mail/connectionreference.yml', {
+        component: 'connectionreference',
+        text: `connectionreferencelogicalname: x_mail\n${description}`,
+      }),
+    );
+  assert.deepEqual(described('description: Mail words\n'), [{ logicalName: 'x_mail', description: 'Mail words' }]);
+  assert.deepEqual(described('description: ""\n'), [{ logicalName: 'x_mail', description: null }]);
+  assert.deepEqual(described(''), [{ logicalName: 'x_mail' }]);
 });
