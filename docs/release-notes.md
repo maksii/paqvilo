@@ -579,6 +579,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Plug-ins, flows and companions
 
+- Build the plug-in assembly of an uploaded plug-in package with a `TargetFrameworkAttribute`, as every SDK build does.
+  Without it the upload answers 400 `0x80040265`, as in Dataverse.
 - Creating a row in `pluginassemblies` without `isolationmode` is now refused with 403 `0x80040256`, as recorded online.
   Add `"isolationmode": 2` to scripts that register assemblies. An assembly that no package owns gets a new error text.
 - The default HTTP clients of CLR plug-ins refuse external destinations. Route them to a local service with

@@ -2,12 +2,14 @@
 // tables). Pure: it parses bytes and never loads or executes the assembly. It returns the identity (name, version, culture,
 // public key token), the strong-name state, and each type with whether it is a plug-in (implements Microsoft.Xrm.Sdk.IPlugin)
 // or a workflow activity (derives from System.Activities.CodeActivity). Every table is laid out, because row sizes depend on
-// the row counts of the tables before them; only Assembly, TypeDef, TypeRef, InterfaceImpl and NestedClass are read.
+// the row counts of the tables before them; only Assembly, TypeDef, TypeRef, InterfaceImpl, NestedClass and, for the target
+// framework, CustomAttribute and MemberRef are read.
 import { createHash, X509Certificate } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 
 const PLUGIN_INTERFACE = 'Microsoft.Xrm.Sdk.IPlugin';
 const ACTIVITY_BASE = 'System.Activities.CodeActivity';
+const TARGET_FRAMEWORK = 'System.Runtime.Versioning.TargetFrameworkAttribute';
 const PE_SIGNATURE = 0x00004550;
 const METADATA_SIGNATURE = 0x424a5342; // "BSJB"
 const CLI_DIRECTORY = 14;
@@ -17,6 +19,8 @@ const MAX_PACKAGE_INFLATED_BYTES = 256 * 1024 * 1024;
 const TYPE_REF = 1,
   TYPE_DEF = 2,
   INTERFACE_IMPL = 9,
+  MEMBER_REF = 10,
+  CUSTOM_ATTRIBUTE = 12,
   NESTED_CLASS = 41,
   ASSEMBLY = 32,
   ASSEMBLY_REF = 35;
@@ -225,6 +229,20 @@ function assemblyTypeRefName(typeRefs, strings, index) {
   return [stringAt(strings, namespace), stringAt(strings, name)].filter(Boolean).join('.');
 }
 
+// Whether the assembly itself has a TargetFrameworkAttribute, whose constructor is a member of an external type.
+function statesTargetFramework(tables, strings) {
+  return (tables[CUSTOM_ATTRIBUTE] ?? []).some(([parent, constructor]) => {
+    if (decodeCoded('HasCustomAttribute', parent)?.table !== ASSEMBLY) return false;
+    const method = decodeCoded('CustomAttributeType', constructor);
+    if (method?.table !== MEMBER_REF) return false;
+    const [owner] = assemblyRow(tables[MEMBER_REF] ?? [], method.row, 'MemberRef');
+    const type = decodeCoded('MemberRefParent', owner);
+    return (
+      type?.table === TYPE_REF && assemblyTypeRefName(tables[TYPE_REF] ?? [], strings, type.row) === TARGET_FRAMEWORK
+    );
+  });
+}
+
 // `names` caches full names by TypeDef row for one inspectAssembly call. The walk up the enclosing chain is iterative,
 // so a deep nesting cannot exhaust the stack.
 function assemblyTypeDefName(typeDefs, nested, strings, index, names) {
@@ -408,6 +426,7 @@ export function peImage(buffer) {
       ? createHash('sha1').update(publicKey).digest().subarray(12).reverse().toString('hex') // NOSONAR: non-security hash used for identity or checksums
       : null,
     ...(references && { references: (tables[ASSEMBLY_REF] ?? []).map((row) => stringAt(strings, row[6])) }),
+    statesTargetFramework: statesTargetFramework(tables, strings),
     strongNamed: publicKey.length > 0 && (cliFlags & STRONG_NAME_SIGNED) !== 0,
     types,
   };

@@ -1800,6 +1800,44 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     );
   });
 
+  // @test-kind observation: recorded on a hosted environment (2026-12-23, one run for each of eight packages): a package whose plug-in assembly has no TargetFrameworkAttribute is refused with this code and text; with .NETFramework,Version=v4.6.2 it is accepted
+  it('a plug-in package whose assembly states no target framework is refused and stores nothing', async () => {
+    const { store, run } = await registry();
+    const assembly = (targetFramework) =>
+      Buffer.from(
+        assemblyBase64({ name: 'Contoso.Unsigned', version: '1.0.0.0', ...PLUGIN_TYPES, targetFramework }),
+        'base64',
+      );
+    const helpers = assemblyBase64({ typeDefs: [{ full: 'Contoso.Helpers.Util' }], targetFramework: null });
+    const content = (targetFramework) =>
+      zipOf([
+        {
+          name: 'Contoso.Package.nuspec',
+          data: Buffer.from('<package><metadata><id>Contoso.Package</id><version>1.0.0</version></metadata></package>'),
+        },
+        { name: 'lib/net462/Contoso.Unsigned.dll', data: assembly(targetFramework) },
+        { name: 'lib/net462/Contoso.Plugins.dll', data: Buffer.from(helpers, 'base64') },
+      ]).toString('base64');
+    const owned = () => store.tableRows('pluginassembly').filter((row) => row.packageid);
+    await assert.rejects(run('pluginpackage', 'create', { content: content(null) }), (error) => {
+      assert.deepEqual(
+        [error.status, error.details?.innerCode, error.message],
+        [
+          400,
+          '0x80040265',
+          'This plugin assembly targets version is null that is not supported. Rebuild this assembly using .NET Framework version 4.8 and try again.',
+        ],
+      );
+      return true;
+    });
+    assert.deepEqual(owned(), []);
+    await run('pluginpackage', 'create', { content: content('.NETFramework,Version=v4.6.2') });
+    assert.deepEqual(
+      owned().map((row) => row.name),
+      ['Contoso.Unsigned'],
+    );
+  });
+
   // @test-kind unproven: the uniquename default from name is not captured (NATIVE package-edge-cases)
   it('a plug-in package created with a name only takes that name as its uniquename, and package_name is the name with .nupkg', async () => {
     const { store, run } = await registry();

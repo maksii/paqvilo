@@ -1166,6 +1166,7 @@ function validatePackage({ store, data, existing, operation }) {
   const facts = content ? inspectPackageContent(content) : null;
   const plugins = facts?.assemblies.filter((assembly) => assembly.types.some((type) => type.isPlugin)) ?? [];
   if (content && !plugins.length) throw packageContentError();
+  if (plugins.some((assembly) => !assembly.statesTargetFramework)) throw targetFrameworkError();
   setPackageCreateIdentity(operation, facts, data, val);
   validatePackageNameAndVersion(val);
   // Native (N3 package trial) reads package_name as the uniquename plus '.nupkg' on create, and a renaming PATCH sets both
@@ -1216,6 +1217,15 @@ function packageContentError() {
   return fail(
     'Plug-in assembly does not contain the required types or assembly content cannot be updated.',
     '0x8004418b',
+  );
+}
+
+// Recorded on an upload (2026-12-23, one run for each of eight packages); .NETFramework,Version=v4.6.2 is accepted. What
+// another framework answers is not recorded, so only a missing attribute is refused.
+function targetFrameworkError() {
+  return fail(
+    'This plugin assembly targets version is null that is not supported. Rebuild this assembly using .NET Framework version 4.8 and try again.',
+    '0x80040265',
   );
 }
 

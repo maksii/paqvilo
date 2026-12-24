@@ -752,8 +752,10 @@ This is what the Dataverse sandbox does, recorded on 2026-12-23 in two runs (the
 catches the exception on macOS or Linux reads .NET's own text, without "or one of its dependencies". The files in
 `dependencies` of a trusted descriptor follow the same rule.
 
-The sandbox also refuses a package whose plug-in assembly has no `TargetFrameworkAttribute` (400 `0x80040265`, seen in one
-run for each of eight packages). Mirage accepts it. A normal SDK build adds the attribute.
+An upload of a package whose plug-in assembly has no `TargetFrameworkAttribute` is refused with 400 `0x80040265`, as in
+Dataverse (one run for each of eight packages). A normal SDK build adds the attribute; a build with `csc` alone needs it
+in the source. Dataverse accepts `.NETFramework,Version=v4.6.2`; its answer to other frameworks is not recorded, and
+Mirage accepts them.
 
 A reference to an older version of the SDK or of this `Newtonsoft.Json` binds the version that is supplied. A reference to
 a newer version than the supplied one is refused; what Dataverse does with it is not recorded. On Windows this applies to

@@ -27,6 +27,7 @@ const SECRET = 'PAQVILO_UPLOADED_PLUGIN_SECRET';
 // A PreOperation Create plug-in that rewrites the name with `expression` (over the submitted `name`).
 const stamp = (namespace, expression) => `using System; using Microsoft.Xrm.Sdk;
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
 namespace ${namespace} {
   public sealed class NameStamp : IPlugin {
     public void Execute(IServiceProvider services) {
