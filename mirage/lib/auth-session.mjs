@@ -14,6 +14,8 @@ export const AUTH_COOKIE = 'paqvilo-mirage-auth';
 export const authCookieName = (port) => (port ? `${AUTH_COOKIE}-${port}` : AUTH_COOKIE);
 
 const encode = (value) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+// How the payload of every contact session starts.
+const CONTACT_PAYLOAD = Buffer.from('{"c":"', 'utf8').toString('base64url');
 const decode = (value) => JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
 const validSessionId = (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const hasPersistentExpiry = (persistent, expiresAt) => persistent === true && Number.isSafeInteger(expiresAt);
@@ -183,6 +185,12 @@ export function createAuthSessions({
       } catch {
         return null;
       }
+    },
+    /** Whether the cookie is the start of a contact's session whose end is missing, so not a changed or expired one. */
+    isCutShort(header) {
+      const raw = chunkedCookieValue(parseCookies(header), cookieName()) ?? '';
+      const [payload, mac] = raw.split('.');
+      return payload.startsWith(CONTACT_PAYLOAD) && (mac ?? '').length < signature('').length;
     },
     value: (session) => signed(withLifetime(session, false)),
     /** Set-Cookie for an issued session. Re-signing a validated session retains its private ID. */

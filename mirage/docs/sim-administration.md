@@ -176,19 +176,29 @@ the site and no session cookie:
 - The answers have no content type and are not to be cached. `X-Responded-JSON` names the status 401 and the site's
   `/SignIn?ReturnUrl=...`.
 
-Three requests are answered without admission when they carry no cookie. They hold nothing of the site:
+Three requests are answered without admission to the visitors below. They hold nothing of the site:
 
 | Request                          | Answer                                                                             |
 | -------------------------------- | ---------------------------------------------------------------------------------- |
-| `GET`, `HEAD /_services/about`   | 200, the platform's fixed status page, also when an endpoint mock has this address |
+| `GET /_services/about`           | 200, the platform's fixed status page, also when an endpoint mock has this address |
 | `GET /_layout/tokenhtml`         | 200, an anti-forgery token and its cookie; no write is accepted without admission  |
 | `GET /favicon.ico`, no such file | 404, a short text                                                                  |
 
-This was recorded on two hosted private sites (2026-12-24, three runs). Where something was not recorded, the address
-stays closed: a request with any cookie (an ended admission or a portal sign-in, for example), a `favicon.ico` that the
-site has, `HEAD` of the other two addresses, `HEAD` of the status page with
-`XMLHttpRequest`, and other spellings of the three. A site with `observed.servicesAbout: not-served` refuses the status
-page too. A hosted site sometimes answers the missing `favicon.ico` with a longer page; Mirage always sends the text.
+This was recorded on two hosted private sites (2026-12-24) for these visitors. Every other address, `/` too, stays refused
+for all of them:
+
+- a visitor without any cookie, who also gets `HEAD /_services/about` without `XMLHttpRequest`;
+- a visitor who was never admitted and has only the cookies that the site itself sets;
+- a visitor whose admission cookie is cut short;
+- a contact with the web role Administrators who is signed in to the portal and has no admission. A hosted site shows this
+  visitor, admitted or not, more on the status page: details of the site and buttons to clear the cache. Mirage sends the
+  page without them.
+
+Where something was not recorded, the address stays closed: an admission that expired or whose cookie was changed, any
+other signed-in contact, a remembered or local-account sign-in, a portal sign-in beside an ended admission, a cookie
+that the site does not set, a `favicon.ico` that the site has, any other method, and other spellings of the three. A
+site with `observed.servicesAbout: not-served` refuses the status page too. A hosted site sometimes answers the missing
+`favicon.ico` with a longer page; Mirage always sends the text.
 
 `/_sim/`, `/_setup/` and `/.well-known/paqvilo` are Mirage's own and keep their answers. Mirage's own origin check also
 stays: it refuses a request that another origin sends with 403, where a hosted site answers 302 to an `OPTIONS` request

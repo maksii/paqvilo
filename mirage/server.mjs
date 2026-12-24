@@ -595,6 +595,7 @@ import {
   answerPrivateSiteScript,
   answerStatusPage,
   privateSiteChallenge,
+  recordedWithoutAdmission,
   REFUSAL_HEADERS,
 } from './lib/private-site-challenge.mjs';
 import { readVisitor, newVisitor, visitorCookieName } from './lib/visitor-session.mjs';
@@ -3078,10 +3079,23 @@ async function startSimulator(options) {
     if (!portal.codeSite?.entryFile) return false;
     return Boolean((await resolveCompiledCodeSiteFile(portal.codeSite, '/favicon.ico'))?.file);
   };
+  // A contact whose ordinary portal sign-in (not a remembered or local-account one: not recorded) holds Administrators.
+  const signedInAdministrator = (req) => {
+    const session = readPortalSession(req);
+    if (!session?.contactId || session.persistent || session.credentialStamp) return false;
+    return (identityFor(session).roles ?? []).some((role) => String(role).toLowerCase() === 'administrators');
+  };
+  const recordedUnadmitted = (req) =>
+    recordedWithoutAdmission(Object.keys(parseCookies(req.headers.cookie)), {
+      admission: privateSiteSessions.name,
+      session: authSessions.name,
+      cutShort: () => privateSiteSessions.isCutShort(req.headers.cookie),
+      administrator: () => signedInAdministrator(req),
+    });
   // The three addresses that a private site answers without admission. They are answered here with their fixed content, so
   // no pack, endpoint mock or page of the site speaks to such a visitor. True when the request was answered.
   const answerWithoutAdmission = async (req, res, url) => {
-    const address = answeredWithoutAdmission(req, url.pathname);
+    const address = answeredWithoutAdmission(req, url.pathname, () => recordedUnadmitted(req));
     if (address === 'token') {
       answerTokenHtml(req, res);
       return true;

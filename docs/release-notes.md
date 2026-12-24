@@ -217,7 +217,8 @@ Then check the lists below for what your project uses.
   `/_api/` answers 401 and any other path 200; both have no body, so `error.code` is gone. A test client must not follow
   the redirect (`redirect: 'manual'`), or it reads the sign-in page's 200. Expect 302, or send `X-Requested-With` and
   expect 401 on `/_api/`. Never take a 200 as admission without checking the content.
-- **Three addresses of a private site answer without admission** to a request without a cookie, as on a hosted site:
+- **Three addresses of a private site answer without admission**, as on a hosted site, to a visitor without a cookie, with
+  only the cookies of the site or with a cut admission cookie, and to a signed-in contact with the role Administrators:
   `/_services/about` (the platform's status page), `/_layout/tokenhtml` (an anti-forgery token) and a missing
   `/favicon.ico` (404). Do not use them to check that a visitor was admitted. See
   [Sign-in and administration](../mirage/docs/sim-administration.md).

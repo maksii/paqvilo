@@ -4,8 +4,10 @@
 //     200 with the refusal in X-Responded-JSON for any other path
 //   any other value, or none: 302 to the sign-in, whatever Accept says
 // All without a body or a content type, and not to be cached. The platform's own addresses (/_services/, /_portal/,
-// /resource/, ...) are refused like a page, except the three of answeredWithoutAdmission for a request without a cookie.
+// /resource/, ...) are refused like a page, except the three of answeredWithoutAdmission for the recorded visitors.
 import { documentNavigation } from './admin-origin.mjs';
+import { isCookieChunk } from './auth-session.mjs';
+import { isPortalBindingCookie } from './portal-request-tokens.mjs';
 
 // Mirage's own addresses on the portal listener; a hosted site has none of them.
 const OWN_ADDRESS = /^\/__sim(?:[/-]|$)/;
@@ -43,16 +45,38 @@ export function privateSiteChallenge(req, pathname) {
   return fromScript(req) ? 'script' : 'redirect';
 }
 
+// The cookies that a site itself gives a visitor who is not admitted.
+const SITE_COOKIE =
+  /^(?:Dynamics365PortalAnalytics|ARRAffinity|ARRAffinitySameSite|__RequestVerificationToken|OpenIdConnect\.nonce\..+|timeZoneCode)$/;
+const siteCookie = (name) => SITE_COOKIE.test(name) || isPortalBindingCookie(name);
+
+/**
+ * Whether a visitor with these cookies and without admission is one of the recorded (2026-12-24, two or three runs on two
+ * sites): never admitted, with the site's own cookies only; an admission whose cookie is cut short; or a contact with the
+ * web role Administrators who is signed in to the portal. Every other one is not recorded: an expired or changed
+ * admission, another contact, an admission cookie beside a portal session, a cookie that the site does not set.
+ * @param {string[]} names the names of the request's cookies
+ * @param {{admission: string, session: string, cutShort: () => boolean, administrator: () => boolean}} visitor the names
+ *   of the admission's and the portal session's cookie, and what they hold
+ */
+export function recordedWithoutAdmission(names, { admission, session, cutShort, administrator }) {
+  const others = names.filter((name) => !siteCookie(name));
+  if (!others.length) return names.length > 0;
+  if (others.includes(admission)) return others.length === 1 && cutShort();
+  const own = (name) => name === session || isCookieChunk(name, session) || name === 'adxPreviewUnpublishedEntities';
+  return others.includes(session) && others.every(own) && administrator();
+}
+
 /**
  * The address that a private site answers without admission: 'about', 'token', 'favicon' (only where the site has no such
- * file), or null. Exactly the recorded requests: GET, and HEAD of the status page without X-Requested-With, all without
- * any cookie. What a visitor with a cookie gets (an ended admission, a portal session) is not recorded: the refusal.
+ * file), or null. Exactly the recorded requests: GET, and HEAD of the status page without X-Requested-With and without
+ * any cookie. `recorded` tells whether a visitor with cookies is a recorded one.
  */
-export function answeredWithoutAdmission(req, pathname) {
-  if (req.headers.cookie) return null;
+export function answeredWithoutAdmission(req, pathname, recorded) {
   const address = ANSWERED.get(pathname) ?? null;
-  if (req.method === 'GET') return address;
-  return req.method === 'HEAD' && address === 'about' && !fromScript(req) ? address : null;
+  if (!address) return null;
+  if (req.method === 'GET') return !req.headers.cookie || recorded() ? address : null;
+  return req.method === 'HEAD' && address === 'about' && !fromScript(req) && !req.headers.cookie ? address : null;
 }
 
 /**

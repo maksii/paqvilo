@@ -240,17 +240,49 @@ async function visitors(t, options = {}) {
     ended: held,
   };
   clock.advance(24 * 60 * 60 * 1000);
-  return { app, idp, write, contacts, cookies };
+  return { app, idp, write, contacts, cookies, admission: session };
 }
 
-// The visitor of the recording of the three open addresses sent no cookie at all.
-const withoutCookie = (site) => ({ ...site, cookies: { none: '' } });
-/** The visitors with a cookie: not recorded there. */
-const withCookie = (site) => {
+const only = (site, cookies) => ({ ...site, cookies });
+const withoutCookie = (site) => only(site, { none: '' });
+const SITE_COOKIES = 'Dynamics365PortalAnalytics=invented; ARRAffinity=invented; ARRAffinitySameSite=invented';
+const sessionOf = (site, roles) => site.app.signIn('alex', { roles }).cookieHeader;
+/** The admission cookie of the site with another value. */
+const admissionAs = (site, change) => `${site.admission[0]}=${change(site.admission[1])}`;
+const half = (value) => value.slice(0, Math.floor(value.length / 2));
+
+/** The recorded visitors with cookies and no valid admission. */
+async function recordedVisitors(site) {
+  const stranger = client(site.app);
+  for (const route of ['/', '/_layout/tokenhtml']) await stranger.request(route);
+  const own = [...stranger.jar].map(([name, value]) => `${name}=${value}`).join('; ');
+  assert.match(own, /OpenIdConnect\.nonce\..*__RequestVerificationToken=/);
+  const session = sessionOf(site, ['Administrators']);
+  return only(site, {
+    'ended admission, cut to half': `${admissionAs(site, half)}; ${SITE_COOKIES}`,
+    'never admitted': `${own}; ${SITE_COOKIES}`,
+    'signed-in administrator': `${session}; __RequestVerificationToken=invented; adxPreviewUnpublishedEntities=true; ${SITE_COOKIES}`,
+  });
+}
+
+/** Visitors with cookies and no valid admission that are not recorded at the three addresses. */
+function otherVisitors(site) {
   const { none: _none, ...cookies } = site.cookies; // NOSONAR: binding is excluded from the rest object
-  // What the refusal itself and the open anti-forgery fragment leave in a browser.
-  return { ...site, cookies: { ...cookies, zone: 'timeZoneCode=105', token: '__RequestVerificationToken=invented' } };
-};
+  const administrator = sessionOf(site, ['Administrators']);
+  const changed = (value) => value.slice(0, -1) + (value.endsWith('A') ? 'E' : 'A');
+  return only(site, {
+    ...cookies,
+    'changed admission of full length': admissionAs(site, changed),
+    'signed-in contact with another role': sessionOf(site, ['Member']),
+    'administrator with a changed session': changed(administrator),
+    'administrator with a cut session': half(administrator),
+    'administrator and an ended admission': `${administrator}; ${admissionAs(site, half)}`,
+    'ended admission and the preview cookie': `${admissionAs(site, half)}; adxPreviewUnpublishedEntities=true`,
+    'a cookie of a page': 'theme=dark',
+    'the cookies of the site and one of a page': `${SITE_COOKIES}; theme=dark`,
+    'no readable cookie': 'invented',
+  });
+}
 
 /** Each request of each visitor without admission, with `headers` added; nothing is written. */
 async function unadmitted(site, requests, headers, check) {
@@ -403,13 +435,8 @@ const STATUS_PAGE = [
   '<!-- Page OK -->',
 ].join('\r\n');
 
-// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: /_services/about, /_layout/tokenhtml and a missing /favicon.ico are answered without admission, with and without X-Requested-With, and hold only this. Every request of the recording was sent without a cookie. The request-binding cookie is Mirage's own (lib/portal-request-tokens.mjs)
-test('a private site answers three addresses without admission and gives nothing of the site there', async (t) => {
-  const all = await visitors(t, {
-    // A mock of the address does not speak to a visitor without admission.
-    endpoints: [{ path: '/_services/about', method: 'GET', status: 200, body: { invented: 'mock' } }],
-  });
-  const site = withoutCookie(all);
+/** The three open addresses for the visitors of `site`, with and without X-Requested-With: fixed content only. */
+async function assertThreeAnswers(site) {
   for (const headers of [{}, SCRIPT, { ...SCRIPT, 'sec-fetch-site': 'same-origin' }]) {
     await unadmitted(site, [['GET', '/_services/about']], headers, async (answer, message) => {
       assert.equal(answer.status, 200, message);
@@ -439,6 +466,16 @@ test('a private site answers three addresses without admission and gives nothing
       assert.match(text, /^This is a marker file/, message);
     });
   }
+}
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, three runs that agree: /_services/about, /_layout/tokenhtml and a missing /favicon.ico are answered without admission, with and without X-Requested-With, and hold only this, for a visitor without any cookie. The request-binding cookie is Mirage's own (lib/portal-request-tokens.mjs)
+test('a private site answers three addresses without admission and gives nothing of the site there', async (t) => {
+  const all = await visitors(t, {
+    // A mock of the address does not speak to a visitor without admission.
+    endpoints: [{ path: '/_services/about', method: 'GET', status: 200, body: { invented: 'mock' } }],
+  });
+  const site = withoutCookie(all);
+  await assertThreeAnswers(site);
   await unadmitted(site, [['HEAD', '/_services/about']], {}, async (answer, message) => {
     assert.equal(answer.status, 200, message);
     assert.equal(answer.headers.get('content-length'), '276', message);
@@ -446,13 +483,45 @@ test('a private site answers three addresses without admission and gives nothing
   });
 });
 
-// @test-kind security: the three addresses were recorded without any cookie (2026-12-24); a visitor with an unknown or ended admission, a portal session or another cookie of the site is refused there as everywhere else
-test('a visitor with a cookie and without admission is refused at the three addresses too', async (t) => {
-  const site = withCookie(await visitors(t));
-  const requests = ['/_services/about', '/_layout/tokenhtml', '/favicon.ico'].map((route) => ['GET', route]);
-  requests.push(['HEAD', '/_services/about']);
-  await unadmitted(site, requests, {}, (answer, message) => assertRefused(site, answer, message));
-  await unadmitted(site, requests, SCRIPT, (answer, message) => assertRefused(site, answer, message, { script: true }));
+const THREE = ['/_services/about', '/_layout/tokenhtml', '/favicon.ico'];
+const refusedAsEver = async (site, requests) => {
+  for (const headers of [{}, SCRIPT])
+    await unadmitted(site, requests, headers, (answer, message, route) =>
+      assertRefused(site, answer, message, { script: headers === SCRIPT, api: isApi(route) }),
+    );
+};
+
+// @test-kind security+observation: recorded 2026-12-24 on two Power Pages sites, runs that agree: an admission whose cookie is cut to half (one run each), a visitor with only the cookies that the site sets (two runs) and a contact with the web role Administrators who is signed in to the portal (three runs) get the three addresses as a visitor without a cookie does, and / stays refused. Mirage answers the status page without the details and tools that a live site shows the administrator. The other addresses and methods are not recorded for them: refused
+test('three recorded visitors with cookies get the three addresses and nothing else', async (t) => {
+  const site = await recordedVisitors(await visitors(t));
+  await assertThreeAnswers(site);
+  await refusedAsEver(site, [
+    ...SITE_REQUESTS,
+    ...API_REQUESTS,
+    ...['/members/', '/_services/about/', '/_services/nothing', '/_portal/nothing', '/SignIn', '/robots.txt'].map(
+      (route) => ['GET', route],
+    ),
+    ...THREE.flatMap((route) => ['HEAD', 'POST'].map((method) => [method, route])),
+  ]);
+  // The token that such a visitor gets opens no write.
+  for (const cookie of Object.values(site.cookies)) {
+    const visitor = client(site.app);
+    const answer = await visitor.request('/_layout/tokenhtml', { headers: { cookie } });
+    const token = /value="([0-9a-f]{64})"/.exec(await answer.text())[1];
+    const jar = [cookie, ...[...visitor.jar].map(([name, value]) => `${name}=${value}`)].join('; ');
+    await unadmitted(
+      only(site, { jar }),
+      [['POST', '/_api/contacts']],
+      { __RequestVerificationToken: token },
+      (refused, message) => assertRefused(site, refused, message),
+    );
+  }
+});
+
+// @test-kind security: not recorded, so refused at the three addresses as everywhere else: an expired, unknown or changed admission, a portal session without the web role Administrators or beside an ended admission, and a cookie that the site does not set
+test('any other visitor with a cookie and without admission is refused at the three addresses too', async (t) => {
+  const site = otherVisitors(await visitors(t));
+  await refusedAsEver(site, [...THREE.map((route) => ['GET', route]), ['HEAD', '/_services/about'], ['GET', '/']]);
 });
 
 // @test-kind security: only the recorded requests are answered without admission; a neighbouring address, another method, a favicon that exists, a site without the status page and a token from the open address open nothing
