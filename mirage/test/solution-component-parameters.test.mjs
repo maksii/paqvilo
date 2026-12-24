@@ -1,9 +1,9 @@
-// @test-kind contract: Learn "ImportSolution action" (ComponentParameters, entities to overwrite values from the solution, for environment variable values and connection references) and "Work with solutions by using the Dataverse SDK"; what Dataverse answers to an entity it cannot use is not recorded
+// @test-kind contract: Learn "ImportSolution action" (ComponentParameters, entities to overwrite values from the solution, for environment variable values and connection references) and "Work with solutions by using the Dataverse SDK"
 // The environment variable values and connections that an import request gives beside its Solution file.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { solutionImportJob } from '../lib/dataverse-solutions.mjs';
-import { IN_CONTOSO, id, organization, withSolution } from './support/solution-organization.mjs';
+import { IN_CONTOSO, TABLE, id, organization, text, withSolution } from './support/solution-organization.mjs';
 
 const VARIABLE = 'xx_Limit';
 const REFERENCE = 'xx_mail';
@@ -102,21 +102,105 @@ test('ImportSolutionAsync and an upgrade take the parameters, and a given value 
   assert.deepEqual(await present(org), { values: [], references: [] }, 'after the uninstall');
 });
 
-test('an entity that names no variable, no reference or another table is refused, and nothing is imported', async (t) => {
-  const file = await (await solutionFile(t))();
+const REFUSED = [
+  {
+    entity: value('1', { schemaname: 'xx_Nobody' }),
+    ...{ status: 400, code: '0x80072032' },
+    message:
+      "The solution import failed because some references included in the solution are not present in the organization. List of unresolved references: 'environmentvariabledefinitionid - <schemaname>xx_Nobody</schemaname>'",
+  },
+  {
+    entity: crm('environmentvariablevalue', { value: '1' }),
+    ...{ status: 405, code: '0x8004023b' },
+    message:
+      'Entity EnvironmentVariableValue does not contain key value for attribute environmentvariabledefinitionid.',
+  },
+];
+/** What an organization has, without its import jobs, which keep a failed import, and the counters of the store. */
+const storedOf = ({ sim }) => {
+  const { tables, mappings, dataverse } = sim.store.state;
+  const { importjob, ...others } = tables;
+  return structuredClone({ tables: others, mappings, dataverse });
+};
+
+/** A Solution file with a table, a choice column, a role, a form and a web resource beside its variable. */
+async function fullFile(t) {
+  const source = await withSolution(t);
+  await source.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
+  await source.call('POST', "EntityDefinitions(LogicalName='xx_box')/Attributes", text('xx_colour'), 204, IN_CONTOSO);
+  await source.call(
+    ...['POST', 'environmentvariabledefinitions', { schemaname: VARIABLE, displayname: 'Limit', type: 100000000 }],
+    ...[204, IN_CONTOSO],
+  );
+  const form = { formid: id('40'), name: 'Box', objecttypecode: 'xx_box', type: 2, formxml: '<form><tabs /></form>' };
+  await source.call('POST', 'systemforms', form, 204, IN_CONTOSO);
+  const [unit] = (await source.call('GET', 'businessunits?$select=businessunitid', undefined, 200)).value;
+  const role = {
+    roleid: id('41'),
+    name: 'Packer',
+    'businessunitid@odata.bind': `/businessunits(${unit.businessunitid})`,
+  };
+  await source.call('POST', 'roles', role, 204, IN_CONTOSO);
+  const script = {
+    webresourceid: id('42'),
+    name: 'xx_/box.js',
+    displayname: 'Box',
+    webresourcetype: 3,
+    content: 'YQ==',
+  };
+  await source.call('POST', 'webresourceset', script, 204, IN_CONTOSO);
+  return (await source.call('POST', 'ExportSolution', { SolutionName: 'Contoso', Managed: false }, 200))
+    .ExportSolutionFile;
+}
+
+// @test-kind observation: recorded 2026-12-24, two runs: a value for a schema name that nobody has answers 400 0x80072032, a value without schemaname 405 0x8004023b, and neither the solution nor its parts are imported
+test('a value for an unknown variable or without a schema name is refused, and nothing of the file is imported', async (t) => {
+  const file = await fullFile(t);
   const org = await organization(t);
-  const refused = [
-    [value('1', { schemaname: 'xx_Missing' }), /neither the solution file nor the organization has .* xx_missing/],
-    [connection('c', { connectionreferencelogicalname: 'xx_none' }), /has the connectionreference xx_none/],
-    [crm('account', { name: 'Contoso' }), /account is neither a/],
-    [crm('environmentvariablevalue', { value: '1' }), /needs its schemaname/],
-  ];
-  for (const [index, [entity, message]] of refused.entries()) {
+  const before = storedOf(org);
+  for (const [index, { entity, status, code, message }] of REFUSED.entries()) {
     const body = { ...request(file, [entity]), ImportJobId: id(`a${index}`) };
-    const { error } = await org.call('POST', 'ImportSolution', body, 400);
-    assert.match(error.message, message);
+    const { error } = await org.call('POST', 'ImportSolution', body, status);
+    assert.deepEqual([error.code, error.message], [code, message]);
+    assert.deepEqual(storedOf(org), before);
   }
-  assert.deepEqual(await present(org), { values: [], references: [] });
+  await org.call('POST', 'ImportSolution', request(file, [value('12')]));
+  await org.call('GET', "EntityDefinitions(LogicalName='xx_box')", undefined, 200);
+  await org.call('GET', `roles(${id('41')})`, undefined, 200);
+});
+
+// @test-kind observation: recorded 2026-12-24, two runs: a connection reference that nobody has and a row of an own table answer 204 and are ignored; the value beside them is set and is no component of the solution, which has the definition (380) only
+test('a connection reference that nobody has and a row of another table are ignored', async (t) => {
+  const file = await fullFile(t);
+  const org = await organization(t);
+  const entities = [
+    connection('', { connectionreferencelogicalname: 'xx_nobody' }),
+    crm('xx_box', { xx_name: 'First' }),
+    value('12'),
+  ];
+  await org.call('POST', 'ImportSolution', request(file, entities));
+  assert.deepEqual(await present(org), { values: ['12'], references: [] });
+  assert.deepEqual((await org.call('GET', 'xx_boxes', undefined, 200)).value, []);
+  const [solution] = (await org.call('GET', "solutions?$filter=uniquename eq 'Contoso'", undefined, 200)).value;
+  const types = (await org.members(solution.solutionid)).map((member) => member.split(' ')[0]);
+  assert.ok(types.includes('380') && !types.includes('381'));
+});
+
+// @test-kind unproven: the recording has ImportSolution only; the same answer from the upgrade and from the job of an asynchronous import is assumed
+test('an upgrade and an asynchronous import refuse the same value and import nothing', async (t) => {
+  const fileOf = await solutionFile(t);
+  const org = await organization(t);
+  await org.call('POST', 'ImportSolution', request(await fileOf(true)));
+  const file = await fileOf(true, '1.3.0.0');
+  const before = storedOf(org).tables.solution;
+  const [{ entity, code, message }] = REFUSED;
+  const body = (number) => ({ ...request(file, [entity]), ImportJobId: id(number) });
+  const { error } = await org.call('POST', 'StageAndUpgrade', body('91'), 400);
+  assert.deepEqual([error.code, error.message], [code, message]);
+  const { AsyncOperationId } = await org.call('POST', 'ImportSolutionAsync', body('92'), 200);
+  const job = await solutionImportJob({ store: org.sim.store }, AsyncOperationId);
+  assert.deepEqual([job.statuscode, job.message], [31, message]);
+  assert.deepEqual(storedOf(org).tables.solution, before);
 });
 
 test('the EntityCollection of an Organization Service request gives the same', async (t) => {

@@ -26,9 +26,28 @@ export const archiveVariables = (documents) => ({
 
 // ComponentParameters of an import, as Learn "Work with solutions by using the Dataverse SDK" and the ImportSolution reference
 // describe them: entities that overwrite what the archive holds, "currently for environment variable values and connection
-// references". The refusals below are local: what Dataverse answers to such an entity is not recorded.
+// references". A row of any other table is ignored, and so is a connection reference that nobody has. A value needs the
+// schema name of a definition (all recorded 2026-12-24, two runs). The answers of `refused` are local.
 const NAME_COLUMN = { [VALUE]: 'schemaname', [REFERENCE]: 'connectionreferencelogicalname' };
 const refused = (message) => new DataError(`ComponentParameters: ${message}`, 400, 'InvalidRequest');
+
+const namelessEntity = (table, column) =>
+  table === VALUE
+    ? new DataError(
+        'Entity EnvironmentVariableValue does not contain key value for attribute environmentvariabledefinitionid.',
+        405,
+        'InvalidRequest',
+        { innerCode: '0x8004023b' },
+      )
+    : refused(`a ${table} needs its ${column}.`);
+const unresolvedDefinition = (schemaname) =>
+  new DataError(
+    'The solution import failed because some references included in the solution are not present in the organization. ' +
+      `List of unresolved references: 'environmentvariabledefinitionid - <schemaname>${schemaname}</schemaname>'`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80072032' },
+  );
 
 /** The entities of ComponentParameters by table and by lower-cased name: a list, or the EntityCollection of the SDK. */
 export function componentParameters(parameters) {
@@ -37,9 +56,10 @@ export function componentParameters(parameters) {
   if (!Array.isArray(entities)) throw refused('a collection of entities is needed.');
   for (const entity of entities) {
     const table = lower(entity?.['@odata.type']).replace(/^#?(?:microsoft\.dynamics\.crm|mscrm)\./, '');
+    if (!table) throw refused('an entity needs its @odata.type.');
     const column = NAME_COLUMN[table];
-    if (!column) throw refused(`${table || 'an entity without @odata.type'} is neither a ${VALUE} nor a ${REFERENCE}.`);
-    if (typeof entity[column] !== 'string' || !entity[column].trim()) throw refused(`a ${table} needs its ${column}.`);
+    if (!column) continue;
+    if (typeof entity[column] !== 'string' || !entity[column].trim()) throw namelessEntity(table, column);
     given[table].set(lower(entity[column].trim()), entity);
   }
   return given;
@@ -56,9 +76,6 @@ const component = (kind, id, row, { member = true, given = false } = {}) => ({
   member,
   row: { ...row, [`${kind}id`]: id },
 });
-const isKnown = (table, name, inArchive, present) => {
-  if (!inArchive && !present) throw refused(`neither the solution file nor the organization has the ${table} ${name}.`);
-};
 
 /**
  * The component rows of the connection references (applySolutionPayloads). A reference that the organization has keeps its row,
@@ -69,14 +86,13 @@ export function referenceComponents(store, { references }, given) {
     store.tableRows(REFERENCE, { readOnly: true }).map((row) => [lower(row.connectionreferencelogicalname), row]),
   );
   const held = new Set(references.map(({ logicalName }) => lower(logicalName)));
-  const connections = [...given[REFERENCE]].map(([name, entity]) => {
-    isKnown(REFERENCE, name, held.has(name), present.has(name));
-    return {
+  const connections = [...given[REFERENCE]]
+    .filter(([name]) => held.has(name) || present.has(name))
+    .map(([name, entity]) => ({
       logicalName: present.get(name)?.connectionreferencelogicalname ?? entity.connectionreferencelogicalname.trim(),
       connectionId: entity.connectionid || undefined,
       connectorId: entity.connectorid || undefined,
-    };
-  });
+    }));
   const seeds = solutionSeedRows({ connectionReferences: references }, { connectionReferences: connections });
   return (seeds[REFERENCE] ?? []).map(({ connectionid, ...row }) => {
     const name = lower(row.connectionreferencelogicalname);
@@ -106,7 +122,7 @@ export function variableComponents(store, { definitions, values: archived }, giv
   const present = new Map(store.tableRows(DEFINITION, { readOnly: true }).map((row) => [lower(row.schemaname), row]));
   const values = { ...archived };
   for (const [name, { schemaname, value, environmentvariablevalueid }] of given[VALUE]) {
-    isKnown(DEFINITION, name, Boolean(definitions[name]), present.has(name));
+    if (!definitions[name] && !present.has(name)) throw unresolvedDefinition(schemaname.trim());
     if (value == null) continue;
     const valueId = environmentvariablevalueid ? { valueId: idOf(environmentvariablevalueid) } : {};
     values[name] = { ...archived[name], schemaName: schemaname, value: String(value), ...valueId };

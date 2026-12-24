@@ -933,12 +933,14 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
   connection.
 - `ComponentParameters` of `ImportSolution`, `ImportSolutionAsync`, `StageAndUpgrade` and `StageAndUpgradeAsync` gives
   environment variables and connection references of the zip or of the organization their values
-  ([documented](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/importsolution), not
-  recorded): `environmentvariablevalue` entities with `schemaname` and `value`, and `connectionreference` entities with
+  ([documented](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/importsolution)):
+  `environmentvariablevalue` entities with `schemaname` and `value`, and `connectionreference` entities with
   `connectionreferencelogicalname`, `connectionid` and, if you want to change them, `connectorid` and
   `connectionreferencedisplayname`. Such a value replaces the one of the zip and the one that is there. A value that the
-  zip does not hold is no part of the solution: it stays with an upgrade and goes with its definition. An entity of
-  another table, without its name or with an unknown name is refused with 400, and nothing is imported (a local choice).
+  zip does not hold is no part of the solution: it stays with an upgrade and goes with its definition. As
+  recorded for `ImportSolution`, a value for a `schemaname` that nobody has answers 400 `0x80072032`, a value without
+  `schemaname` 405 `0x8004023b`, and nothing is imported. A connection reference that nobody has and a row of another table
+  are ignored. A connection reference without its name is refused with 400 (a local choice).
 - An export has the changed names, collection names and descriptions of a table, also of a standard table.
 - Model-driven apps come from selected Solution sources or imported archives and share the API store: app, form and view
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.

@@ -1227,7 +1227,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Before, they were only kept for the next export. It also adds its connection references.
 - `ImportSolution`, `ImportSolutionAsync` and `StageAndUpgrade` read `ComponentParameters`: the values of
   [environment variables and connection references](../mirage/docs/dataverse-api.md#solutions) for this import. Before,
-  they were ignored.
+  they were ignored. A value for an unknown variable or without `schemaname` refuses the import with the recorded error; an
+  unknown connection reference and a row of another table are ignored.
 - An export has the names, collection name and description that a request gave a Solution or standard table, and the
   `Length` of an added text column. Before, it had the old names, and an import of it lost `DatabaseLength`.
 - `$metadata` leaves out the sales messages and the private process messages that the organization does not have.
