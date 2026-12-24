@@ -674,6 +674,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Set `canread` to 4 in the update that sets `canreadunmasked` on a field permission, after the column has its masking
   rule. Otherwise the update answers 400, or 404 `0x80040217` without a rule.
 - Remove masking links to money, decimal and float columns from your data. Dataverse refuses them.
+- A money column that takes the precision of its currency is stored with the decimals of the row's currency, and its base
+  amount (`<column>_base`) has those of the base currency, as in a hosted organization. Update expected amounts of rows in
+  another currency. An `exchangerate` of null for a currency is refused with 400. See
+  [Currency](../mirage/docs/dataverse-contract-modules.md#currency).
 - Expect masked values in the columns that a masking rule of your Solution covers. Rows you added as data for the same
   rules can go. Move a link that `SOLUTION_MASKING_RULE_FOLDER` names to the folder of its rule: until then its column
   reads null.

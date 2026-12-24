@@ -198,8 +198,22 @@ gives a money value or a currency:
 1. `transactioncurrencyid` is the payload's currency (sent as `transactioncurrencyid@odata.bind`), else the currency the
    stored row already holds, else the organization base currency.
 2. `exchangerate` is that currency's rate. The base currency is 1, whatever its stored value.
-3. `<column>_base` is `<column> / exchangerate`, rounded half away from zero to the currency's `currencyprecision`
-   (fallback: the column's precision, then 2), for each money column that holds a value.
+3. `<column>_base` is `<column> / exchangerate`, rounded half away from zero, for each money column that holds a value.
+
+The number of decimals follows the `PrecisionSource` of the column, as in a hosted organization:
+
+| `PrecisionSource` | Stored value                              | `<column>_base`                          |
+| ----------------- | ----------------------------------------- | ---------------------------------------- |
+| 0 (column)        | the column's precision                    | the column's precision                   |
+| 1 (organization)  | `organization.pricingdecimalprecision`    | `organization.pricingdecimalprecision`   |
+| 2 (currency)      | `currencyprecision` of the row's currency | `currencyprecision` of the base currency |
+
+A value is rounded once, when it is written, and the base amount is computed from the rounded value: with a currency of one
+decimal, 1.25 is stored as 1.3. When the organization or the currency gives no precision, the column's precision applies,
+then 2. In the recording the base currency and the organization both had two decimals, so it does not show which of them
+rounds `<column>_base` with `PrecisionSource` 2.
+
+A currency with `exchangerate` 0, below 0 or null is refused with 400, on create and on update.
 
 The base currency is `organization.basecurrencyid` when set, else the first `transactioncurrency` row. Tables without a
 money column are not touched.
@@ -207,7 +221,7 @@ money column are not touched.
 | Operation              | Supported subset                                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `CurrencyStamp`        | create and update: currency, rate and `_base` on money tables                                                                         |
-| `BaseAmount`           | `_base` = column / rate, at the currency precision                                                                                    |
+| `BaseAmount`           | `_base` = column / rate, at the base currency precision                                                                               |
 | `RetrieveExchangeRate` | executed by `dataverse-predefined.mjs` (not registered again here): 200 with `ExchangeRate`, 404 `0x80040217` for an unknown currency |
 
 **Inventory / contract.** Nothing is retained that is not executed. An unknown currency on an update is refused with the

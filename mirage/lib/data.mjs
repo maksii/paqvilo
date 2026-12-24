@@ -53,6 +53,7 @@ import {
   alternateKeyOf,
   duplicateAlternateKey,
 } from './alternate-key-values.mjs';
+import { currencyRow, moneyDigits, organizationCurrency } from './money-digits.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { platformTable } from './dataverse-implicit-relationships.mjs';
 import { assertElasticRecord, isElastic, samePartition, recordKey, sessionToken } from './dataverse-elastic.mjs';
@@ -5399,7 +5400,7 @@ export class DataStore {
     this.insertServiceParties(mapping, row, [], { owned: false });
   }
   applyPluginTarget(mapping, operation, stage, target, row, options, { id, targetPrimary }) {
-    const normalized = this.normalizePluginTarget(mapping, target, options);
+    const normalized = this.normalizePluginTarget(mapping, target, options, row);
     const retainsEmpty =
       operation === 'create' &&
       stage === 10 &&
@@ -5454,7 +5455,7 @@ export class DataStore {
           record[name] = Array.isArray(value) ? stored : stored.join(',');
       }
   }
-  normalizePluginTarget(mapping, target, options) {
+  normalizePluginTarget(mapping, target, options, row) {
     const normalized = this.normalizeRecord(mapping, target);
     // A plug-in Target carries SDK values, not Web API wire input: a DateOnly column holds a DateTime and a choices
     // column an option array (OptionSetValueCollection), stored as the Web API's comma-separated values.
@@ -5466,12 +5467,12 @@ export class DataStore {
         )
           normalized[key] = value.join(',');
     if (options.coerce)
-      this.coerceRecord(mapping, normalized, {
-        ...options,
-        dataverseWebApi: false,
-        dataverseHttpReader: undefined,
-        odataErrorDetails: false,
-      });
+      this.coerceRecord(
+        mapping,
+        normalized,
+        { ...options, dataverseWebApi: false, dataverseHttpReader: undefined, odataErrorDetails: false },
+        row,
+      );
     return normalized;
   }
   virtualTable(name) {
@@ -8932,8 +8933,9 @@ export class DataStore {
    * Typed Web API payload validation from field metadata: Dataverse rejects
    * wrong JSON types, stores empty text as null, enforces text MaxLength,
    * rounds decimals to their precision and stores UTC instants.
+   * `held` is the stored row of an update, which names the currency when `row` does not.
    */
-  coerceRecord(mapping, row, options = {}) {
+  coerceRecord(mapping, row, options = {}, held = null) {
     // The service converts an instant it did not recognize to the smallest one, and refuses that after every other value.
     let belowMinimum;
     for (const [key, value] of Object.entries(row)) {
@@ -8949,7 +8951,7 @@ export class DataStore {
         continue;
       }
       try {
-        row[key] = coerceValue(mapping.logicalName, key, value, this.choiceDefinition(definition), {
+        row[key] = coerceValue(mapping.logicalName, key, value, this.writtenDefinition(definition, row, held), {
           ...options,
           numericLexeme: options.odataNumberLexemes?.[key],
         });
@@ -8960,6 +8962,14 @@ export class DataStore {
     }
     if (belowMinimum) throw belowMinimum;
     return row;
+  }
+  /** The definition a written value is converted by: the options of a choice, the decimals of a money column. */
+  writtenDefinition(definition, row, held) {
+    if (fieldKind(definition) !== 'money') return this.choiceDefinition(definition);
+    // Rounded once, to the digits of the PrecisionSource: 2 has those of the row's currency (recorded 2026-12-24, two runs).
+    const currency = () =>
+      currencyRow(this, row.transactioncurrencyid ?? held?.transactioncurrencyid) ?? organizationCurrency(this);
+    return { ...definition, precision: moneyDigits(this, definition, currency) };
   }
   /** A choice column the metadata API created keeps its options in its column facts or in a global choice. */
   choiceDefinition(definition) {
@@ -9516,7 +9526,7 @@ export class DataStore {
     const blanks = blankTextColumns(this, m, changes, options, 'update');
     // Only after update authorization. Other readers retain their conversion and validation errors.
     assertPortalUpdateStatus(this, m, rows[index], changes, options);
-    if (options.coerce) this.coerceRecord(m, changes, options);
+    if (options.coerce) this.coerceRecord(m, changes, options, rows[index]);
     if (isElastic(m)) assertElasticRecord(changes);
     const input = {
       ...rows[index],
@@ -11832,6 +11842,8 @@ function boundText(value, kind, lexeme) {
   const text = String(isExactNumeric(value) ? value.value : value);
   return kind !== 'integer' && /[.e]/i.test(lexeme ?? '') && /^-?\d+$/.test(text) ? `${text}.0` : text;
 }
+/** A limit as the platform prints it: 1E-12 (recorded for the exchange rate of a currency). */
+const limitText = (limit) => String(limit ?? '').replace('e', 'E');
 function assertBounds(value, definition, code, innerCode, { entity, attribute, kind, options }) {
   const min = Number(definition.minValue),
     max = Number(definition.maxValue);
@@ -11843,7 +11855,7 @@ function assertBounds(value, definition, code, innerCode, { entity, attribute, k
     const message =
       kind === 'integer'
         ? `A validation error occurred. The value ${text} of '${attribute}' on record of type '${entity}' is outside the valid range. Minimum Value: ${definition.minValue ?? ''}, Maximum value: ${definition.maxValue ?? ''}`
-        : `A validation error occurred for ${entity}.${attribute}. The value ${text} of type ${numericTypeName(kind)} is outside the valid range(${definition.minValue ?? ''} to ${definition.maxValue ?? ''}).`;
+        : `A validation error occurred for ${entity}.${attribute}. The value ${text} of type ${numericTypeName(kind)} is outside the valid range(${limitText(definition.minValue)} to ${limitText(definition.maxValue)}).`;
     throw new DataError(message, 400, code, {
       innerCode,
       minValue: definition.minValue ?? null,
