@@ -583,6 +583,10 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   rows its latest download has this way; it is listed once for each view. Use the Excel download when columns can be empty. Mirage writes a byte order mark and CRLF line ends,
   and puts `'` before text that a spreadsheet would read as a formula; these three are not recorded. The CSV file of a subgrid has the
   same form, which is not recorded either.
+- **A list without a download action** has no button and no download link, but both download services answer for the
+  configuration that the page delivers, with the rows of the view and its joined values (recorded 2026-12-24, three
+  runs). The action only shows the button, so protect the rows with table permissions. In one of these runs the hosted
+  site answered the `GET` of two workbooks with 204 and no body, for an unknown cause; Mirage always gives the file.
 - A list with its OData feed switched on has no feed: `/_odata`, `/_odata/$metadata` and `/_odata/<entity set>` answer 404 with
   the page "Page Not Found" (recorded 2026-12-24, two runs). For a site that still serves the feeds, set
   `observed.listODataFeeds: served`.
