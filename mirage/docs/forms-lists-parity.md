@@ -352,6 +352,8 @@ takes its marks from the locale data (uncaptured).
     "File upload failed. Please try again" with Dismiss. Declare the columns of `msdyn_richtextfile` in the project,
     because the standard table catalogue does not carry them. The image column must store full images
     (`CanStoreFullImage`), else the read is empty (204).
+    An `imageEntity` with another table or column is not supported: Mirage reports `RICHTEXT_IMAGE_ENTITY_UNSUPPORTED` from
+    the start, and the editor of that column refuses images and stores nothing.
   - Not recorded, so a local choice: a refused drop without the permission and a refused File Attachment behave like a
     refused paste; an image goes after the line of the caret and replaces an empty line; characters outside ASCII in the
     file name are percent-encoded. Mirage's editor takes only files that the browser can show as a bitmap image and names

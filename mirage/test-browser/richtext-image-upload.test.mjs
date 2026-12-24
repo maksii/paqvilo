@@ -29,12 +29,23 @@ function png() {
 }
 const PNG = png();
 
-async function open(t, form, { settings = true, permission = true, stored = '<p>Before</p>', innerError = true } = {}) {
+async function open(
+  t,
+  form,
+  { settings = true, permission = true, stored = '<p>Before</p>', innerError = true, configuration = null } = {},
+) {
   const site = await ticketSite(t, {
     liquid: `{% entityform name: "${form}" %}`,
     files: {
       [`${form}.basicform.yml`]: basicForm(form, form),
       'rich.basicformmetadata.yml': formMetadata('rich', form, 'x_rich', 'adx_controlstyle: 756150001'),
+      ...(configuration
+        ? {
+            'rich-config.js.webfile.yml':
+              'adx_webfileid: config\nadx_name: rich-config.js\nadx_partialurl: rich-config.js\nadx_parentpageid: home\nfilename: rich-config.js',
+            'rich-config.js': JSON.stringify(configuration),
+          }
+        : {}),
     },
     schemas: {
       [form]: {
@@ -47,7 +58,10 @@ async function open(t, form, { settings = true, permission = true, stored = '<p>
             dataverseType: 'memo',
             format: 'RichText',
             label: 'Rich',
-            richText: { name: 'MscrmControls.RichTextEditor.RichTextEditorControl' },
+            richText: {
+              name: 'MscrmControls.RichTextEditor.RichTextEditorControl',
+              ...(configuration ? { configUrl: '/WebResources/rich-config.js' } : {}),
+            },
           },
         ],
       },
@@ -255,6 +269,27 @@ test('images take the place of an empty line, and text goes on after them', asyn
     JSON.parse(await save()),
     wrappedRichText(`${figure(first)}<p style="margin: 0;">After</p>${figure(second)}`),
   );
+});
+
+// @test-kind contract: Mirage answers the editor's image address only for msdyn_richtextfiles.msdyn_imageblob, so an editor that is configured for another table or column refuses images instead of storing one that never shows
+test('an editor with an image table of its own refuses images with a clear text', async (t) => {
+  const configuration = { imageEntity: { imageEntityName: 'x_images', imageFileAttributeName: 'x_picture' } };
+  const { site, page, body, requests, give, save } = await open(t, 'edit', { configuration });
+  const alert = page.locator('[data-sim-richtext-error]');
+  const text =
+    'This column stores its images in x_images.x_picture, which Mirage does not serve. The image was not stored.';
+  for (const way of ['paste', 'drop']) {
+    await alert.evaluate((element) => (element.textContent = ''));
+    await give(way);
+    await alert.filter({ hasText: text }).waitFor();
+  }
+  await alert.evaluate((element) => (element.textContent = ''));
+  await page.getByRole('button', { name: 'File Attachment' }).click();
+  await page.getByRole('menuitem', { name: 'Upload from this device' }).click();
+  await alert.filter({ hasText: text }).waitFor();
+  assert.deepEqual([requests.length, site.rows(FILE_TABLE).length], [0, 0]);
+  assert.equal(await body.innerHTML(), '<p>Before</p>');
+  assert.equal(await save(), JSON.stringify('<p>Before</p>'));
 });
 
 // @test-kind security: a file that can carry script is neither sent nor put into the page of the form, whichever way it comes and whatever type it claims

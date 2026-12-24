@@ -459,6 +459,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     };
     /** Stores an image and puts it into the text as a block of its own, after the line of the caret. */
     const insertImage = async (file) => {
+      if (images.unsupported) return report(new Error(images.unsupported));
       container.querySelector('[data-sim-richtext-error]')?.setAttribute('hidden', '');
       const size = await createImageBitmap(file).catch(() => null);
       // What the hosted editor does with another kind of file was not recorded.
@@ -517,6 +518,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       opener.setAttribute('aria-haspopup', 'menu');
       upload.addEventListener('click', () => {
         menu.hidden = true;
+        if (images.unsupported) return report(new Error(images.unsupported));
         const picker = make('input', { type: 'file', accept: '*' });
         picker.addEventListener('change', () => insertImage(picker.files[0]));
         picker.click();

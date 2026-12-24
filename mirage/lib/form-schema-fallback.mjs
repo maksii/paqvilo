@@ -27,7 +27,7 @@ function addMetadataFormFields(portal, definition, step, add) {
 }
 
 /** Basic form metadata rows of a form, or advanced form metadata rows of a step. */
-function formMetadataRows(portal, definition, stepId) {
+export function formMetadataRows(portal, definition, stepId) {
   return (portal.records ?? []).filter(
     (row) =>
       ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&

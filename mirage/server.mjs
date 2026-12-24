@@ -305,6 +305,7 @@ import { mergeShellProfile } from './lib/shell-profile.mjs';
 import { captureRichTextAssets } from './lib/richtext-assets.mjs';
 import { captureObservedSnippetComposition } from './lib/observed-snippet-composition.mjs';
 import { captureObservedStylesheets, resolveObservedStylesheet } from './lib/observed-stylesheets.mjs';
+import { richTextImageFindings } from './lib/richtext-images.mjs';
 import { resolveRichTextConfiguration, richTextConfigurationStatus } from './lib/richtext-config.mjs';
 import { pageAccess, visitorAccess } from './lib/page-access.mjs';
 import { createVisibleCounter } from './lib/visible-counts.mjs';
@@ -5728,6 +5729,7 @@ async function startSimulator(options) {
       ...(activeProfiles.diagnostics ?? []),
       ...portal.diagnostics,
       ...siteHttpPolicyDiagnostics(portal),
+      ...richTextImageFindings(portal, { ...solutionMetadata.componentSchemas, ...cfg.componentSchemas }),
       ...edgeDiagnostics(portal.observed),
       ...(portal.observed?.siteVisibility === 'private' && !privateSiteAdmission()
         ? [

@@ -1,5 +1,6 @@
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
+import { RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { decodeXml, portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -6964,20 +6965,20 @@ function richTextInput(field, current, { portal, managedControls, nameAttr, empt
 }
 
 // The rich text file table and image column of a field's configuration (Learn, rich-text-editor-control: imageEntity,
-// disableImages; the default stores images in msdyn_richtextfiles.msdyn_imageblob). Null when images are disabled. The
+// disableImages; the default stores images in msdyn_richtextfiles.msdyn_imageblob). Null when images are disabled; with a
+// table or column of its own the editor refuses images (RICHTEXT_IMAGE_ENTITY_UNSUPPORTED, richtext-images.mjs). The
 // site's settings and permissions do not matter here: the hosted editor keeps its commands and the upload is refused
 // (recorded 2026-12-24).
 function richTextImages(configuration, { entity, recordId }) {
   if (truthy(configuration?.disableImages)) return null;
-  const image = configuration?.imageEntity ?? {};
-  const entitySet = String(image.imageEntityName ?? 'msdyn_richtextfiles');
-  const column = String(image.imageFileAttributeName ?? 'msdyn_imageblob');
-  const parentIdField = String(image.parentEntityIdField ?? 'msdyn_parentid');
-  const names = [entitySet, column, parentIdField];
-  if (!names.every((name) => /^[a-z_][a-z0-9_]*$/i.test(name))) return null;
+  const own = ownImageEntity(configuration);
+  if (own)
+    return {
+      unsupported: `This column stores its images in ${own}, which Mirage does not serve. The image was not stored.`,
+    };
+  const parentIdField = String(configuration?.imageEntity?.parentEntityIdField ?? 'msdyn_parentid');
   return {
-    entitySet,
-    column,
+    ...RICH_TEXT_IMAGE_ENTITY,
     parentIdField,
     parentEntity: entity ?? null,
     parentId: recordId ? canonicalId(recordId) : null,
