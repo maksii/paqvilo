@@ -1072,7 +1072,7 @@ permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the ta
 - a Parent path with a parent permission on the same table further up, or on the same table itself without
   `odataSameTableParentAnchor` when it has more than one step;
 - a Parent path with a parent table that points at its children further up, or with a lookup after a many-to-many
-  relationship;
+  relationship, also when a lookup stands before that relationship too, which is not recorded;
 - an Account permission, or a Parent path that ends at one, for a signed-in visitor without an account: the list has no rows;
 - a `$filter` with more than comparisons of a column with a value, such as `not (...)` or `Microsoft.Dynamics.CRM.In`.
 

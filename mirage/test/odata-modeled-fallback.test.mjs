@@ -96,6 +96,27 @@ const MODELED = {
     ['A1'],
     /an end other than/,
   ],
+  'a path of a lookup and a many-to-many relationship that ends at a Global permission': [
+    'x_room',
+    [
+      all('x_area'),
+      below('x_site', 'x_area', 'x_area-all', { from: 'x_siteid', many: true, intersect }),
+      below('x_room', 'x_site', 'x_site-below'),
+    ],
+    ['A1'],
+    /an end other than/,
+  ],
+  'a lookup both before and after a many-to-many relationship': [
+    'x_room',
+    [
+      own('x_desk'),
+      below('x_area', 'x_desk', 'x_desk-x_owner'),
+      below('x_site', 'x_area', 'x_area-below', { from: 'x_siteid', many: true, intersect }),
+      below('x_room', 'x_site', 'x_site-below'),
+    ],
+    ['A1'],
+    /a lookup after a many-to-many relationship/,
+  ],
   'a parent permission on the same table further up': [
     'x_site',
     [own('x_area'), below('x_area', 'x_area', 'x_area-x_owner'), below('x_site', 'x_area', 'x_area-below')],
@@ -202,6 +223,26 @@ test('the refusals of the hosted site stay, whatever the $filter and the other p
         (error) => error.status === status && error.details.innerCode === innerCode,
         `${table} ${params.$filter}`,
       );
+});
+
+// @test-kind security: a permission path that returns to one of its permissions is no path, through a many-to-many relationship too
+test('a cycle in a path of a lookup and a many-to-many relationship stays refused', () => {
+  const across = { from: 'x_siteid', many: true, intersect };
+  const back = [
+    below('x_site', 'x_area', 'x_area-below', across),
+    below('x_area', 'x_room', 'x_room-below'),
+    below('x_room', 'x_site', 'x_site-below'),
+  ];
+  const itself = [
+    below('x_site', 'x_site', 'x_site-below', across),
+    grant('x_room-below', 'x_room', 'parent', {
+      parentPermissionId: 'x_site-below',
+      relationship: { entity: 'x_site', from: 'x_site', to: 'x_siteid' },
+    }),
+  ];
+  // The pipeline that meets the cycle names it: the native-classic one, or the modeled one that answers for the other.
+  for (const permissions of [back, itself])
+    assert.throws(() => list(storeOf(permissions), 'x_room'), /^DataError: Cyclic /);
 });
 
 test('a refusal of the pipeline itself names its setting', () => {
