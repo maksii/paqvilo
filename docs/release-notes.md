@@ -1151,6 +1151,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the local drawing back. A service fixture still takes precedence.
 - On a JSON.NET portal a `DELETE` of a row with a query parameter that the Web API does not read answers 400
   `9004010B`, as a read does, and deletes nothing. Remove the parameter.
+- A Liquid `{% fetchxml %}` query over a limit of links by itself prints nothing at the tag, and each use of its results
+  prints the invocation error, as a query does that table permissions push over the limit. The tag printed the reason.
+  Read it in the `PortalQueryAdmissionFailure` finding.
 - The portal Web API answers 500 `9004010A` to a `fetchXml` query with more than 15 joins, or more than 27 joins and filter
   links, of its own. It answered 400 `9004010D`, which stays for a query that only table permissions push over the limit.
 - With `odataPermissionQueryPipeline: "native-classic"`, a list whose query is not recorded is answered by the `modeled`

@@ -706,12 +706,18 @@ join each stop at `Number of link entity: 14, Number of link filter: 14 exceed l
 checks the budget: portal Web API queries (including an authored query that exceeds the budget on its own, which is
 refused before permission expansion), Liquid `fetchxml` and plug-in query conversion.
 
-The portal Web API answers a `fetchXml` query that passes a limit by itself, with more than 15 joins or more than 27 joins and
-filter links of its own, with the generic 500 `9004010A` ("An unexpected error occurred while processing the request", no
-`innererror`) in either mode. The finding of the failed request names the limit as the reason. A query that only the joins
-and filters of the permissions push over a limit keeps the 400 `9004010D` with the selected text in `innererror`. Both are
-recorded 2026-12-24 in two runs, with 14 Parent permissions, and the 500 also on a table that a Global permission opens. The `fetchxml` tag never shows this text when permission joins push the query over the budget
-([default query shape](#default-query-shape)).
+The portal Web API answers a `fetchXml` query that passes a limit by itself, with more than 15 joins or more than 27
+joins and filter links of its own, with the generic 500 `9004010A` ("An unexpected error occurred while processing the
+request", no `innererror`) in either mode. The finding of the failed request names the limit as the reason. A query that
+only the joins and filters of the permissions push over a limit keeps the 400 `9004010D` with the selected text in
+`innererror`. Both are recorded 2026-12-24 in two runs, with 14 Parent permissions, and the 500 also on a table that a
+Global permission opens. Liquid `{% fetchxml %}` makes no difference between the two, rows and aggregates alike: the tag
+prints nothing, and each use of `q.results` prints `Liquid error: Exception has been thrown by the target of an
+invocation.` (an `if` prints it once and takes neither branch, a `for` prints it once and makes no pass), while `q.xml`
+still has the query. Recorded 2026-12-24 in two runs, on a table that a Global permission opens: 15 joins, 27 `any`
+filters, or 10 joins with 17 such filters answer, and one more fails; beside 14 one-step Parent permissions a query without
+own links answers and each of those six fails ([default query shape](#default-query-shape)). For a query over a limit by itself, the
+finding `PortalQueryAdmissionFailure` names the reason.
 
 `paqvilo mirage query-inventory --portal <dir> [--json]` counts the literal `{% fetchxml %}` blocks in exported web
 templates (root tables, the most link-entities and the deepest nesting per block, and the unresolved or dynamic blocks

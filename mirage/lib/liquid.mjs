@@ -17,7 +17,13 @@ import { parseFragment } from 'parse5';
 import { normalizePortalPath, portalField, pageTemplateKind, pageTemplateInactive } from './importer.mjs';
 import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
-import { exceedsPermissionLimit, INVOCATION_FAILED, limitText, unreportedFinding } from './permission-limit.mjs';
+import {
+  exceedsPermissionLimit,
+  INVOCATION_FAILED,
+  limitText,
+  passesLinkLimit,
+  unreportedFinding,
+} from './permission-limit.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
 import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
 import { portalPagesById, portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
@@ -1131,8 +1137,17 @@ function fetchDiagnostics(context, value) {
       path: context.engine.portalHost.request(context)?.path,
     });
 }
+/** A query over a limit by itself shows the page only the invocation error, so the reason is a finding. */
+function ownLimitDiagnostic(context, error) {
+  if (!passesLinkLimit(error) || exceedsPermissionLimit(error)) return;
+  context.diagnostic(
+    'PortalQueryAdmissionFailure',
+    `The joins and filter links of the query itself pass a limit, without those of table permissions. ${error.message}`,
+    { path: context.engine.portalHost.request(context)?.path },
+  );
+}
 /** Whether the portal reports a failed query where a page reads its results; the query itself stays readable. */
-const failsAtResults = (error) => exceedsPermissionLimit(error) || error?.details?.filterLinkType != null;
+const failsAtResults = (error) => passesLinkLimit(error) || error?.details?.filterLinkType != null;
 const invocationError = (cause) =>
   new LiquidError((exceedsPermissionLimit(cause) && limitText('fetchxml', cause)) || INVOCATION_FAILED, { cause });
 /** Runs a read of the portal; over the limit of joins it fails with the text of its kind (permission-limit.mjs). */
@@ -1193,6 +1208,7 @@ class LazyFetchXmlQueryDrop extends LiquidDrop {
     } catch (error) {
       fetchDiagnostics(this.context, error);
       if (isInfrastructureError(error)) throw error;
+      ownLimitDiagnostic(this.context, error);
       if (Number(error?.status) === 403)
         result = { entities: [], permission_granted: false, global_permission_granted: false };
       else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation' || failsAtResults(error))
@@ -1271,6 +1287,7 @@ class FetchXmlTag extends Block {
         })) ?? {};
     } catch (error) {
       fetchDiagnostics(context, error);
+      ownLimitDiagnostic(context, error);
       // FetchXmlQueryDrop: without a table permission granting read, results is an empty collection rather than an error; simulator infrastructure failures still propagate.
       const failed = await failedQueryDrop({ xml, host, context, right }, error);
       if (failed) {

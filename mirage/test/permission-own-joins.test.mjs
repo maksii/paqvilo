@@ -236,3 +236,64 @@ test('the limits of a query itself hold without any permission path', async (t) 
     assert.deepEqual(names(await ask(more)), ['A', 'B', 'X']);
   for (const more of [teams(16), filters(28)]) assert.deepEqual(await ask(more), failedCheck);
 });
+
+const ERROR = 'Liquid error: Exception has been thrown by the target of an invocation.';
+// Own joins and own `any` filters; then whether the Global table and the table of the paths still answer.
+const SHAPES = [
+  [0, 0, true, true],
+  [15, 0, true, false],
+  [16, 0, false, false],
+  [0, 27, true, false],
+  [0, 28, false, false],
+  [10, 17, true, false],
+  [10, 18, false, false],
+];
+const results = (table, aggregate, joins, anys) => {
+  const links = (teams(joins) + filters(anys)).replaceAll(
+    'to="x_team"',
+    `to="${table === 'x_team' ? 'x_teamid' : 'x_team'}"`,
+  );
+  const select = aggregate
+    ? `<attribute name="${table}id" alias="n" aggregate="count"/>`
+    : '<attribute name="x_name"/><order attribute="x_name"/>';
+  return (
+    `{% fetchxml q %}<fetch${aggregate ? ' aggregate="true"' : ''}><entity name="${table}">${select}${links}</entity></fetch>{% endfetchxml %}` +
+    '{% if q.xml contains "<fetch" %}xml{% endif %}[{{ q.results.entities.size }}]' +
+    '{% if q.results.entities.size > 0 %}yes{% else %}no{% endif %}|{{ q.results.more_records }}|' +
+    `{% for row in q.results.entities %}{{ row.${aggregate ? 'n' : 'x_name'} }}{% endfor %}|{{ 1 | plus: 1 }}`
+  );
+};
+
+// @test-kind observation: recorded live 2026-12-24, two runs: {% fetchxml %} over a limit of links, rows and aggregate, on a table that a Global permission opens and beside fourteen Parent permissions
+test('a query over a limit of links prints nothing in Liquid and fails at every use of its results', async (t) => {
+  const pages = SHAPES.flatMap(([joins, anys, global, paths]) =>
+    ['x_team', 'x_child'].flatMap((table) =>
+      [false, true].map((aggregate) => ({
+        name: `${table.slice(2)}-${joins}-${anys}${aggregate ? '-count' : ''}`,
+        source: results(table, aggregate, joins, anys),
+        answers: table === 'x_team' ? global : paths,
+        rows: { x_team: ['1', 'T'], x_child: ['2', 'AB'] }[table],
+        aggregate,
+      })),
+    ),
+  );
+  const { text } = await openSite(t, 14, { liquid: Object.fromEntries(pages.map((page) => [page.name, page.source])) });
+  for (const { name, answers, rows, aggregate } of pages) {
+    const [count, names] = rows;
+    const answered = aggregate ? `xml[1]yes|false|${count}|2` : `xml[${count}]yes|false|${names}|2`;
+    assert.equal(
+      (await text(`/${name}/`)).trim(),
+      answers ? answered : `xml[${ERROR}]${ERROR}|${ERROR}|${ERROR}|2`,
+      name,
+    );
+  }
+});
+
+// @test-kind contract: the finding that keeps the reason, which the page of a query over a limit by itself does not show
+test('a query over a limit by itself leaves a finding with the reason', async (t) => {
+  const { text, findings } = await openSite(t, 1, { liquid: { own: results('x_team', false, 16, 0) } });
+  await text('/own/');
+  const [finding] = await findings('PortalQueryAdmissionFailure');
+  assert.equal(finding.path, '/own/');
+  assert.match(finding.message, /^The joins and filter links of the query itself pass a limit.*maximum limit\.$/);
+});
