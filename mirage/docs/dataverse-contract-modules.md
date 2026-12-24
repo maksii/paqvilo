@@ -83,7 +83,10 @@ formatted value shows the user's time (recorded 2026-12-24, two runs).
 **Definition.** Creating a calculated column through `EntityDefinitions(...)/Attributes` refuses designer XAML in which
 an arithmetic, date or text function reads a `CreateCrmType` literal directly, with 400 `0x80060424` "The \<column\>
 field has an invalid XAML formula definition."; the designer wraps every literal in `SelectFirstNonNull`, as
-hosted creates show. Other definitions are accepted.
+hosted creates show. It also refuses `Now` as the value of a time-zone-independent column (400 `0x8006043b`) or a date-only
+one (400 `0x8006043a`), and `DiffInMinutes` from `Now` to a time-zone-independent column (500 `0x8006042c`), as recorded
+2026-12-24. Other definitions are accepted; whether a hosted environment refuses another function in the same way is not
+recorded.
 
 **Stored text.** A column loaded from a Solution serves its `Formulas` file unchanged as `FormulaDefinition`: the
 exported text with its line ends and indentation and without an XML declaration, as an imported column reads on a

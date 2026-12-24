@@ -491,6 +491,41 @@ export function calculatedDefinitionError(text) {
   return program ? bareLiteralIn(program.steps) : null;
 }
 
+// The steps of a program in their order, those of the nested bodies included.
+function* everyStep(steps) {
+  for (const step of steps) {
+    yield step;
+    for (const body of [step.steps, step.whenTrue, step.whenFalse]) if (body) yield* everyStep(body);
+  }
+}
+
+// The column of a DiffInMinutes(<Now>, <time-zone-independent column>), or undefined.
+function minutesFromNow(step, nows, independent) {
+  const [from, to] = step.operator === 'DiffInMinutes' ? step.parameters : [];
+  return nows.has(from) ? independent.get(to) : undefined;
+}
+
+/**
+ * How a designer definition uses Now where the platform refuses it: { sets: true } when Now itself is the value of the column,
+ * { column } when DiffInMinutes counts from Now to a column that `isIndependent` calls time-zone-independent, else null.
+ * Only these forms are recorded; another function, or Now as the second operand, is accepted.
+ */
+export function calculatedNowUse(text, isIndependent) {
+  const program = isCalculatedXaml(text) ? compileCalculatedXaml(text).program : null;
+  if (!program?.usesNow) return null;
+  const nows = new Set(),
+    independent = new Map();
+  for (const step of everyStep(program.steps)) {
+    if (step.op === 'set' && nows.has(step.value)) return { sets: true };
+    if (step.op === 'get' && step.lookup === null && isIndependent(step.column)) independent.set(step.out, step.column);
+    if (step.op !== 'expression') continue;
+    if (step.operator === 'Now') nows.add(step.out);
+    const column = minutesFromNow(step, nows, independent);
+    if (column !== undefined) return { column };
+  }
+  return null;
+}
+
 // ---- Evaluator
 
 const empty = (value) => value === null || value === undefined || value === '';

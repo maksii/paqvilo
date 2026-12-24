@@ -10,7 +10,8 @@ import { payloadFault } from './dataverse-payload-reader.mjs';
 import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
-import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
+import { calculatedDefinitionError, calculatedNowUse, isCalculatedXaml } from './calculated-xaml.mjs';
+import { dateTimeBehavior } from './dataverse-values.mjs';
 import {
   applyCustomColumns,
   columnNumberAfter,
@@ -522,6 +523,29 @@ function assertCalculatedFormula(attr, name) {
   if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
     throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
 }
+// Now goes into a column of the behavior UserLocal only, and is not counted against a time-zone-independent one (recorded
+// 2026-12-24, each creation refused twice).
+const NOW_REFUSED = {
+  timezoneindependent: ['You can only use a Time-Zone Independent Date Time type of field.', '0x8006043b'],
+  dateonly: ['You can only use a Date Only type of field.', '0x8006043a'],
+};
+function assertCalculatedNow(api, table, attr) {
+  if (Number(attr.SourceType?.Value ?? attr.SourceType) !== 1) return;
+  const use = calculatedNowUse(attr.FormulaDefinition, (column) => {
+    const definition = api.store.fieldDefinition(table, column, api.metadataFields);
+    return definition != null && dateTimeBehavior(definition) === 'timezoneindependent';
+  });
+  if (!use) return;
+  if (use.column)
+    throw fail(
+      `You can't use ${use.column}, which is of type DateTime, with the current function.`,
+      500,
+      'InvalidRequest',
+      '0x8006042c',
+    );
+  const [message, code] = NOW_REFUSED[dateTimeBehavior({ dateTimeBehavior: attr.DateTimeBehavior?.Value })] ?? [];
+  if (message) throw fail(message, 400, 'InvalidRequest', code);
+}
 // Whether a name belongs to a column of the table. An import or a layer restore writes over the one a Solution defines
 // (`over`); any other create finds that name taken.
 function nameTaken(api, table, mapping, over) {
@@ -571,6 +595,7 @@ function addColumn(
   // The refusal repeats the name as it was sent (recorded 2026-12-22, two runs).
   if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(schemaName, table);
   assertCalculatedFormula(attr, name);
+  assertCalculatedNow(api, table, attr);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
   if (!system && !imported) {
     applyCreatedDefaults(field.columnMetadata, attr, table);

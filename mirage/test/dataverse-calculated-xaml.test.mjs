@@ -333,6 +333,57 @@ test('creating a calculated column refuses a bare literal operand and accepts th
   assert.equal(calculatedDefinitionError(EXPORTED), null);
 });
 
+// @test-kind observation: recorded in a hosted organization, 2026-12-24: calculated columns created from designer definitions, each refusal seen twice, the accepted ones read in two runs; the invented formulas are typed here
+test('creating a calculated column refuses Now in a column that is not user-local, and minutes from Now to a time-zone-independent one', async (t) => {
+  const { call } = await session(t);
+  const create = async (name, type, rest) => {
+    const { status, body } = await call("EntityDefinitions(LogicalName='xy_item')/Attributes", {
+      method: 'POST',
+      body: {
+        '@odata.type': `Microsoft.Dynamics.CRM.${type}AttributeMetadata`,
+        SchemaName: name,
+        DisplayName: { LocalizedLabels: [{ Label: name, LanguageCode: 1033 }] },
+        RequiredLevel: { Value: 'None' },
+        ...rest,
+      },
+    });
+    return [status, body?.error?.code, body?.error?.message];
+  };
+  const date = (name, behavior, rest) => create(name, 'DateTime', { DateTimeBehavior: { Value: behavior }, ...rest });
+  const now = (name) => ({
+    SourceType: 1,
+    FormulaDefinition: formula(name, expression('Now', [], 'r'), 'r'),
+  });
+  const minutes = (name, to) => ({
+    SourceType: 1,
+    FormulaDefinition: formula(
+      name,
+      expression('Now', [], 'a') + get(to, 'b') + expression('DiffInMinutes', ['a', 'b'], 'r'),
+      'r',
+    ),
+  });
+  const accepted = [204, undefined, undefined];
+  assert.deepEqual(await date('xy_local', 'UserLocal'), accepted);
+  assert.deepEqual(await date('xy_fixed', 'TimeZoneIndependent'), accepted);
+  assert.deepEqual(await date('xy_nowlocal', 'UserLocal', now('xy_nowlocal')), accepted);
+  assert.deepEqual(await date('xy_nowfixed', 'TimeZoneIndependent', now('xy_nowfixed')), [
+    400,
+    '0x8006043b',
+    'You can only use a Time-Zone Independent Date Time type of field.',
+  ]);
+  assert.deepEqual(await date('xy_nowday', 'DateOnly', { Format: 'DateOnly', ...now('xy_nowday') }), [
+    400,
+    '0x8006043a',
+    'You can only use a Date Only type of field.',
+  ]);
+  assert.deepEqual(await create('xy_tolocal', 'Integer', minutes('xy_tolocal', 'xy_local')), accepted);
+  assert.deepEqual(await create('xy_tofixed', 'Integer', minutes('xy_tofixed', 'xy_fixed')), [
+    500,
+    '0x8006042c',
+    "You can't use xy_fixed, which is of type DateTime, with the current function.",
+  ]);
+});
+
 test('an export carries the definition of a calculated column, and its import computes the column', async (t) => {
   const source = await session(t),
     target = await session(t);

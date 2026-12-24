@@ -680,6 +680,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [Currency](../mirage/docs/dataverse-contract-modules.md#currency).
 - A calculated money column is no longer rounded to the precision of the column: 0.25 times 0.5 reads 0.125, as in a hosted
   organization. Read the formatted value where a page shows the amount.
+- Creating a calculated column with `Now` in a time-zone-independent or date-only column, or with the minutes from `Now` to
+  a time-zone-independent column, is refused as in a hosted organization. Use columns with the behavior User Local.
 - Expect masked values in the columns that a masking rule of your Solution covers. Rows you added as data for the same
   rules can go. Move a link that `SOLUTION_MASKING_RULE_FOLDER` names to the folder of its rule: until then its column
   reads null.
