@@ -1,3 +1,4 @@
+import { throughService } from './inactive-parent.mjs';
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
@@ -121,6 +122,9 @@ export function formLookupView(field, entity, metadata) {
       candidate.entity === entity && candidate.queryType === 64 && candidate.isDefault && candidate.fetchXml,
   );
 }
+
+/** The visitor of a list, form or other component, whose reads are requests of their own beside those of Liquid. */
+const componentIdentity = (context) => throughService(context.user ?? context.identity);
 
 /**
  * Complete an exported lookup view without silently dropping later pages. `diagnostic` receives the findings about the view
@@ -2055,7 +2059,7 @@ async function renderListGrid(model, context, options) {
   // A list attached to a legacy ASPX page is the static EntityListControl of the WebForms master.
   const pageControl = options.args?.pp_page_control === true || options.args?.pp_page_control === 'true';
   const actions = listActionLinks(model, context, options, { websiteId, v5, pageControl });
-  const identity = context.user ?? context.identity;
+  const identity = componentIdentity(context);
   const layouts = gridLayouts(model, {
     secureBase: { t: 'list', w: websiteId, list: model.list.id },
     websiteId,
@@ -2063,7 +2067,7 @@ async function renderListGrid(model, context, options) {
     disableSorting: gridDisableSorting(options),
     actions,
     language,
-    masked: gridMasked({ store: options.store, identity: context.user ?? context.identity }),
+    masked: gridMasked({ store: options.store, identity: componentIdentity(context) }),
   });
   const settings = model.settings ?? {};
   const authenticated = Boolean(identity?.contactId ?? identity?.id);
@@ -2108,7 +2112,7 @@ function listActionLinks(model, context, options, { websiteId, v5, pageControl }
   }
   // The Bootstrap 5 page control has no create page link (InsertActionLink disabled).
   if (!(v5 && pageControl)) addListCreateAction(model, options, actions, v5);
-  const identity = context.user ?? context.identity;
+  const identity = componentIdentity(context);
   // Without the create privilege the create links stay in the layout, disabled,
   // as the subgrids check it.
   const store = options.store;
@@ -2268,7 +2272,7 @@ function modernListLayouts(model, context, options) {
     disableSorting: gridDisableSorting(options),
     actions,
     language: requestLanguage(context, options.portal),
-    masked: gridMasked({ store: options.store, identity: context.user ?? context.identity }),
+    masked: gridMasked({ store: options.store, identity: componentIdentity(context) }),
   });
 }
 
@@ -2454,7 +2458,7 @@ async function filterChoices(group, context, options, model = null) {
     const rows = await readLookupView(
       contextualViewFetchXml(xml, context),
       options.readProvider,
-      context.user ?? context.identity,
+      componentIdentity(context),
       { name: view?.name ?? target, diagnostic: options.diagnostic },
     );
     return rows
@@ -2505,7 +2509,7 @@ function entityListDrop(model, options, context) {
     disableSorting: gridDisableSorting(options),
     actions,
     language: requestLanguage(context, options.portal),
-    masked: gridMasked({ store: options.store, identity: context.user ?? context.identity }),
+    masked: gridMasked({ store: options.store, identity: componentIdentity(context) }),
   });
   return {
     ...model.list.metadata,
@@ -2837,7 +2841,7 @@ async function renderEntityView(name, context, options) {
       portal: options.portal,
       store: options.store,
       readProvider: options.readProvider,
-      identity: context.user ?? context.identity,
+      identity: componentIdentity(context),
       metadata: options.metadata,
       config: options.config,
       secure: null,
@@ -3047,7 +3051,7 @@ function powerBiMarkup(args, context, options) {
 /** The searchindex tag (lib/portal-search.mjs): results filtered by the visitor's table permissions. */
 async function renderSearchIndex(context, options) {
   const args = options.args ?? {};
-  const identity = context.user ?? context.identity;
+  const identity = componentIdentity(context);
   const found = await portalSearch({
     portal: options.portal,
     store: options.store,
@@ -3234,7 +3238,7 @@ function prepopulateValue(row, identity, now) {
       ...schema,
       ...schemaFromFormXml(schema.formXml, { ...schema, entity: schema.entity ?? definition?.entityName }),
     };
-  const identity = context.user ?? context.identity;
+  const identity = componentIdentity(context);
   const params = context.request?.params ?? {};
   let postback =
     options.nativePostbackState?.kind === kind && options.nativePostbackState?.formId === definition?.id

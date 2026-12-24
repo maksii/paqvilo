@@ -1,3 +1,4 @@
+import { throughService } from './inactive-parent.mjs';
 import { stripMarkupTags } from './strip-markup-tags.mjs';
 import { parseGridSortExpression } from './grid-sort-expression.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -4399,6 +4400,7 @@ export function antiForgeryCookie(csrf) {
     return true;
   }
   if (context.config?.pageMode === 'live') return false;
+  context = { ...context, identity: throughService(context.identity) };
   const annotation = /^\/_entity\/annotation\/([0-9a-f-]{36})(?:\/(?:documentbody|[0-9a-f-]{36}))?\/?$/i.exec(
     url.pathname,
   );

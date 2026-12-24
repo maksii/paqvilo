@@ -151,6 +151,7 @@ import {
   repeatedPermissionJoins,
   serializePermissionFetchXml,
 } from './permission-query.mjs';
+import { recordedRequest } from './inactive-parent.mjs';
 import { PERMISSION_OPERATIONS } from './permission-shape.mjs';
 import {
   compileCustomTablePermission,
@@ -5624,6 +5625,7 @@ export class DataStore {
         (unusable || p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
         (p.entity === entity || p.entity === '*') &&
         grantsRight(p, operation) &&
+        recordedRequest(p, operation, identity) &&
         (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
           ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
           : !p.roles?.length || p.roles.some((r) => roles.has(r))),
@@ -5644,7 +5646,7 @@ export class DataStore {
    * compares with the empty id (visitorId), so a list answers 200 without rows and a read by
    * id 403 90040120 (recorded 2026-12-24, two runs). Writes through these scopes are not
    * recorded: none of them gives one. A permission directly below an inactive one gives each
-   * of its rights (recorded 2026-12-24, two runs).
+   * of its rights (recorded 2026-12-24, two runs), where recordedRequest lets it count.
    */
   grantsWithoutContact(rule, operation, seen = new Set()) {
     const scope = rule.scope ?? 'global';

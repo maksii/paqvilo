@@ -793,7 +793,7 @@ confirm it on your own site before you select it.
 | `liquidFetchRights`                        | `read-only`, `native-classic`                                                             | The Liquid `right` attribute ([Liquid rights](#liquid-rights)); `read-only` ignores it. `native-classic` requires `tablePermissionQueryPipeline: "native-classic"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | The site's Liquid `right` behaviour; Create can expose a broader authored read than Read.                                                                                                                                                                  |
 | `sharePointIntegration`                    | `storage`, `off`                                                                          | `off`: the SharePoint integration is off although a `sharepointDocuments` storage route exists: `sharepointdocument` reads with a regarding condition answer 400 `0x80071017` ([SharePoint](sharepoint.md)). `storage` (default) turns it on with the route.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | The environment's SharePoint integration setting (admin center), which no export carries.                                                                                                                                                                  |
 | `tablePermissionGrantOrder`                | `{ normalizedGraphHash, tables: { <logical table>: [[permissionGuid], ...] } }`           | Orders permission alternatives the export does not order ([grant order](#grant-order)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | An order captured for the current permission graph; an order captured with all roles is not guaranteed to hold for every subset of roles.                                                                                                                  |
-| `tablePermissionOrphans`                   | `closed`, `unrestricted`                                                                  | What a child permission does whose parent permission is inactive. By default its rights reach the recorded rows, also for writes and deletes. `closed` keeps the table closed; `unrestricted` also opens cases that are not recorded ([inactive parents](#inactive-parents)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | For `closed`, why the project wants the table closed. For `unrestricted`, the site's inactive-parent case.                                                                                                                                                 |
+| `tablePermissionOrphans`                   | `closed`, `unrestricted`                                                                  | What a child permission does whose parent permission is inactive. By default its rights reach the recorded rows, also for writes and deletes, and every case that is not recorded stays closed. `closed` keeps the table closed; `unrestricted` also opens cases that are not recorded ([inactive parents](#inactive-parents)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                | For `closed`, why the project wants the table closed. For `unrestricted`, the site's inactive-parent case.                                                                                                                                                 |
 | `tablePermissionParentWithoutRelationship` | `unfiltered-collections`                                                                  | Replays a captured defect: an exported Parent-scope permission that names an enabled parent permission but no relationship filters no rows. Collection reads (lists, `$expand` from the parent) read every row of the table; a keyed read, an update (a lookup bind included) or a delete through it fails with 500 `9004010A`. By default such a permission is disabled and grants nothing.                                                                                                                                                                                                                                                                                                                                                                                                   | The site's Parent-scope permission without a relationship: a list returning rows outside any parent while the keyed read of the same rows answers 500. It reproduces a platform defect; do not use it as a permission design.                              |
 | `odataPermissionQueryPipeline`             | `modeled`, `native-classic`                                                               | The captured compact FetchExpression for scalar portal OData reads ([OData permission queries](#odata-permission-queries)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Captured OData backend queries.                                                                                                                                                                                                                            |
 | `odataPermissionGrantOrder`                | Same shape as `tablePermissionGrantOrder`                                                 | Orders the OData profile's permission alternatives, separately from the Liquid ordering.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | As for `tablePermissionGrantOrder`.                                                                                                                                                                                                                        |
@@ -896,9 +896,11 @@ the mapping does not list fails with `PermissionGrantOrderUnqualified` (501; the
 
 #### Inactive parents
 
-Switching off only a parent permission does not switch off the permissions below it: it opens them. The conditions of the
-chain end at the inactive permission. Recorded on 2026-12-23 for a chain of an Account permission and two Parent
-permissions below it, with Liquid, `fetchXml`, portal OData lists and reads by id:
+Switching a parent permission off does not close its child permissions, it can open them: delete the child permission or
+remove its web role. The conditions of the chain end at the inactive permission.
+
+Recorded on 2026-12-23 for a chain of an Account permission and two Parent permissions below it, with Liquid, `fetchXml`,
+portal OData lists and reads by id:
 
 | Chain                                                                         | What the visitor reads                                                                                                                                                |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -908,7 +910,9 @@ permissions below it, with Liquid, `fetchXml`, portal OData lists and reads by i
 | The parent of the parent is inactive, the two permissions below it are active | All rows whose parent lookup is filled, also those of other accounts. A row with an empty lookup is refused                                                           |
 
 Mirage does the same by default. Two runs with different rows agree on the last three lines. `$count`, aggregates and joins
-were recorded for the second line only. It does not matter whether a permission above the inactive one is active.
+were recorded for the second line only. The inactive permission of the recordings has the Account scope, or it has the Parent
+scope directly below an active Account permission. Below any other inactive permission nothing is recorded, with one
+exception, and [Mirage keeps the table closed](#not-recorded-below-an-inactive-permission).
 
 Read, write and delete reach the same rows: a visitor who may change or delete the child table can do so with the rows of
 other accounts. This was recorded on 2026-12-24, in two runs that agree. The portal checks a write with the filter of a read
@@ -958,7 +962,8 @@ Mirage applies the same rule to Append and Append To, which is not recorded. A s
 either; each of the two then admits new rows.
 
 **Warning:** when the permission directly below the inactive one has the web role for anonymous users, it gives its rights to
-everyone. Visitors who are not signed in can then read, **change and delete every row** of the table and create new ones, as
+everyone. This is recorded for an inactive Parent permission below an active Account one, through `/_api` and Liquid.
+Visitors who are not signed in can then read, **change and delete every row** of the table and create new ones, as
 far as the permission has these rights. A second permission with Read hides the rows from them, but does not protect the rows.
 Switch the permission off, or remove that web role from it. The finding below names these rights
 ([visitors who are not signed in](#visitors-who-are-not-signed-in)).
@@ -972,7 +977,7 @@ such permission with its file, and the running portal shows the same finding:
 | Finding                                   | Meaning                                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` | A permission above is inactive, and the table is open. The text says whether for all rows or for those with a filled parent lookup   |
-| `PERMISSION_PARENT_MISSING`               | The direct parent permission is inactive or missing, and the child is closed. The text says why, and whether the live site opens it  |
+| `PERMISSION_PARENT_MISSING`               | The direct parent permission is inactive or missing, and the child is closed, or open for an insert form only. The text says why     |
 | `PERMISSION_PARENT_DISABLED`              | The parent permission is closed itself, or an inactive permission is further up. The text says whether the live site opens the table |
 
 `observed.tablePermissionOrphans` changes this:
@@ -980,11 +985,22 @@ such permission with its file, and the running portal shows the same finding:
 - Without it, the rights of the child permission reach the rows above. This is the recorded behaviour.
 - `closed` keeps the tables closed in Mirage. The live site still opens them, and the finding says so. Like every observed
   setting it needs an `evidence` text: write why the project wants the tables closed.
-- `unrestricted` does the same. It also opens cases that are not recorded, as before: a permission without Read, enhanced
-  authorization, and a many-to-many relationship or a lookup on the parent table further down in the chain.
+- `unrestricted` also opens most of the cases below that are not recorded, for every visitor, and the finding says so. Use it
+  only when you have seen on your own site that they are open. A many-to-many relationship or a lookup on the parent table
+  opens only further down in the chain.
 
-These cases are not recorded. Mirage keeps them closed by default, and the finding says so:
+##### Not recorded below an inactive permission
 
+These cases are not recorded. Mirage keeps them closed by default, for reads and writes, and the finding says so:
+
+- The inactive permission has the Global, Contact, Self or Custom Access scope, or it has the Parent scope and the permission
+  above it is inactive too or has another scope than Account. One exception is recorded (2026-12-24, two runs): directly
+  below an inactive **Contact** permission, an insert form creates a row for a visitor who is signed in when the parent lookup
+  stays empty. Mirage opens only that form.
+- A chain of more than three permissions.
+- A permission further down that has no web role of its own, below an active parent with a role.
+- A visitor who is not signed in, in every other case than the one of the warning above: directly below an inactive Account
+  permission, two levels below an inactive permission, and through a list, a form or their services (Delete, Deactivate).
 - The relationship to the parent table is many-to-many, or its lookup is on the parent table. Directly below the inactive
   permission it stays closed with `unrestricted` too.
 - The permission does not give Read.
@@ -992,10 +1008,8 @@ These cases are not recorded. Mirage keeps them closed by default, and the findi
 
 In these cases Mirage applies the recorded rule, but no recording confirms it:
 
-- A chain of more than three permissions. Each level that is still linked asks for a filled lookup. The form of that query
-  is not known: Mirage joins the tables in between.
-- The OData list query three or more levels below the inactive permission.
-- A permission further down that has no web role of its own, below an active parent with a role.
+- A visitor who is signed in and uses a list, an edit form or their services: `/_api`, Liquid and an insert form are recorded.
+- A visitor who is not signed in and reads through a join, `$expand` or `entities` in Liquid.
 - A visitor who also holds another permission on the same table, one level further down. Mirage shows all rows that one of
   them opens.
 
@@ -1010,30 +1024,32 @@ For table permissions, a visitor who is not signed in is a visitor with the empt
 with the web role for anonymous users, or a Parent permission below one, still counts for a read, and its condition matches
 nothing (recorded 2026-12-24, two runs):
 
-| Permissions with the role                                           | List, `fetchXml` and Liquid           | Read by id      |
-| ------------------------------------------------------------------- | ------------------------------------- | --------------- |
-| None                                                                | 403 `90040120`, and no rows in Liquid | 403 `90040120`  |
-| Contact, Account, Self, or Parent below one of them                 | 200 without rows                      | 403 `90040120`  |
-| Only one directly below an [inactive permission](#inactive-parents) | **All rows**                          | 200 for any row |
-| That one and a Contact permission                                   | 200 without rows                      | 403 `90040120`  |
+| Permissions with the role                                                  | List, `fetchXml` and Liquid           | Read by id      |
+| -------------------------------------------------------------------------- | ------------------------------------- | --------------- |
+| None                                                                       | 403 `90040120`, and no rows in Liquid | 403 `90040120`  |
+| Contact, Account, Self, or Parent below one of them                        | 200 without rows                      | 403 `90040120`  |
+| Only one directly below an [inactive Parent permission](#inactive-parents) | **All rows**                          | 200 for any row |
+| That one and a Contact permission                                          | 200 without rows                      | 403 `90040120`  |
 
 The query compares with `00000000-0000-0000-0000-000000000000`, in an OData list with the same id in braces. A row with an empty
 lookup does not match. Below a Self permission, an OData list compares the lookup itself and joins no contact. Mirage sends
 that form for signed-in visitors too, which is not recorded.
 
-A permission directly below an inactive one also gives such a visitor its Create, Write and Delete rights, on every row
-(recorded 2026-12-24, two runs, through `/_api`):
+A permission directly below an inactive Parent one also gives such a visitor its Create, Write and Delete rights, on every row
+(recorded 2026-12-24 through `/_api`, two runs for each line):
 
-| Permissions with the role                        | `PATCH` and `DELETE`                        | `POST` without a parent |
-| ------------------------------------------------ | ------------------------------------------- | ----------------------- |
-| The one below the inactive permission            | 204 for **every row**                       | 204, row created        |
-| That one and a Contact permission with only Read | 204 for **every row**, also the hidden ones | 204, row created        |
+| Permissions with the role                                  | `PATCH`                                     | `DELETE`                                    | `POST` without a parent |
+| ---------------------------------------------------------- | ------------------------------------------- | ------------------------------------------- | ----------------------- |
+| The one below the inactive permission                      | 204 for **every row**                       | 204 for **every row**                       | 204, row created        |
+| That one and a Contact permission with Read                | 204 for **every row**, also the hidden ones | 204 for **every row**, also the hidden ones | 204, row created        |
+| That one and a Contact permission with Read and Write      | 403 `90040102` for every row                | 204 for **every row**, also the hidden ones | 204, row created        |
+| That one and a Contact permission with Read, Write, Delete | 403 `90040102` for every row                | 403 `90040104` for every row                | 204, row created        |
 
-A second permission that also gives Write or Delete closes these rights too: for this visitor it matches no row, so the request
-answers 403. This is the rule recorded for visitors who are signed in; without a sign-in it is not recorded.
+Each right has its own filter, made only from the permissions that give that right. The Contact permission matches no row for
+this visitor, so it closes the rights that it gives itself and no other one.
 
-As for every visitor, a write without the anti-forgery token answers 401 `90040107` and changes nothing. In Mirage the same
-rights apply to the Delete and Deactivate services and to a create form.
+As for every visitor, a write without the anti-forgery token answers 401 `90040107` and changes nothing. The Delete and
+Deactivate services and forms are not recorded for this visitor, and Mirage refuses them.
 
 To close such a table to these visitors, switch the permission off or remove the web role for anonymous users from it.
 `observed.tablePermissionOrphans: closed` closes it in Mirage only.
@@ -1041,10 +1057,10 @@ To close such a table to these visitors, switch the permission off or remove the
 These cases are not recorded:
 
 - A row that really holds the empty id: Mirage keeps it closed.
-- A permission two or more levels below an inactive one: Mirage applies the rule for visitors who are signed in.
+- [The other cases below an inactive permission](#not-recorded-below-an-inactive-permission): Mirage keeps them closed.
+- `PUT` below an inactive permission, and a second permission there with the Account or Self scope or with Create: Mirage
+  applies the rule above.
 - Changes through a Contact, Account, Self or Parent permission of an active chain: Mirage refuses them.
-- Changes beside a second permission that gives Write or Delete too: in Mirage the permission below the inactive one still
-  opens every row to a visitor who is not signed in.
 - Joins and `$expand`: Mirage shows no row of a table that only Contact, Account or Self permissions, or Parent ones below
   them, cover.
 
@@ -1052,7 +1068,7 @@ These cases are not recorded:
 
 A Parent-scope grant admits a portal create (Web API or form) whose new row names no parent. The scope then limits later
 reads and writes, so the visitor may not be able to read the new row back. This was recorded under an active Account, Contact
-or Self root and below an [inactive permission](#inactive-parents) (2026-12-24, two runs each), and earlier under a Global
+or Self root and below an [inactive Account permission](#inactive-parents) (2026-12-24, two runs each), and earlier under a Global
 root. Under a Self root it was also recorded two levels below. Under a Custom Access root and with enhanced authorization it
 is not recorded: the row must name a parent there. For a visitor who is not signed in it is not recorded under an Account,
 Contact or Self root: Mirage refuses the create.

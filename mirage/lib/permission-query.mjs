@@ -124,6 +124,10 @@ const canonical = (value) => {
     );
   return value;
 };
+/** Without `recorded`: that is what Mirage knows about the live site, not a part of the permissions. */
+function orphanParentFingerprint({ recorded, ...parent }) {
+  return parent;
+}
 export function permissionOrderGraphFingerprint(permissions) {
   const graph = permissions
     .map((permission) => ({
@@ -140,7 +144,9 @@ export function permissionOrderGraphFingerprint(permissions) {
       parentPermissionId: key(permission.parentPermissionId ?? permission.parentId) || null,
       relationship: permission.relationship ?? null,
       identityRelationship: permission.identityRelationship ?? null,
-      observedOrphanParent: permission.observedOrphanParent ?? null,
+      observedOrphanParent: permission.observedOrphanParent
+        ? orphanParentFingerprint(permission.observedOrphanParent)
+        : null,
       ...(permission.observedUnlinkedParent && { observedUnlinkedParent: permission.observedUnlinkedParent }),
       ...(permission.scope === 'custom' && { permissionFetchXml: permission.permissionFetchXml ?? null }),
     }))

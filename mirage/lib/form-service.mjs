@@ -1,3 +1,4 @@
+import { throughForm } from './inactive-parent.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   withNativeFormContactAssociation,
@@ -1747,7 +1748,7 @@ async function submitBasicFormWorkflow({
     verify: ensureActionSource,
     authorize: async () => {
       ensureActionSource?.();
-      const visitor = workflowIdentity?.() ?? identity;
+      const visitor = throughForm(workflowIdentity?.() ?? identity);
       assertFormWorkflowDataScope(store, entity, visitor);
       const source = await resolveFormRecord({
         kind: 'entityform',
@@ -1989,6 +1990,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     validationWork = null,
   },
 ) {
+  identity = throughForm(identity);
   const text = (value, fallback = '') => formText(value, fallback, language);
   if (!['entityform', 'webform'].includes(kind)) fail('Unsupported native form kind', 404);
   const definition = (kind === 'webform' ? portal.advancedForms : portal.forms)?.find(
@@ -3168,5 +3170,5 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
 export function formCreateAllowed(store, entity, identity = {}) {
   if (typeof store?.rules !== 'function' || identity.admin || store.state?.settings?.permissionMode === 'permissive')
     return true;
-  return store.rules(store.resolveMapping(entity).logicalName, 'create', identity).length > 0;
+  return store.rules(store.resolveMapping(entity).logicalName, 'create', throughForm(identity)).length > 0;
 }

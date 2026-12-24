@@ -455,24 +455,33 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   in the state any more, so check the permissions if you changed the source before.
 - With `settings.childPermissionRoles: intersect`, a child table permission whose web roles are all inactive or missing is
   now closed. Before, it opened for every web role of its parent permission.
-- An active child permission whose parent permission is switched off now shows all rows of its table to every visitor who
-  holds it, as a hosted site does. Beside another permission with Read on the table it shows no additional rows. With the
+- Switching a parent permission off does not close its child permissions, it can open them: delete the child permission or
+  remove its web role. An active child permission whose parent permission is switched off now shows all rows of its table to
+  every signed-in visitor who holds it, as a hosted site does. Beside another permission with Read on the table it shows no
+  additional rows. With the
   Write or Delete right they can also change or delete these rows, also rows that another permission with only Read hides
   from them. A permission further below does so for all rows with a filled parent lookup. Mirage kept these tables closed
   and said that the child had no effect. Run
   `mirage inspect` and look for the finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED`: it names both permissions and the
   file. Switch the child permission off too, or switch the parent permission on. To keep the tables closed in Mirage only,
   set `observed.tablePermissionOrphans: closed`. With `unrestricted`, rows with an empty parent lookup are now returned too.
-  A child permission without its own web role stays closed, as on a hosted site. So do
-  [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents).
+  A child permission without its own web role stays closed, as on a hosted site.
+  This is recorded for an inactive permission with the Account scope, and for one with the Parent scope below an active Account
+  permission, in a chain of at most three permissions.
+  [Every other case](../mirage/docs/dataverse-parity.md#not-recorded-below-an-inactive-permission) stays closed, among them an
+  inactive Global, Contact or Self permission; below an inactive Contact permission only an insert form creates a row. If
+  your site opens such a case, set `observed.tablePermissionOrphans: unrestricted`.
 - A visitor who is not signed in now gets an empty list instead of 403 `90040120` when the only permissions for them have the
   Contact, Account or Self scope, or the Parent scope below one of these, as on a hosted site. Beside such a permission, one
   directly below an inactive permission no longer shows its rows to them. Nor can they change or delete rows with a right that
   the other permission gives too.
 - A permission directly below an inactive one gives its rights on every row to visitors who are not signed in too, when it has
-  the web role for anonymous users, as on a hosted site. They can then change and delete every row and create new ones, also
-  when another permission hides the rows from them. The finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` now names these
-  rights. Switch the permission off, or remove that web role from it, if they should not have them.
+  the web role for anonymous users, as on a hosted site. They can then change and delete every row and create new ones through
+  `/_api`, also when another permission hides the rows from them; another permission closes only the rights that it gives
+  itself. This is recorded for an inactive permission with the Parent scope below an active Account permission. In every other
+  case, and in lists, forms and their services, Mirage gives these visitors nothing. The finding
+  `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` names these rights. Delete the permission or remove that web role from it, if they
+  should not have them.
 - A Create permission of the Parent scope now admits a new row without a parent when the top permission of its chain has the
   Global, Account, Contact or Self scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table
   or the form if every row needs one. To keep the refusal in Mirage, set

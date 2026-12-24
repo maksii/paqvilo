@@ -501,17 +501,29 @@ export function buildPermissionModel(
   };
   // What the export's inactive permissions do to the permissions below them (inactive-parent.mjs), by permission.
   const belowInactive = new Map();
+  /** The permissions above this one in the export, the nearest first. */
+  const exportedAncestors = (rule) => {
+    const found = [];
+    for (let current = rule; current?.scope === 'parent' && !found.includes(current);) {
+      current = sourceDefinitions.get(id(current.parentPermissionId));
+      if (current && !found.includes(current)) found.push(current);
+      else break;
+    }
+    return found;
+  };
   const compileBelowInactive = (rule, parent) => {
     const found = belowInactive.get(parent) ?? null;
     // A later check can have closed the parent permission.
     const above = found && { ...found, open: found.open && parent.enabled !== false };
     const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
     const ownRoleIds = ownExportedRoles(rule);
+    const switchedOffInExport = above?.inactive ?? parent;
     const access = accessBelowInactive({
       rule,
       parent,
       above,
-      inactive: above?.inactive ?? parent,
+      inactive: switchedOffInExport,
+      higher: exportedAncestors(switchedOffInExport),
       ownRoleIds,
       relationship,
       anonymousRole: identityModel.webRoles.find((role) => role.anonymous && ownRoleIds.includes(role.id))?.name,
@@ -522,7 +534,7 @@ export function buildPermissionModel(
       closed: closed.has(rule),
     });
     belowInactive.set(rule, access);
-    const { open, inactive, message } = access;
+    const { open, inactive, recorded, formOnly, message } = access;
     const details = {
       severity: 'warning',
       file: sourceDefinitions.get(rule.id)?.provenance.file ?? null,
@@ -536,17 +548,21 @@ export function buildPermissionModel(
       return { open: false };
     }
     if (above) {
-      rule.observedOrphanAncestor = { permissionId: inactive.id };
+      rule.observedOrphanAncestor = { permissionId: inactive.id, ...(recorded && { recorded }) };
       if (above.depth === 1 && relationship.type === 'one-to-many' && relationship.referencingEntity === rule.entity)
         rule.observedOrphanAncestor.field = relationship.referencingAttribute;
     } else {
       delete rule.inheritedRoles;
       rule.roleIds = ownRoleIds;
       rule.roles = ownRoleIds.map((roleId) => identityModel.roles.get(roleId).name);
-      rule.observedOrphanParent = { parentPermissionId: parent.id, source: 'inactive-exported-parent' };
+      rule.observedOrphanParent = {
+        parentPermissionId: parent.id,
+        source: 'inactive-exported-parent',
+        ...(recorded && { recorded }),
+      };
     }
     access.finding = {
-      code: 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',
+      code: formOnly ? closedCode : 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',
       id: rule.id,
       entity: rule.entity,
       ...details,

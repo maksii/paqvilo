@@ -1,4 +1,5 @@
 // @test-kind contract: how Mirage reports a permission below an inactive parent permission and what observed.tablePermissionOrphans, local copies and mirage inspect do with it; documented in mirage/docs/dataverse-parity.md#inactive-parents
+import { permissionOrderGraphFingerprint } from '../lib/permission-query.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -421,30 +422,111 @@ for (const { name, change, query, ...expected } of RECORDED)
     query?.((await liquid('parts')).xml);
   });
 
-// @test-kind unproven: no recording has a permission without its own web role below an active parent that is itself below an inactive one; the rule for the roles of a child is applied
-test('two levels below an inactive permission, the role of an active parent counts', async (t) => {
-  const records = permissions();
+const UNRESTRICTED = { tablePermissionOrphans: 'unrestricted' };
+/** What a visitor gets from a table: the rows of a list, and the answers to a change, a delete and a create. */
+async function reached({ api, write }, table, tail) {
+  const answers = { list: names(await api(`${table}s?$select=x_name`)) };
+  const row = `${table}s(${id(tail)})`;
+  answers.patch = (await write('PATCH', row, { x_name: 'changed' })).status;
+  answers.delete = (await write('DELETE', row)).status;
+  answers.post = (await write('POST', `${table}s`, { x_name: 'created' })).status;
+  return answers;
+}
+const NOTHING = { list: REFUSED, patch: 403, delete: 403, post: 403 };
+const opened = (list) => ({ list, patch: 204, delete: 204, post: 204 });
+
+// @test-kind security+unproven: no recording has a permission without its own web role below an active parent that is itself below an inactive one; it stays closed, and only observed.tablePermissionOrphans unrestricted gives it the role of its parent
+test('two levels below an inactive permission, one without a web role of its own stays closed', async (t) => {
+  const records = writable();
   delete records.parts.adx_entitypermission_webrole;
-  const { api, findings } = await start(t, await writeExport(t, records));
-  assert.deepEqual(names(await api('x_parts?$select=x_name')), FILLED);
-  assert.match(findings()[1].message, /"Parts" has no active web role of its own, which is not recorded here/);
+  const directory = await writeExport(t, records);
+  const site = await start(t, directory);
+  assert.deepEqual(await reached(site, 'x_part', '71'), NOTHING);
+  assert.equal((await site.liquid('parts')).rows, '');
+  const [, { code, message }] = site.findings();
+  assert.equal(code, 'PERMISSION_PARENT_DISABLED');
+  assert.match(message, /"Parts" has no active web role of its own, and what the live site does then is not recorded/);
+  const open = await start(t, directory, { observed: UNRESTRICTED });
+  assert.deepEqual(await reached(open, 'x_part', '71'), opened(FILLED));
+  assert.equal(open.findings()[1].code, OPEN);
 });
 
-// @test-kind unproven: no recording has a chain of more than three permissions; the rule recorded for three levels is applied, one filled lookup per level
-test('the recorded rule also holds for a fourth level', async (t) => {
-  for (const observed of [undefined, { tablePermissionOrphans: 'unrestricted' }]) {
-    const { api, liquid } = await start(t, await writeExport(t), { observed });
-    assert.deepEqual(names(await api('x_pieces?$select=x_name')), FILLED);
-    const { rows, xml } = await liquid('pieces');
-    assert.equal(rows, 'foreign;mine;topless;');
-    assert.match(xml, /<condition entityname="generated_alias_x_part_0" attribute="x_step" operator="not-null" \/>/);
-  }
+// @test-kind security+unproven: no recording has a chain of more than three permissions; the fourth one stays closed, and only observed.tablePermissionOrphans unrestricted applies the rule recorded for three levels, one filled lookup per level
+test('a chain of more than three permissions stays closed at the fourth one', async (t) => {
+  const below = writable(({ pieces }) => Object.assign(pieces, RIGHTS));
+  const directory = await writeExport(t, below);
+  const site = await start(t, directory);
+  assert.deepEqual(await reached(site, 'x_piece', '81'), NOTHING);
+  assert.equal((await site.liquid('pieces')).rows, '');
+  assert.deepEqual(names(await site.api('x_parts?$select=x_name')), FILLED);
+  const deepest = site.findings().find(({ entity }) => entity === 'x_piece');
+  assert.equal(deepest.code, 'PERMISSION_PARENT_DISABLED');
+  assert.match(deepest.message, /The chain has more than three permissions, and what the live site does then is not/);
+
+  // The inactive permission is the third of four.
+  const third = writable((all) => {
+    all.accounts.statecode = 0;
+    all.parts.statecode = 1;
+    Object.assign(all.pieces, RIGHTS);
+  });
+  assert.deepEqual(await reached(await start(t, await writeExport(t, third)), 'x_piece', '81'), NOTHING);
+
+  const open = await start(t, directory, { observed: UNRESTRICTED });
+  const { rows, xml } = await open.liquid('pieces');
+  assert.equal(rows, 'foreign;mine;topless;');
+  assert.match(xml, /<condition entityname="generated_alias_x_part_0" attribute="x_step" operator="not-null" \/>/);
+  assert.deepEqual(await reached(open, 'x_piece', '81'), opened(FILLED));
   const native = await start(t, await writeExport(t), {
     observed: { tablePermissionQueryPipeline: 'native-classic', odataPermissionQueryPipeline: 'native-classic' },
   });
   assert.deepEqual(names(await native.api('x_parts?$select=x_name')), FILLED);
   assert.equal((await native.liquid('parts')).rows, 'foreign;mine;topless;');
 });
+
+const contactAccounts = {
+  adx_scope: SCOPE.contact,
+  adx_accountrelationship: undefined,
+  adx_contactrelationship: 'x_person_acct',
+};
+for (const [name, table, tail, change, scope] of [
+  ['Global', 'x_step', '61', ({ accounts }) => (accounts.adx_scope = SCOPE.global), /"Accounts" has the global scope/],
+  ['Self', 'x_step', '61', ({ accounts }) => (accounts.adx_scope = SCOPE.self), /"Accounts" has the self scope/],
+  ['Contact', 'x_step', '61', ({ accounts }) => Object.assign(accounts, contactAccounts), /has the contact scope/],
+  [
+    'Parent below an active Contact permission',
+    'x_part',
+    '71',
+    (records) => {
+      middleInactive(records);
+      Object.assign(records.accounts, contactAccounts);
+    },
+    /"Steps" has the parent scope below the active permission "Accounts" with the contact scope/,
+  ],
+  [
+    'Parent below an inactive Account permission',
+    'x_part',
+    '71',
+    ({ steps }) => (steps.statecode = 1),
+    /"Steps" has the parent scope below the inactive permission "Accounts" with the account scope/,
+  ],
+])
+  // @test-kind security+unproven: recorded are an inactive Account permission and an inactive Parent permission below an active Account one (2026-12-24, two runs); below any other inactive permission the portal Web API and Liquid stay closed, and only observed.tablePermissionOrphans unrestricted opens them
+  test(`the table stays closed below an inactive permission that is not recorded (${name})`, async (t) => {
+    const directory = await writeExport(t, writable(change));
+    const page = table === 'x_step' ? 'steps' : 'parts';
+    const site = await start(t, directory);
+    const before = JSON.stringify(site.app.store.state.tables);
+    assert.deepEqual(await reached(site, table, tail), NOTHING);
+    assert.equal(JSON.stringify(site.app.store.state.tables), before);
+    assert.equal((await site.liquid(page)).rows, '');
+    const finding = site.findings().find(({ entity }) => entity === table);
+    assert.equal(finding.code, CLOSED);
+    assert.match(finding.message, scope);
+    assert.match(finding.message, /what the live site does then is not recorded/);
+    const open = await start(t, directory, { observed: UNRESTRICTED });
+    assert.equal(open.findings().find(({ entity }) => entity === table).code, OPEN);
+    assert.deepEqual(await reached(open, table, tail), opened(table === 'x_step' ? ALL : Object.keys(PARTS).sort()));
+  });
 
 const RIGHTS = Object.fromEntries(
   ['read', 'create', 'write', 'delete', 'append', 'appendto'].map((right) => [`adx_${right}`, true]),
@@ -642,11 +724,7 @@ const only = (...rights) => ({
 /** Append alone on the referenced tables, Append To alone on the table that holds a lookup; the two in the chain have every right. */
 const associating = (change = () => {}) =>
   writable((records) => {
-    Object.assign(records.accounts, only('append'), {
-      adx_scope: SCOPE.contact,
-      adx_accountrelationship: undefined,
-      adx_contactrelationship: 'x_person_acct',
-    });
+    Object.assign(records.accounts, only('append'));
     Object.assign(records.items, only('append'));
     records.refs = permission('47', 'Refs', 'x_ref', 'global', only('write', 'appendto'));
     change(records);
@@ -1182,12 +1260,12 @@ for (const [name, permitted, { table, tails, list, filter, link = '' }] of [
 for (const second of [false, true])
   for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     const beside = second ? 'beside a second one with Read' : 'alone';
-    const open = async (t, { extra = {}, prepare = () => {} } = {}) => {
+    const open = async (t, { extra = {}, prepare = () => {}, setting = {} } = {}) => {
       const records = anonymousRecords(middleInactive, [...CHAIN, 'own'], second);
       const initial = anonymousState();
       prepare(initial);
       const directory = await writeExport(t, records, RELATIONSHIPS, { ...anonymousRole, ...extra });
-      const site = await start(t, directory, { initial, observed, anonymous: true });
+      const site = await start(t, directory, { initial, observed: { ...observed, ...setting }, anonymous: true });
       const rows = () => site.app.store.state.tables.x_part;
       return { ...site, rows, stored: (row) => rows().find((entry) => entry.x_partid === pairId(row)) };
     };
@@ -1234,74 +1312,136 @@ for (const second of [false, true])
       }
     });
 
-    // @test-kind unproven: these writes were recorded with the portal Web API; the services behind lists and forms ask the same permission check
-    test(`the services of lists and forms do the same without a sign-in (${beside}, ${pipeline})`, async (t) => {
-      const form = yaml({ adx_entityformid: 'new', adx_name: 'New', adx_entityname: 'x_part', adx_mode: 100000000 });
-      const { app, rows, stored } = await open(t, {
-        extra: { 'portal/basic-forms/new/New.basicform.yml': form },
-        prepare: (initial) => {
-          Object.assign(initial.mappings.x_part.fields, {
-            statecode: { dataverseType: 'state' },
-            statuscode: { dataverseType: 'status' },
-          });
-          for (const row of initial.tables.x_part) Object.assign(row, { statecode: 0, statuscode: 1 });
-          initial.simulator.componentSchemas = {
-            new: { entity: 'x_part', fields: [{ name: 'x_name' }] },
-          };
-        },
-      });
-      const post = async (route, token, body) => {
-        const response = await fetch(app.url + route, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-requested-with': 'XMLHttpRequest',
-            __RequestVerificationToken: token,
+    // @test-kind security+unproven: without a sign-in only the portal Web API and Liquid are recorded below an inactive permission; the services of lists and forms and an insert form stay closed, and only observed.tablePermissionOrphans unrestricted opens them
+    test(`the services of lists and forms stay closed without a sign-in (${beside}, ${pipeline})`, async (t) => {
+      for (const setting of [{}, UNRESTRICTED]) {
+        const unrestricted = setting === UNRESTRICTED;
+        const form = yaml({ adx_entityformid: 'new', adx_name: 'New', adx_entityname: 'x_part', adx_mode: 100000000 });
+        const { app, api, rows, stored } = await open(t, {
+          setting,
+          extra: { 'portal/basic-forms/new/New.basicform.yml': form },
+          prepare: (initial) => {
+            Object.assign(initial.mappings.x_part.fields, {
+              statecode: { dataverseType: 'state' },
+              statuscode: { dataverseType: 'status' },
+            });
+            for (const row of initial.tables.x_part) Object.assign(row, { statecode: 0, statuscode: 1 });
+            initial.simulator.componentSchemas = {
+              new: { entity: 'x_part', fields: [{ name: 'x_name' }] },
+            };
           },
-          body: JSON.stringify(body),
         });
-        return [response.status, await response.text()];
-      };
-      for (const row of PAIR_ROWS) {
-        const reference = { LogicalName: 'x_part', Id: pairId(row) };
-        const service = (action, body) => post(`/_services/${action}/${id('01')}`, app.portalToken, body);
-        assert.deepEqual(await service('action-deactivate', { entityReference: reference }), [204, ''], row);
-        assert.equal(stored(row).statecode, 1);
-        assert.deepEqual(await service('entity-grid-delete', reference), [204, ''], row);
-        assert.equal(stored(row), undefined);
+        const post = async (route, token, body) => {
+          const response = await fetch(app.url + route, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-requested-with': 'XMLHttpRequest',
+              __RequestVerificationToken: token,
+            },
+            body: JSON.stringify(body),
+          });
+          return [response.status, await response.text()];
+        };
+        for (const row of PAIR_ROWS) {
+          const reference = { LogicalName: 'x_part', Id: pairId(row) };
+          const service = (action, body) => post(`/_services/${action}/${id('01')}`, app.portalToken, body);
+          const answers = [
+            await service('action-deactivate', { entityReference: reference }),
+            stored(row).statecode,
+            await service('entity-grid-delete', reference),
+            Boolean(stored(row)),
+          ];
+          if (unrestricted) assert.deepEqual(answers, [[204, ''], 1, [204, ''], false], row);
+          else {
+            // Without a sign-in a hosted site answers this refusal with 200 and its text.
+            assert.match(answers[0][1], /You don\\u0027t have the appropriate permissions/, row);
+            assert.match(answers[2][1], /You do not have the appropriate Table Permissions to delete this record/, row);
+            assert.deepEqual([answers[1], answers[3]], [0, true], row);
+          }
+        }
+        const [status, text] = await post('/__sim/forms/entityform/new/submit', app.csrf, {
+          values: { x_name: 'by form' },
+        });
+        assert.equal(status, unrestricted ? 201 : 403, text);
+        assert.deepEqual(
+          rows().map((row) => row.x_name),
+          unrestricted ? ['by form'] : PAIR_ROWS,
+        );
+        if (unrestricted) continue;
+        // The portal Web API keeps the recorded answer for the same rows.
+        assert.deepEqual(names(await api('x_parts?$select=x_name')), second ? [] : PAIR_ROWS.toSorted());
       }
-      const [status, text] = await post('/__sim/forms/entityform/new/submit', app.csrf, {
-        values: { x_name: 'by form' },
-      });
-      assert.ok(status < 300, `${status} ${text}`);
-      assert.deepEqual(
-        rows().map((row) => row.x_name),
-        ['by form'],
-      );
     });
   }
 
-for (const [pipeline, observed] of Object.entries(PIPELINES))
-  for (const [rights, given, answers] of [
-    ['Write', { adx_write: true }, { PATCH: 403, DELETE: 204, POST: 204 }],
-    ['Write and Delete', { adx_write: true, adx_delete: true }, { PATCH: 403, DELETE: 403, POST: 204 }],
-  ])
-    // @test-kind security+unproven: recorded for a visitor who is signed in, and without a sign-in for a second permission with Read only (2026-12-24, two runs each): a permission closes the rights that it gives beside one directly below an inactive one; without a sign-in it matches no row, so nothing can be changed with them
-    test(`a second permission with ${rights} closes these rights to a visitor who is not signed in (${pipeline})`, async (t) => {
-      const records = anonymousRecords(middleInactive, [...CHAIN, 'own'], true);
-      Object.assign(records.own, given);
-      const directory = await writeExport(t, records, RELATIONSHIPS, anonymousRole);
-      const { app, api, write } = await start(t, directory, { initial: anonymousState(), observed, anonymous: true });
-      const stored = (row) => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));
-      assert.deepEqual(names(await api('x_parts?$select=x_name')), []);
-      for (const row of PAIR_ROWS) {
-        const patch = await write('PATCH', `x_parts(${pairId(row)})`, { x_name: 'changed' });
-        assert.deepEqual([patch.status, stored(row).x_name], [answers.PATCH, row]);
-        assert.equal((await write('DELETE', `x_parts(${pairId(row)})`)).status, answers.DELETE, row);
-        assert.equal(Boolean(stored(row)), answers.DELETE === 403, row);
-      }
-      assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, answers.POST);
-    });
+/** The writes of a visitor who is not signed in, beside a second Contact permission with these rights; both without Append. */
+async function besideAnonymously(t, { observed, given, answers }) {
+  const records = anonymousRecords(middleInactive, [...CHAIN, 'own'], true);
+  Object.assign(records.parts, { adx_append: false, adx_appendto: false });
+  Object.assign(records.own, given);
+  const directory = await writeExport(t, records, RELATIONSHIPS, anonymousRole);
+  const { app, api, write } = await start(t, directory, {
+    initial: anonymousState(),
+    observed: { ...observed, webApiMutationPermissionText: 'table' },
+    anonymous: true,
+  });
+  const stored = (row) => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));
+  const refusal = ({ status, body }) => (status < 300 ? status : `${body.error.code} ${body.error.message}`);
+  assert.deepEqual(names(await api('x_parts?$select=x_name')), []);
+  const bare = await fetch(`${app.url}/_api/x_parts(${pairId('own')})`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ x_name: 'changed' }),
+  });
+  assert.deepEqual([bare.status, (await bare.json()).error.code], [401, '90040107']);
+  for (const row of PAIR_ROWS) {
+    const patch = await write('PATCH', `x_parts(${pairId(row)})`, { x_name: 'changed' });
+    assert.deepEqual([refusal(patch), stored(row).x_name], [answers.PATCH, row]);
+    assert.equal(refusal(await write('DELETE', `x_parts(${pairId(row)})`)), answers.DELETE, row);
+    assert.equal(Boolean(stored(row)), answers.DELETE !== 204, row);
+  }
+  assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 204);
+}
+const NO_UPDATE = `${UPDATE} You don\u2019t have permission to update x_part table.`;
+const NO_DELETE = `${DELETE} You don\u2019t have permission to delete x_part table.`;
+for (const [pipeline, observed] of Object.entries(PIPELINES)) {
+  // @test-kind security: recorded 2026-12-24 on a Power Pages site, two runs that agree: without a sign-in, beside a second Contact permission with Read and Write, each PATCH answers 403 90040102 and leaves the row, each DELETE and a POST without a parent answer 204, and a PATCH without the token 401 90040107
+  test(`a second permission with Write closes this right to a visitor who is not signed in (${pipeline})`, async (t) => {
+    await besideAnonymously(t, { observed, given: { adx_write: true }, answers: { PATCH: NO_UPDATE, DELETE: 204 } });
+  });
+
+  // @test-kind security: recorded 2026-12-24 on a Power Pages site, two runs that agree: without a sign-in, beside a second Contact permission with Read, Write and Delete, each PATCH answers 403 90040102 and each DELETE 403 90040104, the rows stay, and a POST without a parent answers 204
+  test(`a second permission with Write and Delete closes both rights to a visitor who is not signed in (${pipeline})`, async (t) => {
+    const given = { adx_write: true, adx_delete: true };
+    await besideAnonymously(t, { observed, given, answers: { PATCH: NO_UPDATE, DELETE: NO_DELETE } });
+  });
+}
+
+for (const [name, change, table, page] of [
+  ['an inactive Account permission', undefined, 'x_step', 'steps'],
+  ['two levels below an inactive permission', undefined, 'x_part', 'parts'],
+])
+  // @test-kind security+unproven: without a sign-in only a permission directly below an inactive Parent one is recorded (2026-12-24, two runs); directly below an inactive Account one and two levels below the table stays closed to this visitor, and only observed.tablePermissionOrphans unrestricted opens it
+  test(`a visitor who is not signed in gets nothing where it is not recorded (${name})`, async (t) => {
+    const directory = await writeExport(t, anonymousRecords(change, CHAIN, false), RELATIONSHIPS, anonymousRole);
+    const tail = table === 'x_step' ? '61' : pairId('own').slice(-2);
+    const initial = anonymousState;
+    const site = await start(t, directory, { initial: initial(), anonymous: true });
+    assert.deepEqual(await reached(site, table, tail), NOTHING);
+    assert.equal((await site.liquid(page)).rows, '');
+    const { message } = site.findings().find(({ entity }) => entity === table);
+    assert.match(
+      message,
+      /Mirage does the same\. What visitors who are NOT signed in can do on the live site then is not recorded, and Mirage opens nothing for them\. "\w+" has the web role "Anonymous Users": remove this role/,
+    );
+    const open = await start(t, directory, { initial: initial(), observed: UNRESTRICTED, anonymous: true });
+    assert.deepEqual(await reached(open, table, tail), opened(table === 'x_step' ? ALL : ['both', 'foreign', 'own']));
+    assert.match(
+      open.findings().find(({ entity }) => entity === table).message,
+      /isitors who are NOT signed in can read/,
+    );
+  });
 
 // @test-kind unproven: only the writes directly below an inactive permission are recorded for a visitor who is not signed in; a Contact, Account or Parent permission of an active chain gives none
 test('a scoped permission gives a visitor who is not signed in no write', async (t) => {
@@ -1601,7 +1741,7 @@ test('a finding calls a table open only when no later check closes it', async (t
   const pieces = findings().find(({ entity }) => entity === 'x_piece');
   assert.match(
     pieces.message,
-    /Mirage keeps the table closed, because its parent permission "Parts" is closed in Mirage/,
+    /The chain has more than three permissions, and what the live site does then is not recorded\. Mirage keeps this permission closed/,
   );
 });
 
@@ -1651,7 +1791,8 @@ test('each permission below an inactive parent permission gives one warning that
     'The permission "Accounts", 2 levels above "Parts", is switched off in the portal export. The live site then shows all rows of x_part with a filled x_step lookup, whoever they belong to, to every visitor who holds the permission "Parts". Mirage does the same. Switch "Parts" off too, or switch "Accounts" on.',
   );
   assert.equal(path.basename(deep.file), 'pieces.tablepermission.yml');
-  assert.match(deep.message, /3 levels above "Pieces".*A chain this deep is not recorded/);
+  assert.equal(deep.code, 'PERMISSION_PARENT_DISABLED');
+  assert.match(deep.message, /3 levels above "Pieces".*The chain has more than three permissions, .* is not recorded/);
 });
 
 test('a filter on a joined table is reported only when the visitor cannot read all of its rows', async (t) => {
@@ -1825,4 +1966,17 @@ test('mirage inspect lists the warning with the file of the child permission', a
   assert.equal(path.basename(open.file), 'steps.tablepermission.yml');
   assert.match(open.message, /The live site then shows ALL rows of x_step/);
   assert.deepEqual(files, ['steps', 'parts', 'pieces']);
+});
+
+// @test-kind contract: a recorded hash of the permission graph stays valid when Mirage learns more about the live site
+test('the fingerprint of the permission graph does not contain what is recorded about an inactive parent', () => {
+  const permission = (recorded) => ({
+    id: id('43'),
+    entity: 'x_part',
+    scope: 'parent',
+    observedOrphanParent: { parentPermissionId: id('42'), source: 'inactive-exported-parent', ...recorded },
+  });
+  const plain = permissionOrderGraphFingerprint([permission()]);
+  assert.equal(permissionOrderGraphFingerprint([permission({ recorded: 'signed in' })]), plain);
+  assert.notEqual(permissionOrderGraphFingerprint([permission({ parentPermissionId: id('41') })]), plain);
 });

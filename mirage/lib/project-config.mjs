@@ -135,7 +135,7 @@ export const OBSERVED_CHOICES = {
   webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
-  // A permission below an inactive parent permission: by default its rights reach the rows that were recorded. "closed" keeps
+  // A permission below an inactive parent permission: by default its rights reach only what was recorded. "closed" keeps
   // the table closed, "unrestricted" also opens chains that are not recorded (lib/inactive-parent.mjs).
   tablePermissionOrphans: ['closed', 'unrestricted'],
   tablePermissionParentWithoutRelationship: ['unfiltered-collections'],

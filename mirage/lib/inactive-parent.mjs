@@ -14,8 +14,13 @@
  *   comes only from an active permission on that table.
  * Two runs agree on the rows of each case. How often each query was seen: mirage/docs/dataverse-parity.md#inactive-parents.
  *
- * observed.tablePermissionOrphans: by default Mirage does the same. "unrestricted" also opens the cases below that say so,
- * as before the recording. "closed" keeps the tables closed.
+ * Recorded chains: the inactive permission has the Account scope, or it has the Parent scope directly below an active one with
+ * the Account scope; at most three permissions, and the lowest one has a web role of its own. Without a sign-in only the
+ * second chain, directly below the inactive permission, through /_api and Liquid. Below an inactive Contact permission only
+ * the create of an insert form.
+ *
+ * observed.tablePermissionOrphans: by default Mirage opens what is recorded. "unrestricted" also opens the cases below that
+ * say so. "closed" keeps the tables closed.
  */
 const quoted = (rule) => `"${rule.name || rule.id}"`;
 const NOT_KNOWN = 'what the live site does then is not recorded.';
@@ -30,6 +35,20 @@ const connects = (relationship, from, to) =>
   relationship.type === 'one-to-many' &&
   relationship.referencingEntity === from.entity &&
   relationship.referencedEntity === to.entity;
+
+const active = (permission) => permission.enabled !== false;
+/** Whether the live site was recorded below this inactive permission. `higher`: the permissions above it, the nearest first. */
+function recordedInactive({ inactive, higher }) {
+  if (inactive.scope === 'account') return true;
+  return inactive.scope === 'parent' && higher.length === 1 && higher[0].scope === 'account' && active(higher[0]);
+}
+function unknownScope({ inactive, higher }) {
+  const scope = String(inactive.scope ?? 'global');
+  const [next] = higher;
+  const state = next && active(next) ? 'active' : 'inactive';
+  const place = next ? ` below the ${state} permission ${quoted(next)} with the ${next.scope} scope` : '';
+  return `${quoted(inactive)} has the ${scope} scope${place}, and ${NOT_KNOWN}`;
+}
 
 /**
  * The cases that no recording covers, each with its own condition. They stay closed; remove an entry when a recording shows
@@ -65,7 +84,67 @@ const NOT_RECORDED = [
     why: ({ parent }) => `For its parent permission ${quoted(parent)}, ${NOT_KNOWN}`,
     unrestricted: () => true,
   },
+  {
+    // The permissions above `rule` up to the inactive one, that one, and those above it.
+    when: ({ above, higher }) => (above?.depth ?? 0) + 2 + higher.length > 3,
+    why: () => `The chain has more than three permissions, and ${NOT_KNOWN}`,
+    unrestricted: () => true,
+  },
+  {
+    when: ({ above, ownRoleIds }) => above && !ownRoleIds.length,
+    why: ({ rule }) => `${quoted(rule)} has no active web role of its own, and ${NOT_KNOWN}`,
+    unrestricted: () => true,
+  },
+  {
+    // The last one: a case that has only this gap is recorded for an insert form (insertFormOnly).
+    when: (facts) => !recordedInactive(facts),
+    why: unknownScope,
+    unrestricted: () => true,
+  },
 ];
+/** An insert form below an inactive Contact permission is recorded, with an empty parent lookup (2026-12-24, two runs). */
+const insertFormOnly = ({ rule, inactive, above, setting }, gap) =>
+  setting !== 'unrestricted' &&
+  gap === NOT_RECORDED.at(-1) &&
+  !above &&
+  inactive.scope === 'contact' &&
+  gives(rule, 'create');
+
+// The parts of a portal that ask the permissions in a way of their own. A request without one is /_api or Liquid.
+const FORM = 'form',
+  SERVICE = 'service';
+/** The identity of a visitor who saves a form. */
+export const throughForm = (identity) => ({ ...identity, requestPart: FORM });
+/** The identity of a visitor who reaches rows through a list, a form that is shown, or another service. */
+export const throughService = (identity) => ({ ...identity, requestPart: SERVICE });
+const SERVICE_PATHS = [
+  // Every path of the portal's own services, without /_api and the administration.
+  /^\/_(?!api\/|_?sim(?:\/|$))/i,
+  /^\/__?sim\/forms\//i,
+  /^\/_api\/(?:serverlogics|summarization|search)\//i,
+  /^\/(?:file|image)\/download\.aspx/i,
+];
+/** The identity of a visitor for the path of the request. */
+export const throughPath = (path, identity) =>
+  SERVICE_PATHS.some((pattern) => pattern.test(path ?? '')) ? throughService(identity) : identity;
+
+const EVERYONE = 'everyone',
+  SIGNED_IN = 'signed in',
+  INSERT_FORM = 'insert form';
+/** For whom an open permission is recorded; undefined with "unrestricted", which opens it for every request. */
+function recordedFor({ above, inactive, setting }, formOnly) {
+  if (setting === 'unrestricted') return undefined;
+  if (formOnly) return INSERT_FORM;
+  return above || inactive.scope !== 'parent' ? SIGNED_IN : EVERYONE;
+}
+/** Whether a permission below an inactive one is recorded for this right, visitor and part of the portal. */
+export function recordedRequest(grant, operation, identity) {
+  const recorded = grant.observedOrphanParent?.recorded ?? grant.observedOrphanAncestor?.recorded;
+  if (!recorded || identity.admin) return true;
+  const signedIn = Boolean(identity.contactId || identity.id);
+  if (recorded === INSERT_FORM) return signedIn && operation === 'create' && identity.requestPart === FORM;
+  return signedIn || (recorded === EVERYONE && !identity.requestPart);
+}
 
 /** What the live site does: 'none', 'unknown', 'all' rows or the rows with a 'filled' lookup to the parent table. */
 function effectOf(facts, gap) {
@@ -94,7 +173,9 @@ function changes({ rule }) {
  * `anonymousRoleIds`: the web roles for visitors who are not signed in; when both permissions have one, it holds for them too.
  */
 export function besideOthers(rule, permissions, anonymousRoleIds) {
-  const anonymous = (permission) => (permission.roleIds ?? []).some((roleId) => anonymousRoleIds.has(roleId));
+  const anonymous = (permission) =>
+    (permission.observedOrphanParent?.recorded ?? EVERYONE) === EVERYONE &&
+    (permission.roleIds ?? []).some((roleId) => anonymousRoleIds.has(roleId));
   return permissions
     .filter(
       (other) =>
@@ -125,10 +206,6 @@ function liveSite(facts, effect, gap) {
   if (effect === 'all')
     return `The live site then shows ALL rows of ${rule.entity} ${holders} and no other one with Read on this table.${changes(facts)}`;
   const rows = `all rows of ${rule.entity} with a filled ${relationship.referencingAttribute} lookup, whoever they belong to,`;
-  if (above.depth > 1)
-    return `A chain this deep is not recorded. By the recorded rule the live site shows ${rows} ${holders}, if the lookups above are filled too.${changes(facts)}`;
-  if (!facts.ownRoleIds.length)
-    return `${quoted(rule)} has no active web role of its own, which is not recorded here. By the recorded rule it has the role of ${quoted(parent)}, and the live site shows ${rows} ${holders}.${changes(facts)}`;
   return `The live site then shows ${rows} ${holders}.${changes(facts)}`;
 }
 
@@ -136,8 +213,8 @@ function liveSite(facts, effect, gap) {
  * A web role for visitors who are not signed in gives them each right of the permission too (directly below the inactive one:
  * 2026-12-24, two runs). `anonymousReads`: the tenant lets them read data; they can write either way.
  */
-function withoutSignIn({ rule, anonymousRole, anonymousReads }, effect) {
-  if (!anonymousRole || (effect !== 'all' && effect !== 'filled')) return '';
+function withoutSignIn({ rule, anonymousRole, anonymousReads }, effect, recorded) {
+  if (!anonymousRole || recorded === SIGNED_IN || (effect !== 'all' && effect !== 'filled')) return '';
   const verbs = [...(anonymousReads ? ['read'] : []), ...changeVerbs(rule)];
   const rows = verbs.length ? `${listed(verbs)} these rows` : '';
   const can = [rows, gives(rule, 'create') ? 'create new ones' : ''].filter(Boolean).join(' and ');
@@ -145,6 +222,12 @@ function withoutSignIn({ rule, anonymousRole, anonymousReads }, effect) {
     can &&
     `${effect === 'all' ? ' Visitors' : ' By the recorded rule visitors'} who are NOT signed in can ${can} too, because ${quoted(rule)} has the web role "${anonymousRole}". Remove this role if they should not.`
   );
+}
+
+/** What the finding adds when the permission has that web role and only signed-in visitors are recorded. */
+function signInNeeded({ rule, anonymousRole }, open, recorded) {
+  if (!open || !anonymousRole || recorded !== SIGNED_IN) return '';
+  return ` What visitors who are NOT signed in can do on the live site then is not recorded, and Mirage opens nothing for them. ${quoted(rule)} has the web role "${anonymousRole}": remove this role if they should not reach these rows.`;
 }
 
 /** Why Mirage keeps the permission closed although the live site opens it, or null. */
@@ -155,8 +238,10 @@ function closedBecause({ rule, parent, above, setting, switchedOff, closed }) {
   return above && !above.open ? `its parent permission ${quoted(parent)} is closed in Mirage` : null;
 }
 
-function mirageAnswer(facts, effect, open) {
+function mirageAnswer(facts, effect, open, recorded) {
   if (effect === 'none') return '';
+  if (open && recorded === INSERT_FORM)
+    return ` Only an insert form is recorded: a visitor who is signed in creates a row there when the lookup to ${facts.parent.entity} stays empty. Mirage opens this form and keeps everything else closed.`;
   if (!open) {
     const reason = effect === 'unknown' ? null : closedBecause(facts);
     return reason ? ` Mirage keeps the table closed, because ${reason}.` : ' Mirage keeps this permission closed.';
@@ -167,11 +252,13 @@ function mirageAnswer(facts, effect, open) {
 }
 
 /**
- * What the inactive permission `inactive` does to the permission `rule` below it: `{ open, effect, depth, inactive, message }`.
+ * What the inactive permission `inactive` does to the permission `rule` below it:
+ * `{ open, effect, depth, inactive, recorded, formOnly, message }`.
  * The other facts: `parent` (the direct parent permission), `above` (what this function gave for that parent, or null when it
  * is the inactive one), `ownRoleIds` (the active web roles that the export gives the permission itself), `relationship` (its
- * relationship metadata), `anonymousRole` (the name of its web role for visitors who are not signed in), `anonymousReads`
- * (whether these can read data at all), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff`
+ * relationship metadata), `higher` (the permissions above the inactive one in the export, the nearest first),
+ * `anonymousRole` (the name of its web role for visitors who are not signed in), `anonymousReads` (whether these can read
+ * data at all), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff`
  * (the local copy was switched off in the administration) and `closed` (Mirage has closed the permission for another reason).
  */
 export function accessBelowInactive(facts) {
@@ -179,8 +266,11 @@ export function accessBelowInactive(facts) {
   const depth = (above?.depth ?? 0) + 1;
   const gap = NOT_RECORDED.find((item) => item.when(facts));
   const effect = effectOf(facts, gap);
-  const allowed = effect !== 'none' && (!gap || (facts.setting === 'unrestricted' && gap.unrestricted(facts)));
+  const formOnly = insertFormOnly(facts, gap);
+  const allowed =
+    effect !== 'none' && (!gap || formOnly || (facts.setting === 'unrestricted' && gap.unrestricted(facts)));
   const open = allowed && closedBecause(facts) === null;
+  const recorded = recordedFor(facts, formOnly);
   const place = above
     ? `The permission ${quoted(inactive)}, ${depth} levels above ${quoted(rule)},`
     : `The parent permission ${quoted(inactive)} of ${quoted(rule)}`;
@@ -193,7 +283,9 @@ export function accessBelowInactive(facts) {
     effect,
     depth,
     inactive,
-    message: `${place} is switched off in the portal export. ${liveSite(facts, effect, gap)}${withoutSignIn(facts, effect)}${mirageAnswer(facts, effect, open)} ${advice}`,
+    recorded,
+    formOnly: open && formOnly,
+    message: `${place} is switched off in the portal export. ${liveSite(facts, effect, gap)}${withoutSignIn(facts, effect, recorded)}${mirageAnswer(facts, effect, open, recorded)}${signInNeeded(facts, open, recorded)} ${advice}`,
   };
 }
 

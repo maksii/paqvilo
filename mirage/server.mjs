@@ -625,6 +625,7 @@ import {
   portalContentSecurityPolicy,
 } from './lib/content-policy.mjs';
 import { filledLookup, opensEveryRow } from './lib/permission-query.mjs';
+import { throughPath, throughService } from './lib/inactive-parent.mjs';
 import {
   buildPermissionModel,
   resolvePortalIdentity,
@@ -3194,7 +3195,9 @@ async function startSimulator(options) {
       ...options,
       site: { ...options.site, ...(observedPortalId() ? { portalId: observedPortalId() } : {}) },
     });
-  const currentIdentity = () => {
+  /** The visitor of this request, marked when it comes through another part of the portal than /_api or a page. */
+  const currentIdentity = () => throughPath(trace.getStore()?.path, visitorIdentity());
+  const visitorIdentity = () => {
     // Read without copying the contact table on every call: identity resolution copies what it returns (the
     // configured identity in live mode and the matched contact are copied here).
     const state = store.projectionOf({
@@ -7777,7 +7780,7 @@ async function startSimulator(options) {
     const read = readPortalData(() => {
       if (config().mode === 'live') throw error('The data summarization provider requires local data.', 501);
       const session = trace.getStore()?.auth?.session;
-      const identity = session?.contactId ? currentIdentity() : identityFor(null);
+      const identity = session?.contactId ? currentIdentity() : throughService(identityFor(null));
       // A recommendation continuation is bound to this browser: the sign-in session, else the anonymous visitor cookie.
       const visitor = session?.contactId
         ? `contact:${session.contactId}:${session.sessionId ?? ''}`
@@ -8705,7 +8708,9 @@ async function startSimulator(options) {
     if (!query) return json(res, 500, unansweredSummary(), portalAiCacheHeaders());
     const sources = await readPortalData(() => {
       if (config().mode === 'live') throw error('The search summary provider requires local data.', 501);
-      const identity = trace.getStore()?.auth?.session?.contactId ? currentIdentity() : identityFor(null);
+      const identity = trace.getStore()?.auth?.session?.contactId
+        ? currentIdentity()
+        : throughService(identityFor(null));
       // observed.searchUnpublishedPages listed: a found web page's publishing state stops counting for its citation, as
       // it does for the search that found it (portal-search.mjs admitWebPages); its access rules still apply.
       const listed = (config().observed ?? portal.observed)?.searchUnpublishedPages === 'listed';
