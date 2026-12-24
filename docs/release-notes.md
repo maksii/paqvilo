@@ -416,12 +416,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   permission grants without them, `neq` written as `ne`, and Contact permissions, also through a Parent permission, as a
   filter in their `link-entity`. Such a join returns only the visitor's rows of that table. The Account, Self, Custom
   Access and combined permissions of a joined table show as a filter in the join too, before nested joins.
-- A Liquid `fetchxml` join to a table that no table permission lets the visitor read now returns all rows of that table,
-  as a hosted site does. Mirage returned none and hid the leak. Look for the finding `PERMISSION_JOIN_WITHOUT_READ`: it
+- A Liquid `fetchxml` join to a table that no table permission lets a signed-in visitor read now returns all rows of that
+  table, as a hosted site does. Mirage returned none and hid the leak. Look for the finding `PERMISSION_JOIN_WITHOUT_READ`: it
   names the table. Add a table permission for it, or remove the join. The portal Web API still refuses such a join. The
   intersect table of a many-to-many join needs no permission and is not named, unless the query returns its columns or
   does not go on to the other table.
-- A portal query can test rows that the visitor may not read, as on a hosted site. A filter link with
+- A portal query can test rows that a signed-in visitor may not read, as on a hosted site. A filter link with
   `link-type="any"` applies no table permission, and `any` and `all` in the `$filter` of a portal Web API list check the
   permission and the condition on separate rows. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
   `PERMISSION_LAMBDA_UNCHECKED` name the table. Do not rely on table permissions to keep such a condition secret.
@@ -491,18 +491,24 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A portal Web API `PATCH` with `"<navigation>@odata.bind": null` now answers 500 `9004010A` and keeps the lookup, as on a
   hosted site. Mirage emptied the lookup. Send `DELETE` to `<navigation>/$ref` to empty it. In a
   copy of the demo project, take over the change in `demo-workspace.js`.
-- A list, a subgrid, an `entityview` and the lookup dialog of a form now show the joined columns of their view also for rows that the visitor may not
-  read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
-  too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
-  which names the view and the table, and remove the join and its column where the values must stay hidden.
-  The dialogs that associate rows of a subgrid, the Excel downloads, the CSV download and the dataset code component of a
-  list and the calendar of a list, its iCalendar address included, do the same for the
-  [joins that were recorded](../mirage/docs/dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview): mostly
-  outer joins to a table that a signed-in contact reads under `Contact` permissions. Every other join keeps the permission
-  of its table. A sort by a column of a join inside a join now orders the listed table by its column of the same name.
-- A list, a subgrid and an `entityview` ask the permission of a table that their view joins inside a join, unless that join
-  and every join around it are outer joins: only outer joins were recorded there. Make the joins outer where the grid
-  must show such values.
+- A list, a subgrid, an `entityview` and the lookup dialog of a form now show the joined columns of their view also for
+  rows that a signed-in visitor may not read, as on a hosted site; Mirage left them empty. A view that only filters on a
+  joined table lists rows by such values too. A table permission on the joined table does not hide them. Look for the
+  finding `PERMISSION_VIEW_JOIN_UNCHECKED`, which names the view and the table, and remove the join and its column where
+  the values must stay hidden. The dialogs that associate rows of a subgrid, the Excel downloads, the CSV download and the
+  dataset code component of a list and the calendar of a list, its iCalendar address included, do the same. A sort by a
+  column of a join inside a join now orders the listed table by its column of the same name.
+- Only the [joins that were recorded](../mirage/docs/dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview)
+  are open. Every other join keeps the permission of its table, so show a value by an outer join to a table under a
+  `Contact` permission, or give the visitor the permission to read it. This covers a list, a subgrid and an `entityview`
+  too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and a
+  join inside a join unless it and every join around it are outer joins. The lookup dialog opens an outer join of the
+  listed table to a `Contact` table or to a table without any permission, and an inner join only to a table without any
+  permission.
+- For a visitor who is not signed in, Mirage asks the permission wherever an open read was recorded for a signed-in
+  contact only: joined tables of every grid and of the lookup dialog, a Liquid join to a table without a permission, a
+  `link-type="any"` link and the name that a lookup control of a form shows. Give the anonymous web role the permission
+  where a page needs these values. A table that a `link-type="any"` link joins further keeps its permission for everyone.
 - The search of a list, a subgrid or a lookup dialog now stands in the query as an `or` filter inside an `and` filter, as
   on a hosted site. Update a plug-in step or a test that reads the filter of this query.
 - The dataset code component of a list now shows the joined values of its view also for rows that the visitor may not

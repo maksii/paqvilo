@@ -87,10 +87,10 @@ test('a link with link-type all is reported when its rows are not checked', asyn
 
 for (const [pipeline, observed] of Object.entries({ default: undefined, 'native-classic': NATIVE })) {
   test(`a join without an alias is reported (${pipeline})`, async (t) => {
-    const unnamed = view(join('x_none', 'inner', isNamed('X3')).replace(' alias="j"', ''), { columns: ['x_name'] });
+    const unnamed = view(join('x_case', 'inner', isNamed('X3')).replace(' alias="j"', ''), { columns: ['x_name'] });
     const site = await joinedViewSite(t, { views: { unnamed }, observed });
     const { rows, tables } = await outcome(site, () => site.list('unnamed'));
-    assert.deepEqual([rows, tables], [['F2'], ['x_none']]);
+    assert.deepEqual([rows, tables], [['F2'], ['x_case']]);
   });
 
   test(`the links that a grid adds itself are not reported (${pipeline})`, async (t) => {

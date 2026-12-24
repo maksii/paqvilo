@@ -135,12 +135,12 @@ import { pluginStepBypassed } from './plugin-bypass.mjs';
 import {
   anyFilterLinks,
   compilePermissionFetchXml,
-  withNestedLinks,
   grantsRight,
   belowInactiveParent,
   decidingGrants,
   filledLookup,
   isAnonymous,
+  holdsNoPermissionRow,
   isOuterLink,
   openViewJoins,
   DIRECT_PARENT_OF_READ,
@@ -7754,7 +7754,7 @@ export class DataStore {
     // The platform reads $apply instead of $filter when a request has both.
     if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply)) {
       const expression = parseODataExpression(p.$filter, queryOptions);
-      const separate = this.opensUncheckedReads(options) ? separateLambdas(expression) : new Set();
+      const separate = this.opensUncheckedReads(options, ctx.identity) ? separateLambdas(expression) : new Set();
       if (separate.size) this.reportLambdas(separate, mapping, ctx, options);
       rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, separateLambdas: separate }));
     }
@@ -10517,7 +10517,7 @@ export class DataStore {
       writeLinkedPermissions:
         options.liquidTag === true ||
         (options.authoredPortalFetchXml === true && this.observed?.tablePermissionQueryPipeline !== 'native-classic'),
-      checksAnyLinks: !this.opensUncheckedReads(options),
+      checksAnyLinks: !this.opensUncheckedReads(options, identity),
       portalView: view ? { ...view, openLinks: (root) => this.openViewLinks(root, identity, options) } : null,
       rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
       tableOf: (name) => this.resolveMapping(name).logicalName,
@@ -10535,9 +10535,14 @@ export class DataStore {
   /**
    * Whether a portal read reaches rows that table permissions do not cover, as recorded for the standard permission model
    * (2026-12-23, two runs): in Liquid a joined table without a permission to read it, in Liquid and the Web API a link with
-   * link-type="any" in a filter and the condition of an any or all lambda. Enhanced authorization was not recorded.
+   * link-type="any" in a filter and the condition of an any or all lambda. Only a signed-in contact was recorded: for a
+   * visitor who is not signed in the permission is asked.
    */
-  opensUncheckedReads(options) {
+  opensUncheckedReads(options, identity) {
+    return !isAnonymous(identity) && this.readsByStandardModel(options);
+  }
+  /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */
+  readsByStandardModel(options) {
     return (
       (options.liquidTag === true || options.authoredPortalFetchXml === true || options.portalWebApiQuery === true) &&
       !this.portalAuthorization?.customAccessEnabled?.()
@@ -10561,17 +10566,18 @@ export class DataStore {
   }
   /** Whether what is recorded for a grid holds for this link of its view, its visitor and the permission on its table. */
   recordedViewJoin(reads, link, nested, identity) {
-    if (!nested && !reads.inner && !isOuterLink(link)) return false;
-    const permissions = nested ? reads.chain : reads.direct;
-    if (permissions === 'any') return true;
+    // Nothing is recorded for a visitor who is not signed in.
     if (isAnonymous(identity)) return false;
+    const direct = isOuterLink(link) ? 'outer' : 'inner';
+    const states = reads[nested ? 'chain' : direct];
+    if (!states) return false;
     const table = this.resolveMapping(link.attrs.name).logicalName;
+    if (holdsNoPermissionRow(this.portalPermissions ?? this.state.permissions, table, identity))
+      return states.includes('none');
     const grants = this.rules(table, 'read', identity);
     if (grants.some(opensEveryRow)) return true;
-    // A permission that does not count, below an inactive one for example, is not the same as none at all.
-    if (!grants.length)
-      return permissions.includes('none') && !this.rules(table, 'read', identity, { unusable: true }).length;
-    return grants.every((grant) => permissions.includes(grant.scope));
+    const scopes = [...new Set(grants.map((grant) => grant.scope))].sort((a, b) => a.localeCompare(b));
+    return states.includes(scopes.join('+'));
   }
   /** Whether the query alone holds the permissions of a table it reads, as under native-classic, so its rows are not checked. */
   readsWithoutRowCheck(node, identity) {
@@ -10590,13 +10596,13 @@ export class DataStore {
     );
   }
   /**
-   * Whether the condition of a table compares with the empty id of a visitor who is not signed in. Its rows are checked in
-   * every pipeline: a row that really holds the empty id stays closed. What a hosted site does with such a row is not recorded.
+   * Whether the rows of a table are checked for a visitor who is not signed in, in every pipeline, unless they hold a Global
+   * permission on it. A condition of theirs compares with the empty id, and a row that really holds that id stays closed (what
+   * a hosted site does with such a row is not recorded). Without a permission, no open join was recorded for them.
    */
-  comparesEmptyId(node, identity) {
+  checksForAnonymous(node, identity) {
     if (!isAnonymous(identity)) return false;
-    const grants = this.rules(this.resolveMapping(node.attrs.name).logicalName, 'read', identity);
-    return grants.length > 0 && !grants.some(opensEveryRow);
+    return !this.rules(this.resolveMapping(node.attrs.name).logicalName, 'read', identity).some(opensEveryRow);
   }
   /** The tables of a native-classic query whose rows are not checked. */
   nativeQueryNodes(plan, permissionLinkNodes, identity, options) {
@@ -10605,7 +10611,7 @@ export class DataStore {
     return new Set(
       [plan.root, ...links].filter(
         (node) =>
-          this.readsWithoutRowCheck(node, identity) && (open?.has(node) || !this.comparesEmptyId(node, identity)),
+          this.readsWithoutRowCheck(node, identity) && (open?.has(node) || !this.checksForAnonymous(node, identity)),
       ),
     );
   }
@@ -10627,8 +10633,8 @@ export class DataStore {
     if (!options.permissionQuery?.permissionGranted) return [];
     const open = this.openViewLinks(plan.root, identity, options);
     if (open) return [...open.keys()].filter((link) => !permissionLinkNodes.has(link));
-    if (!this.opensUncheckedReads(options)) return [];
-    const any = new Set(withNestedLinks(anyFilterLinks(plan.fetch)));
+    if (!this.opensUncheckedReads(options, identity)) return [];
+    const any = new Set(anyFilterLinks(plan.fetch));
     const heldRules = (link) =>
       this.rules(this.resolveMapping(link.attrs.name).logicalName, 'read', identity, { unusable: true });
     return plan.links.filter(
@@ -10978,7 +10984,7 @@ export class DataStore {
         [authored.root, ...authored.links].map((node) => [node, this.resolveMapping(node.attrs.name)]),
       );
       const intersects = structuralIntersects(authored, mappingOf);
-      const unchecked = new Set(this.opensUncheckedReads(options) ? anyFilterLinks(authored.fetch) : []);
+      const unchecked = new Set(this.opensUncheckedReads(options, identity) ? anyFilterLinks(authored.fetch) : []);
       linkedPermissionOrdinals = authored.links.flatMap((link, index) =>
         intersects.has(link) || unchecked.has(link) ? [] : [index],
       );
@@ -11323,7 +11329,7 @@ export class DataStore {
       noBackendAdmission: options.noBackendAdmission === true,
       // The portal writes the permission of a many-to-many target into the target's link and nothing into the link of the
       // intersect table, so an outer join keeps the pair (recorded 2026-12-23, two runs).
-      openStructuralEdges: portalAuthoredFetch && this.opensUncheckedReads(options),
+      openStructuralEdges: portalAuthoredFetch && this.readsByStandardModel(options),
       nativeLiquidStructuralEndpoints:
         portalAuthoredFetch && nativeBackend && options.liquidTag === true && profile === 'portal',
       omitLookupDisplayProjection:

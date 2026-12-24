@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseXmlDocument } from '../lib/fetchxml-engine.mjs';
+import { holdsNoPermissionRow } from '../lib/permission-query.mjs';
 import { WEBSITE, contactGrant, id, join, joinedViewSite, view } from './support/joined-view-site.mjs';
 
 const cases = view(join('x_case'));
@@ -248,6 +249,12 @@ const chain = (type = 'outer', inside = type) =>
   view(join('x_case', type, `<attribute name="x_name"/>${join('x_none', inside)}`, 'p'), {
     columns: ['x_name', 'p.x_name', 'j.x_name'],
   });
+const linkAccounts = (state) => {
+  state.mappings.x_case.fields.x_acct = { dataverseType: 'lookup', targets: ['x_acct'] };
+  state.tables.x_case.forEach((row, index) => {
+    row.x_acct = { id: state.tables.x_acct[index].x_acctid, logical_name: 'x_acct' };
+  });
+};
 const linkOn = (state) => {
   state.mappings.x_case.fields.x_none = { dataverseType: 'lookup', targets: ['x_none'] };
   state.tables.x_case.forEach((row, index) => {
@@ -296,10 +303,7 @@ test('the iCalendar address of a join inside a join has one event for each row, 
     state.permissions = state.permissions.map((entry) =>
       entry.id === 'acct' ? contactGrant('acct', 'x_acct') : entry,
     );
-    state.mappings.x_case.fields.x_acct = { dataverseType: 'lookup', targets: ['x_acct'] };
-    state.tables.x_case.forEach((row, index) => {
-      row.x_acct = { id: state.tables.x_acct[index].x_acctid, logical_name: 'x_acct' };
-    });
+    linkAccounts(state);
   };
   const site = await calendarSite(t, { fields: { description: 'x_name' }, pairs, edit });
   const { status, type, body } = await site.download(INNER);
@@ -341,11 +345,11 @@ const csvRows = (text) =>
     .map((line) => line.replaceAll('"', '').split(',').filter(Boolean).join('/'));
 
 /**
- * Reads the view `listed` through every grid and asserts its rows. `outerOnly` is what the grids answer that were recorded
- * for outer joins of a signed-in contact: they also leave no finding. `innerToo` is what the list, the subgrid and the
- * lookup dialog answer, `events` the calendar feed and the iCalendar address.
+ * Reads the view `listed` through every grid and asserts its rows. `outerOnly` is what the dialogs that associate rows, the
+ * downloads and the code component answer, which leave findings for the tables in `open` only. `lists` is what the list, the
+ * subgrid and the entityview answer, `lookup` the lookup dialog, `events` the calendar feed and the iCalendar address.
  */
-async function everyGrid(t, listed, { outerOnly, innerToo, events, open = [], edit, anonymous }) {
+async function everyGrid(t, listed, { outerOnly, lists, lookup, events, open = [], edit, anonymous }) {
   const options = { views: { joined: listed }, edit, anonymous };
   const site = await joinedViewSite(t, {
     ...options,
@@ -371,9 +375,12 @@ async function everyGrid(t, listed, { outerOnly, innerToo, events, open = [], ed
     // The developer is told only of the tables that are read without a permission.
     assert.deepEqual([...new Set(told.map(({ table }) => table))], open);
   }
-  if (innerToo)
-    for (const answer of [site.list('joined'), site.subgrid('Linked'), site.lookupDialog()])
-      assert.deepEqual(shownRows(await answer), innerToo);
+  if (lists) {
+    for (const answer of [site.list('joined'), site.subgrid('Linked')])
+      assert.deepEqual(shownRows(await answer), lists);
+    assert.equal((await site.entityview('joined')).count, lists.length);
+  }
+  if (lookup) assert.deepEqual(shownRows(await site.lookupDialog()), lookup);
   if (events) {
     const calendar = await calendarSite(t, { pairs: listed, edit, anonymous });
     assert.deepEqual(await titles(calendar, INNER), events);
@@ -385,23 +392,23 @@ async function everyGrid(t, listed, { outerOnly, innerToo, events, open = [], ed
   }
 }
 
-// The visitor has no permission on x_none. A recorded inner join of the listed table stays open where it was recorded.
+// The visitor has a Contact permission on x_case and none on x_none.
 const FORMS = [
   [
     'an inner join of the listed table',
     () => view(join('x_case', 'inner')),
-    { outerOnly: ['F1/X1'], innerToo: ['F1/X1', 'F2/X3'], events: ['F1', 'F2'] },
+    { outerOnly: ['F1/X1'], lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1'], events: ['F1', 'F2'] },
   ],
   // The outer join of the listed table is recorded, so x_case stays open; the inner one below it drops every row.
   [
     'an inner join inside an outer one',
     () => chain('outer', 'inner'),
-    { outerOnly: [], innerToo: [], events: [], open: ['x_case'] },
+    { outerOnly: [], lists: [], lookup: [], events: [], open: ['x_case'] },
   ],
   [
     'an outer join inside an inner one',
     () => chain('inner', 'outer'),
-    { outerOnly: ['F1/X1'], innerToo: ['F1/X1', 'F2/X3'], events: ['F1', 'F2'] },
+    { outerOnly: ['F1/X1'], lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1'], events: ['F1', 'F2'] },
   ],
 ];
 for (const [form, listed, expected] of FORMS)
@@ -410,8 +417,8 @@ for (const [form, listed, expected] of FORMS)
     await everyGrid(t, listed(), { ...expected, edit: linkOn });
   });
 
-// @test-kind security+unproven: the grids opened beside lists and subgrids are recorded for a signed-in contact only
-test('a visitor who is not signed in keeps the permission in the dialogs, the downloads, the code component and the calendar', async (t) => {
+// @test-kind security+unproven: every recording of an open join was made by a signed-in contact
+test('a visitor who is not signed in keeps the permission of a joined table in every grid and in the lookup dialog', async (t) => {
   const edit = (state) => {
     for (const permission of state.permissions)
       if (['x_item', 'x_ref'].includes(permission.entity))
@@ -420,21 +427,148 @@ test('a visitor who is not signed in keeps the permission in the dialogs, the do
           operations: ['read', 'update', 'append', 'appendTo'],
         });
   };
-  await everyGrid(t, view(join('x_case')), { outerOnly: ['F1', 'F2', 'F3'], edit, anonymous: true });
-  await everyGrid(t, view(join('x_case', 'inner')), { events: [], edit, anonymous: true });
+  const none = ['F1', 'F2', 'F3'];
+  for (const table of ['x_case', 'x_none'])
+    await everyGrid(t, view(join(table)), { outerOnly: none, lists: none, lookup: none, edit, anonymous: true });
+  await everyGrid(t, view(join('x_case', 'inner')), { lists: [], lookup: [], events: [], edit, anonymous: true });
 });
 
-// Of the grids opened beside lists and subgrids, the joined table is recorded under Contact scope, and x_none inside a chain.
+// Only the Contact scope is recorded for a join of the listed table outside lists, subgrids and entityview.
 const OTHER_STATES = [
-  ['a table without any permission', 'x_none', ['F1', 'F2', 'F3'], []],
-  ['a table under an Account permission', 'x_acct', ['F1/X1', 'F2', 'F3'], ['F1']],
+  [
+    'a table without any permission',
+    'x_none',
+    { outerOnly: ['F1', 'F2', 'F3'], lookup: ['F1/X1', 'F2/X3', 'F3'] },
+    { lists: [], lookup: ['F1/X1', 'F2/X3'], events: [] },
+  ],
+  [
+    'a table under an Account permission',
+    'x_acct',
+    { outerOnly: ['F1/X1', 'F2', 'F3'], lookup: ['F1/X1', 'F2', 'F3'] },
+    { lists: ['F1/X1'], lookup: ['F1/X1'], events: ['F1'] },
+  ],
 ];
-for (const [name, table, outerOnly, events] of OTHER_STATES)
-  // @test-kind security+unproven: a join of the listed table to a table in this state is not recorded for these grids
-  test(`${name}, joined from the listed table, stays checked in the dialogs, the downloads, the code component and the calendar`, async (t) => {
-    await everyGrid(t, view(join(table)), { outerOnly });
-    await everyGrid(t, view(join(table, 'inner')), { events });
+for (const [name, table, outer, inner] of OTHER_STATES)
+  // @test-kind security+unproven: not recorded for these grids, and an inner join of a list is recorded under Contact scope only
+  test(`${name}, joined from the listed table, stays checked where it was not recorded`, async (t) => {
+    await everyGrid(t, view(join(table)), outer);
+    await everyGrid(t, view(join(table, 'inner')), inner);
   });
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the lookup dialog of a basic form over an inner join to a table without any permission lists only the rows that have a joined one, with its name
+test('the lookup dialog shows the rows of a table without any permission over an inner join', async (t) => {
+  const site = await joinedViewSite(t, { lookupView: view(join('x_none', 'inner')) });
+  const listed = await site.lookupDialog();
+  assert.deepEqual([shownRows(listed), listed.count], [['F1/X1', 'F2/X3'], 2]);
+});
+
+// @test-kind security+unproven: not recorded yet for the lookup dialog, so an inner join to a table under Contact scope keeps the permission
+test('the lookup dialog keeps the permission of a table under Contact scope over an inner join', async (t) => {
+  const site = await joinedViewSite(t, { lookupView: view(join('x_case', 'inner')) });
+  const listed = await site.lookupDialog();
+  assert.deepEqual([shownRows(listed), listed.count], [['F1/X1'], 1]);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the lookup dialog of a basic form over an outer join, on a text column, to a table without any permission shows the joined name of every row that has one, counts every row, and a search does not look in the column
+test('the lookup dialog shows the rows of a table without any permission over an outer join and does not search them', async (t) => {
+  const listed = view(join('x_none').replace('from="x_noneid" to="x_none"', 'from="x_name" to="x_code"'));
+  const edit = (state) => {
+    state.mappings.x_ref.fields.x_code = { dataverseType: 'string' };
+    for (const [index, code] of ['X1', 'X3'].entries()) state.tables.x_ref[index].x_code = code;
+  };
+  const site = await joinedViewSite(t, { lookupView: listed, edit });
+  const answer = await site.lookupDialog();
+  assert.deepEqual([shownRows(answer), answer.count], [all, 3]);
+  assert.deepEqual(shownRows(await site.lookupDialog({ search: 'X3' })), []);
+});
+
+// Rows that give no Read and are not "no permission" either.
+const HELD = [
+  ['one without Read', { scope: 'contact', field: 'x_visitor', operations: ['create'] }],
+  [
+    'one below a parent permission that is missing',
+    {
+      scope: 'parent',
+      parentPermissionId: 'gone',
+      relationship: { entity: 'x_item', from: 'x_item', to: 'x_itemid', many: false },
+      operations: ['read'],
+    },
+  ],
+  ['one that is switched off', { scope: 'global', operations: ['read'], enabled: false }],
+  [
+    'one below a missing parent permission that names another web role',
+    {
+      scope: 'parent',
+      parentPermissionId: 'gone',
+      relationship: { entity: 'x_item', from: 'x_item', to: 'x_itemid', many: false },
+      operations: ['read'],
+      roles: ['Other'],
+    },
+  ],
+];
+for (const [name, permission] of HELD)
+  // @test-kind security+unproven: "no permission" was recorded for a table of which the visitor holds no permission row at all
+  test(`a joined table of which the visitor holds only ${name} stays checked in a list`, async (t) => {
+    const edit = (state) => state.permissions.push({ id: 'held', entity: 'x_none', roles: ['Member'], ...permission });
+    const site = await joinedViewSite(t, { views: { joined: view(join('x_none')) }, edit });
+    assert.deepEqual(shownRows(await site.list('joined')), ['F1', 'F2', 'F3']);
+    assert.deepEqual(await site.findings('PERMISSION_VIEW_JOIN_UNCHECKED'), []);
+  });
+
+// @test-kind security: a join recorded for no permission at all opens only where the visitor's web roles hold no permission row for the table
+test('a table permission row of any right, scope or state is not "no permission"', () => {
+  const identity = { contactId: 'me', roles: ['Member'], roleIds: ['AB'] };
+  const none = (...rows) => holdsNoPermissionRow(rows, 'x_none', identity);
+  assert.equal(none(), true);
+  assert.equal(none({ entity: 'x_case', roles: ['Member'] }), true);
+  assert.equal(none({ entity: 'x_none', roles: ['Other'], roleIds: ['cd'] }), true);
+  for (const row of [
+    { entity: 'x_none', roles: ['Member'], operations: [] },
+    { entity: 'x_none', roles: ['Member'], enabled: false },
+    { entity: 'x_none', roles: ['Authenticated Users'], scope: 'custom' },
+    { entity: 'x_none', roleIds: ['ab'] },
+    { entity: 'x_none', scope: 'parent' },
+    { entity: 'x_none', scope: 'parent', roles: ['Other'], enabled: false },
+    { entity: 'x_none', parentPermissionId: 'gone', roles: ['Other'] },
+    { entity: '*', roles: ['Member'] },
+  ])
+    assert.equal(none(row), false, JSON.stringify(row));
+  assert.equal(holdsNoPermissionRow([{ entity: 'x_none', roles: ['Anonymous Users'] }], 'x_none', {}), false);
+});
+
+// @test-kind security+unproven: inside a chain a list was recorded with Contact, with Contact and Account together and with no permission
+test('an Account permission alone on a join inside a join stays checked in a list', async (t) => {
+  const listed = view(join('x_case', 'outer', `<attribute name="x_name"/>${join('x_acct')}`, 'p'), {
+    columns: ['x_name', 'p.x_name', 'j.x_name'],
+  });
+  const site = await joinedViewSite(t, { views: { joined: listed }, edit: linkAccounts });
+  assert.deepEqual(shownRows(await site.list('joined')), ['F1/X1/X1', 'F2/X3', 'F3']);
+});
+
+// @test-kind security+observation: a lookup control's value was seen once for a signed-in contact (2026-12-23), and never for a visitor who is not signed in
+test('a form shows a visitor who is not signed in no name of a lookup row that they may not read', async (t) => {
+  for (const [anonymous, shown] of [
+    [false, 'X3'],
+    [true, ''],
+  ]) {
+    const site = await joinedViewSite(t, {
+      lookupView: view('', { root: 'x_case', columns: ['x_name'] }),
+      anonymous,
+      edit: (state) => {
+        for (const permission of state.permissions)
+          if (permission.entity === 'x_item')
+            Object.assign(permission, { roles: ['Member', 'Anonymous Users'], operations: ['read', 'update'] });
+        const foreign = state.tables.x_case[2];
+        state.mappings.x_item.fields.x_pick = { dataverseType: 'lookup', targets: ['x_case'] };
+        state.tables.x_item[0].x_pick = { id: foreign.x_caseid, logical_name: 'x_case' };
+      },
+    });
+    const { body } = await site.get('/item/?id=00000000-0000-4000-8000-000000000011');
+    assert.equal(/value="([^"]*)" id="x_pick_name"/.exec(body)?.[1] ?? '', shown, `anonymous ${anonymous}`);
+    // The control keeps the ID, which a save needs.
+    assert.match(body, /id="x_pick" value="[0-9a-f-]{36}"/);
+  }
+});
 
 // @test-kind security+unproven: these reads of a join inside a join are not recorded, so the inner join keeps its permission
 test('a join inside a join stays checked in a lookup dialog, a CSV download and the iCalendar address', async (t) => {

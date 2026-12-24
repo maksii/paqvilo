@@ -142,8 +142,11 @@ const isNamed = (value) => `<filter><condition attribute="x_name" operator="eq" 
 
 const PIPELINES = { default: {}, 'native-classic': { tablePermissionQueryPipeline: 'native-classic' } };
 
-/** A running site; `liquid` renders a query on a page, `api` and `odata` ask the portal Web API as the visitor. */
-async function site(t, queries = {}, { observed = {}, state = initial() } = {}) {
+/**
+ * A running site; `liquid` renders a query on a page, `api` and `odata` ask the portal Web API as the visitor. With
+ * `anonymous` the visitor is not signed in.
+ */
+async function site(t, queries = {}, { observed = {}, state = initial(), anonymous = false } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-unchecked-reads-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const files = {
@@ -156,6 +159,8 @@ async function site(t, queries = {}, { observed = {}, state = initial() } = {}) 
       ])
       .join('\n'),
   };
+  if (anonymous)
+    files['webrole.yml'] = `- adx_webroleid: ${id('a0')}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true`;
   for (const [key, xml] of Object.entries(queries)) {
     files[`${key}.webpage.yml`] =
       `adx_webpageid: ${key}\nadx_name: ${key}\nadx_partialurl: ${key}\nadx_parentpageid: home\nadx_pagetemplateid: ${key}`;
@@ -174,7 +179,7 @@ async function site(t, queries = {}, { observed = {}, state = initial() } = {}) 
     initial: state,
   });
   ownedFixture(t).add(() => app.close());
-  const { cookieHeader: cookie } = app.signIn(ME, { roles: ['Member'] });
+  const cookie = anonymous ? '' : app.signIn(ME, { roles: ['Member'] }).cookieHeader;
   const get = async (route) => {
     const response = await fetch(app.url + route, { headers: { cookie } });
     const body = await response.text();
@@ -399,3 +404,36 @@ test('an aggregate that the visitor may not read is empty in Liquid, also when i
     assert.deepEqual(namesOf(await odata(`x_nones?fetchXml=${encodeURIComponent(xml)}`)), unreadable('x_none'), order);
   }
 });
+
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  // @test-kind security+unproven: only the any link itself and a many-to-many pair were recorded without a filter, so a table joined further inside keeps its permission
+  test(`a table joined inside an any-link tests only the rows that the visitor may read (${pipeline})`, async (t) => {
+    const inside = (value) =>
+      inFilter(
+        'x_case',
+        'any',
+        `<link-entity name="x_item" from="x_itemid" to="x_item" link-type="inner">${link('x_acct', 'inner', isNamed(value), '')}</link-entity>`,
+      );
+    // X3 of x_acct is another account's row and X1 the visitor's.
+    const { api, liquid } = await site(t, { foreign: inside('X3'), own: inside('X1') }, { observed });
+    assert.deepEqual(namesOf(await api(inside('X3'))), []);
+    assert.equal((await liquid('foreign')).rows, '');
+    assert.deepEqual(namesOf(await api(inside('X1'))), ['I1']);
+    assert.equal((await liquid('own')).rows, 'I1;');
+  });
+
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  // @test-kind security+unproven: the open join to a table without a permission and the open any-link were recorded for a signed-in contact only
+  test(`a visitor who is not signed in gets no row or value through a join or an any-link without a permission (${pipeline})`, async (t) => {
+    const state = initial();
+    for (const permission of state.permissions)
+      if (permission.entity === 'x_item') permission.roles = ['Member', 'Anonymous Users'];
+    const queries = { joined: named(link('x_none', 'inner')), tested: inFilter('x_case', 'any', isNamed('X3')) };
+    const { api, liquid, findings } = await site(t, queries, { state, anonymous: true, observed });
+    for (const [key, xml] of Object.entries(queries)) {
+      assert.doesNotMatch((await liquid(key)).rows, /X\d|^I1;$/, key);
+      assert.equal((await api(xml)).status, 403, key);
+    }
+    for (const code of ['PERMISSION_JOIN_WITHOUT_READ', 'PERMISSION_ANY_LINK_UNCHECKED'])
+      assert.deepEqual(await findings(code), [], code);
+  });

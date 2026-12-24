@@ -1,5 +1,6 @@
 import { throughService } from './inactive-parent.mjs';
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
+import { isAnonymous } from './permission-query.mjs';
 import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
 import { RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
@@ -3958,6 +3959,14 @@ function prepopulateValue(row, identity, now) {
       return '';
     }
   };
+  // Only a signed-in contact was seen to be shown the name of a lookup's row that they may not read.
+  const withholdsName = (logical, id) => {
+    if (!isAnonymous(identity ?? {})) return false;
+    if (!logical || !id) return true;
+    const { idColumn } = store.resolveMapping(logical);
+    const row = store.tableRows(logical).find((entry) => canonicalId(entry[idColumn]) === id);
+    return !row || !store.rows(logical, identity ?? {}, [row]).length;
+  };
   /* NOSONAR: shared state requires one pass. */ const nativeInput = async (field, cell) => {
     const current = value(field);
     const scalar = scalarValue(current);
@@ -3974,9 +3983,9 @@ function prepopulateValue(row, identity, now) {
     const required = field.required && !disabled ? ' aria-required="true"' : '';
     switch (field.control) {
       case 'lookup': {
-        const name = current?.name ?? '';
         const idValue = canonicalId(scalar);
         let logical = current?.logical_name ?? (idValue && field.targets?.length === 1 ? field.targets[0] : '');
+        const name = current?.name && !withholdsName(logical, idValue) ? current.name : '';
         if (field.hidden)
           return `<input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${valueAttr(idValue)}><input name="${nameAttr(field, '_name')}" type="hidden" id="${attr(field.id)}_name"${valueAttr(name)}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}>`;
         if (field.lookupStyle === 'dropdown' && formLevel && idValue) {

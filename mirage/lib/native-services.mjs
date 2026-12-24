@@ -1201,24 +1201,32 @@ const isViewGrid = (model, context) =>
 
 /**
  * The only joins of a grid's view that are read without a table permission: what two runs show on a Power Pages site
- * (2026-12-23 and 2026-12-24). Every other join keeps the permission of its table. `direct` is a join of the listed table
- * and `chain` a join inside a chain of outer joins, the only chains that were recorded. `inner`: an inner direct join was
- * recorded too. 'any' is every permission and visitor. A list of permissions is recorded for a signed-in contact only and
- * names what the visitor holds on the joined table, 'none' for no permission at all (recordedViewJoin in data.mjs).
+ * (2026-12-23 and 2026-12-24), all of them for a signed-in contact. Every other join keeps the permission of its table.
+ * `outer` and `inner` are a join of the listed table by its link type, `chain` a join inside a chain of outer joins, the
+ * only chains that were recorded. Each names what the visitor may hold on the joined table: the scopes of their read
+ * permissions, or 'none' for no permission row at all (holdsNoPermissionRow in permission-query.mjs); a Global permission reads
+ * every row in any case (recordedViewJoin in data.mjs).
  */
 const CONTACT = ['contact'];
+const OR_NONE = ['contact', 'none'];
+const LIST_VIEW = {
+  outer: ['contact', 'account', 'none'],
+  inner: CONTACT,
+  chain: ['contact', 'account+contact', 'none'],
+};
+const CALENDAR = { outer: CONTACT, inner: CONTACT, chain: OR_NONE };
 const JOINED_TABLE_READS = {
-  list: { inner: true, direct: 'any', chain: 'any' },
-  subgrid: { inner: true, direct: 'any', chain: 'any' },
-  entityview: { inner: true, direct: 'any', chain: 'any' },
-  lookup: { inner: true, direct: 'any' }, // the dialog of a basic form
-  associate: { direct: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
-  associateOneToMany: { direct: CONTACT },
-  excelDownload: { direct: CONTACT, chain: ['contact', 'none'] }, // of a list, and of a subgrid
-  csvDownload: { direct: CONTACT }, // of a list
-  calendarFeed: { inner: true, direct: CONTACT, chain: ['contact', 'none'] }, // of a list
-  iCalendar: { inner: true, direct: CONTACT, chain: ['contact', 'none'] }, // the iCalendar address of a list
-  codeComponentList: { direct: CONTACT }, // the dataset code component of a list
+  list: LIST_VIEW,
+  subgrid: LIST_VIEW,
+  entityview: LIST_VIEW,
+  lookup: { outer: OR_NONE, inner: ['none'] }, // the dialog of a basic form, recorded on insert forms
+  associate: { outer: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
+  associateOneToMany: { outer: CONTACT },
+  excelDownload: { outer: CONTACT, chain: OR_NONE }, // of a list, and of a subgrid
+  csvDownload: { outer: CONTACT }, // of a list
+  calendarFeed: CALENDAR, // of a list
+  iCalendar: CALENDAR, // the iCalendar address of a list
+  codeComponentList: { outer: CONTACT }, // the dataset code component of a list
   // Not recorded: the portal search (view), a calendar or a code component of another grid, every other download.
 };
 

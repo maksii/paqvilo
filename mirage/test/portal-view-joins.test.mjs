@@ -258,7 +258,10 @@ test('a list that joins a table reports it once for each query, unless its permi
       ['warning', 'x_none', 'Refs', 'entity-subgrid-data.json'],
     ],
   );
-  assert.match(reported[0].message, /joins x_acct.*every visitor of the list can see or test the rows of x_acct/);
+  assert.match(
+    reported[0].message,
+    /joins x_acct.*every signed-in visitor of the list can see or test the rows of x_acct/,
+  );
 });
 
 for (const [pipeline, observed] of Object.entries(PIPELINES))

@@ -239,13 +239,17 @@ address, with a [`count`](sim-administration.md#activity-and-trace-routes), and 
 | Query                                                                                                            | Answer                                                                                                                                                                                                                                    | Finding                         |
 | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | A Liquid `fetchxml` join to a table that no permission lets the visitor read                                     | All rows of the joined table. The portal Web API refuses the join with 403 `90040120`                                                                                                                                                     | `PERMISSION_JOIN_WITHOUT_READ`  |
-| A link with `link-type="any"` in a `<filter>`, and the links in it, in Liquid and in a Web API `fetchXml`        | The condition is tested on all rows of the linked table, also without a permission                                                                                                                                                        | `PERMISSION_ANY_LINK_UNCHECKED` |
+| A link with `link-type="any"` in a `<filter>` in Liquid and in a Web API `fetchXml`                              | The condition is tested on all rows of the linked table, also without a permission                                                                                                                                                        | `PERMISSION_ANY_LINK_UNCHECKED` |
 | `any` or `all` in the `$filter` of a portal Web API list, alone or joined with `and`, for a table that is scoped | The permission and the condition are tested on separate rows: `x_cases/any(o:o/x_name eq 'X3')` finds an item with the foreign X3 when the visitor may read any other case of the item. Without a permission the answer is 403 `90040120` | `PERMISSION_LAMBDA_UNCHECKED`   |
 
 `PERMISSION_JOIN_WITHOUT_READ` does not name the intersect table of a many-to-many join when the metadata proves the
 relationship and the link goes on to the other table. That table needs no permission, in Liquid as in the Web API. The
 finding does name it when its link returns a column of its own or goes on to no other table. The other table of the
 relationship is named like any joined table.
+
+Each of these was recorded for a signed-in contact. For a visitor who is not signed in, the default pipeline asks the
+permission. A table that a `link-type="any"` link joins further keeps its permission; the intersect table of a many-to-many
+join needs none.
 
 Do not put a secret into a table that a page joins this way, and give the joined table a permission. With enhanced
 authorization, the default pipeline keeps every check, because these reads were not recorded there. It also keeps checking a
@@ -257,20 +261,24 @@ The hosted site reads some tables that the view of a grid joins without a permis
 runs). Mirage does so only for the joins that were recorded, and asks the permission of the joined table for every other
 join:
 
-| Grid                                              | A join of the listed table | A join inside a chain of outer joins |
-| ------------------------------------------------- | -------------------------- | ------------------------------------ |
-| List, subgrid, `entityview`                       | Outer or inner             | Outer                                |
-| Lookup dialog of a basic form                     | Outer or inner             | Checked                              |
-| Calendar of a list, its iCalendar address         | Outer or inner, `Contact`  | Outer, `Contact` or none             |
-| Excel download of a list or a subgrid             | Outer, `Contact`           | Outer, `Contact` or none             |
-| Dialog that associates rows, many-to-many subgrid | Outer, `Contact`           | Outer, none                          |
-| Dialog that associates rows, one-to-many subgrid  | Outer, `Contact`           | Checked                              |
-| CSV download of a list                            | Outer, `Contact`           | Checked                              |
-| Dataset code component of a list                  | Outer, `Contact`           | Checked                              |
+| Grid                                              | Outer join of the listed table | Inner join of the listed table | A join inside outer joins                 |
+| ------------------------------------------------- | ------------------------------ | ------------------------------ | ----------------------------------------- |
+| List, subgrid, `entityview`                       | `Contact`, `Account`, none     | `Contact`                      | `Contact`, `Contact` with `Account`, none |
+| Lookup dialog of a basic form                     | `Contact`, none                | none                           | Checked                                   |
+| Calendar of a list, its iCalendar address         | `Contact`                      | `Contact`                      | `Contact`, none                           |
+| Excel download of a list or a subgrid             | `Contact`                      | Checked                        | `Contact`, none                           |
+| Dialog that associates rows, many-to-many subgrid | `Contact`                      | Checked                        | none                                      |
+| Dialog that associates rows, one-to-many subgrid  | `Contact`                      | Checked                        | Checked                                   |
+| CSV download of a list                            | `Contact`                      | Checked                        | Checked                                   |
+| Dataset code component of a list                  | `Contact`                      | Checked                        | Checked                                   |
 
-`Contact` means that the visitor is signed in and that every permission by which the visitor reads the joined table has
-`Contact` scope. "None" means that the visitor is signed in and has no permission on that table. A Global permission reads
-every row in any case. A missing `link-type` is an inner join.
+A join is open only for a signed-in visitor, and only when the visitor holds on the joined table what its cell names:
+`Contact` or `Account` mean that every permission by which the visitor reads that table has that scope, and none means
+that the visitor's web roles have no table permission for it at all: a permission without Read, a Custom Access
+permission that does not apply, and one below an inactive or missing permission are not none. A Global permission reads
+every row in any case. The lookup dialog was recorded without any permission with a join on a text column. Its inner
+join to a `Contact` table is not recorded yet and keeps the permission. A missing `link-type` is an inner join. For a
+visitor who is not signed in every join is checked: nothing is recorded for them.
 
 A permission on the joined table does not help where a join is open, unlike in Liquid `fetchxml` and the portal Web API:
 the joined column shows the values of rows that the visitor may not read, also when the visitor has no permission on that
@@ -309,7 +317,8 @@ no filter and shows all its rows. The portal Web API refuses that table with 403
   one that the visitor may not read, and one event for each pair. The iCalendar address has the same events, with one `UID`
   for all pairs of a row. Without a range it asks for ten years before to ten years after now (recorded 2026-12-24, two runs).
 - A record names the columns of the listed table first, its ID and state included, then those of the joined tables.
-- A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
+- A form shows a signed-in visitor the names and IDs of the rows in its lookup controls, also of rows that they may not
+  read. A visitor who is not signed in gets the name of a row only if they may read it; the control keeps the ID. The quick
   view form of such a lookup is checked.
 
 The default pipeline keeps the permissions of the joined table where nothing was recorded: every join that the table

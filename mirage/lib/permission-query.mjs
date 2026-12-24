@@ -157,11 +157,16 @@ export function permissionOrderGraphFingerprint(permissions) {
 }
 
 /**
- * A link in a filter, and one inside it, gets no permission filter: any is sent as written, and a link that lost its
- * link-type is refused (recorded 2026-12-23, two runs).
+ * The links that get no permission filter: a link with link-type="any" in a filter, which is sent as written, and a link
+ * that lost its link-type, which is refused with every link inside it (recorded 2026-12-23, two runs). A link inside an
+ * any link was not recorded and keeps its permission.
  */
 const uncheckedFilterLinks = (tree) =>
-  withNestedLinks(filterLinks(tree).filter((link) => ['any', undefined].includes(link.attrs['link-type'])));
+  filterLinks(tree).flatMap((link) => {
+    const type = link.attrs['link-type'];
+    if (type === undefined) return withNestedLinks([link]);
+    return type === 'any' ? [link] : [];
+  });
 
 /**
  * Compile the root table's effective grants into executable FetchXML. The shape
@@ -295,12 +300,12 @@ const filterLinks = (tree) =>
 /** The links with link-type="any" that stand in a filter. */
 export const anyFilterLinks = (tree) => filterLinks(tree).filter((link) => link.attrs['link-type'] === 'any');
 /** These links and every link inside them. */
-export const withNestedLinks = (links) =>
+const withNestedLinks = (links) =>
   links.flatMap((link) => [...walk(link)].filter((element) => element.name === 'link-entity'));
 /** Tells the developer which joined tables a visitor can test beyond the rows that table permissions let them read. */
 function reportAnyLinks(context, grants) {
   if (!grants.length) return;
-  const links = withNestedLinks(anyFilterLinks(context.tree)).filter((link) => context.uncheckedLinks.has(link));
+  const links = anyFilterLinks(context.tree).filter((link) => context.uncheckedLinks.has(link));
   const tables = new Set(links.map((link) => context.tableOf(link.attrs.name)));
   for (const table of tables)
     if (!selectPermissionGrants(context, table, 'read').some(opensEveryRow))
@@ -353,6 +358,27 @@ function hasCheckedPairs({ intersects, parentOf }, link) {
   };
   const parent = parentOf.get(link);
   return checked(link) || (checked(parent) && parent.children.includes(link));
+}
+/**
+ * Whether the visitor's web roles really hold no table permission row for a table: none of any scope or right, enabled or
+ * not. A Custom Access permission that does not apply, one below another that does not apply or whose parent is inactive or
+ * missing, and one without Read are rows, so a join that is recorded for no permission at all stays checked for them. A row
+ * of Parent scope counts for every visitor, as does a row without a web role of its own: below a parent that does not apply,
+ * a Parent permission takes no web role from it.
+ */
+export function holdsNoPermissionRow(permissions, table, identity) {
+  const ids = new Set((identity.roleIds ?? []).map((roleId) => String(roleId).toLowerCase()));
+  const names = new Set(identity.roles ?? []);
+  names.add(isAnonymous(identity) ? 'Anonymous Users' : 'Authenticated Users');
+  return !permissions.some(
+    (permission) =>
+      (permission.entity === table || permission.entity === '*') &&
+      (permission.scope === 'parent' ||
+        Boolean(permission.parentPermissionId) ||
+        !(permission.roles?.length || permission.roleIds?.length) ||
+        permission.roles?.some((name) => names.has(name)) ||
+        permission.roleIds?.some((roleId) => ids.has(String(roleId).toLowerCase()))),
+  );
 }
 /**
  * What the portal does with the rows of a table that the view of a grid joins, by the kind of join: 'unchecked' reads them
@@ -425,7 +451,7 @@ function reportViewJoins(context, grants) {
       severity: 'warning',
       table,
       view: portalView.name,
-      message: `The view "${portalView.name}" joins ${table}. ${reason}, so every visitor of the list can see or test the rows of ${table} that it joins. To hide them, remove the join and its columns from the view.`,
+      message: `The view "${portalView.name}" joins ${table}. ${reason}, so every signed-in visitor of the list can see or test the rows of ${table} that it joins. To hide them, remove the join and its columns from the view.`,
     });
   }
 }
@@ -563,7 +589,8 @@ function writeLinkFilters(context) {
     if (context.uncheckedLinks.has(link)) continue;
     const table = context.tableOf(link.attrs.name);
     const grants = selectPermissionGrants(context, table, 'read');
-    if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table)) open.push(link);
+    if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table) && !isAnonymous(context.identity))
+      open.push(link);
     if (needsLinkFilter(context, table, grants) && !addLinkedAlternatives(context, link, grants))
       addLinkFilter(link, [node('condition', { attribute: primaryPermissionKey(context, table), operator: 'null' })]);
   }

@@ -2876,7 +2876,7 @@ async function linkExpandedCollections(t, mapping, row, specs) {
  * still checked, as the engine checks them.
  */
 const PORTAL_FETCH = { authoredPortalFetchXml: true };
-function fetchTables(store, xml) {
+function fetchTables(store, xml, identity) {
   const plan = planFetch(parseXmlDocument(xml, { root: 'fetch' }), {
     profile: 'webapi',
     limits: store.querySettings().fetchLimits,
@@ -2885,9 +2885,9 @@ function fetchTables(store, xml) {
   const mappingOf = new Map([[plan.root, store.resolveMapping(plan.root.attrs.name)]]);
   for (const link of plan.links) mappingOf.set(link, store.resolveMapping(link.attrs.name));
   const structural = structuralIntersects(plan, mappingOf);
-  // The portal asks for no permission on the table of a link with link-type="any" in a filter (recorded 2026-12-23, two
-  // runs).
-  const unchecked = new Set(store.opensUncheckedReads(PORTAL_FETCH) ? anyFilterLinks(plan.fetch) : []);
+  // The portal asks a signed-in contact for no permission on the table of a link with link-type="any" in a filter
+  // (recorded 2026-12-23, two runs).
+  const unchecked = new Set(store.opensUncheckedReads(PORTAL_FETCH, identity) ? anyFilterLinks(plan.fetch) : []);
   const read = [plan.root, ...plan.links.filter((link) => !structural.has(link) && !unchecked.has(link))];
   return [...new Set(read.map((node) => mappingOf.get(node).logicalName))];
 }
@@ -3143,7 +3143,7 @@ function admitReadableFetchTables(store, xml, deps) {
 
 function admitFetchTables(store, xml, deps) {
   if (!deps.identity?.admin && store.state.settings?.permissionMode !== 'permissive')
-    for (const logical of fetchTables(store, xml))
+    for (const logical of fetchTables(store, xml, deps.identity ?? {}))
       if (!store.rules(logical, 'read', deps.identity).length) throw readDenied(store, logical);
 }
 

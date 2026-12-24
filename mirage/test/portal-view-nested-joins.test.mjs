@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseXmlDocument } from '../lib/fetchxml-engine.mjs';
-import { id, joinedViewSite, view, VISITOR } from './support/joined-view-site.mjs';
+import { contactGrant, id, joinedViewSite, view, VISITOR } from './support/joined-view-site.mjs';
 
 const PIPELINES = { default: undefined, 'native-classic': { tablePermissionQueryPipeline: 'native-classic' } };
 const NAME = '<attribute name="x_name"/>';
@@ -12,7 +12,7 @@ const columns = ['x_name', 'a.x_name', 'b.x_name'];
 const VIEWS = {
   // The first joined table is Global, the one inside it has Contact scope.
   global: view(through('x_item', 'a', through('x_case', 'b')), { columns }),
-  // Contact scope, then Account scope.
+  // Contact scope, then Contact and Account scope.
   scoped: view(through('x_case', 'a', through('x_acct', 'b')), { columns }),
 };
 const lookup = (table) => ({ dataverseType: 'lookup', targets: [table] });
@@ -42,6 +42,8 @@ function edit(state) {
     x_name,
     ...(target && { x_case: ref(target, 'x_case') }),
   }));
+  // The recorded second table holds a Contact and an Account permission.
+  state.permissions.push(contactGrant('acct-contact', 'x_acct'));
   tables.x_acct.push({ ...tables.x_acct[2], x_acctid: id('34'), x_name: 'X4' });
   const [own, , foreign] = tables.x_case;
   tables.x_case.push({ ...own, x_caseid: id('24'), x_name: 'X5' }, { ...foreign, x_caseid: id('25'), x_name: 'X4' });

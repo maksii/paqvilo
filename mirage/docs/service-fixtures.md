@@ -79,13 +79,13 @@ No remote report request is made.
   reports it. The markup of a site with the Power BI integration switched on is not recorded: this iframe and the
   placeholder below are a local drawing. A site whose `frame-src`, or the loopback confinement policy, does not allow
   `https://app.powerbi.com` blocks the frame in the browser.
-- Any other tag renders a labelled `.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder` container (its inputs
-  as `data-powerbi-*` attributes, with URL user names,
-  passwords and query values redacted) and reports `LIQUID_POWERBI_PLACEHOLDER`. This covers an anonymous path in another shape (another scheme, host, port
-  or route, or credentials in the URL), so a value never becomes a script URL or a frame of another origin. `AAD` and
-  `powerbiembedded` reports need an embed token that the platform's own Microsoft Entra application or Power BI
-  Embedded service principal issues. A local runtime cannot obtain that token for the site, so the diagnostic names the
-  missing token and points to Lense on the live site.
+- Any other tag renders a labelled `.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder` container (its inputs as
+  `data-powerbi-*` attributes, with URL user names, passwords and query values redacted) and reports
+  `LIQUID_POWERBI_PLACEHOLDER`. This covers an anonymous path in another shape (another scheme, host, port or route, or
+  credentials in the URL), so a value never becomes a script URL or a frame of another origin. `AAD` and
+  `powerbiembedded` reports need an embed token that the platform's own Microsoft Entra application or Power BI Embedded
+  service principal issues. A local runtime cannot obtain that token for the site, so the diagnostic names the missing
+  token and points to Lense on the live site.
 - A hosted site with the Power BI integration switched off printed nothing for every form of the tag: `Anonymous` with
   a Publish to web URL, also without the authentication type, with a page name, a `filter`, `roles` and `tileid` or a
   path in a variable, another host, text that is no URL, no path, and `AAD` (recorded 2026-12-24, two runs; "Power BI
